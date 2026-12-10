@@ -17,7 +17,9 @@ use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
 use betterlite_server_management::key_limit_policy::reads::PostgresKeyLimitReads;
+use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_policy_fields::hooks::KeyHooks;
+use betterlite_server_management::python_hooks::HooksError;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::python_hooks::slots::{HookSlot, LoadedHook};
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
@@ -46,7 +48,7 @@ pub(super) struct UpdateState {
 pub(super) struct LoadedHooks {
     pub(super) hooks: KeyHooks,
     // a configured hook that could not be imported fails every update closed instead of skipping the check
-    pub(super) error: Option<String>,
+    pub(super) error: Option<CaughtFailure>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -93,8 +95,7 @@ impl UpdateState {
     }
 }
 
-// LiteLLM resolves custom_key_update and custom_key_policy while the proxy starts; this route resolves
-// them on the first update and keeps the answer, so a broken module fails the request instead of the boot.
+// Hooks resolve on the first update and are kept, so a broken module fails the request, not the boot.
 #[cfg_attr(test, mutants::skip)]
 async fn load_hooks(state: &ServerState, python: &PythonHooks) -> LoadedHooks {
     let settings = &state.config.sections.key_policy_fields;
@@ -131,15 +132,23 @@ async fn load_slot(
     python: &PythonHooks,
     slot: HookSlot,
     value: Option<&str>,
-) -> Result<Option<LoadedHook>, String> {
-    let Some(value) = value else {
+) -> Result<Option<LoadedHook>, CaughtFailure> {
+    let Some(configured) = value else {
         return Ok(None);
     };
     python
-        .load_hook(slot, value)
+        .load_hook(slot, configured)
         .await
         .map(Some)
-        .map_err(|error| error.to_string())
+        .map_err(hook_failure)
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn hook_failure(error: HooksError) -> CaughtFailure {
+    CaughtFailure::Failure {
+        class: "Exception",
+        message: error.to_string(),
+    }
 }
 
 // get_org_object and the caller's memberships and key limits, over the writer and an uncached org read.

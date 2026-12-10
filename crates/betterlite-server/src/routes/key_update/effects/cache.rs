@@ -8,7 +8,7 @@ use betterlite_server_management::access_group_sync::key::{
     KeyAccessGroupUpdate, sync_key_update_access_groups,
 };
 use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::object_permissions::cache::invalidate_cached_object_permissions;
+use betterlite_server_management::object_permissions::cache::invalidate_cached_object_permissions as invalidate_permissions; // ast-grep-ignore: no-long-names - LiteLLM names this cache invalidation
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 
@@ -24,7 +24,7 @@ pub(super) async fn permissions_changed(
     let Some(runtime) = effects.runtime else {
         return Ok(());
     };
-    invalidate_cached_object_permissions::<RedisAuthPubSub>(
+    invalidate_permissions::<RedisAuthPubSub>(
         &[old, new],
         runtime.invalidation.as_ref(),
         &PublishTasks::default(),

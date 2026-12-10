@@ -318,44 +318,32 @@ fn empty_environment_hook_is_unset() {
     assert!(loaded.update_hook.is_none());
 }
 
-#[test]
-fn empty_literal_hook_rejected() {
-    for (source, path) in [
-        (
-            "general_settings:\n  custom_key_update: ''\n",
-            UPDATE_HOOK_PATH,
-        ),
-        (
-            "general_settings:\n  custom_key_policy: ''\n",
-            POLICY_HOOK_PATH,
-        ),
-    ] {
-        assert_invalid_hook(load_with(source, lookup()), path);
-    }
+#[rstest]
+#[case::update("general_settings:\n  custom_key_update: ''\n", UPDATE_HOOK_PATH)]
+#[case::policy("general_settings:\n  custom_key_policy: ''\n", POLICY_HOOK_PATH)]
+fn empty_literal_hook_rejected(#[case] source: &str, #[case] path: &str) {
+    assert_invalid_hook(load_with(source, lookup()), path);
 }
 
-#[test]
-fn missing_hook_environment() {
-    for (source, path, variable) in [
-        (
-            "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n",
-            UPDATE_HOOK_PATH,
-            "KEY_UPDATE_HOOK",
-        ),
-        (
-            "general_settings:\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
-            POLICY_HOOK_PATH,
-            "KEY_POLICY_HOOK",
-        ),
-    ] {
-        match load_with(source, lookup()) {
-            Ok(_config) => panic!("a missing variable must not load"),
-            Err(ConfigError::MissingEnvironment {
-                variable: named,
-                path: named_path,
-            }) => assert_eq!((named.as_str(), named_path.as_str()), (variable, path)),
-            Err(other) => panic!("expected a missing environment, got: {other}"),
-        }
+#[rstest]
+#[case::update(
+    "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n",
+    UPDATE_HOOK_PATH,
+    "KEY_UPDATE_HOOK"
+)]
+#[case::policy(
+    "general_settings:\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
+    POLICY_HOOK_PATH,
+    "KEY_POLICY_HOOK"
+)]
+fn missing_hook_environment(#[case] source: &str, #[case] path: &str, #[case] variable: &str) {
+    match load_with(source, lookup()) {
+        Ok(_config) => panic!("a missing variable must not load"),
+        Err(ConfigError::MissingEnvironment {
+            variable: named,
+            path: named_path,
+        }) => assert_eq!((named.as_str(), named_path.as_str()), (variable, path)),
+        Err(other) => panic!("expected a missing environment, got: {other}"),
     }
 }
 
@@ -370,17 +358,14 @@ fn nonstring_hook_rejected(#[case] field: &str, #[case] value: &str, #[case] pat
     assert_invalid_hook(load_with(&source, lookup()), path);
 }
 
-#[test]
-fn misplaced_hook_is_unsupported() {
-    for (field, path) in [
-        ("custom_key_update", "litellm_settings.custom_key_update"),
-        ("custom_key_policy", "litellm_settings.custom_key_policy"),
-    ] {
-        let source = format!("litellm_settings:\n  {field}: hooks.run\n");
-        match load_with(&source, lookup()) {
-            Ok(_config) => panic!("{field} belongs under general_settings"),
-            Err(ConfigError::Unsupported { paths }) => assert_eq!(paths, [path.to_owned()]),
-            Err(other) => panic!("expected an unsupported key, got: {other}"),
-        }
+#[rstest]
+#[case::update("custom_key_update", "litellm_settings.custom_key_update")]
+#[case::policy("custom_key_policy", "litellm_settings.custom_key_policy")]
+fn misplaced_hook_is_unsupported(#[case] field: &str, #[case] path: &str) {
+    let source = format!("litellm_settings:\n  {field}: hooks.run\n");
+    match load_with(&source, lookup()) {
+        Ok(_config) => panic!("{field} belongs under general_settings"),
+        Err(ConfigError::Unsupported { paths }) => assert_eq!(paths, [path.to_owned()]),
+        Err(other) => panic!("expected an unsupported key, got: {other}"),
     }
 }

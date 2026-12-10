@@ -22,6 +22,7 @@ use betterlite_server_base::key_fields::decode::decode_key_request;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::management_guards::amounts::Amount;
 use chrono::Utc;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
@@ -369,14 +370,14 @@ async fn unauthorized_update() {
     );
 }
 
-#[test]
-fn nonfinite_max_budget() {
-    for amount in [Amount::Nan, Amount::PositiveInfinity] {
-        let rejected = validate_budget(MAX_BUDGET, Some(amount)).unwrap_err();
-        let error = super::error::caught(CaughtFailure::from(rejected));
-        assert_eq!(error.code, "400");
-        assert_eq!(error.error_type, "auth_error");
-    }
+#[rstest]
+#[case::nan(Amount::Nan)]
+#[case::infinity(Amount::PositiveInfinity)]
+fn nonfinite_max_budget(#[case] amount: Amount) {
+    let rejected = validate_budget(MAX_BUDGET, Some(amount)).unwrap_err();
+    let error = super::error::caught(CaughtFailure::from(rejected));
+    assert_eq!(error.code, "400");
+    assert_eq!(error.error_type, "auth_error");
     // a finite budget passes the same guard
     validate_budget(MAX_BUDGET, Some(Amount::Finite(Decimal::new(5, 0)))).unwrap();
 }

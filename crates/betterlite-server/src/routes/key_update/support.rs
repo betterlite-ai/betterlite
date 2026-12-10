@@ -31,10 +31,7 @@ pub(super) const fn failure(message: String) -> CaughtFailure {
 }
 
 // the 500 _get_and_validate_existing_key raises: an update has no row to read without a database
-#[cfg_attr(test, mutants::skip)]
-pub(super) fn no_database() -> CaughtFailure {
-    failure(String::from("Database not connected"))
-}
+pub(super) const NO_DATABASE: &str = "Database not connected";
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn org_failure(error: OrgLookupError) -> CaughtFailure {

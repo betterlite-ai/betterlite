@@ -37,14 +37,14 @@ use betterlite_server_management::key_limit_policy::request::KeyLimitRequest;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_patch_policy::deps::PatchPolicyChecks;
 // ast-grep-ignore: no-long-names - B1219 owns this pinned LiteLLM function name.
-use betterlite_server_management::key_reassignment::end_user_budget::validate_end_user_budget_id_change;
+use betterlite_server_management::key_reassignment::end_user_budget::validate_end_user_budget_id_change as validate_budget_change;
 use betterlite_server_management::key_reassignment::team_change::{
     TeamChangeDeps, validate_key_team_change,
 };
 use betterlite_server_management::key_regenerate::error::{team_access_failure, team_failure};
 use betterlite_server_management::key_update::error::resolve_failure;
 
-use super::support::{block_failure, limit_failure, no_database, org_failure};
+use super::support::{NO_DATABASE, block_failure, failure, limit_failure, org_failure};
 
 // The reads _validate_update_key_data makes after the key row is known: teams, orgs, limits and model access.
 pub(super) struct Checks<'deps> {
@@ -89,42 +89,14 @@ impl PatchPolicyChecks for Checks<'_> {
         &self,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
-        let found = get_team_object(
-            self.teams,
-            TeamRequest {
-                team_id,
-                source: TeamSource::Writer,
-                team_id_upsert: false,
-            },
-        )
-        .await;
-        match found {
-            Ok(team) => Ok(Some(team)),
-            Err(TeamLookupError::TeamNotFound { .. } | TeamLookupError::NotInCache { .. }) => {
-                Ok(None)
-            }
-            Err(error) => Err(team_failure(&error)),
-        }
+        fresh_team_row(self.teams, team_id).await
     }
 
     async fn fresh_org(
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTable>, CaughtFailure> {
-        let Some(reads) = self.reads else {
-            return Err(no_database());
-        };
-        match get_org_object(
-            &reads.projects,
-            OrgId::Text(organization_id.to_owned()),
-            true,
-        )
-        .await
-        {
-            Ok(organization) => Ok(organization),
-            Err(OrgLookupError::NotFound { .. }) => Ok(None),
-            Err(error) => Err(org_failure(error)),
-        }
+        fresh_org_row(self.reads, organization_id).await
     }
 
     async fn common_access(
@@ -159,12 +131,12 @@ impl PatchPolicyChecks for Checks<'_> {
         route: &str,
     ) -> Result<(), CaughtFailure> {
         let Some(store) = self.store else {
-            return Err(no_database());
+            return Err(failure(String::from(NO_DATABASE)));
         };
-        let store = PostgresKeyBlock { store };
+        let block = PostgresKeyBlock { store };
         let teams = Teams { lookup: self.teams };
         let deps = AccessDependencies {
-            store: &store,
+            store: &block,
             teams: &teams,
             org_roles: Arc::clone(&self.access.org_roles),
         };
@@ -184,12 +156,7 @@ impl PatchPolicyChecks for Checks<'_> {
         team: &LiteLLMTeamTableCachedObj,
         request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        let Some(reads) = self.reads else {
-            return Err(no_database());
-        };
-        check_team_key_limits(team, request, reads)
-            .await
-            .map_err(limit_failure)
+        checked_limits(self.reads, LimitScope::Team(team), request).await
     }
 
     async fn project_key_limits(
@@ -197,12 +164,7 @@ impl PatchPolicyChecks for Checks<'_> {
         project_id: &str,
         request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        let Some(reads) = self.reads else {
-            return Err(no_database());
-        };
-        check_project_key_limits(project_id, request, reads)
-            .await
-            .map_err(limit_failure)
+        checked_limits(self.reads, LimitScope::Project(project_id), request).await
     }
 
     async fn org_key_limits(
@@ -210,12 +172,7 @@ impl PatchPolicyChecks for Checks<'_> {
         organization: &OrganizationTable,
         request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        let Some(reads) = self.reads else {
-            return Err(no_database());
-        };
-        check_org_key_limits(organization, request, reads)
-            .await
-            .map_err(limit_failure)
+        checked_limits(self.reads, LimitScope::Organization(organization), request).await
     }
 
     async fn org_assignment(
@@ -224,7 +181,7 @@ impl PatchPolicyChecks for Checks<'_> {
         organization_id: &str,
     ) -> Result<(), CaughtFailure> {
         let Some(reads) = self.reads else {
-            return Err(no_database());
+            return Err(failure(String::from(NO_DATABASE)));
         };
         validate_org_assignment(caller_user_id, organization_id, reads)
             .await
@@ -237,7 +194,7 @@ impl PatchPolicyChecks for Checks<'_> {
         existing: Option<&str>,
         caller: &TeamCaller,
     ) -> Result<(), CaughtFailure> {
-        validate_end_user_budget_id_change(requested, existing, caller, self.prisma)
+        validate_budget_change(requested, existing, caller, self.prisma)
             .await
             .map_err(resolve_failure)
     }
@@ -278,5 +235,65 @@ impl PatchPolicyChecks for Checks<'_> {
             access_group_ids,
         )
         .map_err(|error| team_access_failure(&error))
+    }
+}
+
+enum LimitScope<'key> {
+    Team(&'key LiteLLMTeamTableCachedObj),
+    Project(&'key str),
+    Organization(&'key OrganizationTable),
+}
+// _enforce_upperbound_key_params for the team, project or org the update resolved
+#[cfg_attr(test, mutants::skip)]
+async fn checked_limits(
+    reads: Option<&PostgresKeyLimitReads>,
+    scope: LimitScope<'_>,
+    request: &KeyLimitRequest,
+) -> Result<(), CaughtFailure> {
+    let Some(limits) = reads else {
+        return Err(failure(String::from(NO_DATABASE)));
+    };
+    let checked = match scope {
+        LimitScope::Team(team) => check_team_key_limits(team, request, limits).await,
+        LimitScope::Project(project) => check_project_key_limits(project, request, limits).await,
+        LimitScope::Organization(org) => check_org_key_limits(org, request, limits).await,
+    };
+    checked.map_err(limit_failure)
+}
+
+// get_team_object(check_db_only=True): a team the key is not in yet is absent, not an error
+#[cfg_attr(test, mutants::skip)]
+async fn fresh_team_row(
+    lookup: &TeamLookup,
+    team_id: &str,
+) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
+    let request = TeamRequest {
+        team_id,
+        source: TeamSource::Writer,
+        team_id_upsert: false,
+    };
+    match get_team_object(lookup, request).await {
+        Ok(team) => Ok(Some(team)),
+        Err(TeamLookupError::TeamNotFound { .. } | TeamLookupError::NotInCache { .. }) => Ok(None),
+        Err(error) => Err(team_failure(&error)),
+    }
+}
+
+// get_org_object: an org the key is not in yet is absent, not an error
+#[cfg_attr(test, mutants::skip)]
+async fn fresh_org_row(
+    reads: Option<&PostgresKeyLimitReads>,
+    organization_id: &str,
+) -> Result<Option<OrganizationTable>, CaughtFailure> {
+    let limits = reads.ok_or_else(|| failure(String::from(NO_DATABASE)))?;
+    let found = get_org_object(
+        &limits.projects,
+        OrgId::Text(organization_id.to_owned()),
+        true,
+    )
+    .await;
+    match found {
+        Err(OrgLookupError::NotFound { .. }) => Ok(None),
+        other => other.map_err(org_failure),
     }
 }

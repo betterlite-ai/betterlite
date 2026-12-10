@@ -6,7 +6,7 @@ deviations:
   - what: The async_key_updated_hook event is not enqueued; the route logs the litellm-changed-by value instead.
     why: no key event sink is composed into this server state yet, so there is no task owner to enqueue onto.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3586-L3594
-  - what: Every failure the route converts to an auth_error carries the fixed message "Authentication Error: key update failed" instead of the source exception's text.
+  - what: 'Every failure the route converts to an auth_error carries the fixed message "Authentication Error: key update failed" instead of the source exception''s text.'
     why: betterlite does not put internal exception text on the wire; the response type, param and code follow the source.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3601-L3617
   - what: The model-access context handed to validate_key_team_change carries no deployment snapshot, while LiteLLM passes llm_router.

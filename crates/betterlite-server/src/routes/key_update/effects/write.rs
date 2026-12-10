@@ -13,16 +13,15 @@ use betterlite_server_management::key_patch_fields::error::KeyPatchError;
 use betterlite_server_management::key_patch_fields::prepare::{
     PrepareContext, prepare_key_update_data,
 };
-use betterlite_server_management::key_patch_fields::transaction::{
-    KeyPatchWrite, update_key_row_with_soft_budget,
-};
+use betterlite_server_management::key_patch_fields::transaction::KeyPatchWrite;
+use betterlite_server_management::key_patch_fields::transaction::update_key_row_with_soft_budget as write_soft_budget; // ast-grep-ignore: no-long-names - LiteLLM names the soft-budget transaction this way
 use betterlite_server_management::key_policy_fields::KeyClock;
 use betterlite_server_management::key_update::ports::WriteMode;
 use secrecy::ExposeSecret as _;
 
 use super::ProductionEffects;
 use crate::key_persistence::writes::key_write;
-use crate::routes::key_update::support::{LoggedFailure, failure, no_database};
+use crate::routes::key_update::support::{LoggedFailure, NO_DATABASE, failure};
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn prepare_values(
@@ -78,7 +77,7 @@ async fn ordinary(
     values: Row,
 ) -> Result<Option<Row>, CaughtFailure> {
     let Some(prisma) = effects.prisma else {
-        return Err(no_database());
+        return Err(failure(String::from(NO_DATABASE)));
     };
     let requested = data
         .base
@@ -130,7 +129,7 @@ async fn soft(
     values: Row,
 ) -> Result<Option<Row>, CaughtFailure> {
     let Some(prisma) = effects.prisma else {
-        return Err(no_database());
+        return Err(failure(String::from(NO_DATABASE)));
     };
     let requested = data
         .base
@@ -152,7 +151,7 @@ async fn soft(
         changed_by: effects.changed_by.write,
         now: effects.now,
     };
-    let outcome = update_key_row_with_soft_budget(prisma, &write)
+    let outcome = write_soft_budget(prisma, &write)
         .await
         .map_err(CaughtFailure::from)?;
     Ok(Some(outcome.data))

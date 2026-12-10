@@ -13,7 +13,7 @@ use betterlite_server_base::key_fields::policy::{PolicyOperation, PolicyRequestB
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::key_patch_fields::accessors::handle_update_object_permission;
+use betterlite_server_management::key_patch_fields::accessors::handle_update_object_permission as handle_object_permission; // ast-grep-ignore: no-long-names - LiteLLM names this object-permission update
 use betterlite_server_management::key_patch_fields::{Row, string_of};
 use betterlite_server_management::key_policy_fields::KeyClock;
 use betterlite_server_management::key_policy_fields::alias::validate_key_alias_format;
@@ -37,7 +37,7 @@ use secrecy::ExposeSecret as _;
 
 use super::checks::Checks;
 use super::support::{
-    alias_uniqueness_failure, column_decode, failure, no_database, rotation_failure,
+    NO_DATABASE, alias_uniqueness_failure, column_decode, failure, rotation_failure,
 };
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
@@ -57,7 +57,7 @@ pub(super) struct ProductionEffects<'deps> {
     pub(super) principal: &'deps Principal,
     pub(super) checks: &'deps Checks<'deps>,
     pub(super) hooks: &'deps KeyHooks,
-    pub(super) hook_error: Option<&'deps str>,
+    pub(super) hook_error: Option<&'deps CaughtFailure>,
     pub(super) runtime: Option<&'deps KeyRuntime>,
     pub(super) cipher: &'deps StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) models: Option<&'deps ModelRepository<'deps>>,
@@ -99,7 +99,7 @@ impl UpdateEffects for ProductionEffects<'_> {
 
     async fn update_hook(&self, data: &UpdateKeyRequest) -> Result<(), CaughtFailure> {
         if let Some(error) = self.hook_error {
-            return Err(failure(error.to_owned()));
+            return Err(error.clone());
         }
         enforce_key_update_hook(self.hooks.update.as_ref(), data)
             .await
@@ -138,29 +138,7 @@ impl UpdateEffects for ProductionEffects<'_> {
         values: &mut Row,
         existing: &LiteLLMVerificationToken,
     ) -> Result<(), CaughtFailure> {
-        let switches = RotationSwitches {
-            auto_rotate: matches!(values.get("auto_rotate"), Some(JsonData::Bool(true))),
-            store_virtual_keys: self
-                .state
-                .config
-                .sections
-                .key_management_settings
-                .store_virtual_keys,
-        };
-        let interval = values.get("rotation_interval").and_then(string_of);
-        let clock = KeyClock {
-            now: self.now,
-            reset: &self.state.config.sections.budget_reset,
-            database: self.zones,
-        };
-        set_key_rotation_fields(
-            values,
-            switches,
-            interval,
-            existing.key_alias.as_deref(),
-            clock,
-        )
-        .map_err(rotation_failure)
+        apply_rotation(self, values, existing)
     }
 
     async fn policy(
@@ -170,7 +148,7 @@ impl UpdateEffects for ProductionEffects<'_> {
         values: &Row,
     ) -> Result<(), CaughtFailure> {
         if let Some(error) = self.hook_error {
-            return Err(failure(error.to_owned()));
+            return Err(error.clone());
         }
         let request = data.clone();
         enforce_key_policy_hook(self.hooks.policy.as_ref(), || {
@@ -198,10 +176,10 @@ impl UpdateEffects for ProductionEffects<'_> {
         values: &mut Row,
         existing: &LiteLLMVerificationToken,
     ) -> Result<(), CaughtFailure> {
-        let Some(prisma) = self.prisma else {
-            return Err(no_database());
-        };
-        handle_update_object_permission(
+        let prisma = self
+            .prisma
+            .ok_or_else(|| failure(String::from(NO_DATABASE)))?;
+        handle_object_permission(
             values,
             existing.object_permission_id.as_deref(),
             prisma,
@@ -266,4 +244,35 @@ impl UpdateEffects for ProductionEffects<'_> {
             "no key event sink is configured for an updated key"
         );
     }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn apply_rotation(
+    effects: &ProductionEffects<'_>,
+    values: &mut Row,
+    existing: &LiteLLMVerificationToken,
+) -> Result<(), CaughtFailure> {
+    let switches = RotationSwitches {
+        auto_rotate: matches!(values.get("auto_rotate"), Some(JsonData::Bool(true))),
+        store_virtual_keys: effects
+            .state
+            .config
+            .sections
+            .key_management_settings
+            .store_virtual_keys,
+    };
+    let interval = values.get("rotation_interval").and_then(string_of);
+    let clock = KeyClock {
+        now: effects.now,
+        reset: &effects.state.config.sections.budget_reset,
+        database: effects.zones,
+    };
+    set_key_rotation_fields(
+        values,
+        switches,
+        interval,
+        existing.key_alias.as_deref(),
+        clock,
+    )
+    .map_err(rotation_failure)
 }

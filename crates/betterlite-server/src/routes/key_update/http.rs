@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::post;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
@@ -43,19 +41,13 @@ use crate::management_effects::wrapper::{
 };
 use crate::state::ServerState;
 
-const UPDATE_PATH: &str = "/key/update";
+pub(super) const UPDATE_PATH: &str = "/key/update";
 const FUNCTION_NAME: &str = "update_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 
+// POST /key/update as update_key_fn runs it: the caller, the resolved key row, then the effects in source order.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn mount(state: Arc<UpdateState>) -> Router {
-    Router::new()
-        .route(UPDATE_PATH, post(update))
-        .with_state(state)
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn update(
+pub(super) async fn update(
     State(state): State<Arc<UpdateState>>,
     (context, Extension(tasks), headers): (
         Option<Extension<AuthContext>>,
@@ -64,22 +56,10 @@ async fn update(
     ),
     body: Bytes,
 ) -> Response {
-    Box::pin(respond(&state, context, &tasks, &headers, &body)).await
-}
-
-// POST /key/update as update_key_fn runs it: the caller, the resolved key row, then the effects in source order.
-#[cfg_attr(test, mutants::skip)]
-async fn respond(
-    state: &Arc<UpdateState>,
-    context: Option<Extension<AuthContext>>,
-    tasks: &TaskTracker,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Response {
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    let data = match request_from_body(body) {
+    let data = match request_from_body(&body) {
         Ok(data) => data,
         Err(response) => return *response,
     };
@@ -90,7 +70,7 @@ async fn respond(
         Ok(caller) => caller,
         Err(error) => return proxy_response(caught(failure(error.to_string()))),
     };
-    match run_update(state, &auth, &principal, &caller, tasks, header, data).await {
+    match run_update(&state, &auth, &principal, &caller, &tasks, header, data).await {
         Ok(row) => Json(row).into_response(),
         Err(response) => response,
     }
