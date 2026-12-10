@@ -21,25 +21,30 @@ use crate::user_fields::password::{PasswordDeps, hash_password_in_dict};
 use crate::user_update::effects::{UserSelector, UserUpdateAudit, UserUpdateEffects};
 use crate::user_update::error::UserUpdateError;
 
-// update_data answers with the Prisma record, whose relation fields serialize as null.
-const PRISMA_USER_RELATIONS: [&str; 5] = [
-    "invitations_created",
-    "invitations_updated",
-    "invitations_user",
-    "litellm_organization_table",
-    "verified_subjects",
-];
-
+// Prisma row: unloaded relations as null; the password only for the bare-model insert.
+#[derive(serde::Serialize)]
+struct PrismaUserRow<'a> {
+    #[serde(flatten)]
+    user: &'a LiteLLMUserTable,
+    invitations_created: Option<JsonData>,
+    invitations_updated: Option<JsonData>,
+    invitations_user: Option<JsonData>,
+    litellm_organization_table: Option<JsonData>,
+    verified_subjects: Option<JsonData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<JsonData>,
+}
 fn prisma_row(row: &LiteLLMUserTable, with_password: bool) -> Result<JsonData, UserUpdateError> {
-    let mut data = to_json(row).map_err(UserUpdateError::from)?;
-    let JsonData::Object(fields) = &mut data else {
-        return Ok(data);
+    let projection = PrismaUserRow {
+        user: row,
+        invitations_created: None,
+        invitations_updated: None,
+        invitations_user: None,
+        litellm_organization_table: None,
+        verified_subjects: None,
+        password: with_password.then_some(JsonData::Null),
     };
-    let password_relation = with_password.then_some("password");
-    for name in PRISMA_USER_RELATIONS.into_iter().chain(password_relation) {
-        fields.insert(name.to_owned(), JsonData::Null);
-    }
-    Ok(data)
+    to_json(&projection).map_err(UserUpdateError::from)
 }
 
 #[async_trait]
