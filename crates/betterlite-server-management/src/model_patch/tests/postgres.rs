@@ -599,13 +599,14 @@ async fn clear_cache_failure_before_audit() {
         .patch(r#"{"model_name":"renamed"}"#, &mut reload)
         .await
         .expect_err("no reload report leaves the written model unserved");
-    let exception = match failure {
-        PatchFailure::Proxy(exception) => exception,
+    match failure {
+        PatchFailure::Proxy(exception) => {
+            assert_eq!(exception.code, "500", "the verdict is the outer 500");
+        }
         PatchFailure::Http(http) => {
             panic!("the missing reload report answers a ProxyException, not {http:?}")
         }
-    };
-    assert_eq!(exception.code, "500", "the verdict is the outer 500");
+    }
     assert_eq!(reload.calls, 1, "the reload runs before the audit event");
     assert_eq!(world.audit.entries().len(), 1, "the audit still goes out");
     db.teardown().await;
