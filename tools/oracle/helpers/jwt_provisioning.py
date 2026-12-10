@@ -247,9 +247,10 @@ class Run:
 
 def user_value(user: LiteLLM_UserTable) -> JsonRow:
     row = CACHED.validate_json(user.model_dump_json())
+    teams: list[str] = sorted(row["teams"])
     return {
         "user_id": row["user_id"], "user_email": row["user_email"],
-        "user_role": row["user_role"], "teams": JSON.validate_python(sorted(row["teams"])),
+        "user_role": row["user_role"], "teams": JSON.validate_python(teams),
     }
 
 
@@ -284,7 +285,8 @@ async def answered(scenario: Scenario, events: list[str]) -> JsonValue:
     try:
         info = await JWTAuthManager.get_user_info(run.handler, run.claims)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L1753-L1763
         objects = await run.read_objects(info)
-        await JWTAuthManager.sync_user_role_and_teams(run.handler, run.claims, objects[0], run.client, run.cache)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2060-L2130
+        await JWTAuthManager.sync_user_role_and_teams(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2060-L2130
+            run.handler, run.claims, objects[0], run.client, run.cache)
         given = scenario.get("team")
         team = None if given is None else TEAM.validate_python(given)
         await MAP_TEAMS.map_user_to_teams(objects[0], team)
