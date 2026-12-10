@@ -62,3 +62,4 @@ steps:
         - {pointer: /created_at, why: "each peer stamps the seeded team row with its own clock"}
         - {pointer: /updated_at, why: "the update stamps each peer's own clock"}
         - {pointer: /spend, why: "betterlite's decimal and LiteLLM's float spell an integral zero differently"}
+        - {pointer: /error/message, why: "LiteLLM's text is the Prisma engine's input-validation message for data.metadata: None, raised before any SQL runs; betterlite writes its own message, and this step pins the status, type, null param and code"}
