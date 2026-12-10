@@ -334,6 +334,22 @@ fn repeated_query_name_keeps_its_first_value() {
 }
 
 #[test]
+fn vector_store_route_fills_its_ids_from_the_path() {
+    let request = Request::get("/vector_stores/vs-1/files")
+        .body(Body::empty())
+        .unwrap();
+    let facts = StageRequest::read(&request, Some(&Bytes::new()));
+    assert_eq!(
+        facts.body.get("vector_store_id"),
+        Some(&Json::Text("vs-1".to_owned()))
+    );
+    assert_eq!(
+        facts.body.get("vector_store_ids"),
+        Some(&Json::List(vec![Json::Text("vs-1".to_owned())]))
+    );
+}
+
+#[test]
 fn organization_routes_wait_for_the_admission_organization_check() {
     let context = run_stage(&route_policy_stage("/organization/info", "GET")).unwrap();
     assert_eq!(context.principal.subject, "master_key");
