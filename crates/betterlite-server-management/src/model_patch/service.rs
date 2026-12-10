@@ -13,7 +13,7 @@ use crate::team_models::store::TeamModelStore;
 use super::effective::effective_patch;
 use super::error::PatchFailure;
 use super::phases;
-use super::ports::{MemberGrant, PatchAudit, PatchPolicy, RenameSync};
+use super::ports::{MemberGrant, PatchAudit, PatchPolicy, RenameSync, StoredGeneralSettings};
 use super::request::PatchRequest;
 use super::store::{PatchStore, StoredRow};
 
@@ -24,6 +24,7 @@ pub struct Dependencies<
 > {
     pub store: &'deps dyn PatchStore,
     pub store_model_in_db: bool,
+    pub general_settings: Option<&'deps StoredGeneralSettings>,
     pub config_model_ids: &'deps [String],
     pub teams: TeamAssignment<'deps, dyn TeamModelStore + 'deps>,
     pub model_write: &'deps ModelWriteAccess<'deps>,

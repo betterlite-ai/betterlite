@@ -183,6 +183,7 @@ impl World {
         Dependencies {
             store: &self.store,
             store_model_in_db: self.storage,
+            general_settings: None,
             config_model_ids: &self.config_model_ids,
             teams,
             model_write,

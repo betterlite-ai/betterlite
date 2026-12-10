@@ -1,4 +1,6 @@
 use async_trait::async_trait;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::resource_repository::config::ConfigError;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
@@ -89,4 +91,43 @@ pub struct PatchAuditEntry {
 // asyncio.create_task(create_object_audit_log(...)): the write is scheduled and never awaited by the request.
 pub trait PatchAudit: Send + Sync {
     fn schedule(&self, entry: PatchAuditEntry);
+}
+
+// The general_settings row B8372's startup override reads: the row, none, or the read's error.
+pub type StoredGeneralSettings = Result<Option<JsonData>, ConfigError>;
+
+// B8372's resolution after YAML and STORE_MODEL_IN_DB: only a stored true, or the text "true" in any case, turns storage on.
+#[must_use]
+pub fn storage_enabled(configured: bool, stored: Option<&StoredGeneralSettings>) -> bool {
+    if configured {
+        return true;
+    }
+    let Some(row) = stored else {
+        return false;
+    };
+    match row {
+        Ok(Some(JsonData::Object(fields))) => {
+            // LiteLLM's `is True or .lower() == "true"`, so other strings, numbers and lists never enable storage.
+            let enabled = match fields.get("store_model_in_db") {
+                Some(JsonData::Bool(flag)) => *flag,
+                Some(JsonData::String(text)) => {
+                    // ast-grep-ignore: no-python-habits - LiteLLM's DB override is _db_val.lower() == "true", and betterlite_env::flag would also take 1, yes and on
+                    text.eq_ignore_ascii_case("true")
+                }
+                Some(
+                    JsonData::Null | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_),
+                )
+                | None => false,
+            };
+            if enabled {
+                tracing::info!("store_model_in_db=True loaded from DB, overriding config/env");
+            }
+            enabled
+        }
+        Ok(_) => false,
+        Err(error) => {
+            tracing::debug!("Failed to check DB for store_model_in_db: {error}");
+            false
+        }
+    }
 }

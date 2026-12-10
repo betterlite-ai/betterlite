@@ -261,6 +261,7 @@ impl<'db> World<'db> {
         let dependencies = Dependencies {
             store: &self.store,
             store_model_in_db: true,
+            general_settings: None,
             config_model_ids: &[],
             teams,
             model_write: &write_access,

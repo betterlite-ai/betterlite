@@ -27,12 +27,12 @@ use super::error::{
     MISSING_ROW, PatchFailure, blocked_admin_only, config_model, db_not_connected, from_field,
     from_team_assignment, from_write, member_refused, storage_disabled, unexpected, unknown_model,
 };
-use super::ports::{PatchAudit, PatchAuditEntry, RenameRequest, RenameSync};
+use super::ports::{PatchAudit, PatchAuditEntry, RenameRequest, RenameSync, storage_enabled};
 use super::request::PatchRequest;
 use super::service::Dependencies;
 use super::store::{PatchStore, StampedTable, StoredRow};
 
-// The database client and the storage flag, before any read.
+// The database client and the resolved storage flag, before any read.
 pub(super) fn check_gates<H>(dependencies: &Dependencies<'_, H>) -> Result<(), PatchFailure>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
@@ -40,7 +40,10 @@ where
     if !dependencies.store.connected() {
         return Err(db_not_connected());
     }
-    if !dependencies.store_model_in_db {
+    if !storage_enabled(
+        dependencies.store_model_in_db,
+        dependencies.general_settings,
+    ) {
         return Err(storage_disabled());
     }
     Ok(())

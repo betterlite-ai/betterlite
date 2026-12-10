@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::resource_repository::credential::CredentialsRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
@@ -27,11 +28,13 @@ use super::ModelPatchState;
 use super::audit::SinkAudit;
 use super::policy::RoutePolicy;
 use super::stores::{CostServiceCatalog, NoRenameCache, PostgresCredentials, PostgresRename};
+use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::routes::model_create::{UnwiredModelCache, codec};
 
 // The stores and policies one PATCH reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
     store: PostgresPatchStore<'db>,
+    settings: ConfigRepository<'db>,
     repository: ModelRepository<'db>,
     team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
@@ -59,6 +62,7 @@ impl<'db> Ports<'db> {
         let (credentials, rename) = credential_stores(client);
         Self {
             store,
+            settings: ConfigRepository::new(Some(client), false),
             repository,
             team_store: PostgresTeamModels {
                 store: database.as_ref(),
@@ -95,6 +99,11 @@ impl<'db> Ports<'db> {
         model_id: &str,
         request: &PatchRequest,
     ) -> Result<StoredRow, PatchFailure> {
+        let general_settings = self
+            .settings
+            .get_param(GENERAL_SETTINGS)
+            .await
+            .map(|row| row.map(|param| param.param_value));
         let mut reload = PodReload::new(&self.repository);
         let write_access = self.write_access(state);
         let policy = self.policy(state);
@@ -102,6 +111,7 @@ impl<'db> Ports<'db> {
         let dependencies: Dependencies<'_, NoPatchRouter> = Dependencies {
             store: &self.store,
             store_model_in_db: state.store_model_in_db,
+            general_settings: Some(&general_settings),
             config_model_ids: state.config_model_ids.as_ref(),
             teams: TeamAssignment {
                 store: Some(&self.team_store),

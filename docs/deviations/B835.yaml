@@ -32,4 +32,12 @@ deviations:
       limitation B1698 records, so the adapter cannot recover the tables; B4841 records the same
       limitation on the pricing path.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1004-L1021
+  - what: >-
+      The route resolves store_model_in_db on every PATCH, so a general_settings row changed or
+      removed at runtime takes effect at once where LiteLLM keeps its startup global until a reload.
+    why: >-
+      B8372 keeps the resolved flag private in the binary's job bootstrap and ServerState has no slot
+      for it; this task may not edit crates/betterlite or state.rs, so the route resolves the row
+      itself through the shared ConfigRepository with the same rule, failure log and info line.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10708-L10719
 kept_bugs: []
