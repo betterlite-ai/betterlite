@@ -342,3 +342,10 @@ path = "fuzz_targets/spend_facet_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rerank_route"
+path = "fuzz_targets/rerank_route.rs"
+test = false
+doc = false
+bench = false
