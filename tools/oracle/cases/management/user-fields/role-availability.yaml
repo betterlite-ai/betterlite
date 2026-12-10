@@ -1,0 +1,30 @@
+# GET /user/available_roles serves the four Admin UI role choices to any authenticated caller
+name: user-fields-role-availability
+config: |
+  general_settings:
+    master_key: oracle-master-user-fields-roles
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /user/available_roles
+      headers: {authorization: Bearer oracle-master-user-fields-roles}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/available_roles
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract

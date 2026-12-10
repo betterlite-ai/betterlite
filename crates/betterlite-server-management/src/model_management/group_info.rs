@@ -120,11 +120,12 @@ impl From<&ClientsideAuth> for ClientsideAuthParam {
     }
 }
 
-// model_group_info: the caller's listed groups, filtered by discovery, the exact name and the listing callbacks.
+// model_group_info: the listed groups plus LiteLLM's agent rows, added after the exact-name filter and before the callbacks.
 pub async fn model_group_info(
     source: Option<&dyn GroupInfoPorts>,
     auth: &UserAPIKeyAuth,
     request: &GroupInfoRequest<'_>,
+    agent_rows: &[ModelGroupInfoProxy],
 ) -> Result<Vec<ModelGroupInfoProxy>, DependencyError> {
     let Some(ports) = source else {
         return Ok(Vec::new());
@@ -138,7 +139,8 @@ pub async fn model_group_info(
         .into_iter()
         .filter(|name| !undiscoverable.contains(name))
         .collect();
-    let rows = build_rows(ports, listed, request).await?;
+    let mut rows = build_rows(ports, listed, request).await?;
+    rows.extend(agent_rows.iter().cloned());
     let translator = ports.internal_to_public();
     filter_listing_callbacks(ports, auth, rows, &translator).await
 }

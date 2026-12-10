@@ -1,0 +1,89 @@
+kind: http_scenario
+name: assistant-thread-response-metadata
+config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: create-thread-answers-the-public-headers
+    request:
+      method: POST
+      path: /v1/threads
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: thread-x
+          object: thread
+          created_at: 1
+          metadata: {}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: add-message-answers-the-public-headers
+    request:
+      method: POST
+      path: /v1/threads/thread-x/messages
+      headers:
+        authorization: Bearer sk-test
+      body:
+        role: user
+        content: hello
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: msg-x
+          object: thread.message
+          thread_id: thread-x
+          role: user
+          content: []
+          created_at: 1
+          assistant_id: null
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: list-messages-answers-the-public-headers
+    request:
+      method: GET
+      path: /v1/threads/thread-x/messages
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: msg-x
+              object: thread.message
+              thread_id: thread-x
+              role: user
+              content: []
+              created_at: 1
+              assistant_id: null
+          has_more: false
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]

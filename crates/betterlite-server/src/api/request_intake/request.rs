@@ -19,7 +19,7 @@ pub(super) fn decode_body(body: &[u8]) -> Result<RequestData, IntakeFailure> {
     })
 }
 
-pub(super) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> RequestFacts {
+pub(crate) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> RequestFacts {
     let mut headers = IndexMap::new();
     for (name, value) in caller_headers(&caller.headers) {
         headers.insert(name, value);
@@ -132,7 +132,8 @@ fn request_url(caller: &IntakeCaller) -> String {
     format!("http://{host}{path}")
 }
 
-fn query_pairs(uri: &Uri) -> Vec<(String, String)> {
+// Starlette's QueryParams: '+' and percent escapes decode, and a repeated name keeps its last value.
+pub(crate) fn query_pairs(uri: &Uri) -> Vec<(String, String)> {
     uri.query()
         .map(|query| {
             form_urlencoded::parse(query.as_bytes())
