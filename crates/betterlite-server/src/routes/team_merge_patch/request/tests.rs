@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_logging::private_json::safe_json::MAX_JSON_DEPTH;
+use betterlite_logging::private_json::safe_json::{MAX_JSON_BYTES, MAX_JSON_DEPTH};
 
 use super::{BodyError, decode};
 
@@ -18,6 +18,27 @@ fn a_non_object_body_is_a_validation_issue() {
         Err(BodyError::Validation(_)) => {}
         Err(BodyError::Failure(_)) | Ok(_patched) => {
             panic!("a non-object body is a validation issue");
+        }
+    }
+}
+
+#[test]
+fn a_non_string_team_id_is_a_validation_issue() {
+    match decode(br#"{"team_id": 1}"#) {
+        Err(BodyError::Validation(_)) => {}
+        Err(BodyError::Failure(_)) | Ok(_patched) => {
+            panic!("a non-string team_id is a validation issue");
+        }
+    }
+}
+
+#[test]
+fn a_body_over_the_size_limit_is_a_failure() {
+    let body = vec![b' '; MAX_JSON_BYTES + 1];
+    match decode(&body) {
+        Err(BodyError::Failure(_)) => {}
+        Err(BodyError::Validation(_)) | Ok(_patched) => {
+            panic!("a body over the size limit is a failure");
         }
     }
 }
