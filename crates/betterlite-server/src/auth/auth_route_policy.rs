@@ -11,6 +11,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
 use betterlite_auth::auth_route_policy::admission::{RoutePolicyInput, is_api_route_allowed};
 use betterlite_auth::auth_route_policy::mask::mask_user_id;
 use betterlite_auth::auxiliary_routes::INFO_ROUTES;
+use betterlite_auth::management_routes::ORG_ADMIN_ONLY_ROUTES;
 use betterlite_auth::organization_route_policy::team_context::PATCH_TEAM_ROUTE_TEMPLATE;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -113,6 +114,10 @@ pub(crate) fn run_stage(stage: &RoutePolicyStageInput) -> Result<AuthContext, St
     };
     // LiteLLM forces a PROXY_ADMIN user row from the token when the store has none, so the record's own role stands in for it here (user_api_key_auth.py L3010-L3015).
     if stage.user.is_none() && stage.context.principal.roles.contains(&Role::PlatformAdmin) {
+        return Ok(stage.context.clone());
+    }
+    // auth_checks.py L1249-L1270 runs the organization check before _is_api_route_allowed on these routes
+    if ORG_ADMIN_ONLY_ROUTES.contains(&stage.route.as_str()) {
         return Ok(stage.context.clone());
     }
     // LiteLLM judges the route on the body add_team_org_context fills and the membership row the common checks fetched, so the PATCH template is theirs (auth_checks.py L1263-L1275)
