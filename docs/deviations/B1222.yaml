@@ -1,0 +1,67 @@
+task: B1222
+deviations:
+  - what: >-
+      A bulk create row's mcp_tool_permissions identifiers resolve only against the LiteLLM_MCPServerTable rows.
+      Config-file servers are passed to set_object_permission as an empty registry, so an identifier that would
+      match two configured servers is not rejected as ambiguous the way LiteLLM's 400 rejects it. Database rows
+      still take part in the ambiguity check.
+    why: >-
+      betterlite composes no MCP server catalog into ServerState. crates/betterlite/src/boot_registries.rs:52-57
+      answers that mcp_servers support is not built, and crates/betterlite-server/src/routes/key_regenerate/wiring.rs:105
+      documents the same empty registry for the grants check because no catalog reaches this state. Loading config-file
+      servers and passing them here needs state.rs and the binary's boot wiring, both outside B1222's scope.paths, and
+      task line 65 forbids editing state.rs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/object_permission_utils.py#L310-L316
+  - what: >-
+      After a bulk create links users to a team, invalidate_team_member_spend waits on an empty MembershipInflight
+      and evicts the two membership keys through the auth-key cache. Admission's membership reader keeps its own
+      cache and its own in-flight registry, so its cached membership row and an outstanding load are not the ones
+      this eviction reaches.
+    why: >-
+      The membership reader is built in crates/betterlite-server/src/state/central_auth_checks/build/memberships.rs:19-39
+      over its own production_cache (build.rs:74-75) and a private MembershipInflight. It reaches ServerState only as
+      Arc<dyn MembershipSource> inside TeamBudgetRule (state/central_auth_checks.rs:48), a trait that reads team_membership
+      and nothing else. MembershipCache has no evict method (crates/betterlite-auth/src/membership_load/cache.rs:50-61),
+      and SharedMembershipIndex keeps its registry private (index.rs:23-36). Reaching that cache and registry needs
+      betterlite-auth and central_auth_checks changes outside B1222's scope.paths, and task line 65 forbids editing state.rs.
+      The inflight wait, the two key formats and the transport broadcast in AuthInvalidation::invalidate_team_member_spend
+      match LiteLLM's order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2928-L2933
+  - what: >-
+      Both routes run B865's management_endpoint_wrapper with no management span transport and no parent span, so with
+      legacy OpenTelemetry enabled the success and failure management spans that LiteLLM's decorator emits are not produced.
+      The routes still return the same JSON successes and application/problem+json failures.
+    why: >-
+      No management span transport is composed to forward. betterlite_server_mcp::mcp::submission_review::SpanTransport
+      is the only ManagementSpanTransport implementation and wraps Arc<dyn ManagementTracing>, whose trait has no
+      production implementation (submission_review/shared.rs:35, submission_review.rs:140-146). Every betterlite route
+      calls no_effect_deps (betterlite-server-management/src/management_effects/wrapper.rs), and no request middleware
+      inserts RequestParentSpan, which only routes/team_lists.rs reads as an optional extension. ServerState carries no
+      OTEL state, and task line 65 forbids editing state.rs. B865 owns the wrapper and its span effects.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/users.py#L34-L35
+  - what: >-
+      Bulk user and key audit events reach PostgreSQL but not configured audit_log_callbacks or the dedicated S3 audit
+      logger. The adapter installs an Unconfigured AuditCallbackRegistry and passes an empty callback list to
+      ConfiguredAuditSettings while keeping the audit_events section and its s3_audit_callback_params.
+    why: >-
+      betterlite composes no production AuditCallbackRegistry and no AuditService. install_audit_callbacks in
+      crates/betterlite-server/src/app/callbacks/audit_startup.rs has no non-test caller, ServerState has no audit
+      service or PythonHooks, and the only registry implementations are per-route test doubles plus the local
+      Unconfigured in crates/betterlite-server/src/routes/bulk_user/audit.rs:75-86. The settings, the audit_log_callbacks
+      names and the S3 parameters stay in the ConfiguredAuditSettings value, so a composed registry picks them up
+      unchanged; delivering to callbacks needs the wiring B2330 owns, and both crates that hold it are outside this
+      task's scope.paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L140-L147
+  - what: >-
+      A successful bulk create or delete leaves litellm_team_members_metric unchanged. Both routes pass gauge None to
+      the write services, where LiteLLM publishes the updated member count through PrometheusLogger.get_instance().
+    why: >-
+      No Prometheus logger is composed into betterlite-server. PrometheusHooks::shared
+      (crates/betterlite-server-ops/src/prometheus_hooks/hooks.rs:127-141) has no non-test caller, ServerState carries
+      no PrometheusCollectors, and the sibling team_member_writes, team_member_delete and team_delete engines hard-code
+      GaugeField<NoOpMetric> for this same metric (team_member_writes/engine.rs:81,105-108). Passing the registered
+      gauge needs the collectors of a composed logger, which lives in betterlite-server-ops and the binary's startup,
+      outside B1222's scope.paths, and task line 65 forbids editing state.rs. The label settings and the emitter call
+      already accept the real gauge unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L604-L617
+kept_bugs: []
