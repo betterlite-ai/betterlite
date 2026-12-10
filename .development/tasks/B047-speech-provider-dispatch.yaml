@@ -75,6 +75,11 @@ scope:
     - tools/oracle/fuzz/corpus/helper_case/speech_provider_dispatch*
     - tools/oracle/cases/providers/speech/**
     - tools/oracle/fixtures/speech/**
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/**
+    - crates/betterlite-server/src/api/audio_routes/tests.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/**
+    - crates/betterlite-server/src/routes/audio.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/handler.py#L111-L172
