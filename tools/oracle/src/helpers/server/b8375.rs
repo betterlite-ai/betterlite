@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use betterlite::proxy_cli::deps::{CliIo, CliParts};
+use betterlite::proxy_cli::deps::{CliIo, CliParts, OutputBuffer};
 use betterlite::proxy_cli::run_cli;
 use betterlite::startup_input::PortProber;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::runtime::Builder;
 
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
@@ -74,9 +75,12 @@ impl Helper for Op {
 fn invoke_cli(
     args: &[String],
     environment: &mut BTreeMap<String, String>,
-) -> HelperResult<(ExitCode, OutputBuffer, OutputBuffer)> {
+) -> Result<(ExitCode, OutputBuffer, OutputBuffer), Box<HelperError>> {
     let (io, output, stderr) = CliIo::buffered();
-    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .or_config_error()?;
     let parts = CliParts {
         health: None,
         processes: None,
