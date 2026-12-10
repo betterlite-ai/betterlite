@@ -10,7 +10,10 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::organization_route_policy::membership::{OrganizationMembership, RouteUser};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::user_repository::projection::user_record_to_model;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
@@ -20,7 +23,11 @@ use super::{OrganizationPolicyStageInput, OrganizationRouteRule, stage_input};
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
+use crate::auth::auth_route_policy::{
+    AuthRoutePolicyRule, RoutePolicyStageInput, run_stage, stage_input as route_policy_stage_input,
+};
 use crate::auth::auth_tag_budgets::{TagBudgetRule, TagBudgetStageInput};
+use crate::auth::stage_request::StageRequest;
 use crate::routes;
 use crate::routes::tests::state_for;
 
@@ -239,4 +246,117 @@ fn mismatched_prefetched_stage_is_rejected() {
         panic!("matching prefetched stages preserve the caller");
     };
     assert_eq!(context.principal.subject, "master_key");
+}
+
+fn route_policy_stage(route: &str, method: &str) -> RoutePolicyStageInput {
+    let record: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"user_id":"user-1"}"#).unwrap();
+    let row: JsonData =
+        serde_json::from_str(r#"{"user_id":"user-1","user_role":"internal_user"}"#).unwrap();
+    let rule = AuthRoutePolicyRule {
+        token: Some(UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap()),
+        user: Some(user_record_to_model(Some(&row)).unwrap().unwrap()),
+    };
+    let mut request = Request::builder()
+        .method(method)
+        .uri(route)
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(Arc::new(rule));
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let Ok(StageInput::AuthRoutePolicy(stage)) =
+        route_policy_stage_input(&request, Some(&context), None)
+    else {
+        panic!("the route policy builds its own stage input");
+    };
+    *stage
+}
+
+#[test]
+fn query_fills_an_empty_body() {
+    let request = Request::get("/organization/info?organization_id=org-1")
+        .body(Body::empty())
+        .unwrap();
+    let bytes = Bytes::new();
+    let facts = StageRequest::read(&request, Some(&bytes));
+    assert_eq!(
+        facts.body.get("organization_id"),
+        Some(&Json::Text("org-1".to_owned()))
+    );
+    let unbuffered = StageRequest::read(&request, None);
+    assert_eq!(
+        unbuffered.body.get("organization_id"),
+        Some(&Json::Text("org-1".to_owned()))
+    );
+}
+
+#[test]
+fn body_values_win_over_query_parameters() {
+    let request =
+        Request::post("/organization/member_update?organization_id=query&user_id=query-user")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::empty())
+            .unwrap();
+    let bytes = Bytes::from_static(br#"{"organization_id":"body"}"#);
+    let facts = StageRequest::read(&request, Some(&bytes));
+    assert_eq!(
+        facts.body.get("organization_id"),
+        Some(&Json::Text("body".to_owned()))
+    );
+    assert_eq!(
+        facts.body.get("user_id"),
+        Some(&Json::Text("query-user".to_owned()))
+    );
+}
+
+#[test]
+fn unparsable_body_takes_no_query_parameters() {
+    let request = Request::post("/organization/member_update?organization_id=query")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let bytes = Bytes::from_static(b"not json");
+    let facts = StageRequest::read(&request, Some(&bytes));
+    assert!(facts.body.is_empty());
+}
+
+#[test]
+fn repeated_query_name_keeps_its_first_value() {
+    let request = Request::get("/organization/info?organization_id=first&organization_id=second")
+        .body(Body::empty())
+        .unwrap();
+    let facts = StageRequest::read(&request, None);
+    assert_eq!(
+        facts.body.get("organization_id"),
+        Some(&Json::Text("first".to_owned()))
+    );
+}
+
+#[test]
+fn vector_store_route_fills_its_ids_from_the_path() {
+    let request = Request::get("/vector_stores/vs-1/files")
+        .body(Body::empty())
+        .unwrap();
+    let facts = StageRequest::read(&request, Some(&Bytes::new()));
+    assert_eq!(
+        facts.body.get("vector_store_id"),
+        Some(&Json::Text("vs-1".to_owned()))
+    );
+    assert_eq!(
+        facts.body.get("vector_store_ids"),
+        Some(&Json::List(vec![Json::Text("vs-1".to_owned())]))
+    );
+}
+
+#[test]
+fn organization_routes_wait_for_the_admission_organization_check() {
+    let context = run_stage(&route_policy_stage("/organization/info", "GET")).unwrap();
+    assert_eq!(context.principal.subject, "master_key");
+}
+
+#[test]
+fn other_routes_still_run_the_early_policy() {
+    let failure = run_stage(&route_policy_stage("/user/new", "POST"));
+    assert!(matches!(failure, Err(StageFailure::AuthRoutePolicy(_))));
 }
