@@ -29,7 +29,7 @@ async fn production_permissions_and_audit(#[case] user: &str, #[case] expected: 
     )
     .await;
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(status, expected, "{body}");
     if expected == StatusCode::OK {

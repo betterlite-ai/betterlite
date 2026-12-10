@@ -57,7 +57,7 @@ async fn bulk_delete_evicts_live_auth_cache() {
     assert!(Arc::ptr_eq(first, second));
     let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"success\":true"));

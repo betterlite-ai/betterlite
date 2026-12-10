@@ -46,7 +46,10 @@ pub trait BulkUsers: Send + Sync + 'static {
     ) -> Result<Vec<UserDeleteResult>, Failure<Self::Error>>;
 }
 
-pub fn routes<B: BulkUsers>(backend: Option<B>) -> Router {
+pub fn routes<B>(backend: Option<B>) -> Router
+where
+    B: BulkUsers,
+{
     Router::new()
         .route(
             &format!("{MANAGEMENT_V1_PREFIX}/users/bulk"),

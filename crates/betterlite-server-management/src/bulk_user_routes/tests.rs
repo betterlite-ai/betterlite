@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -7,8 +8,13 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
+use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::auth_key_lookup::key_identity;
+use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
-use betterlite_server_base::auth_context::master_key_context;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::auth_context::{AuthContext, master_key_context};
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
@@ -85,7 +91,7 @@ impl BulkUsers for Backend {
             .iter()
             .map(|user| user.request.auto_create_key)
             .collect();
-        captured.role = call.auth.extra.user_role;
+        captured.role = key_identity(call.auth).user_role;
         self.outcome()?;
         Ok(serde_json::from_str(CREATED).unwrap())
     }
@@ -99,7 +105,7 @@ impl BulkUsers for Backend {
         let mut captured = self.capture.lock().unwrap();
         captured.ids = data.user_ids.iter().cloned().map(Some).collect();
         captured.changed_by = changed_by.map(str::to_owned);
-        captured.role = call.auth.extra.user_role;
+        captured.role = key_identity(call.auth).user_role;
         self.outcome()?;
         Ok(serde_json::from_str(DELETED).unwrap())
     }
@@ -143,7 +149,7 @@ async fn send(
         .to_str()
         .unwrap()
         .to_owned();
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     (
         status,
         content_type,
@@ -391,16 +397,22 @@ async fn non_admin_route_denied() {
         capture: Arc::clone(&captured),
         failure: Some(403),
     };
-    let master = SecretString::from("master");
-    let mut caller = master_key_context(Some(&master), &master).unwrap().unwrap();
-    caller
-        .principal
-        .source_key
-        .0
-        .as_mut()
-        .unwrap()
-        .extra
-        .user_role = Some(UserRole::InternalUser);
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"user_role":"internal_user"}"#).unwrap();
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let caller = AuthContext {
+        principal: principal_from_key(
+            &auth,
+            Projection {
+                auth_method: AuthMethod::ApiKey,
+                issuer: None,
+                subject_fallback: None,
+                scopes: &[],
+                credential_ref: None,
+                network: None,
+            },
+        ),
+    };
     let router = routes(Some(backend))
         .layer(Extension(caller))
         .layer(Extension(TaskTracker::new()));

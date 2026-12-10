@@ -76,19 +76,22 @@ impl Operation {
 }
 
 impl Request {
-    fn names(&self) -> (&'static str, &'static str) {
+    const fn names(&self) -> (&'static str, &'static str) {
         match self {
             Self::Create(_) => ("bulk_create_users_route", "create"),
             Self::Delete(_) => ("bulk_delete_users_action", "delete"),
         }
     }
 
-    async fn execute<B: BulkUsers>(
+    async fn execute<B>(
         &self,
         backend: &B,
         call: &Call<'_>,
         changed_by: Option<&str>,
-    ) -> Result<Reply, Failure<B::Error>> {
+    ) -> Result<Reply, Failure<B::Error>>
+    where
+        B: BulkUsers,
+    {
         match self {
             Self::Create(data) => backend.create(&data.users, call).await.map(Reply::Created),
             Self::Delete(data) => backend
@@ -99,13 +102,16 @@ impl Request {
     }
 }
 
-pub(super) async fn endpoint<B: BulkUsers>(
+pub(super) async fn endpoint<B>(
     State(backend): State<Arc<Option<B>>>,
     caller: Option<Extension<AuthContext>>,
     (uri, headers): (Uri, HeaderMap),
     (Extension(operation), Extension(tasks)): (Extension<Operation>, Extension<TaskTracker>),
     body: Bytes,
-) -> Response {
+) -> Response
+where
+    B: BulkUsers,
+{
     let (auth, request) = match operation.prepare(caller, &body, &uri) {
         Ok(prepared) => prepared,
         Err(response) => return *response,
@@ -165,14 +171,20 @@ fn connected<B>(backend: Option<&B>) -> Result<&B, ManagementProblem> {
     })
 }
 
-fn caught<E: Error>(error: Failure<E>, action: &str) -> ManagementProblem {
+fn caught<E>(error: Failure<E>, action: &str) -> ManagementProblem
+where
+    E: Error,
+{
     match error {
         Failure::Problem(problem) => problem,
         Failure::Exception(source) => internal(action, &source),
     }
 }
 
-fn internal<E: Error>(action: &str, _source: &E) -> ManagementProblem {
+fn internal<E>(action: &str, _source: &E) -> ManagementProblem
+where
+    E: Error,
+{
     // Driver errors can contain row values, so the route logs its operation without the raw cause.
     tracing::error!(operation = action, "bulk user management failed");
     ManagementProblem(ProblemDetail {
