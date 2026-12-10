@@ -1,0 +1,13 @@
+id: B10270
+milestone: R2 bug fixes
+title: The loader accepts the background job timing keys in general_settings
+status: todo
+depends_on: [B8372]
+file: tasks/B10270-background-job-settings.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
