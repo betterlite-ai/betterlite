@@ -68,12 +68,12 @@ async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     };
     Ok(outcome_value(
         provision(&claims, &request, deps).await,
-        script.events(),
+        &script.events(),
     ))
 }
 
 // The report a case compares: the recorded events beside the objects read or the public error shape.
-fn outcome_value(outcome: Result<Objects, ProvisioningError>, events: Vec<String>) -> Value {
+fn outcome_value(outcome: Result<Objects, ProvisioningError>, events: &[String]) -> Value {
     match outcome {
         Ok(objects) => json!({"events": events, "objects": objects_value(&objects)}),
         Err(error) => json!({
