@@ -8,26 +8,20 @@ use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
 
 // the model_patch section is an alias of the cost adjustments one, so both reads must resolve the same flag
-fn load_from(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+fn load_from(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup = environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let sections = ConfigLoader { lookup }.load(source)?.sections;
+    let sections = ConfigLoader { lookup }
+        .load(source)
+        .expect("the config loads")
+        .sections;
     assert_eq!(
         sections.model_patch.store_model_in_db,
         sections.cost_adjustments.store_model_in_db
     );
-    Ok(sections.model_patch)
-}
-
-fn load(source: &str) -> Result<Settings, ConfigError> {
-    load_from(source, &[])
-}
-
-fn resolved(source: &str, environment: &[(&str, &str)]) -> bool {
-    let settings = load_from(source, environment).expect("the config loads");
-    settings.store_model_in_db
+    sections.model_patch
 }
 
 #[rstest]
@@ -37,7 +31,7 @@ fn resolved(source: &str, environment: &[(&str, &str)]) -> bool {
 #[case::explicit_true("general_settings:\n  store_model_in_db: true\n", true)]
 #[case::empty_document("", false)]
 fn storage_default_and_null(#[case] source: &str, #[case] expected: bool) {
-    assert_eq!(load(source).unwrap().store_model_in_db, expected);
+    assert_eq!(load_from(source, &[]).store_model_in_db, expected);
 }
 
 #[rstest]
@@ -62,7 +56,7 @@ fn storage_env_enables(
     #[case] environment: &[(&str, &str)],
     #[case] expected: bool,
 ) {
-    assert_eq!(resolved(source, environment), expected);
+    assert_eq!(load_from(source, environment).store_model_in_db, expected);
 }
 
 #[rstest]
@@ -91,12 +85,16 @@ fn storage_env_false_preserves_yaml(
     #[case] environment: &[(&str, &str)],
     #[case] expected: bool,
 ) {
-    assert_eq!(resolved(source, environment), expected);
+    assert_eq!(load_from(source, environment).store_model_in_db, expected);
 }
 
 #[test]
 fn storage_plain_text_is_not_a_reference() {
-    let error = load("general_settings:\n  store_model_in_db: yes\n").unwrap_err();
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  store_model_in_db: yes\n")
+    .unwrap_err();
     assert!(matches!(
         &error,
         ConfigError::InvalidScalar { path, .. } if path.as_str() == "general_settings.store_model_in_db"
