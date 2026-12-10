@@ -1,0 +1,19 @@
+# LiteLLM checks the database before the body/path team_id match, so a mismatched body
+# team_id without a database is the db_not_connected 500 rather than the 400.
+name: team-merge-patch-database-before-mismatch
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-nodb
+env: {}
+upstream: []
+request:
+  method: PATCH
+  path: /team/team-1
+  headers: {authorization: Bearer oracle-team-merge-patch-nodb, content-type: application/json}
+  body: {team_id: team-other, team_alias: Renamed}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}
