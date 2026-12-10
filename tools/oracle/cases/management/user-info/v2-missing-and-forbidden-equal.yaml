@@ -1,6 +1,7 @@
 # One seeded database pins the HTTP permission boundary both projections answer: a missing key gets
 # 401, V1 refuses another user with 403, and V2 words a missing, an unrelated and an out-of-team
-# org_admin user as the same 404, while the user-scoped read answers 200.
+# org_admin user as the same 404, while an authorized admin view of another user and the
+# user-scoped self read answer 200.
 name: user-info-http-v2-missing-and-forbidden-equal
 config: |
   general_settings:
@@ -8,10 +9,11 @@ config: |
 env: {ORACLE_CASE_GROUP: user-info-http-v2-missing-and-forbidden-equal}
 database:
   seed:
-    users: [{user_id: alice}, {user_id: bob}, {user_id: org-admin}]
+    users: [{user_id: alice}, {user_id: bob}, {user_id: org-admin}, {user_id: proxy-admin}]
     keys:
       - {token: sk-alice-token, user_id: alice, role: internal_user}
       - {token: sk-org-admin-token, user_id: org-admin, role: org_admin}
+      - {token: sk-proxy-admin-token, user_id: proxy-admin, role: proxy_admin}
 upstream: []
 steps:
   # no Authorization header: the auth layer refuses before the projection runs
@@ -76,6 +78,20 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
+  # an admin view reads another user's row
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-proxy-admin-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: the two gateways seed separate databases, so the row timestamps differ; the 200 status and content type are this step's contract
   # the authorized user-scoped read
   - request:
       method: GET
