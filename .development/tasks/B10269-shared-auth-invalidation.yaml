@@ -87,7 +87,9 @@ checks:
   - id: no-private-invalidation
     why: The private caches and the copied local_invalidation must be gone.
     run: "test -z \"$(grep -rln -e 'fn local_invalidation' -e 'AuthInvalidation {' crates/betterlite-server/src/routes --include=*.rs | grep -v -e '/tests' -e 'tests.rs' -e '/fixtures')\""
-oracle_cases: []
+oracle_cases:
+- tools/oracle/cases/auth/shared-key-cache/key-block.yaml
+- tools/oracle/cases/auth/shared-key-cache/key-delete.yaml
 deviations: []
 out_of_scope:
 - The pub/sub endpoint of the shared invalidation transport (endpoint None), so a second proxy instance still keeps its own cache.
