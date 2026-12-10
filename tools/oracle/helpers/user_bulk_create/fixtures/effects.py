@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, TypedDict, Unpack
@@ -26,6 +27,10 @@ class OrgCallValue(TypedDict):
     member: OrgMemberValue
 
 
+class HttpScope(TypedDict):
+    path: str
+
+
 class AuditCall(TypedDict):
     user_id: str
     action: Literal["created"]
@@ -38,6 +43,7 @@ class AuditCall(TypedDict):
 
 IDENTITY: Final = TypeAdapter(UserIdentity)
 ORG: Final = TypeAdapter(OrgCallValue)
+SCOPE: Final = TypeAdapter(HttpScope)
 KEY_FIELDS: Final = TypeAdapter(dict[str, JsonValue])
 
 
@@ -57,9 +63,9 @@ class Effects:
         data_json.update(self.state.input_value["prepare_extra"])
         return data_json
 
-    async def key(self, **fields: JsonValue) -> JsonValue:
+    async def key(self, **fields: JsonValue | tuple[JsonValue, ...]) -> JsonValue:
         identity = IDENTITY.validate_python(fields)["user_id"]
-        self.state.keys.append(KEY_FIELDS.validate_python(fields))
+        self.state.keys.append(KEY_FIELDS.validate_json(json.dumps(fields)))
         self.state.active += 1
         self.state.peak = max(self.state.peak, self.state.active)
         try:
@@ -79,13 +85,14 @@ class Effects:
         user_api_key_dict: UserAPIKeyAuth,
     ) -> None:
         fields = ORG.validate_json(data.model_dump_json())
+        scope = SCOPE.validate_python(http_request)
         user = fields["member"]["user_id"]
         role = fields["member"]["role"]
         organization = fields["organization_id"]
         if user_api_key_dict.user_id != "caller":
             raise ValueError(user_api_key_dict.user_id)
         self.state.record(
-            f"org:{user}:{organization}:{http_request.url.path}:{role}",
+            f"org:{user}:{organization}:{scope['path']}:{role}",
             "organization",
             organization,
         )

@@ -664,9 +664,7 @@ async fn postgres_pinned_rows() {
     postgres::with_database(|pool| async move {
         let client = pool.get().await.unwrap();
         client.batch_execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_email) VALUES ('old','a@x');
-            INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ('t');
-            INSERT INTO "LiteLLM_UserTable" (user_id,user_email,user_role,teams,models,metadata,model_max_budget)
-            VALUES ('expected',' A@X ','custom_internal_role',ARRAY['t'],ARRAY[]::TEXT[],to_jsonb('{}'::TEXT),to_jsonb('{}'::TEXT));"#).await.unwrap();
+            INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ('t');"#).await.unwrap();
         let conflict = World { input: serde_json::from_str(r#"{"users":[{"user_id":"old"},{"user_id":"email-conflict","user_email":"A@X"}]}"#).unwrap(), state: Arc::new(Mutex::new(State::default())), database: Some(PostgresStore { pool: Some(pool.clone()) }) };
         let conflicts = conflict.run().await.unwrap().response.unwrap();
         assert_eq!(conflicts.meta.failed, 2);
@@ -675,7 +673,10 @@ async fn postgres_pinned_rows() {
         let input = serde_json::from_str(r#"{"users":[{"user_id":"new","user_email":" A@X ","teams":["t"],"object_permission":{}}],"teams":[{"team_id":"t"}],"defaults":{"user_role":"custom_internal_role"}}"#).unwrap();
         let world = World { input, state: Arc::new(Mutex::new(State::default())), database: Some(PostgresStore { pool: Some(pool.clone()) }) };
         let answer = world.run().await.unwrap();
-        assert_eq!(answer.response.unwrap().meta.created, 1);
+        let response = answer.response.unwrap();
+        assert_eq!(response.meta.created, 1, "{response:?}");
+        client.batch_execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_email,user_role,teams,models,metadata,model_max_budget)
+            VALUES ('expected',' A@X ','custom_internal_role',ARRAY['t'],ARRAY[]::TEXT[],to_jsonb('{}'::TEXT),to_jsonb('{}'::TEXT));"#).await.unwrap();
         let rows = client.query(r#"SELECT user_email, user_role, teams, models, metadata::TEXT, model_max_budget::TEXT FROM "LiteLLM_UserTable" WHERE user_id IN ('new','expected') ORDER BY user_id"#, &[]).await.unwrap();
         let actual: (String,String,Vec<String>,Vec<String>,String,String) = (rows[1].get(0),rows[1].get(1),rows[1].get(2),rows[1].get(3),rows[1].get(4),rows[1].get(5));
         let expected = (rows[0].get(0),rows[0].get(1),rows[0].get(2),rows[0].get(3),rows[0].get(4),rows[0].get(5));

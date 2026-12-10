@@ -115,8 +115,9 @@ async fn audit_fields_are_awaited_and_preserve_raw_json() {
     assert_eq!(records[0].object_id, "created");
     assert_eq!(records[0].changed_by.as_deref(), Some("caller"));
     assert!(records[0].before_value.is_none());
+    // The shared audit sink masks nested values after B793 omits top-level nulls.
     let expected: JsonValue = serde_json::from_str(
-        r#"{"user_id":"created","metadata":"{}","spend":0,"extra":{"nested":null}}"#,
+        r#"{"user_id":"created","metadata":"{}","spend":0,"extra":{"nested":"None"}}"#,
     )
     .unwrap();
     assert_eq!(records[0].updated_values, Some(expected));

@@ -32,5 +32,6 @@ FIXTURES: Final = cast(Fixtures, import_module("user_bulk_create.fixtures"))  # 
 
 
 def run(input_value: Input) -> JsonValue:
+    # Fixtures normalize tuple-valued key arguments and read LiteLLM's minimal HTTP scope.
     litellm.default_internal_user_params = input_value["defaults"]
     return FIXTURES.run(input_value)
