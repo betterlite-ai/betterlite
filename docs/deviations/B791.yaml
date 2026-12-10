@@ -31,27 +31,16 @@ deviations:
       user has no organization membership, so no membership row is compared).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4986-L4989
   - what: >-
-      Model-budget spend comes from B8481's shared services when they hand out a spend counter
-      reader; if services are installed without a settlement backend, or none are installed at all,
-      every budget model reports current_spend 0 instead of the limiter's live counter. The fallback
-      is a fresh in-process DualCache with no writer and no database reseed, so it stays empty.
+      Model-budget spend comes from B8481's shared budget services, which expose their spend counter
+      reader over the one limiter cache with or without a settlement backend. Until the composition
+      root installs those services, the projection reads the database-backed spend logs instead, and
+      a deployment with neither services nor a database reports current_spend 0 for every budget
+      model.
     why: >-
-      BudgetServices keeps the limiter's DualCache private and only builds a counter reader with a
-      settlement engine; exposing a reader over the limiter's cache without settlement belongs to
-      B8481's file, which this task may not change. Counts charged by a limiter installed without
-      settlement are not visible to the projection until that reader exists.
+      No code installs BudgetServices yet; both paths answer the same stored spend once that
+      installer lands, and an in-memory deployment without services has no spend counter for the
+      projection to read.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L992-L998
-  - what: >-
-      Neither route emits a management success or failure span. The wrapper receives no span transport,
-      because B110's app::callbacks::telemetry composition is not built yet, so a setup whose
-      management tracing logger is configured loses the endpoint span LiteLLM stamps and ends.
-    why: >-
-      The production transport is B110's adapter over B3858's hooks, built over the one configured
-      OTEL logger; building a second lifecycle inside the route would split from that logger, and
-      ServerState has no tracing slot to carry it. The route already passes the caller's parent span,
-      the function name and the projection result, so the span is emitted once B110 supplies the
-      transport and the route is handed it.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L669-L752
 kept_bugs:
   - what: >-
       disable_master_key_return only hides the master key when the setting is the literal boolean
