@@ -146,38 +146,33 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         let resolved = settings.resolve_json_provider(provider, base, key);
         return (resolved.api_base, resolved.api_key);
     }
-    native_identity(&request, settings)
+    native_identity(provider, base, key, settings)
         .map(|(resolved_base, resolved_key)| (Some(resolved_base), resolved_key))
         .unwrap_or_else(|| default_identity(request, settings))
 }
 
 fn native_identity(
-    request: &OtherRequest,
+    provider: ProviderId,
+    base: Option<&str>,
+    key: Option<&SecretString>,
     settings: &Settings,
 ) -> Option<(String, Option<SecretString>)> {
-    let provider = request.provider;
-    let base = request.api_base.as_deref();
-    let key = request.api_key.as_ref();
-    if provider == ProviderId::Deepseek {
-        return Some(settings.deepseek.resolve(base, key));
-    }
-    if provider == ProviderId::Datarobot || provider == ProviderId::Clarifai {
-        let (resolved, credential) = if provider == ProviderId::Datarobot {
-            settings.host_identity.resolve_datarobot(base, key)
-        } else {
-            settings.host_identity.resolve_clarifai(base, key)
-        };
-        return Some((resolved, Some(credential)));
-    }
-    if provider == ProviderId::Aiml || provider == ProviderId::FeatherlessAi {
-        let (resolved, credential) = if provider == ProviderId::Aiml {
-            aiml::chat_identity(&settings.hosted_chat, base, key)
-        } else {
-            featherless::chat_identity(&settings.hosted_chat, base, key)
-        };
-        return Some((resolved, credential));
-    }
-    None
+    let resolved = if provider == ProviderId::Deepseek {
+        settings.deepseek.resolve(base, key)
+    } else if provider == ProviderId::Datarobot {
+        let (url, credential) = settings.host_identity.resolve_datarobot(base, key);
+        (url, Some(credential))
+    } else if provider == ProviderId::Clarifai {
+        let (url, credential) = settings.host_identity.resolve_clarifai(base, key);
+        (url, Some(credential))
+    } else if provider == ProviderId::Aiml {
+        aiml::chat_identity(&settings.hosted_chat, base, key)
+    } else if provider == ProviderId::FeatherlessAi {
+        featherless::chat_identity(&settings.hosted_chat, base, key)
+    } else {
+        return None;
+    };
+    Some(resolved)
 }
 
 fn default_identity(
