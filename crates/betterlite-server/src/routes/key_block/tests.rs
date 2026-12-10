@@ -17,7 +17,7 @@ async fn block_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
-    let built = super::deps::build(&state).expect("the block route builds");
+    let built = super::deps::build(&state);
     let invalidation = built
         .invalidation
         .invalidation

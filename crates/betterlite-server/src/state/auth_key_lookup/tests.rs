@@ -14,7 +14,6 @@ use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
 use betterlite_auth::auth_key_validation::ports::{TeamLookup, TeamSource as _};
 use betterlite_auth::identity_store::IdentityStore;
-use betterlite_auth::team_budget_admission::sources::MembershipSource as _;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -522,24 +521,25 @@ async fn accessors_share_the_one_installation() {
     assert!(Slot::gateway_cache(&state).is_none());
     let observed = async {
         let mut seen = Vec::new();
-        for _ in 0..64 {
-            if let Some(writer) = Slot::invalidation(&state) {
-                seen.push(writer);
-            }
+        let mut polls = 0_u32;
+        while polls < 64 {
+            seen.extend(Slot::invalidation(&state));
             yield_now().await;
+            polls = polls.saturating_add(1);
         }
         seen
     };
     let (first, second, seen) =
         tokio::join!(Slot::install(&state), Slot::install(&state), observed);
-    let first = first.expect("the first install builds the composition");
-    let second = second.expect("the second install shares the composition");
-    assert!(Arc::ptr_eq(&first, &second));
+    let built = first.expect("the first install builds the composition");
+    let shared = second.expect("the second install shares the composition");
+    assert!(Arc::ptr_eq(&built, &shared));
     let installed = Slot::invalidation(&state).expect("the installation hands out its writer");
     assert!(Slot::gateway_cache(&state).is_some());
-    for writer in seen {
-        assert!(Arc::ptr_eq(&writer, &installed));
-    }
+    assert!(
+        seen.iter().all(|writer| Arc::ptr_eq(writer, &installed)),
+        "a concurrent accessor never hands out a writer of its own"
+    );
 }
 
 // A budget reset evicts the membership the central checks read, not a cache of the route's own.

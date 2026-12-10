@@ -116,24 +116,23 @@ pub(super) async fn regenerate(
     let Some(store) = collabs.database.as_deref() else {
         return regenerate_key::<NoResourceGrants>(&early, None, call.key, call.data).await;
     };
-    let Some(invalidation) = collabs.invalidation.as_deref() else {
-        return Err(plain_exception(
-            "the shared auth invalidation could not be built",
-        ));
-    };
-    with_database(collabs, invalidation, store, &early, &cipher, call).await
+    with_database(collabs, store, &early, &cipher, call).await
 }
 
 #[cfg_attr(test, mutants::skip)]
 async fn with_database(
     collabs: &Collaborators,
-    invalidation: &AuthInvalidation,
     store: &PostgresStore,
     early: &EarlyDeps<'_>,
     cipher: &Arc<DbCipher>,
     call: Call<'_>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
     let state = collabs.server.as_ref();
+    let Some(invalidation) = collabs.invalidation.as_deref() else {
+        return Err(plain_exception(
+            "the shared auth invalidation could not be built",
+        ));
+    };
     let Some(cache) = collabs.cache.as_ref() else {
         return Err(plain_exception(
             "the shared gateway cache could not be built",

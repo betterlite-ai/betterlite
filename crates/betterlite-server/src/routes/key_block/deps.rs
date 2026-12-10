@@ -119,13 +119,13 @@ impl AuditCallbackRegistry for NoCallbacks {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
+pub(super) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
     let database = cli_writer_store(state);
     let teams = team_table(state, database.as_deref());
     let access = team_access(state);
     let audit_store = audit_source(database.as_ref());
     let buffers = Arc::new(Mutex::new(Vec::new()));
-    Some(Arc::new(KeyBlockState {
+    Arc::new(KeyBlockState {
         database,
         teams,
         access,
@@ -145,7 +145,7 @@ pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
             .sections
             .error_body_call_id
             .include_call_id_in_error_body,
-    }))
+    })
 }
 
 #[cfg_attr(test, mutants::skip)]

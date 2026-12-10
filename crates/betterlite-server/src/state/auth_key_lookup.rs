@@ -46,26 +46,32 @@ impl Slot {
 
     #[must_use]
     pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        let ready = Self::composed(self)?;
+        let Some(ready) = Self::composed(self) else {
+            return None;
+        };
         Some(Arc::clone(&ready.authenticator))
     }
 
     // The shared writer the management routes evict through; None until the server installs the one composition.
     #[must_use]
     pub(crate) fn invalidation(state: &Arc<ServerState>) -> Option<Arc<AuthInvalidation>> {
-        let ready = Self::composed(&state.auth_key_lookup)?;
+        let Some(ready) = Self::composed(&state.auth_key_lookup) else {
+            return None;
+        };
         Some(Arc::clone(&ready.invalidation))
     }
 
     // The gateway cache inside that same composition, which the team and org lookups read through.
     #[must_use]
     pub(crate) fn gateway_cache(state: &Arc<ServerState>) -> Option<Arc<GatewayCache>> {
-        let ready = Self::composed(&state.auth_key_lookup)?;
+        let Some(ready) = Self::composed(&state.auth_key_lookup) else {
+            return None;
+        };
         Some(Arc::clone(&ready.cache))
     }
 
     // Reads what the one installation stored; an accessor never builds a composition of its own.
-    fn composed(slot: &Slot) -> Option<Arc<Composed>> {
+    fn composed(slot: &Self) -> Option<Arc<Composed>> {
         let installed = slot
             .installed
             .lock()
@@ -98,7 +104,7 @@ impl Slot {
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
         let outcome = match built {
-            Ok(Ok(composed)) => Some(composed),
+            Ok(Ok(composed)) => Some(Arc::new(composed)),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
                 None
@@ -108,20 +114,12 @@ impl Slot {
                 None
             }
         };
-        let mut installed = slot
+        *slot
             .installed
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*installed, Installed::Unbuilt) {
-            *installed = match outcome {
-                Some(composed) => Installed::Ready(Arc::new(composed)),
-                None => Installed::Failed,
-            };
-        }
-        match &*installed {
-            Installed::Ready(composed) => Some(Arc::clone(&composed.authenticator)),
-            Installed::Failed | Installed::Unbuilt => None,
-        }
+            .unwrap_or_else(PoisonError::into_inner) =
+            outcome.map_or(Installed::Failed, Installed::Ready);
+        slot.authenticator()
     }
 }
 
