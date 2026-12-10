@@ -1,0 +1,33 @@
+kind: helper
+name: invalid-record-propagates
+call:
+  default_user_teams:
+    defaults:
+      teams:
+        - team_id: null
+calls:
+  - default_user_teams:
+      defaults:
+        teams:
+          - user_role: admin
+  - default_user_teams:
+      defaults:
+        teams:
+          - team_id: 5
+  - default_user_teams:
+      defaults:
+        teams:
+          - team_id: team-a
+            user_role: null
+  - default_user_teams:
+      defaults:
+        teams:
+          - team_id: team-a
+            user_role: viewer
+  - default_user_teams:
+      defaults:
+        teams:
+          - team_id: team-a
+            max_budget_in_team: not-a-number
+env: {}
+compare: {ignore: []}

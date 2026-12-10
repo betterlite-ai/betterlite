@@ -78,7 +78,7 @@ rust_decimal = { version = "1.43.0", features = ["serde-with-arbitrary-precision
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs"] }
 rustls-native-certs = "0.8.5"
 secrecy = "0.10.3"
-serde = { version = "1.0.228", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "2.0.0", features = ["serialize"] }
 serde_ignored = "0.1.14"
 sha2 = "0.11.1"

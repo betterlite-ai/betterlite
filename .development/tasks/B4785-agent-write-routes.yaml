@@ -23,6 +23,8 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server-mcp/src/agent_endpoints/identity_admin/validate.rs"
+    - "crates/betterlite-server-mcp/src/agent_endpoints/identity_admin/permission.rs"
     - crates/betterlite-server-mcp/Cargo.toml
     - crates/betterlite-server-mcp/src/agent_endpoints/agent_writes.rs
     - crates/betterlite-server-mcp/src/agent_endpoints/agent_writes/**

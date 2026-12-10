@@ -351,6 +351,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "image_routes"
+path = "fuzz_targets/image_routes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audio_routes"
 path = "fuzz_targets/audio_routes.rs"
 test = false
