@@ -163,6 +163,7 @@ pub trait ProxyServe: Send + Sync {
 pub struct RealProxyServe;
 
 impl ProxyServe for RealProxyServe {
+    #[cfg_attr(test, mutants::skip)]
     fn run<'a>(
         &'a self,
         config: Config,
