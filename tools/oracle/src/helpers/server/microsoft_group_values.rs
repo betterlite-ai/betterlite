@@ -75,8 +75,20 @@ impl Helper for Op {
 fn answer(input: &Input) -> Result<Value, Failure> {
     match input.function {
         Function::GraphProjection => graph_projection(input),
-        Function::DictionaryDefaults => dictionary_defaults(input),
-        Function::TypedDefaults => typed_defaults(input),
+        // the dict branch of _cast_and_deepcopy_litellm_default_team_params
+        Function::DictionaryDefaults => {
+            let defaults = input.default_team_params.as_ref().ok_or(Failure::Missing(
+                "the dictionary_defaults function needs a default_team_params",
+            ))?;
+            overlay(input, TeamDefaults::Dictionary(defaults))
+        }
+        // the DefaultTeamSSOParams branch of _cast_and_deepcopy_litellm_default_team_params
+        Function::TypedDefaults => {
+            let params = input.params.as_ref().ok_or(Failure::Missing(
+                "the typed_defaults function needs a params",
+            ))?;
+            overlay(input, TeamDefaults::Typed(params))
+        }
     }
 }
 
@@ -91,37 +103,9 @@ fn graph_projection(input: &Input) -> Result<Value, Failure> {
     Ok(json!({ "response": response, "group_ids": group_ids }))
 }
 
-// the dict branch of _cast_and_deepcopy_litellm_default_team_params
-fn dictionary_defaults(input: &Input) -> Result<Value, Failure> {
-    let defaults = input.default_team_params.as_ref().ok_or(Failure::Missing(
-        "the dictionary_defaults function needs a default_team_params",
-    ))?;
-    overlay(
-        input,
-        "the dictionary_defaults function needs a team_id",
-        TeamDefaults::Dictionary(defaults),
-    )
-}
-
-// the DefaultTeamSSOParams branch of _cast_and_deepcopy_litellm_default_team_params
-fn typed_defaults(input: &Input) -> Result<Value, Failure> {
-    let params = input.params.as_ref().ok_or(Failure::Missing(
-        "the typed_defaults function needs a params",
-    ))?;
-    overlay(
-        input,
-        "the typed_defaults function needs a team_id",
-        TeamDefaults::Typed(params),
-    )
-}
-
-fn overlay(
-    input: &Input,
-    missing: &'static str,
-    defaults: TeamDefaults<'_>,
-) -> Result<Value, Failure> {
+fn overlay(input: &Input, defaults: TeamDefaults<'_>) -> Result<Value, Failure> {
     let Some(team_id) = input.team_id.as_deref() else {
-        return Err(Failure::Missing(missing));
+        return Err(Failure::Missing("the defaults overlay needs a team_id"));
     };
     projection(
         &cast_default_team_params(team_id, input.team_name.as_deref(), Some(defaults))
