@@ -17,7 +17,6 @@ use betterlite_core::budget_reset::compute_budget_reset_at;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -103,7 +102,7 @@ async fn prepare_permission(
     Ok(Some(prepared))
 }
 
-// jsonify_object runs over the org columns, the permission link and the actor, exactly as LiteLLM writes them
+// the org columns, the permission link and the actor, stored as objects the way Prisma holds them
 fn organization_write(
     mut updates: BTreeMap<String, JsonData>,
     permission: &PermissionChange,
@@ -122,10 +121,10 @@ fn organization_write(
         String::from("updated_by"),
         JsonData::String(user_id.to_owned()),
     );
-    jsonify_object(&updates, &SerdeJsonEncoder)
+    updates
 }
 
-// build_budget_write_data plus jsonify_object: a sent duration recomputes budget_reset_at, the actor rides along
+// build_budget_write_data: a sent duration recomputes budget_reset_at, the actor rides along
 fn budget_write(
     state: &OrganizationPatchState,
     updates: &BTreeMap<String, JsonData>,
@@ -140,7 +139,7 @@ fn budget_write(
         database: &state.timezone_database,
     };
     let data = budget_write_data(updates, updated_by, &reset)?;
-    Ok(Some(jsonify_object(&data, &SerdeJsonEncoder)))
+    Ok(Some(data))
 }
 
 fn budget_write_data(

@@ -62,11 +62,7 @@ async fn metadata_field_partition() {
         .organization_row(&reply.text_field("organization_id"))
         .await
         .unwrap();
-    let stored_metadata = text_value(organization.get("metadata"));
-    assert_eq!(
-        serde_json::from_str::<JsonData>(stored_metadata).unwrap(),
-        expected
-    );
+    assert_eq!(organization["metadata"], expected);
     // the metadata fields have no organization column of their own
     assert!(!organization.contains_key("model_rpm_limit"));
     assert!(!organization.contains_key("enable_prompt_caching"));
@@ -132,13 +128,9 @@ fn assert_stored_defaults(stored: &BTreeMap<String, JsonData>) {
     assert_number(&stored["spend"], 0.0_f64);
     assert!(!text_value(stored.get("created_at")).is_empty());
     assert!(!text_value(stored.get("updated_at")).is_empty());
-    // an absent metadata field takes the column default, and model_spend is jsonified
+    // an absent metadata field takes the column default, and model_spend is stored as an object
     assert_eq!(stored["metadata"], JsonData::Object(BTreeMap::new()));
-    let stored_model_spend = text_value(stored.get("model_spend"));
-    assert_eq!(
-        serde_json::from_str::<JsonData>(stored_model_spend).unwrap(),
-        JsonData::Object(BTreeMap::new())
-    );
+    assert_eq!(stored["model_spend"], JsonData::Object(BTreeMap::new()));
 }
 
 async fn assert_explicit_id_used(app: &TestApp) {
