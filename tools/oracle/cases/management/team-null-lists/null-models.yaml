@@ -22,4 +22,4 @@ compare:
   ignore:
     - {pointer: /team_info/created_at, why: each peer stamps the seeded team row with its own clock}
     - {pointer: /team_info/updated_at, why: each peer stamps the seeded team row with its own clock}
-    - {pointer: /keys, why: the seeded team owns no keys, and the key-collection-projection case compares key rows}
+    - {pointer: /keys, why: "the seeded team owns no keys, and the key-collection-projection case compares key rows"}
