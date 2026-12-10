@@ -1,3 +1,15 @@
 task: B792
-deviations: []
+deviations:
+  - what: A user update evicts the user cache through a route-local auth cache and a pub/sub transport with no endpoint, while LiteLLM evicts and broadcasts on the proxy's shared user_api_key_cache with its configured pub/sub.
+    why: The shared cache and invalidation are composed privately for the key lookup in crates/betterlite-server/src/state/auth_key_lookup/compose.rs:36-43, and ServerState exposes no cache slot, so sharing them needs state/**, which is outside this task; B8610 owns the shared cache assembly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1624-L1628
+  - what: A password-changing update revokes the target's UI sessions without deleting the revoked key objects from an auth cache, while LiteLLM calls delete_cache_key_objects for every revoked token.
+    why: The SessionEviction port is implemented only by test fakes, and the only cache the route can reach is its own local one, not the shared cache auth reads (B8610); B789 owns session revocation and its eviction wiring.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/session_endpoints.py#L97-L101
+  - what: The object-permission upsert resolves mcp_tool_permissions keys against an empty MCP server list, so a key that matches several configured MCP servers is accepted instead of rejected with the 400 Ambiguous mcp_tool_permissions key answer.
+    why: betterlite has no configured MCP server registry on ServerState; every other route builds the same empty list (crates/betterlite-server/src/routes/key_management.rs:41), and B9997 owns the configured registry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/object_permission_utils.py#L335-L372
+  - what: The audit sink for a user update starts with no configured audit_log_callbacks, so the update audit is written to the audit log repository but dispatched to no external callback, while LiteLLM sends it to every configured callback.
+    why: install_audit_callbacks needs an AuditService and PythonHooks that production startup never builds (they are constructed only in tests), and app/** is outside this task; B8872 and B8613 own the audit wiring.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L140-L146
 kept_bugs: []
