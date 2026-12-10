@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -21,7 +22,7 @@ use crate::ui_settings_state::repository::DatabaseUiSettingsRepository;
 use crate::ui_settings_state::values::decision_object;
 use crate::user_contracts::search::UserSearchTerm;
 use crate::user_search_predicate::{user_search_sql, user_search_where, user_term_sql};
-use crate::user_search_scope::answer::answer;
+use crate::user_search_scope::answer::{DetailError, ProxyError, SearchBody, answer};
 use crate::user_search_scope::error::{ScopeRejection, UserSearchError};
 use crate::user_search_scope::outage::{backend_marks_outage, class_name};
 use crate::user_search_scope::ports::{
@@ -66,17 +67,11 @@ async fn run(
     ui_search(&deps, caller, params).await
 }
 
-fn detail_error(message: &str) -> JsonValue {
-    serde_json::json!({ "detail": { "error": message } })
-}
-
 #[rstest]
 #[case::setting_absent(FakeSettings::value(UiSettingsDict::new()))]
 #[case::setting_false(FakeSettings::flag(false))]
 #[case::setting_null(FakeSettings::value(
-    [("scope_user_search_to_org".to_owned(), JsonValue::Null)]
-        .into_iter()
-        .collect(),
+    once(("scope_user_search_to_org".to_owned(), JsonValue::Null)).collect(),
 ))]
 #[tokio::test]
 async fn flag_absent_or_false_allows_authenticated_search(#[case] settings: FakeSettings) {
@@ -301,8 +296,12 @@ async fn four_exact_scope_forbidden_details(
     let response = answer(Err(error));
     assert_eq!(response.status, 403);
     assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        detail_error(message)
+        response.body,
+        SearchBody::DetailError {
+            detail: DetailError {
+                error: message.to_owned(),
+            },
+        }
     );
 }
 
@@ -455,16 +454,16 @@ async fn created_desc_without_tiebreaker() {
 #[tokio::test]
 async fn response_only_id_and_nullable_email() {
     assert_eq!(
-        serde_json::to_value(filtered_user("u1", None)).unwrap(),
-        serde_json::json!({ "user_id": "u1", "user_email": null })
+        serde_json::to_string(&filtered_user("u1", None)).unwrap(),
+        r#"{"user_id":"u1","user_email":null}"#
     );
     assert_eq!(
-        serde_json::to_value(filtered_user("u2", Some("u2@example.com"))).unwrap(),
-        serde_json::json!({ "user_id": "u2", "user_email": "u2@example.com" })
+        serde_json::to_string(&filtered_user("u2", Some("u2@example.com"))).unwrap(),
+        r#"{"user_id":"u2","user_email":"u2@example.com"}"#
     );
     assert_eq!(
-        serde_json::to_value(vec![filtered_user("u1", None)]).unwrap(),
-        serde_json::json!([{ "user_id": "u1", "user_email": null }])
+        serde_json::to_string(&vec![filtered_user("u1", None)]).unwrap(),
+        r#"[{"user_id":"u1","user_email":null}]"#
     );
 }
 
@@ -475,15 +474,15 @@ async fn outage_chain_503() {
     settings_outage_is_transient().await;
 }
 
-fn transient_outage_body() -> JsonValue {
-    serde_json::json!({
-        "error": {
-            "message": TRANSIENT_MESSAGE,
-            "type": "no_db_connection",
-            "param": "None",
-            "code": "503",
-        }
-    })
+fn transient_outage_body() -> SearchBody {
+    SearchBody::Proxy {
+        error: ProxyError {
+            message: TRANSIENT_MESSAGE.to_owned(),
+            error_type: "no_db_connection",
+            param: "None",
+            code: "503",
+        },
+    }
 }
 
 enum OutageCase {
@@ -508,10 +507,7 @@ async fn assert_transient((settings, users, teams, search): Fakes<'_>, case: &Ou
     }
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
-    assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        transient_outage_body()
-    );
+    assert_eq!(response.body, transient_outage_body());
 }
 
 async fn search_outage_is_transient() {
@@ -555,9 +551,33 @@ async fn other_exception_500() {
     let response = answer(Err(error));
     assert_eq!(response.status, 500);
     assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        serde_json::json!({ "detail": "Error searching users: create returned no model" })
+        response.body,
+        SearchBody::Detail {
+            detail: "Error searching users: create returned no model".to_owned(),
+        }
     );
+}
+
+#[tokio::test]
+async fn stored_settings_failure_is_500() {
+    let settings = FakeSettings::failure(SettingsMode::StoredFailure);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
+    let error = run(
+        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
+        &caller,
+        &default_params(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, UserSearchError::Settings(_)));
+    let response = answer(Err(error));
+    assert_eq!(response.status, 500);
+    assert!(matches!(
+        response.body,
+        SearchBody::Detail { detail } if detail.starts_with("Error searching users: ")
+    ));
 }
 
 #[rstest]
@@ -565,11 +585,8 @@ async fn other_exception_500() {
 #[case::array(JsonValue::Array(Vec::new()))]
 #[tokio::test]
 async fn non_boolean_scope_setting_is_500(#[case] value: JsonValue) {
-    let settings = FakeSettings::value(
-        [("scope_user_search_to_org".to_owned(), value)]
-            .into_iter()
-            .collect(),
-    );
+    let settings =
+        FakeSettings::value(once(("scope_user_search_to_org".to_owned(), value)).collect());
     let users = FakeUsers::found(user_in(&[]));
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
     let caller = principal(Some("caller"), None, &[]);
@@ -583,10 +600,10 @@ async fn non_boolean_scope_setting_is_500(#[case] value: JsonValue) {
     let response = answer(Err(error));
     assert_eq!(response.status, 500);
     assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        serde_json::json!({
-            "detail": "Error searching users: scope_user_search_to_org must be a boolean"
-        })
+        response.body,
+        SearchBody::Detail {
+            detail: "Error searching users: scope_user_search_to_org must be a boolean".to_owned(),
+        }
     );
 }
 
@@ -641,15 +658,15 @@ async fn permanent_fault_uses_the_deployment_message() {
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
     assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        serde_json::json!({
-            "error": {
-                "message": "Service Unavailable, the authentication database reported a Prisma fault, which is not a transient outage and will not clear by retrying. The proxy deployment needs attention.",
-                "type": "no_db_connection",
-                "param": "None",
-                "code": "503",
-            }
-        })
+        response.body,
+        SearchBody::Proxy {
+            error: ProxyError {
+                message: "Service Unavailable, the authentication database reported a Prisma fault, which is not a transient outage and will not clear by retrying. The proxy deployment needs attention.".to_owned(),
+                error_type: "no_db_connection",
+                param: "None",
+                code: "503",
+            },
+        }
     );
 }
 

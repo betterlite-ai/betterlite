@@ -97,9 +97,9 @@ impl QueryOut {
         } else {
             OrderOut { created_at: "asc" }
         };
-        let organization_memberships = query.organization_ids.as_ref().map(|ids| MembershipsOut {
+        let organization_memberships = query.organization_ids.map(|ids| MembershipsOut {
             some: OrganizationSome {
-                organization_id: OrganizationIn { ids: ids.clone() },
+                organization_id: OrganizationIn { ids },
             },
         });
         Self {
@@ -168,10 +168,10 @@ fn run_step(step: &Step, runtime: &Runtime) -> Result<StepResult, Box<HelperErro
 }
 
 fn principal_value(caller: &Caller) -> Value {
-    let teams = match caller.team_id.as_ref() {
-        Some(team_id) => json!([{ "id": team_id }]),
-        None => json!([]),
-    };
+    let teams = caller
+        .team_id
+        .as_ref()
+        .map_or_else(|| json!([]), |team_id| json!([{ "id": team_id }]));
     let roles = match caller.role {
         Some(Role::ProxyAdmin) => json!(["platform_admin"]),
         Some(Role::ProxyAdminViewer) => json!(["platform_viewer"]),

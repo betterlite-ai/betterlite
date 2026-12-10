@@ -112,9 +112,8 @@ pub(crate) fn backend_marks_outage(transport: bool, message: Option<&str>) -> bo
 
 // is_database_service_unavailable_error_in_chain picked the outage before the caller raised Unavailable.
 fn user_service_unavailable(cause: &(dyn Error + 'static)) -> ServiceUnavailable {
-    let chain = match permanent_fault(cause) {
-        Some(fault) => Chain::from_error(&fault),
-        None => Chain {
+    let chain = permanent_fault(cause).map_or_else(
+        || Chain {
             failures: vec![Failure {
                 origin: Origin::Other,
                 message: cause.to_string(),
@@ -122,7 +121,8 @@ fn user_service_unavailable(cause: &(dyn Error + 'static)) -> ServiceUnavailable
                 context: None,
             }],
         },
-    };
+        |fault| Chain::from_error(&fault),
+    );
     service_unavailable_error(&chain)
 }
 
@@ -130,9 +130,7 @@ fn user_service_unavailable(cause: &(dyn Error + 'static)) -> ServiceUnavailable
 fn permanent_fault(error: &(dyn Error + 'static)) -> Option<DatabaseFault> {
     let mut link: Option<&(dyn Error + 'static)> = Some(error);
     for _ in 0..MAX_CHAIN_LINKS {
-        let Some(current) = link else {
-            return None;
-        };
+        let current = link?;
         if let Some(fault) = current.downcast_ref::<DatabaseFault>()
             && is_permanent_database_fault(fault)
         {

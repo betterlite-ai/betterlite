@@ -1,4 +1,5 @@
 use std::io;
+use std::iter::once;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::TeamBase;
 use deadpool_postgres::PoolError;
+use serde::Serialize;
 
 use crate::team_lists::params::{DEFAULT_PAGE, UI_DEFAULT_PAGE_SIZE};
 use crate::ui_settings_state::cache::UiSettingsReadError;
@@ -26,51 +28,50 @@ use crate::user_search_scope::ports::{
 use crate::user_search_scope::search::UserQuery;
 use crate::user_search_scope::{FilteredUser, SearchParams};
 
-pub enum SettingsMode {
+pub(crate) enum SettingsMode {
     Value(UiSettingsDict),
     StoredFailure,
     Outage,
 }
 
-pub struct FakeSettings {
-    pub mode: SettingsMode,
-    pub calls: Mutex<usize>,
+pub(crate) struct FakeSettings {
+    pub(crate) mode: SettingsMode,
+    pub(crate) calls: Mutex<usize>,
 }
 
 impl FakeSettings {
-    pub fn value(settings: UiSettingsDict) -> Self {
+    pub(crate) fn value(settings: UiSettingsDict) -> Self {
         Self {
             mode: SettingsMode::Value(settings),
             calls: Mutex::new(0),
         }
     }
 
-    pub fn flag(flag: bool) -> Self {
+    pub(crate) fn flag(flag: bool) -> Self {
         Self::value(settings_with_flag(flag))
     }
 
-    pub fn failure(mode: SettingsMode) -> Self {
+    pub(crate) fn failure(mode: SettingsMode) -> Self {
         Self {
             mode,
             calls: Mutex::new(0),
         }
     }
 
-    pub fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         *self.calls.lock().unwrap()
     }
 }
 
-pub fn settings_with_flag(flag: bool) -> UiSettingsDict {
-    [("scope_user_search_to_org".to_owned(), JsonValue::Bool(flag))]
-        .into_iter()
-        .collect()
+pub(crate) fn settings_with_flag(flag: bool) -> UiSettingsDict {
+    once(("scope_user_search_to_org".to_owned(), JsonValue::Bool(flag))).collect()
 }
 
 #[async_trait]
 impl ScopeSettings for FakeSettings {
     async fn ui_settings(&self) -> Result<UiSettingsDict, UiSettingsReadError> {
-        *self.calls.lock().unwrap() += 1;
+        let calls = *self.calls.lock().unwrap();
+        *self.calls.lock().unwrap() = calls.saturating_add(1);
         match &self.mode {
             SettingsMode::Value(settings) => Ok(settings.clone()),
             SettingsMode::StoredFailure => Err(UiSettingsReadError::Stored(
@@ -87,7 +88,7 @@ impl ScopeSettings for FakeSettings {
     }
 }
 
-pub enum UserMode {
+pub(crate) enum UserMode {
     Found(ScopeUser),
     NotFound,
     MissingValue,
@@ -96,27 +97,27 @@ pub enum UserMode {
     NoDatabase,
 }
 
-pub struct FakeUsers {
-    pub mode: UserMode,
-    pub calls: Mutex<Vec<String>>,
+pub(crate) struct FakeUsers {
+    pub(crate) mode: UserMode,
+    pub(crate) calls: Mutex<Vec<String>>,
 }
 
 impl FakeUsers {
-    pub fn found(user: ScopeUser) -> Self {
+    pub(crate) fn found(user: ScopeUser) -> Self {
         Self {
             mode: UserMode::Found(user),
             calls: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn failing(mode: UserMode) -> Self {
+    pub(crate) fn failing(mode: UserMode) -> Self {
         Self {
             mode,
             calls: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -146,7 +147,7 @@ impl ScopeUsers for FakeUsers {
     }
 }
 
-pub fn user_in(organizations: &[&str]) -> ScopeUser {
+pub(crate) fn user_in(organizations: &[&str]) -> ScopeUser {
     ScopeUser {
         memberships: organizations
             .iter()
@@ -157,52 +158,69 @@ pub fn user_in(organizations: &[&str]) -> ScopeUser {
     }
 }
 
-pub fn user_table_with_memberships(user_id: &str, organizations: &[&str]) -> LiteLLMUserTable {
-    let memberships = organizations
-        .iter()
-        .map(|organization_id| {
-            serde_json::json!({
-                "user_id": user_id,
-                "organization_id": organization_id,
-                "created_at": "2024-01-01T00:00:00",
-                "updated_at": "2024-01-01T00:00:00",
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::from_value(serde_json::json!({
-        "user_id": user_id,
-        "organization_memberships": memberships,
-    }))
-    .unwrap()
+#[derive(Serialize)]
+struct MembershipFixture<'fixture> {
+    user_id: &'fixture str,
+    organization_id: &'fixture str,
+    created_at: &'fixture str,
+    updated_at: &'fixture str,
 }
 
-pub enum TeamMode {
+#[derive(Serialize)]
+struct UserTableFixture<'fixture> {
+    user_id: &'fixture str,
+    organization_memberships: Vec<MembershipFixture<'fixture>>,
+}
+
+pub(crate) fn user_table_with_memberships(
+    user_id: &str,
+    organizations: &[&str],
+) -> LiteLLMUserTable {
+    let memberships = organizations
+        .iter()
+        .copied()
+        .map(|organization_id| MembershipFixture {
+            user_id,
+            organization_id,
+            created_at: "2024-01-01T00:00:00",
+            updated_at: "2024-01-01T00:00:00",
+        })
+        .collect();
+    let fixture = UserTableFixture {
+        user_id,
+        organization_memberships: memberships,
+    };
+    serde_json::from_value(serde_json::to_value(fixture).expect("the user fixture encodes"))
+        .expect("the user fixture decodes")
+}
+
+pub(crate) enum TeamMode {
     Teams(Vec<TeamBase<String>>),
     HttpError,
     NoDatabase,
 }
 
-pub struct FakeTeams {
-    pub mode: TeamMode,
-    pub calls: Mutex<Vec<String>>,
+pub(crate) struct FakeTeams {
+    pub(crate) mode: TeamMode,
+    pub(crate) calls: Mutex<Vec<String>>,
 }
 
 impl FakeTeams {
-    pub fn teams(teams: Vec<TeamBase<String>>) -> Self {
+    pub(crate) fn teams(teams: Vec<TeamBase<String>>) -> Self {
         Self {
             mode: TeamMode::Teams(teams),
             calls: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn failing(mode: TeamMode) -> Self {
+    pub(crate) fn failing(mode: TeamMode) -> Self {
         Self {
             mode,
             calls: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -232,19 +250,19 @@ impl ScopeTeams for FakeTeams {
     }
 }
 
-pub enum SearchMode {
+pub(crate) enum SearchMode {
     Unavailable,
     Other,
 }
 
-pub struct FakeSearch {
-    pub rows: Vec<FilteredUser>,
-    pub error: Option<SearchMode>,
-    pub queries: Mutex<Vec<UserQuery>>,
+pub(crate) struct FakeSearch {
+    pub(crate) rows: Vec<FilteredUser>,
+    pub(crate) error: Option<SearchMode>,
+    pub(crate) queries: Mutex<Vec<UserQuery>>,
 }
 
 impl FakeSearch {
-    pub fn rows(rows: Vec<FilteredUser>) -> Self {
+    pub(crate) fn rows(rows: Vec<FilteredUser>) -> Self {
         Self {
             rows,
             error: None,
@@ -252,7 +270,7 @@ impl FakeSearch {
         }
     }
 
-    pub fn failing(error: SearchMode) -> Self {
+    pub(crate) fn failing(error: SearchMode) -> Self {
         Self {
             rows: Vec::new(),
             error: Some(error),
@@ -260,7 +278,7 @@ impl FakeSearch {
         }
     }
 
-    pub fn queries(&self) -> Vec<UserQuery> {
+    pub(crate) fn queries(&self) -> Vec<UserQuery> {
         self.queries.lock().unwrap().clone()
     }
 }
@@ -281,30 +299,45 @@ impl ScopeSearch for FakeSearch {
     }
 }
 
-pub fn filtered_user(user_id: &str, user_email: Option<&str>) -> FilteredUser {
+pub(crate) fn filtered_user(user_id: &str, user_email: Option<&str>) -> FilteredUser {
     FilteredUser {
         user_id: user_id.to_owned(),
         user_email: user_email.map(str::to_owned),
     }
 }
 
-pub fn principal(user: Option<&str>, team: Option<&str>, roles: &[&str]) -> Principal {
-    let teams: Vec<JsonValue> = team
-        .map(|id| vec![serde_json::json!({ "id": id })])
-        .unwrap_or_default();
-    let user_value = user.map(|id| serde_json::json!({ "id": id }));
-    serde_json::from_value(serde_json::json!({
-        "principal_type": "human",
-        "subject": "helpers",
-        "auth_method": "api_key",
-        "user": user_value,
-        "teams": teams,
-        "roles": roles,
-    }))
-    .unwrap()
+#[derive(Serialize)]
+struct IdentityFixture<'fixture> {
+    id: &'fixture str,
 }
 
-pub fn default_params() -> SearchParams {
+#[derive(Serialize)]
+struct PrincipalFixture<'fixture> {
+    principal_type: &'static str,
+    subject: &'static str,
+    auth_method: &'static str,
+    user: Option<IdentityFixture<'fixture>>,
+    teams: Vec<IdentityFixture<'fixture>>,
+    roles: &'fixture [&'fixture str],
+}
+
+pub(crate) fn principal(user: Option<&str>, team: Option<&str>, roles: &[&str]) -> Principal {
+    let teams = team
+        .map(|id| vec![IdentityFixture { id }])
+        .unwrap_or_default();
+    let fixture = PrincipalFixture {
+        principal_type: "human",
+        subject: "helpers",
+        auth_method: "api_key",
+        user: user.map(|id| IdentityFixture { id }),
+        teams,
+        roles,
+    };
+    serde_json::from_value(serde_json::to_value(fixture).expect("the principal fixture encodes"))
+        .expect("the principal fixture decodes")
+}
+
+pub(crate) fn default_params() -> SearchParams {
     SearchParams {
         user_id: None,
         user_email: None,
@@ -315,21 +348,25 @@ pub fn default_params() -> SearchParams {
     }
 }
 
-pub fn params_with_team(team_id: &str) -> SearchParams {
+pub(crate) fn params_with_team(team_id: &str) -> SearchParams {
     SearchParams {
         team_id: Some(team_id.to_owned()),
         ..default_params()
     }
 }
 
-pub fn params_with_user_id(user_id: &str) -> SearchParams {
+pub(crate) fn params_with_user_id(user_id: &str) -> SearchParams {
     SearchParams {
         user_id: Some(user_id.to_owned()),
         ..default_params()
     }
 }
 
-pub fn filtered_params(user_id: &str, user_email: &str, search: Option<&str>) -> SearchParams {
+pub(crate) fn filtered_params(
+    user_id: &str,
+    user_email: &str,
+    search: Option<&str>,
+) -> SearchParams {
     SearchParams {
         user_id: Some(user_id.to_owned()),
         user_email: Some(user_email.to_owned()),
@@ -338,7 +375,7 @@ pub fn filtered_params(user_id: &str, user_email: &str, search: Option<&str>) ->
     }
 }
 
-pub fn params_for(page: i64, page_size: i64) -> SearchParams {
+pub(crate) fn params_for(page: i64, page_size: i64) -> SearchParams {
     SearchParams {
         user_id: None,
         user_email: None,
@@ -349,15 +386,37 @@ pub fn params_for(page: i64, page_size: i64) -> SearchParams {
     }
 }
 
-pub fn team_row(team_id: &str, organization_id: Option<&str>, admins: &[&str]) -> TeamBase<String> {
-    let members: Vec<JsonValue> = admins
+#[derive(Serialize)]
+struct MemberFixture<'fixture> {
+    user_id: &'fixture str,
+    role: &'fixture str,
+}
+
+#[derive(Serialize)]
+struct TeamFixture<'fixture> {
+    team_id: &'fixture str,
+    organization_id: Option<&'fixture str>,
+    members_with_roles: Vec<MemberFixture<'fixture>>,
+}
+
+pub(crate) fn team_row(
+    team_id: &str,
+    organization_id: Option<&str>,
+    admins: &[&str],
+) -> TeamBase<String> {
+    let members = admins
         .iter()
-        .map(|user_id| serde_json::json!({ "user_id": user_id, "role": "admin" }))
+        .copied()
+        .map(|user_id| MemberFixture {
+            user_id,
+            role: "admin",
+        })
         .collect();
-    serde_json::from_value(serde_json::json!({
-        "team_id": team_id,
-        "organization_id": organization_id,
-        "members_with_roles": members,
-    }))
-    .unwrap()
+    let fixture = TeamFixture {
+        team_id,
+        organization_id,
+        members_with_roles: members,
+    };
+    serde_json::from_value(serde_json::to_value(fixture).expect("the team fixture encodes"))
+        .expect("the team fixture decodes")
 }

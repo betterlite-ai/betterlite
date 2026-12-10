@@ -36,7 +36,7 @@ async fn member_org_ids(
         return Ok(Vec::new());
     };
     let memberships = match deps.users.get_user(&user.id).await {
-        Ok(found) => found.map_or_else(Vec::new, |user| user.memberships),
+        Ok(found) => found.map_or_else(Vec::new, |stored| stored.memberships),
         Err(UserLookupError::NotFound(_) | UserLookupError::UserMissing(_)) => Vec::new(),
         Err(error) => return Err(UserSearchError::User(error)),
     };
@@ -80,10 +80,10 @@ async fn resolve_team_scope(
     if !is_team_admin(&caller, &team) {
         return Err(UserSearchError::from(ScopeRejection::TeamAdminRequired));
     }
-    match team.organization_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(organization_id) => Ok(Some(vec![organization_id.to_owned()])),
-        None => Err(UserSearchError::from(ScopeRejection::TeamNotInOrganization)),
-    }
+    let Some(organization_id) = team.organization_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Err(UserSearchError::from(ScopeRejection::TeamNotInOrganization));
+    };
+    Ok(Some(vec![organization_id.to_owned()]))
 }
 
 // `if not ui_settings.get("scope_user_search_to_org", False)`, with the field's declared boolean type.
@@ -97,7 +97,7 @@ fn scope_enabled(settings: &UiSettingsDict) -> Result<bool, UserSearchError> {
         JsonValue::Number(_) | JsonValue::String(_) => {
             serde_json::from_value::<ScimBool>(value.clone())
                 .map(|flag| flag.0)
-                .map_err(|_| UserSearchError::SettingsFlag)
+                .map_err(|_error| UserSearchError::SettingsFlag)
         }
         JsonValue::Array(_) | JsonValue::Object(_) => Err(UserSearchError::SettingsFlag),
     }

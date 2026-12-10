@@ -51,7 +51,7 @@ pub fn answer(result: Result<Vec<FilteredUser>, UserSearchError>) -> SearchRespo
     }
 }
 
-fn detail_error_response(status: u16, error: String) -> SearchResponse {
+const fn detail_error_response(status: u16, error: String) -> SearchResponse {
     SearchResponse {
         status,
         body: SearchBody::DetailError {
@@ -61,18 +61,16 @@ fn detail_error_response(status: u16, error: String) -> SearchResponse {
 }
 
 fn failure_response(error: &UserSearchError) -> SearchResponse {
-    match outage::service_unavailable(error) {
-        Some(unavailable) => service_unavailable_response(error, unavailable),
-        None => {
-            tracing::error!("Error searching users: {error}");
-            SearchResponse {
-                status: 500,
-                body: SearchBody::Detail {
-                    detail: format!("Error searching users: {error}"),
-                },
-            }
-        }
-    }
+    let Some(unavailable) = outage::service_unavailable(error) else {
+        tracing::error!("Error searching users: {error}");
+        return SearchResponse {
+            status: 500,
+            body: SearchBody::Detail {
+                detail: format!("Error searching users: {error}"),
+            },
+        };
+    };
+    service_unavailable_response(error, unavailable)
 }
 
 fn service_unavailable_response(
