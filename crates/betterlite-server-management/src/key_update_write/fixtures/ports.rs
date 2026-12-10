@@ -49,7 +49,10 @@ impl SpendCounterCache for Recording {
         None
     }
     fn set_memory(&self, key: &str, _value: f64, _ttl: f64) -> Result<(), BackendError> {
-        self.spend_writes.lock().unwrap().push(key.to_owned());
+        self.spend_writes
+            .lock()
+            .map_err(|_poison| BackendError::Unsupported("spend recording lock"))?
+            .push(key.to_owned());
         Err(BackendError::Unsupported("bulk spend refresh"))
     }
     async fn set_redis(

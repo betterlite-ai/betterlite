@@ -28,7 +28,7 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::key_fields::{decode::TypedValue, update::UpdateKeyRequest};
 use chrono::Utc;
-use futures_util::future::LocalBoxFuture;
+use futures_util::future::BoxFuture;
 use jiff::tz::TimeZoneDatabase;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -98,7 +98,7 @@ impl Harness {
     pub(crate) fn run<'request>(
         &'request self,
         document: &'request str,
-    ) -> LocalBoxFuture<'request, Result<Row, UpdateError>> {
+    ) -> BoxFuture<'request, Result<Row, UpdateError>> {
         Box::pin(async move {
             let data = UpdateKeyRequest::read(&TypedValue {
                 json: serde_json::from_str(document).unwrap(),
