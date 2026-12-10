@@ -225,6 +225,44 @@ async fn project_detach_requires_the_admin_route() {
 }
 
 #[tokio::test]
+async fn omitted_models_still_check_project_limits() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the patch is allowed");
+    assert!(
+        harness
+            .script
+            .events()
+            .iter()
+            .any(|event| event.starts_with("project_key_limits:p1"))
+    );
+}
+
+#[tokio::test]
+async fn explicit_null_models_skip_project_limits() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed","models":null}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the patch is allowed");
+    assert!(
+        !harness
+            .script
+            .events()
+            .iter()
+            .any(|event| event.starts_with("project_key_limits"))
+    );
+}
+
+#[tokio::test]
 async fn project_reassignment_is_rejected() {
     let harness = Harness::new(Some("owner"), None);
     let existing =

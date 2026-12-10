@@ -127,16 +127,22 @@ pub(super) fn validate_limit_input_guards(
     };
     enforce_estimate_admin_only(&estimate, stored, deps.auth, ManagementEntity::Key)
         .map_err(|error| limit_inputs_failure(&error))?;
-    let Some(request_metadata) = metadata else {
-        return Ok(());
-    };
-    let batch_fields = BTreeSet::from([BatchEnqueuedTokenLimitField::Metadata]);
+    let batch_fields = batch_fields(data);
     let batch = BatchLimitRequest {
-        metadata: request_metadata.as_ref().map(|payload| &payload.0),
+        metadata: metadata.and_then(Option::as_ref).map(|payload| &payload.0),
         model_fields_set: &batch_fields,
     };
     enforce_batch_admin_only(&batch, stored, deps.auth, ManagementEntity::Key)
         .map_err(|error| limit_inputs_failure(&error))
+}
+
+// An omitted metadata member leaves the stored batch limit in force, so the gate has nothing to compare.
+fn batch_fields(data: &UpdateKeyRequest) -> BTreeSet<BatchEnqueuedTokenLimitField> {
+    let mut fields = BTreeSet::new();
+    if data.update.metadata.is_some() {
+        fields.insert(BatchEnqueuedTokenLimitField::Metadata);
+    }
+    fields
 }
 
 pub(super) async fn validate_key_admin_access(

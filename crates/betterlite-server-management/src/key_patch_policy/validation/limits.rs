@@ -95,13 +95,8 @@ async fn check_project_limits(
     } else {
         existing.project_id.as_deref()
     };
-    let models_supplied = data
-        .base
-        .base
-        .models
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some();
+    // LiteLLM's models default is [] rather than None, so only an explicit null turns the gate off.
+    let models_null = data.base.base.models.as_ref().is_some_and(Option::is_none);
     let budget_supplied = data
         .base
         .base
@@ -110,7 +105,7 @@ async fn check_project_limits(
         .and_then(Option::as_ref)
         .is_some();
     if let Some(project_id) = project
-        && (models_supplied || budget_supplied)
+        && (!models_null || budget_supplied)
     {
         let limits = KeyLimitRequest::from(data);
         deps.checks.project_key_limits(project_id, &limits).await?;
