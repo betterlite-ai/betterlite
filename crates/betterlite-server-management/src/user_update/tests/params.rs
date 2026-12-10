@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_core::budget_reset::{ResetClocks, budget_duration_error};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::management_guards::error::ManagementGuardError;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
 
@@ -20,6 +22,10 @@ fn values_of(effects: &Scripted) -> Row {
 
 fn number(value: i64) -> JsonData {
     JsonData::Number(Number::from(value))
+}
+
+fn float_number(value: f64) -> JsonData {
+    JsonData::Number(Number::from_f64(value).expect("a finite JSON float"))
 }
 
 fn text(value: &str) -> JsonData {
@@ -171,10 +177,9 @@ async fn duration_rejects_invalid() {
     )
     .await
     .expect_err("the duration validator rejects the value");
-    let UserUpdateError::Http { status, detail } = failure else {
-        panic!("expected an HTTPException");
+    let UserUpdateError::Guard(error) = failure else {
+        panic!("expected a guard failure");
     };
-    assert_eq!(status, 400);
     let expected = budget_duration_error(
         Some("not-a-duration"),
         &BudgetResetSettings::default(),
@@ -186,7 +191,13 @@ async fn duration_rejects_invalid() {
         &TimeZoneDatabase::from_env(),
     )
     .expect("the validator names its failure");
-    assert_eq!(detail, UpdateDetail::Error(expected));
+    assert_eq!(
+        error.as_ref(),
+        &ManagementGuardError::BudgetDuration {
+            message: expected,
+            status: StatusCode::BAD_REQUEST,
+        }
+    );
     assert!(!rejected.executed("update"));
 }
 
@@ -220,7 +231,8 @@ async fn internal_role_defaults() {
     .await
     .expect("the update succeeds");
     let explicit_values = values_of(&explicit);
-    assert_eq!(explicit_values.get("max_budget"), Some(&number(9)));
+    // UpdateUserRequest.max_budget is a float, so pydantic's dump carries the sent integer as 9.0.
+    assert_eq!(explicit_values.get("max_budget"), Some(&float_number(9.0)));
     assert_eq!(explicit_values.get("budget_duration"), Some(&text("30d")));
 }
 
@@ -253,14 +265,17 @@ async fn spend_nonfinite_before_write() {
     let value: JsonData = serde_json::from_str("1e400").expect("an overflowing JSON number");
     let mut values = Row::new();
     values.insert("spend".to_owned(), value.clone());
-    let failure = check_finite_spend(&values).expect_err("the guard rejects infinity");
-    let UserUpdateError::Http { status, detail } = failure else {
-        panic!("expected an HTTPException");
-    };
-    assert_eq!(status, 400);
+    let failure = check_finite_spend(&values).expect_err("the guard rejects the overflowing spend");
+    assert!(
+        matches!(&failure, UserUpdateError::SpendRange { received } if received == "1e400"),
+        "the overflowing spend keeps its literal in a range failure"
+    );
+    let exception = failure.route_exception();
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.code, "400");
     assert_eq!(
-        detail,
-        UpdateDetail::Error(String::from("spend must be a finite number. Received: inf"))
+        exception.message,
+        "{'error': 'spend is outside the range betterlite can represent. Received: 1e400'}"
     );
 
     let mut effects = Scripted::connected();
@@ -268,18 +283,10 @@ async fn spend_nonfinite_before_write() {
     let write_failure = run(r#"{"user_id":"u-1"}"#, &admin(), &effects)
         .await
         .expect_err("the guard runs before any write");
-    let UserUpdateError::Http {
-        status: write_status,
-        detail: write_detail,
-    } = write_failure
-    else {
-        panic!("expected an HTTPException");
+    let UserUpdateError::SpendRange { received } = write_failure else {
+        panic!("expected a spend range failure");
     };
-    assert_eq!(write_status, 400);
-    assert_eq!(
-        write_detail,
-        UpdateDetail::Error(String::from("spend must be a finite number. Received: inf"))
-    );
+    assert_eq!(received, "1e400");
     assert!(!effects.executed("upsert_permission"));
     assert!(!effects.executed("update"));
 }

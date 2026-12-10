@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::user_update::Settings;
@@ -104,7 +106,7 @@ pub fn clears_object_permission(request: &UpdateUserRequest) -> bool {
 // validate_finite_spend(non_default_values.get("spend")) over the raw patch value.
 pub fn check_finite_spend(values: &Row) -> Result<(), UserUpdateError> {
     let amount = match values.get("spend") {
-        Some(JsonData::Number(number)) => guard_amount(number),
+        Some(JsonData::Number(number)) => Some(guard_amount(number)?),
         Some(
             JsonData::Null
             | JsonData::Bool(_)
@@ -117,26 +119,12 @@ pub fn check_finite_spend(values: &Row) -> Result<(), UserUpdateError> {
     Ok(validate_finite_spend(amount)?)
 }
 
-fn guard_amount(number: &serde_json::Number) -> Option<GuardAmount> {
+// A number outside Decimal's range is refused here rather than dropped or narrowed through a float.
+fn guard_amount(number: &serde_json::Number) -> Result<GuardAmount, UserUpdateError> {
     let text = number.to_string();
-    if let Some(decimal) = decimal_from_text(&text) {
-        return Some(GuardAmount::Finite(decimal));
-    }
-    // A JSON number Decimal cannot hold is still one Python parsed into a float, where overflow is infinity.
-    let Ok(value) = text.parse::<f64>() else {
-        return None;
-    };
-    if value.is_nan() {
-        return Some(GuardAmount::Nan);
-    }
-    if value.is_infinite() {
-        return Some(if value.is_sign_negative() {
-            GuardAmount::NegativeInfinity
-        } else {
-            GuardAmount::PositiveInfinity
-        });
-    }
-    None
+    decimal_from_text(&text)
+        .map(GuardAmount::Finite)
+        .ok_or(UserUpdateError::SpendRange { received: text })
 }
 
 // The exact decimal text, with an exponent form only where rust_decimal's plain parser stops.
@@ -180,7 +168,7 @@ fn apply_explicit_duration(
 
 fn reset_at(spec: &str, clock: &ParamsClock<'_>) -> Result<JsonData, UserUpdateError> {
     let reset = compute_budget_reset_at(spec, clock.reset, clock.now, clock.database)
-        .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
+        .map_err(|error| UserUpdateError::Reset(Arc::new(error)))?;
     Ok(JsonData::String(zulu_datetime(microsecond_precision(
         reset.instant,
     ))))

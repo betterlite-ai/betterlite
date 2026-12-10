@@ -1,5 +1,13 @@
+use std::sync::Arc;
+
+use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_core::duration::error::DurationError;
+use betterlite_db::key_user_writes::KeyUserWriteError;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::user_repository::RowDecodeError;
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
+use rust_decimal::Decimal;
 
 use crate::key_patch_fields::error::KeyPatchError;
 use crate::object_permissions::ambiguity::AmbiguityError;
@@ -144,4 +152,46 @@ fn key_patch_failures_keep_their_three_answers() {
         &UserUpdateError::from(KeyPatchError::StoredRowShape),
         "Authentication Error, the stored key row is not a JSON object",
     );
+}
+
+// Database, write, cache and reset failures keep their own types and still answer as plain 400s.
+#[test]
+fn typed_dependency_failures_keep_their_sources() {
+    assert_plain(
+        &UserUpdateError::Database(Arc::new(DbError::NoDbConnected)),
+        "Authentication Error, No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys",
+    );
+    assert_plain(
+        &UserUpdateError::UserRead(Arc::new(DbError::<RowDecodeError>::NoDbConnected)),
+        "Authentication Error, No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys",
+    );
+    assert_plain(
+        &UserUpdateError::UserWrite(Arc::new(KeyUserWriteError::MissingField { field: "spend" })),
+        "Authentication Error, the spend value is missing from the write payload",
+    );
+    assert_plain(
+        &UserUpdateError::Cache(Arc::new(InvalidationError::SpendOutOfRange(Decimal::ONE))),
+        "Authentication Error, the spend 1 has no finite cache form",
+    );
+    assert_plain(
+        &UserUpdateError::Reset(Arc::new(DurationError::InvalidFormat {
+            spec: String::from("nope"),
+        })),
+        "Authentication Error, invalid duration format: nope",
+    );
+}
+
+// A spend Decimal cannot represent answers a checked 400 error detail with its literal.
+#[test]
+fn unrepresentable_spend_keeps_a_checked_range_failure() {
+    let exception = UserUpdateError::SpendRange {
+        received: String::from("1e400"),
+    }
+    .route_exception();
+    assert_eq!(
+        exception.message,
+        "{'error': 'spend is outside the range betterlite can represent. Received: 1e400'}"
+    );
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.code, "400");
 }

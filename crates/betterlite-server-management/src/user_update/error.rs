@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_core::duration::error::DurationError;
+use betterlite_db::key_user_writes::KeyUserWriteError;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::user_repository::RowDecodeError;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::key_fields::error::DecodeError;
@@ -58,6 +63,19 @@ pub enum UserUpdateError {
     ObjectPermission(#[source] Arc<ObjectPermissionError>),
     #[error("{0}")]
     KeyPatch(#[source] Arc<KeyPatchError>),
+    #[error("{0}")]
+    Database(#[source] Arc<DbError>),
+    #[error("{0}")]
+    UserRead(#[source] Arc<DbError<RowDecodeError>>),
+    #[error("{0}")]
+    UserWrite(#[source] Arc<KeyUserWriteError>),
+    #[error("{0}")]
+    Cache(#[source] Arc<InvalidationError>),
+    #[error("{0}")]
+    Reset(#[source] Arc<DurationError>),
+    // A spend Decimal cannot represent, refused instead of dropped or routed through a float.
+    #[error("spend is outside the range betterlite can represent. Received: {received}")]
+    SpendRange { received: String },
 }
 
 impl UserUpdateError {
@@ -103,6 +121,14 @@ impl UserUpdateError {
             Self::Guard(error) => guard_exception(error),
             Self::ObjectPermission(error) => object_permission_exception(error),
             Self::KeyPatch(error) => key_patch_exception(error),
+            Self::Database(error) => plain_exception(&error.to_string()),
+            Self::UserRead(error) => plain_exception(&error.to_string()),
+            Self::UserWrite(error) => plain_exception(&error.to_string()),
+            Self::Cache(error) => plain_exception(&error.to_string()),
+            Self::Reset(error) => plain_exception(&error.to_string()),
+            Self::SpendRange { .. } => {
+                detail_exception(400_u16, &UpdateDetail::Error(self.to_string()))
+            }
         }
     }
 }

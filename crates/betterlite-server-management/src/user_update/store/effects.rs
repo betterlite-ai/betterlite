@@ -109,7 +109,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .database()?
             .session()
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
+            .map_err(|error| UserUpdateError::Database(Arc::new(error)))?;
         let writes = KeyUserWrites {
             client: &session,
             ports: Self::ports(),
@@ -123,7 +123,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
         let updated = writes
             .update_user(&request)
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
+            .map_err(|error| UserUpdateError::UserWrite(Arc::new(error)))?;
         let data = to_json(&updated.data).map_err(UserUpdateError::from)?;
         let mut response = Row::new();
         response.insert("user_id".to_owned(), JsonData::String(updated.user_id));
@@ -137,7 +137,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .database()?
             .session()
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
+            .map_err(|error| UserUpdateError::Database(Arc::new(error)))?;
         let writes = KeyUserWrites {
             client: &session,
             ports: Self::ports(),
@@ -145,7 +145,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
         let inserted = writes
             .insert_user(&fields)
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
+            .map_err(|error| UserUpdateError::UserWrite(Arc::new(error)))?;
         let row = to_json(&inserted).map_err(UserUpdateError::from)?;
         Ok(Some(row))
     }
@@ -227,6 +227,6 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .auth
             .delete_async(key)
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))
+            .map_err(|error| UserUpdateError::Cache(Arc::new(error)))
     }
 }

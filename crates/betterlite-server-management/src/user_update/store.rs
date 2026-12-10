@@ -89,7 +89,7 @@ impl PostgresUserUpdates {
         self.database()?
             .session()
             .await
-            .map_err(|error| UserUpdateError::Plain(error.to_string()))
+            .map_err(|error| UserUpdateError::Database(Arc::new(error)))
     }
 
     async fn users(
@@ -119,6 +119,6 @@ impl PostgresUserUpdates {
                     })
             }
         }
-        .map_err(|error| UserUpdateError::Plain(error.to_string()))
+        .map_err(|error| UserUpdateError::UserRead(Arc::new(error)))
     }
 }
