@@ -34,7 +34,7 @@ use crate::model_team_assignment::types::{PatchSources, TeamAssignment};
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_models::store::{PostgresTeamModels, TeamModelStore};
 
-use super::super::error::{HttpDetail, PatchFailure};
+use super::super::error::{DB_NOT_CONNECTED, HttpDetail, PatchFailure};
 use super::super::request::decode;
 use super::super::service::{Dependencies, patch_stored_model};
 use super::super::store::PostgresPatchStore;
@@ -316,6 +316,15 @@ async fn patch_preserves_secret() {
     assert_eq!(params.get("temperature"), Some(&temperature));
     assert_eq!(stored, seeded, "the stored secret is untouched");
     assert_eq!(row.deployment.model_name, "alias");
+    let stored_info = db
+        .field("model_info", "m-1")
+        .await
+        .expect("the info is stored");
+    let info: JsonObject = serde_json::from_str(&stored_info).expect("the info decodes");
+    assert!(
+        !info.contains_key("member_auto_router"),
+        "a standard patch marks no member router: {info:?}"
+    );
     db.teardown().await;
 }
 
@@ -475,6 +484,15 @@ async fn audit_event_fields() {
         panic!("the after value is an object");
     };
     assert_eq!(before_fields.get("model_name"), Some(&text("alias")));
+    let Some(Json::Object(before_info)) = before_fields.get("model_info") else {
+        panic!("the before value carries the deployment's model_info");
+    };
+    assert_eq!(before_info.get("id"), Some(&text("m-1")));
+    assert_eq!(before_info.get("db_model"), Some(&Json::Bool(false)));
+    assert_eq!(
+        before_info.get("member_auto_router"),
+        Some(&Json::Bool(false))
+    );
     assert_eq!(after_fields.get("model_name"), Some(&text("renamed")));
     assert_eq!(after_fields.get("updated_by"), Some(&text("admin-user")));
     assert!(
@@ -677,7 +695,40 @@ async fn collateral_serving_loss() {
     db.teardown().await;
 }
 
+// A store with no database client: the first gate answers db_not_connected before any read.
+async fn no_client_gate() {
+    let db = Database::new().await;
+    let world = World {
+        store: PostgresPatchStore::new(
+            None,
+            redis_config_change_publisher::<TableError>(None),
+            cipher(),
+        ),
+        ..World::new(&db, &[])
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    let failure = world
+        .patch("{}", &mut reload)
+        .await
+        .expect_err("no database client refuses the patch");
+    match failure {
+        PatchFailure::Http(http) => {
+            assert_eq!(http.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                http.detail,
+                HttpDetail::Error(String::from(DB_NOT_CONNECTED))
+            );
+        }
+        PatchFailure::Proxy(exception) => {
+            panic!("a missing client answers the HTTPException, not {exception:?}")
+        }
+    }
+    assert_eq!(reload.calls, 0, "nothing reloads");
+    db.teardown().await;
+}
+
 pub(crate) async fn failure_effects() {
+    no_client_gate().await;
     preflight_no_write().await;
     grant_failure_keeps_row().await;
     rename_sync_failure_keeps_row().await;

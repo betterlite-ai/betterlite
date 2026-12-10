@@ -500,6 +500,19 @@ async fn unexpected_error_500() {
     assert_eq!(exception.code, "500");
 }
 
+// ModelInfo.__init__: an integer id becomes its text, and a fractional id is the 422 value error.
+#[test]
+fn model_info_id_validation() {
+    let numeric = decode(br#"{"model_info":{"id":12}}"#).expect("an integer id decodes");
+    let info = numeric
+        .patch
+        .model_info
+        .expect("the patch keeps its model_info");
+    assert_eq!(info.get("id"), Some(&text("12")));
+    let fractional = decode(br#"{"model_info":{"id":1.5}}"#);
+    assert!(fractional.is_err(), "a fractional id is refused");
+}
+
 #[tokio::test]
 async fn patch_preflight() {
     no_database().await;
