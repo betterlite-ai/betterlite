@@ -181,11 +181,9 @@ async fn contended_slot() {
     let mutation = Mutation::Create(&prepared);
     let future = backend.transact(&member, &mutation);
     tokio::pin!(future);
-    assert!(
-        timeout(Duration::from_millis(100), &mut future)
-            .await
-            .is_err()
-    );
+    timeout(Duration::from_millis(100), &mut future)
+        .await
+        .expect_err("the advisory lock keeps the competing write pending");
     assert_eq!(db.count().await, 0);
     held.commit().await.unwrap();
     future.await.unwrap();

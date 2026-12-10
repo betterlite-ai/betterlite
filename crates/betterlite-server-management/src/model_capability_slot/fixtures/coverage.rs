@@ -176,11 +176,9 @@ async fn locked_update(
     .unwrap();
     let future = backend.transact(member, mutation);
     tokio::pin!(future);
-    assert!(
-        timeout(Duration::from_millis(100), &mut future)
-            .await
-            .is_err()
-    );
+    timeout(Duration::from_millis(100), &mut future)
+        .await
+        .expect_err("the row lock keeps the competing update pending");
     assert_eq!(db.team_checks.load(Ordering::SeqCst), 0);
     held.rollback().await.unwrap();
     let row = future.await.unwrap();
