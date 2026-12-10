@@ -78,7 +78,8 @@ mod inline_tests {
         let request = Request::get("/organization/info?organization_id=org-1")
             .body(Body::empty())
             .unwrap();
-        let facts = StageRequest::read(&request, None);
+        let bytes = Bytes::new();
+        let facts = StageRequest::read(&request, Some(&bytes));
         assert_eq!(
             facts.body.get("organization_id"),
             Some(&Json::Text("org-1".to_owned()))
