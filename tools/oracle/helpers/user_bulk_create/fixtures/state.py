@@ -1,6 +1,8 @@
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, tzinfo
+from typing import Self
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -48,3 +50,10 @@ class Warnings(logging.Handler):
             self.state.warnings.append(
                 {"stage": "audit", "class": message.split(" - ")[-1], "index": None}
             )
+
+
+class FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> Self:
+        fixed = cls(2026, 5, 3, 12, tzinfo=UTC)
+        return fixed.replace(tzinfo=None) if tz is None else fixed.astimezone(tz)
