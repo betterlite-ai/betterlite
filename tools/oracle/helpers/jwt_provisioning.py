@@ -34,17 +34,10 @@ TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
 BOOL: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 FLOAT: Final[TypeAdapter[float]] = TypeAdapter(float)
 JsonRow = dict[str, JsonValue]
-Mode = Literal["ok", "duplicate", "fail"]
-ROUTE: Final = "/v1/chat/completions"
-DEFAULT_TTL: Final = 60.0
 FAILURE_MESSAGE: Final = "the scripted team_member_add failed"
-UserInfo = tuple[str | None, str | None, bool | None]
 Objects = tuple[
-    LiteLLM_UserTable | None,
-    LiteLLM_OrganizationTable | None,
-    LiteLLM_EndUserTable | None,
-    LiteLLM_TeamMembership | None,
-    str | None,
+    LiteLLM_UserTable | None, LiteLLM_OrganizationTable | None, LiteLLM_EndUserTable | None,
+    LiteLLM_TeamMembership | None, str | None,
 ]
 
 
@@ -59,16 +52,23 @@ class Scenario(TypedDict, total=False):
     team: JsonRow
     database: bool
     cache_ttl: float
-    member_add: Mode
+    member_add: Literal["ok", "duplicate", "fail"]
 
 
 class CachedUser(TypedDict):
     user_id: str
+    user_email: str | None
     user_role: str | None
     teams: list[str]
 
 
+class Principal(TypedDict):
+    user_role: str | None
+
+
 CACHED: Final[TypeAdapter[CachedUser]] = TypeAdapter(CachedUser)
+PRINCIPAL: Final[TypeAdapter[Principal]] = TypeAdapter(Principal)
+MEMBER: Final[TypeAdapter[Member]] = TypeAdapter(Member)
 USER: Final[TypeAdapter[LiteLLM_UserTable]] = TypeAdapter(LiteLLM_UserTable)
 ORG: Final[TypeAdapter[LiteLLM_OrganizationTable]] = TypeAdapter(LiteLLM_OrganizationTable)
 TEAM: Final[TypeAdapter[LiteLLM_TeamTable]] = TypeAdapter(LiteLLM_TeamTable)
@@ -76,51 +76,17 @@ MEMBERSHIP: Final[TypeAdapter[LiteLLM_TeamMembership]] = TypeAdapter(LiteLLM_Tea
 END_USER: Final[TypeAdapter[LiteLLM_EndUserTable]] = TypeAdapter(LiteLLM_EndUserTable)
 
 
-# the four provisioning methods, typed where the class itself leaves map_user_to_teams unannotated
-class Manager(Protocol):
-    @staticmethod
-    async def get_user_info(
-        jwt_handler: JWTHandler, jwt_valid_token: JsonRow
-    ) -> UserInfo: ...
-
-    @staticmethod
-    async def get_objects(
-        user_id: str | None,
-        user_email: str | None,
-        org_id: str | None,
-        end_user_id: str | None,
-        team_id: str | None,
-        valid_user_email: bool | None,
-        jwt_handler: JWTHandler,
-        prisma_client: PrismaClient | None,
-        user_api_key_cache: UserApiKeyCache,
-        parent_otel_span: None,
-        proxy_logging_obj: ProxyLogging,
-        route: str,
-        org_alias: str | None = None,
-        user_id_upsert: bool | None = None,
-    ) -> Objects: ...
-
-    @staticmethod
-    async def sync_user_role_and_teams(
-        jwt_handler: JWTHandler,
-        jwt_valid_token: JsonRow,
-        user_object: LiteLLM_UserTable | None,
-        prisma_client: PrismaClient | None,
-        user_api_key_cache: UserApiKeyCache | None = None,
-    ) -> None: ...
-
+# map_user_to_teams is unannotated in LiteLLM, so one typed view gives it a signature
+class MapTeams(Protocol):
     @staticmethod
     async def map_user_to_teams(
-        user_object: LiteLLM_UserTable | None,
-        team_object: LiteLLM_TeamTable | None,
+        user_object: LiteLLM_UserTable | None, team_object: LiteLLM_TeamTable | None,
     ) -> None: ...
 
 
-MANAGER: Final[Manager] = cast(Manager, JWTAuthManager)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L1341-L2100
+MAP_TEAMS: Final[MapTeams] = cast(MapTeams, JWTAuthManager)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2009-L2057
 
 
-# every cache write is one event, carrying the TTL and the row the management cache receives
 class Memory(InMemoryCache):
     def __init__(self, events: list[str]) -> None:
         super().__init__()
@@ -135,10 +101,15 @@ class Memory(InMemoryCache):
         self.events.append(f"cache:{key}:{format(ttl, 'g')}:{teams}:{role}")
 
 
-class RoleTable:
+class RoleUpdate(Protocol):
+    async def update(self, *, where: Mapping[str, str], data: Mapping[str, str]) -> None: ...
+
+
+class RoleTable(RoleUpdate):
     def __init__(self, events: list[str]) -> None:
         self.events = events
 
+    @override
     async def update(self, *, where: Mapping[str, str], data: Mapping[str, str]) -> None:
         self.events.append(f"role:{where['user_id']}:{data['user_role']}")
 
@@ -149,9 +120,9 @@ class Db(PrismaWrapper):
 
     @override
     def __getattr__(self, name: str) -> RoleTable:
-        if name == "litellm_usertable":
-            return RoleTable(self.events)
-        raise AttributeError(name)
+        if name != "litellm_usertable":
+            raise AttributeError(name)
+        return RoleTable(self.events)
 
 
 class Client(PrismaClient):
@@ -159,200 +130,127 @@ class Client(PrismaClient):
         self.db = Db(events)
 
 
-# the rows and effects a case scripts, read in LiteLLM's order and recorded as one event each, on both sides
-class Script:
-    def __init__(self, scenario: Scenario, events: list[str]) -> None:
-        self.scenario = scenario
-        self.events = events
-
-    async def org_by_id(
-        self, *, org_id: str, **kwargs: JsonValue
-    ) -> LiteLLM_OrganizationTable | None:
-        del kwargs
-        self.events.append(f"org:{org_id}")
-        given = self.scenario.get("org")
-        return None if given is None else ORG.validate_python(given)
-
-    async def org_by_alias(
-        self, *, org_alias: str, **kwargs: JsonValue
-    ) -> LiteLLM_OrganizationTable | None:
-        del kwargs
-        self.events.append(f"org_alias:{org_alias}")
-        given = self.scenario.get("org")
-        return None if given is None else ORG.validate_python(given)
-
-    async def user_object(
-        self,
-        *,
-        user_id: str | None,
-        user_email: str | None,
-        sso_user_id: str | None,
-        user_id_upsert: bool,
-        **kwargs: JsonValue,
-    ) -> LiteLLM_UserTable | None:
-        del kwargs
-        upsert = str(user_id_upsert).lower()
-        self.events.append(
-            f"user:{text(user_id)}:{text(user_email)}:{text(sso_user_id)}:{upsert}"
-        )
-        given = self.scenario.get("user")
-        return None if given is None else USER.validate_python(given)
-
-    async def membership(
-        self, *, user_id: str, team_id: str, **kwargs: JsonValue
-    ) -> LiteLLM_TeamMembership | None:
-        del kwargs
-        self.events.append(f"membership:{user_id}:{team_id}")
-        given = self.scenario.get("membership")
-        return None if given is None else MEMBERSHIP.validate_python(given)
-
-    async def end_user(
-        self, *, end_user_id: str, **kwargs: JsonValue
-    ) -> LiteLLM_EndUserTable | None:
-        del kwargs
-        self.events.append(f"end_user:{end_user_id}")
-        given = self.scenario.get("end_user")
-        return None if given is None else END_USER.validate_python(given)
-
-    async def patch(
-        self,
-        *,
-        user_id: str,
-        teams_ids_to_add_user_to: list[str],
-        teams_ids_to_remove_user_from: list[str],
-        **kwargs: JsonValue,
-    ) -> None:
-        del kwargs
-        added = "|".join(sorted(teams_ids_to_add_user_to))
-        removed = "|".join(sorted(teams_ids_to_remove_user_from))
-        self.events.append(f"patch:{user_id}:add=[{added}]:remove=[{removed}]")
-
-    async def team_member_add(
-        self,
-        *,
-        data: TeamMemberAddRequest,
-        user_api_key_dict: UserAPIKeyAuth,
-        **kwargs: JsonValue,
-    ) -> None:
-        del kwargs
-        member = single_member(data)
-        role = user_api_key_dict.user_role
-        role_text = "" if role is None else role.value
-        self.events.append(f"add:{member.user_id}:{data.team_id}:{role_text}")
-        mode = self.scenario.get("member_add")
-        if mode == "duplicate":
-            raise ProxyException(
-                message=FAILURE_MESSAGE,
-                type=ProxyErrorTypes.team_member_already_in_team,
-                param=None,
-                code=400,
-            )
-        if mode == "fail":
-            raise ProxyException(
-                message=FAILURE_MESSAGE,
-                type=ProxyErrorTypes.internal_server_error,
-                param=None,
-                code=500,
-            )
-
-
-# one provisioning run over the scenario's rows, the four LiteLLM methods called in authorize_jwt's order
+# one provisioning run: the scripted rows and writes, the four methods in authorize_jwt's order
 class Run:
     def __init__(self, scenario: Scenario, events: list[str]) -> None:
         self.scenario = scenario
+        self.events = events
         fields_given = scenario.get("fields")
         fields: JsonRow = {} if fields_given is None else fields_given
         ttl_given = scenario.get("cache_ttl")
-        ttl = DEFAULT_TTL if ttl_given is None else ttl_given
+        ttl = 60.0 if ttl_given is None else ttl_given
         self.cache = UserApiKeyCache(in_memory_cache=Memory(events), default_in_memory_ttl=ttl)
         database_given = scenario.get("database")
         self.client: Client | None = None if database_given is False else Client(events)
         self.handler = JWTHandler()
         self.handler.update_environment(
-            prisma_client=self.client,
-            user_api_key_cache=self.cache,
+            prisma_client=self.client, user_api_key_cache=self.cache,
             litellm_jwtauth=LiteLLM_JWTAuth(**fields),
         )
         self.logging = ProxyLogging(user_api_key_cache=self.cache)
-        self.script = Script(scenario, events)
-        object.__setattr__(handle_jwt, "get_org_object", self.script.org_by_id)
-        object.__setattr__(handle_jwt, "get_org_object_by_alias", self.script.org_by_alias)
-        object.__setattr__(handle_jwt, "get_user_object", self.script.user_object)
-        object.__setattr__(handle_jwt, "get_team_membership", self.script.membership)
-        object.__setattr__(handle_jwt, "get_end_user_object", self.script.end_user)
-        object.__setattr__(scim_v2, "patch_team_membership", self.script.patch)
-        object.__setattr__(team_endpoints, "team_member_add", self.script.team_member_add)
+        object.__setattr__(handle_jwt, "get_org_object", self.org_by_id)
+        object.__setattr__(handle_jwt, "get_org_object_by_alias", self.org_by_alias)
+        object.__setattr__(handle_jwt, "get_user_object", self.user_object)
+        object.__setattr__(handle_jwt, "get_team_membership", self.membership)
+        object.__setattr__(handle_jwt, "get_end_user_object", self.end_user)
+        object.__setattr__(scim_v2, "patch_team_membership", self.patch)
+        object.__setattr__(team_endpoints, "team_member_add", self.team_member_add)
         claims_given = scenario.get("claims")
         self.claims: JsonRow = {} if claims_given is None else claims_given
         request_given = scenario.get("request")
         request: JsonRow = {} if request_given is None else request_given
-        self.team_id = field_text(request, "team_id")
-        self.team_upsert = field_bool(request, "user_id_upsert")
+        team_id_given = request.get("team_id")
+        self.team_id = None if team_id_given is None else TEXT.validate_python(team_id_given)
+        upsert_given = request.get("user_id_upsert")
+        self.team_upsert = None if upsert_given is None else BOOL.validate_python(upsert_given)
 
-    async def read_objects(self, info: UserInfo) -> Objects:
+    async def org_by_id(
+        self, *, org_id: str, **_kwargs: JsonValue
+    ) -> LiteLLM_OrganizationTable | None:
+        self.events.append(f"org:{org_id}")
+        given = self.scenario.get("org")
+        return None if given is None else ORG.validate_python(given)
+
+    async def org_by_alias(
+        self, *, org_alias: str, **_kwargs: JsonValue
+    ) -> LiteLLM_OrganizationTable | None:
+        self.events.append(f"org_alias:{org_alias}")
+        given = self.scenario.get("org")
+        return None if given is None else ORG.validate_python(given)
+
+    async def user_object(
+        self, *, user_id: str | None, user_email: str | None, sso_user_id: str | None,
+        user_id_upsert: bool, **_kwargs: JsonValue,
+    ) -> LiteLLM_UserTable | None:
+        user_id_text = "None" if user_id is None else user_id
+        user_email_text = "None" if user_email is None else user_email
+        sso_text = "None" if sso_user_id is None else sso_user_id
+        upsert = str(user_id_upsert).lower()
+        self.events.append(f"user:{user_id_text}:{user_email_text}:{sso_text}:{upsert}")
+        given = self.scenario.get("user")
+        return None if given is None else USER.validate_python(given)
+
+    async def membership(
+        self, *, user_id: str, team_id: str, **_kwargs: JsonValue
+    ) -> LiteLLM_TeamMembership | None:
+        self.events.append(f"membership:{user_id}:{team_id}")
+        given = self.scenario.get("membership")
+        return None if given is None else MEMBERSHIP.validate_python(given)
+
+    async def end_user(
+        self, *, end_user_id: str, **_kwargs: JsonValue
+    ) -> LiteLLM_EndUserTable | None:
+        self.events.append(f"end_user:{end_user_id}")
+        given = self.scenario.get("end_user")
+        return None if given is None else END_USER.validate_python(given)
+
+    async def patch(
+        self, *, user_id: str, teams_ids_to_add_user_to: list[str],
+        teams_ids_to_remove_user_from: list[str], **_kwargs: JsonValue,
+    ) -> None:
+        added = "|".join(sorted(teams_ids_to_add_user_to))
+        removed = "|".join(sorted(teams_ids_to_remove_user_from))
+        self.events.append(f"patch:{user_id}:add=[{added}]:remove=[{removed}]")
+
+    async def team_member_add(
+        self, *, data: TeamMemberAddRequest, user_api_key_dict: UserAPIKeyAuth,
+        **_kwargs: JsonValue,
+    ) -> None:
+        member = MEMBER.validate_python(data.member)
+        principal = PRINCIPAL.validate_json(user_api_key_dict.model_dump_json())
+        role = principal["user_role"]
+        role_text = "" if role is None else role
+        self.events.append(f"add:{member.user_id}:{data.team_id}:{role_text}")
+        mode = self.scenario.get("member_add")
+        if mode == "duplicate":
+            raise ProxyException(
+                message=FAILURE_MESSAGE, type=ProxyErrorTypes.team_member_already_in_team,
+                param=None, code=400,
+            )
+        if mode == "fail":
+            raise ProxyException(
+                message=FAILURE_MESSAGE, type=ProxyErrorTypes.internal_server_error,
+                param=None, code=500,
+            )
+
+    async def read_objects(self, info: tuple[str | None, str | None, bool | None]) -> Objects:
         user_id, user_email, valid = info
-        org_id = self.handler.get_org_id(self.claims, None)
-        org_alias = self.handler.get_org_alias(self.claims, None)
-        end_user_id = self.handler.get_end_user_id(self.claims, None)
-        return await MANAGER.get_objects(
-            user_id=user_id,
-            user_email=user_email,
-            org_id=org_id,
-            end_user_id=end_user_id,
-            team_id=self.team_id,
-            valid_user_email=valid,
-            jwt_handler=self.handler,
-            prisma_client=self.client,
-            user_api_key_cache=self.cache,
-            parent_otel_span=None,
-            proxy_logging_obj=self.logging,
-            route=ROUTE,
-            org_alias=org_alias,
-            user_id_upsert=self.team_upsert,
+        org_id = self.handler.get_org_id(self.claims, None)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L693
+        org_alias = self.handler.get_org_alias(self.claims, None)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L710
+        end_user_id = self.handler.get_end_user_id(self.claims, None)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L450
+        return await JWTAuthManager.get_objects(
+            user_id, user_email, org_id, end_user_id, self.team_id, valid,
+            self.handler, self.client, self.cache, None, self.logging, "/v1/chat/completions",
+            org_alias, self.team_upsert,
         )
-
-    async def sync(self, objects: Objects) -> None:
-        await MANAGER.sync_user_role_and_teams(
-            self.handler, self.claims, objects[0], self.client, self.cache
-        )
-
-    async def map_teams(self, objects: Objects) -> None:
-        given = self.scenario.get("team")
-        team = None if given is None else TEAM.validate_python(given)
-        await MANAGER.map_user_to_teams(objects[0], team)
-
-
-def single_member(data: TeamMemberAddRequest) -> Member:
-    if isinstance(data.member, list):
-        raise ValueError("the scripted team_member_add names one member")
-    return data.member
-
-
-def text(value: str | None) -> str:
-    return "None" if value is None else value
-
-
-def field_text(row: JsonRow, key: str) -> str | None:
-    value = row.get(key)
-    return None if value is None else TEXT.validate_python(value)
-
-
-def field_bool(row: JsonRow, key: str) -> bool | None:
-    value = row.get(key)
-    return None if value is None else BOOL.validate_python(value)
 
 
 def user_value(user: LiteLLM_UserTable) -> JsonRow:
+    row = CACHED.validate_json(user.model_dump_json())
     return {
-        "user_id": user.user_id,
-        "user_email": user.user_email,
-        "user_role": user.user_role,
-        "teams": JSON.validate_python(sorted(user.teams)),
+        "user_id": row["user_id"], "user_email": row["user_email"],
+        "user_role": row["user_role"], "teams": JSON.validate_python(sorted(row["teams"])),
     }
-
-
-def membership_value(membership: LiteLLM_TeamMembership) -> JsonRow:
-    return {"user_id": membership.user_id, "team_id": membership.team_id}
 
 
 def success(objects: Objects, events: list[str]) -> JsonValue:
@@ -361,7 +259,11 @@ def success(objects: Objects, events: list[str]) -> JsonValue:
         "user": None if user is None else user_value(user),
         "organization_id": None if organization is None else organization.organization_id,
         "end_user_id": None if end_user is None else end_user.user_id,
-        "membership": None if membership is None else membership_value(membership),
+        "membership": (
+            None
+            if membership is None
+            else {"user_id": membership.user_id, "team_id": membership.team_id}
+        ),
         "effective_user_id": effective,
     }
     payload: JsonRow = {"events": JSON.validate_python(events), "objects": row}
@@ -370,28 +272,27 @@ def success(objects: Objects, events: list[str]) -> JsonValue:
 
 def failure(error: ProxyException, events: list[str]) -> JsonValue:
     row: JsonRow = {
-        "status": int(error.code),
-        "message": error.message,
-        "type": error.type,
-        "param": "None" if error.param is None else error.param,
-        "code": error.code,
+        "status": int(error.code), "message": error.message, "type": error.type,
+        "param": "None" if error.param is None else error.param, "code": error.code,
     }
     payload: JsonRow = {"events": JSON.validate_python(events), "error": row}
     return payload
 
 
-async def answered(scenario: Scenario) -> JsonValue:
-    events: list[str] = []
+async def answered(scenario: Scenario, events: list[str]) -> JsonValue:
     run = Run(scenario, events)
     try:
-        info = await MANAGER.get_user_info(run.handler, run.claims)
+        info = await JWTAuthManager.get_user_info(run.handler, run.claims)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L1753-L1763
         objects = await run.read_objects(info)
-        await run.sync(objects)
-        await run.map_teams(objects)
+        await JWTAuthManager.sync_user_role_and_teams(run.handler, run.claims, objects[0], run.client, run.cache)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2060-L2130
+        given = scenario.get("team")
+        team = None if given is None else TEAM.validate_python(given)
+        await MAP_TEAMS.map_user_to_teams(objects[0], team)
     except Exception as error:  # noqa: BLE001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L53-L79
         return failure(_as_proxy_exception(error), events)
     return success(objects, events)
 
 
 def run(input_value: Scenario) -> JsonValue:
-    return asyncio.run(answered(input_value))
+    events: list[str] = []
+    return asyncio.run(answered(input_value, events))
