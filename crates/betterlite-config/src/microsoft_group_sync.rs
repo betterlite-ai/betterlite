@@ -50,7 +50,7 @@ where
         .lookup(MICROSOFT_GRAPH_ENDPOINT_ENV)
         .unwrap_or_default();
     if endpoint.is_empty() {
-        endpoint = DEFAULT_GRAPH_API_BASE_URL.to_owned();
+        DEFAULT_GRAPH_API_BASE_URL.clone_into(&mut endpoint);
     }
     let service_principal_id = environment
         .lookup(SERVICE_PRINCIPAL_ID_ENV)
