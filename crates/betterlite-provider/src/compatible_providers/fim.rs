@@ -111,7 +111,7 @@ where
     }
     let sent = transport.send(&begun, call.supplied).await?;
     let outcome = transport.finish(&begun, sent, logger.completion())?;
-    let logged = (!asynchronous).then_some(LoggedCall {
+    let stream_record = (!asynchronous).then_some(LoggedCall {
         input,
         original_response: logged_json(&"stream"),
         headers,
@@ -121,7 +121,7 @@ where
         &transport,
         !asynchronous && !call.text_completion,
         logger,
-        logged,
+        stream_record,
     )
 }
 
@@ -130,14 +130,14 @@ fn finish<Constructor, Logger>(
     transport: &TextCompletionTransport<Constructor>,
     project_chat: bool,
     logger: &mut Logger,
-    logged: Option<LoggedCall>,
+    stream_record: Option<LoggedCall>,
 ) -> Result<OperationResult, FimError>
 where
     Logger: OpenAiLogger,
 {
     match outcome {
         TextCompletionOutcome::Stream(stream) => {
-            if let Some(record) = logged {
+            if let Some(record) = stream_record {
                 logger.post_call(record);
             }
             Ok(OperationResult::OpenAi(OpenAiResult::TextStream(Box::new(

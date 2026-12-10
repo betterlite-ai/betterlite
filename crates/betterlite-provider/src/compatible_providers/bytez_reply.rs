@@ -19,7 +19,7 @@ pub(super) fn decode(
     chat: &PreparedChat,
     upstream: Upstream,
 ) -> Result<OperationResult, BindingError> {
-    let Upstream::Buffered(response) = upstream else {
+    let Upstream::Buffered(received) = upstream else {
         return Err(BindingError::Operation(
             OperationError::UnsupportedOperation {
                 provider: ProviderId::Bytez.to_string(),
@@ -27,7 +27,7 @@ pub(super) fn decode(
             },
         ));
     };
-    let buffered = success(response)?;
+    let buffered = success(received)?;
     let body: Object = serde_json::from_slice(&chat.http.body)?;
     let messages: Vec<RawMessage> = convert(body.get("messages"))?;
     let model = chat.client_model.as_deref().unwrap_or_default();
