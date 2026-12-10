@@ -1,0 +1,76 @@
+id: B10268
+title: One answer for NULL list columns in a stored team row
+description: >-
+  Fix main. The scheduled gate run https://github.com/betterlite-ai/betterlite/actions/runs/48602018979 (head
+  dfd536d6ef0) went red on two betterlite-auth tests, jwt_team_selection::tests::candidates::candidate_models_null
+  (crates/betterlite-auth/src/jwt_team_selection/tests/candidates.rs:124, left "team-a-null", right "team-b") and
+  candidate_models_null_defers_under_fallback (candidates.rs:143, left Some(("team-a-null", ...)), right None).
+
+
+  Two merged tasks disagree on how a stored LiteLLM_TeamTable row with a NULL admins, members or models column reads.
+  B2370 (https://github.com/betterlite-ai/betterlite/pull/3939, e75958b6548) changed the shared decoder in
+  crates/betterlite-db/src/team_rows/validator.rs to read those NULLs as [] ("Prisma reads a NULL required list column
+  as []") and flipped the team_rows test that expected such a row to be invalid. B764's tests and its deviation row
+  (docs/deviations/B764.yaml) say the row fails to decode, and B062's deviation row (docs/deviations/B062.yaml) says
+  LiteLLM's Prisma read rejects a stored row whose models column is NULL, which is why the oracle harness fills models
+  for every seeded key.
+
+
+  Settle it with LiteLLM, not by argument. Add an oracle case under tools/oracle/cases/management/team-null-lists/ that
+  seeds a team row with models (and, in a second case, admins and members) set to NULL and reads it through a route
+  that loads the full team row with LiteLLM (for example GET /team/info), and run it against LiteLLM with
+  --self-check. Then make validator.rs match what LiteLLM does, and fix the tests on the wrong side: B764's two
+  candidate tests and its deviation row if NULL reads as [], or B2370's team_rows, team_limits and team_merge_patch
+  tests if the row fails. Keep the decoder in one place; no second copy of the NULL handling anywhere.
+scope:
+  paths:
+  - crates/betterlite-db/src/team_rows/validator.rs
+  - crates/betterlite-db/src/team_rows/tests.rs
+  - crates/betterlite-auth/src/jwt_team_selection/tests/**
+  - crates/betterlite-server-management/src/team_limits/tests.rs
+  - crates/betterlite-server-management/src/team_merge_patch/tests.rs
+  - docs/deviations/B764.yaml
+  - docs/deviations/B2370.yaml
+  - docs/deviations/B10268.yaml
+  - tools/oracle/cases/management/team-null-lists/**
+  lint_tables: false
+references:
+- url: https://github.com/betterlite-ai/betterlite/actions/runs/48602018979
+  why: The red scheduled run with both panics.
+- url: https://github.com/betterlite-ai/betterlite/pull/3939
+  why: B2370, the change that reads NULL team lists as [].
+dod:
+- text: >-
+    The new team-null-lists oracle cases pass against LiteLLM with --self-check and against betterlite, and the shared
+    team decoder treats a NULL admins, members or models column the way those cases show LiteLLM does.
+  proof: [team-rows, jwt-team-selection, team-limits, team-merge-patch]
+- text: >-
+    Every test and deviation row that states the NULL behavior agrees with the decoder, and the two jwt_team_selection
+    candidate tests pass.
+  proof: [jwt-team-selection]
+checks:
+  optional: []
+  commands:
+  - id: team-rows
+    why: The shared team row decoder changed.
+    run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^team_rows::/)'
+  - id: jwt-team-selection
+    why: Two JWT team selection tests broke on main.
+    run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^jwt_team_selection::/)'
+  - id: team-limits
+    why: B2370 changed these tests for the NULL read.
+    run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_limits::/)'
+  - id: team-merge-patch
+    why: B2370's merge patch tests read stored team rows.
+    run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_merge_patch::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- Writing team rows. B1230 owns how a NULL models row is written back (docs/deviations/B1230.yaml).
+- Key rows. B062's deviation covers the key resolver's projection.
+pitfalls:
+- The oracle harness fills NULL models for seeded keys on both databases (B062); make sure the team case's seed really leaves the team column NULL in LiteLLM's database.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0
