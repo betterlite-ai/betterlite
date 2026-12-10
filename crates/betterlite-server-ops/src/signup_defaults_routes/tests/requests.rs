@@ -127,4 +127,5 @@ fn field_defaults_and_permissions() {
         SignupKind::Team,
     )
     .unwrap_err();
+    decode_signup_defaults(br#"{"unrecognized":true}"#, SignupKind::Team).unwrap_err();
 }
