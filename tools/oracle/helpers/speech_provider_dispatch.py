@@ -5,7 +5,6 @@ from collections.abc import Awaitable
 from datetime import datetime
 from typing import Literal, Protocol, TypedDict
 
-import httpx
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
@@ -88,13 +87,9 @@ def run(input_value: Input) -> Output:
 
     client: HTTPHandler | AsyncHTTPHandler | None = None
     if input_value["client"] == "http_handler":
-        client = HTTPHandler(
-            client=httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(200)))
-        )
+        client = HTTPHandler()
     elif input_value["client"] == "async_http_handler":
-        client = AsyncHTTPHandler(
-            transport=httpx.MockTransport(lambda _request: httpx.Response(200))
-        )
+        client = AsyncHTTPHandler()
 
     handler = Handler()
     handler._sync_audio_transcriptions = sync_pipeline  # noqa: E501  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/handler.py#L358-L384
