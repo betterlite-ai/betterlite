@@ -186,8 +186,18 @@ async fn email_false_no_probe() {
     let mailer = Arc::new(RecordingMailer::default());
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
+    let directory = StaticDirectory {
+        user: Some(user("u-new")),
+        reads: AtomicUsize::new(0),
+    };
     // the alerting list lacks email, so a probe or send would raise
-    let hook = created_hook(&[], Arc::clone(&mailer), None, &audit.audit, &tasks);
+    let hook = created_hook(
+        &[],
+        Arc::clone(&mailer),
+        Some(&directory),
+        &audit.audit,
+        &tasks,
+    );
     hook.run(
         Some(false),
         &created_user("u-new"),
@@ -206,7 +216,17 @@ async fn email_none_no_probe() {
     let mailer = Arc::new(RecordingMailer::default());
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
-    let hook = created_hook(&[], Arc::clone(&mailer), None, &audit.audit, &tasks);
+    let directory = StaticDirectory {
+        user: Some(user("u-new")),
+        reads: AtomicUsize::new(0),
+    };
+    let hook = created_hook(
+        &[],
+        Arc::clone(&mailer),
+        Some(&directory),
+        &audit.audit,
+        &tasks,
+    );
     hook.run(
         None,
         &created_user("u-new"),
@@ -396,11 +416,21 @@ async fn created_audit_values() {
     assert_eq!(record.object_id, "u-new");
     assert_eq!(record.changed_by.as_deref(), Some("creator"));
     assert!(record.before_value.is_none());
-    let Some(JsonValue::String(after)) = &record.updated_values else {
-        panic!("the created audit carries the row dump");
+    // LiteLLM's Json field turns after_value's row text into the object the column stores
+    let Some(JsonValue::Object(after)) = &record.updated_values else {
+        panic!(
+            "the created audit carries the row dump: {:?}",
+            record.updated_values
+        );
     };
-    assert!(after.contains("\"user_id\":\"u-new\""), "dump: {after}");
-    assert!(after.contains("u-new@example.com"), "dump: {after}");
+    assert_eq!(
+        after.get("user_id").and_then(JsonValue::as_str),
+        Some("u-new")
+    );
+    assert_eq!(
+        after.get("user_email").and_then(JsonValue::as_str),
+        Some("u-new@example.com")
+    );
 }
 
 #[tokio::test]
