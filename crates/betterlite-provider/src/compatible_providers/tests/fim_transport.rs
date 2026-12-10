@@ -26,6 +26,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -55,7 +56,7 @@ impl TextCompletionSdk for Port {
         } else {
             RawCompletion::Buffered { status: 200, headers: HeaderMap::new(), body: br#"{"id":"completion","object":"text_completion","created":1,"model":"mercury","choices":[{"text":"hello","index":0,"finish_reason":"stop"}]}"#.to_vec() }
         };
-        std::future::ready(Ok(reply))
+        ready(Ok(reply))
     }
 }
 impl ClientConstructor for Port {
