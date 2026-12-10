@@ -55,9 +55,9 @@ pub(crate) fn spend_runtime(state: &ServerState) -> Option<Arc<SpendRuntime>> {
 pub(crate) fn collaborators(
     state: &Arc<ServerState>,
     database: Option<Arc<PostgresStore>>,
-) -> Option<Collaborators> {
+) -> Collaborators {
     let invalidation = Slot::invalidation(state);
-    Some(Collaborators {
+    Collaborators {
         server: Arc::clone(state),
         database,
         cache: Slot::gateway_cache(state),
@@ -66,7 +66,7 @@ pub(crate) fn collaborators(
         },
         invalidation,
         registry: empty_registry(),
-    })
+    }
 }
 
 // No MCP server catalog is composed into this state yet, so the grants check reads an empty registry.

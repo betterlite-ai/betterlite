@@ -6,12 +6,13 @@ use crate::routes::tests::state_for;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
-#[test]
-fn regenerate_route_evicts_through_the_slot_invalidation() {
+#[tokio::test]
+async fn regenerate_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
-    let shared = Slot::invalidation(&state).expect("the slot composes");
-    let shared_cache = Slot::gateway_cache(&state).expect("the slot composes");
-    let collabs = super::wiring::collaborators(&state, None).expect("the regenerate route builds");
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
+    let shared_cache = Slot::gateway_cache(&state).expect("the installed slot hands out its cache");
+    let collabs = super::wiring::collaborators(&state, None);
     let invalidation = collabs
         .invalidation
         .as_ref()

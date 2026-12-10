@@ -51,4 +51,5 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error messages}

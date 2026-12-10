@@ -9,27 +9,32 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
 use betterlite_auth::auth_key_validation::ports::{TeamLookup, TeamSource as _};
 use betterlite_auth::identity_store::IdentityStore;
+use betterlite_auth::team_budget_admission::sources::MembershipSource as _;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::InstalledKeys;
+use super::{InstalledKeys, Slot};
+use crate::app::spend::cli_writer_store;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -200,6 +205,43 @@ async fn seed_team(fixture: &PostgresFixture, team_id: &str, metadata: &str) {
         )
         .await
         .expect("the seeded team inserts");
+}
+
+// the budget the member checks read through the membership's included row
+async fn seed_membership(fixture: &PostgresFixture) {
+    let (client, _driver) = connect(fixture).await;
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, created_by, updated_by) VALUES ('budget-member', 10.0, 'tester', 'tester')"#,
+            &[],
+        )
+        .await
+        .expect("the seeded budget inserts");
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id) VALUES ('member-owner', 'team-red', 'budget-member')"#,
+            &[],
+        )
+        .await
+        .expect("the seeded membership inserts");
+}
+
+async fn update_member_budget(fixture: &PostgresFixture, max_budget: &str) {
+    let (client, _driver) = connect(fixture).await;
+    let statement = format!(
+        r#"UPDATE "LiteLLM_BudgetTable" SET max_budget = {max_budget} WHERE budget_id = 'budget-member'"#
+    );
+    client
+        .execute(statement.as_str(), &[])
+        .await
+        .expect("the budget update lands");
+}
+
+fn budget_of(membership: &LiteLLMTeamMembership) -> Option<Decimal> {
+    match membership.litellm_budget_table.as_ref()? {
+        MembershipBudget::Full(row) => row.budget.max_budget,
+        MembershipBudget::Base(row) => row.max_budget,
+    }
 }
 
 #[tokio::test]
@@ -468,6 +510,79 @@ async fn installs_once() {
         .authenticator()
         .expect("the installed authenticator stays");
     assert!(Arc::ptr_eq(&installed, &reinstalled));
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+// The accessors only read what the one installation stored, so a concurrent caller never builds a second composition.
+#[tokio::test]
+async fn accessors_share_the_one_installation() {
+    let state = state_for(&shared_config());
+    assert!(state.auth_key_lookup.authenticator().is_none());
+    assert!(Slot::invalidation(&state).is_none());
+    assert!(Slot::gateway_cache(&state).is_none());
+    let observed = async {
+        let mut seen = Vec::new();
+        for _ in 0..64 {
+            if let Some(writer) = Slot::invalidation(&state) {
+                seen.push(writer);
+            }
+            yield_now().await;
+        }
+        seen
+    };
+    let (first, second, seen) =
+        tokio::join!(Slot::install(&state), Slot::install(&state), observed);
+    let first = first.expect("the first install builds the composition");
+    let second = second.expect("the second install shares the composition");
+    assert!(Arc::ptr_eq(&first, &second));
+    let installed = Slot::invalidation(&state).expect("the installation hands out its writer");
+    assert!(Slot::gateway_cache(&state).is_some());
+    for writer in seen {
+        assert!(Arc::ptr_eq(&writer, &installed));
+    }
+}
+
+// A budget reset evicts the membership the central checks read, not a cache of the route's own.
+#[tokio::test]
+async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
+    let fixture = database().await;
+    seed_team(&fixture, "team-red", "{}").await;
+    seed_membership(&fixture).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(
+            &state,
+            || cli_writer_store(&state),
+            &state.auth_key_lookup.tasks,
+        )
+        .expect("the central ports build");
+    let memberships = ports
+        .member_checks
+        .memberships
+        .as_deref()
+        .expect("the database installs the membership source");
+    let warmed = memberships
+        .team_membership("member-owner", "team-red")
+        .await
+        .expect("the membership loads")
+        .expect("the member exists");
+    assert_eq!(budget_of(&warmed), Some(Decimal::new(10, 0)));
+    update_member_budget(&fixture, "20.0").await;
+    let invalidation = Slot::invalidation(&state).expect("the slot hands out its writer");
+    let inflight = MembershipInflight::<()>::default();
+    invalidation
+        .invalidate_team_member_spend(&inflight, "member-owner", "team-red", None)
+        .await
+        .expect("the eviction reaches the shared cache");
+    let reset = memberships
+        .team_membership("member-owner", "team-red")
+        .await
+        .expect("the membership reloads")
+        .expect("the member still exists");
+    assert_eq!(budget_of(&reset), Some(Decimal::new(20, 0)));
     fixture.close_async().await.expect("the fixture closes");
 }
 

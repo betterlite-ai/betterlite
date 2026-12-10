@@ -53,10 +53,11 @@ fn the_reset_paths_are_litellms() {
     assert_eq!(BUDGET_PATH, "/team/{team_id}/member/{user_id}/reset_budget");
 }
 
-#[test]
-fn resets_route_evicts_through_the_slot_invalidation() {
+#[tokio::test]
+async fn resets_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
-    let shared = Slot::invalidation(&state).expect("the slot composes");
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
     let resets = GatewaySpendReset::new(&state);
     let invalidation = resets
         .invalidation

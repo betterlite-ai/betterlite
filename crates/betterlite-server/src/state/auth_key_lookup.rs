@@ -46,48 +46,32 @@ impl Slot {
 
     #[must_use]
     pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        match &*self
-            .installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Installed::Ready(composed) => Some(Arc::clone(&composed.authenticator)),
-            Installed::Failed | Installed::Unbuilt => None,
-        }
+        let ready = Self::composed(self)?;
+        Some(Arc::clone(&ready.authenticator))
     }
 
-    // The shared writer the management routes evict through; the first caller builds the composition that installs it.
+    // The shared writer the management routes evict through; None until the server installs the one composition.
     #[must_use]
     pub(crate) fn invalidation(state: &Arc<ServerState>) -> Option<Arc<AuthInvalidation>> {
-        let Some(composed) = Self::composed(state) else {
-            return None;
-        };
-        let invalidation = Arc::clone(&composed.invalidation);
-        Some(invalidation)
+        let ready = Self::composed(&state.auth_key_lookup)?;
+        Some(Arc::clone(&ready.invalidation))
     }
 
     // The gateway cache inside that same composition, which the team and org lookups read through.
     #[must_use]
     pub(crate) fn gateway_cache(state: &Arc<ServerState>) -> Option<Arc<GatewayCache>> {
-        let Some(composed) = Self::composed(state) else {
-            return None;
-        };
-        let cache = Arc::clone(&composed.cache);
-        Some(cache)
+        let ready = Self::composed(&state.auth_key_lookup)?;
+        Some(Arc::clone(&ready.cache))
     }
 
-    // Route builders mount synchronously, so this composes on the caller when nothing has yet; every later caller shares it.
-    fn composed(state: &Arc<ServerState>) -> Option<Arc<Composed>> {
-        let slot = &state.auth_key_lookup;
-        let mut installed = slot
+    // Reads what the one installation stored; an accessor never builds a composition of its own.
+    fn composed(slot: &Slot) -> Option<Arc<Composed>> {
+        let installed = slot
             .installed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*installed, Installed::Unbuilt) {
-            *installed = install_now(state, &slot.tasks);
-        }
         match &*installed {
-            Installed::Ready(composed) => Some(Arc::clone(composed)),
+            Installed::Ready(ready) => Some(Arc::clone(ready)),
             Installed::Failed | Installed::Unbuilt => None,
         }
     }
@@ -137,16 +121,6 @@ impl Slot {
         match &*installed {
             Installed::Ready(composed) => Some(Arc::clone(&composed.authenticator)),
             Installed::Failed | Installed::Unbuilt => None,
-        }
-    }
-}
-
-fn install_now(state: &Arc<ServerState>, tasks: &TaskTracker) -> Installed {
-    match compose(state, tasks) {
-        Ok(composed) => Installed::Ready(Arc::new(composed)),
-        Err(error) => {
-            tracing::error!(%error, "the database key authentication did not install");
-            Installed::Failed
         }
     }
 }

@@ -12,10 +12,11 @@ use crate::routes::tests::state_for;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
-#[test]
-fn block_route_evicts_through_the_slot_invalidation() {
+#[tokio::test]
+async fn block_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
-    let shared = Slot::invalidation(&state).expect("the slot composes");
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
     let built = super::deps::build(&state).expect("the block route builds");
     let invalidation = built
         .invalidation

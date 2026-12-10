@@ -19,9 +19,7 @@ mod wiring;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let Some(collabs) = wiring::collaborators(state, cli_writer_store(state)) else {
-        return Router::new();
-    };
+    let collabs = wiring::collaborators(state, cli_writer_store(state));
     scheduler::install(&collabs);
     http::mount(Arc::new(collabs))
 }

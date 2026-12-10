@@ -74,10 +74,11 @@ async fn text_of(response: Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-#[test]
-fn create_route_evicts_through_the_slot_invalidation() {
+#[tokio::test]
+async fn create_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
-    let shared = Slot::invalidation(&state).expect("the slot composes");
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
     let engine = super::engine::build(&state);
     let invalidation = engine
         .invalidation

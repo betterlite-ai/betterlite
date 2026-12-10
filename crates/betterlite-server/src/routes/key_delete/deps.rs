@@ -22,11 +22,11 @@ pub(crate) struct KeyDeleteState {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
+pub(crate) fn build(state: &Arc<ServerState>) -> Arc<KeyDeleteState> {
     let invalidation = Slot::invalidation(state);
     let database = cli_writer_store(state);
     let jwt = database.as_ref().map(|store| mappings(state, store));
-    Some(Arc::new(KeyDeleteState {
+    Arc::new(KeyDeleteState {
         database,
         jwt,
         cache: SharedCacheEviction {
@@ -35,7 +35,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
         invalidation,
         availability: Availability::default(),
         notices: Arc::clone(&state.proxy_diagnostics.notices),
-    }))
+    })
 }
 
 #[cfg_attr(test, mutants::skip)]
