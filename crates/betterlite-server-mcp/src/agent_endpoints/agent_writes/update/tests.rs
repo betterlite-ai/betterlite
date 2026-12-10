@@ -223,9 +223,9 @@ async fn patch_with_a_nameless_card_leaves_the_card_name_out() {
 #[tokio::test]
 async fn a_failed_registry_write_answers_500_after_the_deregistration() {
     let fake_store = store(OLD_AGENT);
-    let mut fake_registry = FakeRegistry::empty();
-    fake_registry.register_failure = true;
-    let fake_registry = Arc::new(fake_registry);
+    let mut failing_registry = FakeRegistry::empty();
+    failing_registry.register_failure = true;
+    let fake_registry = Arc::new(failing_registry);
     let reply = write(
         "PUT",
         RENAME_CARD_BODY,

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod support;
+pub(crate) mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -125,7 +125,7 @@ async fn a_body_that_does_not_fit_answers_422_before_the_feature_check() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let reply = send(
+    let patch_reply = send(
         state(store(), reads(None), urls(), registry(), deny()),
         "PATCH",
         AGENT_PATH,
@@ -133,7 +133,7 @@ async fn a_body_that_does_not_fit_answers_422_before_the_feature_check() {
         Some(&admin),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(patch_reply.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[rstest]

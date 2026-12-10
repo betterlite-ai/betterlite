@@ -159,19 +159,19 @@ async fn create_pre_generates_the_agent_id_only_with_a_card() {
         );
         assert!(value.get("supportedInterfaces").is_none());
     }
-    let fake_store = plain_store();
-    let reply = post(
+    let plain_fake_store = plain_store();
+    let plain_reply = post(
         PLAIN_BODY,
         Some("admin-1"),
-        Arc::clone(&fake_store),
+        Arc::clone(&plain_fake_store),
         registry(),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let records = fake_store.records();
-    let added = records.added.first().unwrap();
-    assert!(added.agent_id.is_none());
-    assert!(added.agent.agent_card_params.is_none());
+    assert_eq!(plain_reply.status, StatusCode::OK);
+    let plain_records = plain_fake_store.records();
+    let plain_added = plain_records.added.first().unwrap();
+    assert!(plain_added.agent_id.is_none());
+    assert!(plain_added.agent.agent_card_params.is_none());
 }
 
 #[tokio::test]
@@ -208,11 +208,11 @@ async fn create_stores_the_caller_id_or_unknown_as_the_creator() {
         fake_store.records().added.first().unwrap().created_by,
         "admin-1"
     );
-    let fake_store = plain_store();
-    let reply = post(PLAIN_BODY, None, Arc::clone(&fake_store), registry()).await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let anonymous_store = plain_store();
+    let anonymous_reply = post(PLAIN_BODY, None, Arc::clone(&anonymous_store), registry()).await;
+    assert_eq!(anonymous_reply.status, StatusCode::OK);
     assert_eq!(
-        fake_store.records().added.first().unwrap().created_by,
+        anonymous_store.records().added.first().unwrap().created_by,
         "unknown"
     );
 }

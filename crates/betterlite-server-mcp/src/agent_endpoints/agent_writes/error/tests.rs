@@ -79,32 +79,41 @@ async fn a_name_conflict_is_400_and_a_missing_agent_is_404() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(detail(&body), "Agent with name writer already exists");
-    let (status, body) = answer(AgentWriteError::NotFound {
+    let (missing_status, missing_body) = answer(AgentWriteError::NotFound {
         detail: String::from("Agent with ID agent-1 not found in DB."),
     })
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(detail(&body), "Agent with ID agent-1 not found in DB.");
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        detail(&missing_body),
+        "Agent with ID agent-1 not found in DB."
+    );
 }
 
 #[tokio::test]
 async fn the_database_and_payload_failures_answer_their_statuses() {
-    let (status, body) = answer(AgentWriteError::NoDatabase {
+    let (database_status, database_body) = answer(AgentWriteError::NoDatabase {
         detail: "Prisma client not initialized",
     })
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail(&body), "Prisma client not initialized");
-    let (status, body) = answer(AgentWriteError::PayloadTooLarge).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(detail(&body), "the request body is too large");
-    let (status, body) = answer(AgentWriteError::EmptyRedaction).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail(&body), "the agent response could not be built");
+    assert_eq!(database_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(detail(&database_body), "Prisma client not initialized");
+    let (payload_status, payload_body) = answer(AgentWriteError::PayloadTooLarge).await;
+    assert_eq!(payload_status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(detail(&payload_body), "the request body is too large");
+    let (redaction_status, redaction_body) = answer(AgentWriteError::EmptyRedaction).await;
+    assert_eq!(redaction_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        detail(&redaction_body),
+        "the agent response could not be built"
+    );
     let source = serde_json::from_str::<u32>("not a number").unwrap_err();
-    let (status, body) = answer(AgentWriteError::IdentityJson(source)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail(&body), "the identity request could not be built");
+    let (identity_status, identity_body) = answer(AgentWriteError::IdentityJson(source)).await;
+    assert_eq!(identity_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        detail(&identity_body),
+        "the identity request could not be built"
+    );
 }
 
 #[tokio::test]

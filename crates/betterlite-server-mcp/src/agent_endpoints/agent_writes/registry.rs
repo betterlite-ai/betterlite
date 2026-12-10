@@ -1,7 +1,7 @@
 use betterlite_auth::agent_policy::AgentKillSwitchConfig as PolicyKillSwitch;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::agent_registry::AgentRegistryApi;
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::json::AgentJson;
 use thiserror::Error;
