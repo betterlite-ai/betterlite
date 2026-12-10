@@ -76,6 +76,7 @@ class FakeCache(CacheApi):
     def __init__(self, settings: dict[str, JsonValue]) -> None:
         self.entries: dict[str, JsonValue] = {UI_SETTINGS_CACHE_KEY: settings}
 
+    @override
     async def async_get_cache(self, key: str, **_kwargs: JsonValue) -> JsonValue:
         return self.entries.get(key)
 

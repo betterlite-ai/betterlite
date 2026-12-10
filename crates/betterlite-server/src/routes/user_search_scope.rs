@@ -130,6 +130,9 @@ async fn search(
 // the two HTTPException branches keep their detail objects; the outage carries B1217's ProxyException
 #[cfg_attr(test, mutants::skip)]
 fn render(response: SearchResponse) -> Response {
-    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(response.body)).into_response()
+    (
+        StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(response.body),
+    )
+        .into_response()
 }
