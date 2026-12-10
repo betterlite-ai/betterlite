@@ -99,6 +99,7 @@ pub struct UserUpdate {
 pub struct KeyUpdateResult {
     pub token: SecretString,
     pub data: Option<LiteLLMVerificationToken>,
+    // The row dump preserves columns and JSON-string storage that the typed key model normalizes.
     pub stored: Option<DbRecord>,
 }
 
