@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
-use super::{Scripted, Step, by_email, matched};
+use super::{Scripted, Step, by_email, fail, matched};
 use crate::key_patch_fields::Row;
 use crate::user_update::effects::{UserSelector, UserUpdateAudit, UserUpdateEffects};
 use crate::user_update::error::UserUpdateError;
@@ -117,45 +117,41 @@ impl UserUpdateEffects for Scripted {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserUpdateError> {
-        self.record(Step::Reread {
+        let reread = self.reread.clone();
+        self.effect(Step::Reread {
             user_id: user_id.to_owned(),
-        });
-        fail(self.reread_error, "the reread failed")?;
-        Ok(self.reread.clone())
+        })?;
+        Ok(reread)
     }
 
     async fn revoke_ui_sessions(&self, user_id: &str) -> Result<usize, UserUpdateError> {
-        self.record(Step::Revoke {
+        self.effect(Step::Revoke {
             user_id: user_id.to_owned(),
-        });
-        fail(self.revoke_error, "the revocation failed")?;
+        })?;
         Ok(1)
     }
 
     fn schedule_audit(&self, audit: UserUpdateAudit) -> Result<(), UserUpdateError> {
-        self.record(Step::Audit {
+        self.effect(Step::Audit {
             user_id: audit.user_id,
             changed_by: audit.changed_by,
             before_value: audit.before_value,
             after_value: audit.after_value,
-        });
-        fail(self.audit_error, "the audit sink failed")?;
+        })?;
         Ok(())
     }
 
     async fn invalidate_spend(&self, user_id: &str) -> Result<(), UserUpdateError> {
-        self.record(Step::InvalidateSpend {
+        self.effect(Step::InvalidateSpend {
             user_id: user_id.to_owned(),
-        });
-        fail(self.spend_error, "the spend counter failed")?;
+        })?;
         Ok(())
     }
 
     async fn evict_user(&self, user_id: &str) -> Result<(), UserUpdateError> {
-        self.record(Step::Evict {
+        self.effect(Step::Evict {
             user_id: user_id.to_owned(),
-        });
-        fail(self.evict_error, "the eviction failed")?;
+        })?;
         Ok(())
     }
 
@@ -166,11 +162,4 @@ impl UserUpdateEffects for Scripted {
         fail(self.failing_keys.contains(key), "the cache delete failed")?;
         Ok(())
     }
-}
-
-fn fail(failed: bool, message: &str) -> Result<(), UserUpdateError> {
-    if failed {
-        return Err(UserUpdateError::Plain(message.to_owned()));
-    }
-    Ok(())
 }

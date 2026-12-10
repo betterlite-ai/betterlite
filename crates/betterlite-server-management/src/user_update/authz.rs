@@ -49,7 +49,7 @@ pub fn check_target_authz(
             "Only proxy admins can modify user roles.",
         ));
     }
-    let Some(existing) = existing else {
+    let Some(found) = existing else {
         if !caller.is_proxy_admin() {
             return Err(UserUpdateError::http_error(
                 404,
@@ -58,7 +58,7 @@ pub fn check_target_authz(
         }
         return Ok(());
     };
-    if caller.is_proxy_admin() || caller.user_id.as_deref() == Some(existing.user_id.as_str()) {
+    if caller.is_proxy_admin() || caller.user_id.as_deref() == Some(found.user_id.as_str()) {
         return Ok(());
     }
     Err(UserUpdateError::http_error(

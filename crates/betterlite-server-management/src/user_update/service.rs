@@ -62,8 +62,9 @@ pub async fn update_single_user(
     params::check_finite_spend(&values)?;
     apply_object_permission(request, existing.as_ref(), &mut values, effects).await?;
 
-    let written = write_user(targets.user_id, targets.user_email, &mut values, effects).await?;
-    let Some(written) = written else {
+    let Some(written) =
+        write_user(targets.user_id, targets.user_email, &mut values, effects).await?
+    else {
         return Err(UserUpdateError::http_error(400, "Failed to update user"));
     };
     let context = AfterWrite {
@@ -173,8 +174,8 @@ async fn write_user(
     };
     values.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
     let response = effects.update_user(user_id, values).await?;
-    Ok(response.map(|response| Written {
-        response,
+    Ok(response.map(|payload| Written {
+        response: payload,
         user_id: user_id.to_owned(),
         bare_model: false,
     }))
@@ -193,8 +194,8 @@ async fn write_by_email(
             JsonData::String(first.user_id.clone()),
         );
         let response = effects.update_user(&first.user_id, values).await?;
-        return Ok(response.map(|response| Written {
-            response,
+        return Ok(response.map(|payload| Written {
+            response: payload,
             user_id: first.user_id.clone(),
             bare_model: false,
         }));
@@ -203,8 +204,8 @@ async fn write_by_email(
     values.insert("user_id".to_owned(), JsonData::String(user_id.clone()));
     values.insert("user_email".to_owned(), JsonData::String(email.to_owned()));
     let response = effects.insert_user(values).await?;
-    Ok(response.map(|response| Written {
-        response,
+    Ok(response.map(|payload| Written {
+        response: payload,
         user_id,
         bare_model: true,
     }))

@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use crate::user_update::entitlement::entitlement_cache_keys;
 use crate::user_update::error::UserUpdateError;
-use crate::user_update::tests::fixtures::{Scripted, Step};
+use crate::user_update::tests::fixtures::{Scripted, ScriptedFailure, Step};
 
 use super::support::{admin, row, run, run_changed_by};
 
@@ -55,7 +55,7 @@ async fn password_revokes_all_after_write() {
 #[tokio::test]
 async fn password_revoke_failure_success() {
     let mut effects = Scripted::connected();
-    effects.revoke_error = true;
+    effects.failures.insert(ScriptedFailure::Revoke);
     run(password_request(), &admin(), &effects)
         .await
         .expect("a swallowed revocation failure does not undo the write");
@@ -68,6 +68,7 @@ async fn password_revoke_failure_success() {
 async fn audit_missing_and_warning() {
     missing_reread_skips_audit().await;
     failing_reread_warns_and_continues().await;
+    sink_failure_is_swallowed().await;
     changed_audit_carries_before_and_after().await;
     caller_is_the_default_changed_by().await;
 }
@@ -83,11 +84,25 @@ async fn missing_reread_skips_audit() {
 
 async fn failing_reread_warns_and_continues() {
     let mut failing = Scripted::connected();
-    failing.reread_error = true;
+    failing.failures.insert(ScriptedFailure::Reread);
     run(r#"{"user_id":"u-1","user_alias":"A"}"#, &admin(), &failing)
         .await
         .expect("a reread failure warns and continues");
     assert!(!failing.executed("audit"));
+}
+
+async fn sink_failure_is_swallowed() {
+    let mut failing_sink = Scripted::connected();
+    failing_sink.reread = Some(row(r#"{"user_id":"u-1","user_alias":"New"}"#));
+    failing_sink.failures.insert(ScriptedFailure::Audit);
+    run(
+        r#"{"user_id":"u-1","user_alias":"New"}"#,
+        &admin(),
+        &failing_sink,
+    )
+    .await
+    .expect("a failed audit sink warns and the update still succeeds");
+    assert!(failing_sink.executed("audit"));
 }
 
 async fn changed_audit_carries_before_and_after() {
@@ -108,15 +123,15 @@ async fn changed_audit_carries_before_and_after() {
     assert_eq!(audit.1, Some(String::from("changer")));
     let before: JsonData = serde_json::from_str(&audit.2.expect("the before value")).expect("JSON");
     let after: JsonData = serde_json::from_str(&audit.3).expect("JSON");
-    let (JsonData::Object(before), JsonData::Object(after)) = (before, after) else {
+    let (JsonData::Object(before_fields), JsonData::Object(after_fields)) = (before, after) else {
         panic!("both audit values are JSON objects");
     };
     assert_eq!(
-        before.get("user_alias"),
+        before_fields.get("user_alias"),
         Some(&JsonData::String(String::from("Old")))
     );
     assert_eq!(
-        after.get("user_alias"),
+        after_fields.get("user_alias"),
         Some(&JsonData::String(String::from("New")))
     );
 }
@@ -230,7 +245,7 @@ async fn spend_failure_surfaces_after_write() {
         r#"{"user_id":"u-1","object_permission_id":"perm-old"}"#,
     )];
     spending.permission_id = Some(String::from("perm-new"));
-    spending.spend_error = true;
+    spending.failures.insert(ScriptedFailure::Spend);
     let failure = run(
         r#"{"user_id":"u-1","spend":5,"object_permission":{"mcp_servers":["github"]}}"#,
         &admin(),
@@ -254,7 +269,7 @@ async fn eviction_failure_stops_entitlement_deletes() {
         r#"{"user_id":"u-1","object_permission_id":"perm-old"}"#,
     )];
     evicting.permission_id = Some(String::from("perm-new"));
-    evicting.evict_error = true;
+    evicting.failures.insert(ScriptedFailure::Evict);
     let failure = run(
         r#"{"user_id":"u-1","max_budget":5,"object_permission":{"mcp_servers":["github"]}}"#,
         &admin(),
@@ -439,11 +454,11 @@ async fn http_error_auth_mapping() {
     assert_eq!(exception.code, "403");
 
     let detail = UserUpdateError::http_error(404, "User not found.");
-    let exception = detail.route_exception();
-    assert_eq!(exception.message, "{'error': 'User not found.'}");
-    assert_eq!(exception.error_type, "auth_error");
-    assert_eq!(exception.param, Some(String::from("None")));
-    assert_eq!(exception.code, "404");
+    let error_exception = detail.route_exception();
+    assert_eq!(error_exception.message, "{'error': 'User not found.'}");
+    assert_eq!(error_exception.error_type, "auth_error");
+    assert_eq!(error_exception.param, Some(String::from("None")));
+    assert_eq!(error_exception.code, "404");
 }
 
 #[tokio::test]

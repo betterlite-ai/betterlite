@@ -10,6 +10,23 @@ use crate::user_update::error::UserUpdateError;
 
 mod effects;
 
+// The effects a case can make fail; the scripted fixture records them as a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ScriptedFailure {
+    Audit,
+    Evict,
+    Reread,
+    Revoke,
+    Spend,
+}
+
+// The permission row an upsert step was given: Fresh when the caller had none, otherwise its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UpsertedPermission {
+    Fresh,
+    Existing(String),
+}
+
 // One effect the service ran, in call order, with the arguments the tests read back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -97,9 +114,11 @@ impl Step {
     }
 
     #[must_use]
-    pub(crate) fn into_upserted_permission(self) -> Option<Option<String>> {
+    pub(crate) fn into_upserted_permission(self) -> Option<UpsertedPermission> {
         if let Self::UpsertPermission { existing_id } = self {
-            return Some(existing_id);
+            let upserted =
+                existing_id.map_or(UpsertedPermission::Fresh, UpsertedPermission::Existing);
+            return Some(upserted);
         }
         None
     }
@@ -111,17 +130,13 @@ pub(crate) struct Scripted {
     pub(crate) rows: Vec<LiteLLMUserTable>,
     pub(crate) second_read: Option<Vec<LiteLLMUserTable>>,
     pub(crate) reread: Option<LiteLLMUserTable>,
-    pub(crate) reread_error: bool,
     pub(crate) permission_id: Option<String>,
     pub(crate) permission_error: Option<UserUpdateError>,
     pub(crate) hash_error: Option<UserUpdateError>,
     pub(crate) metadata_error: Option<UserUpdateError>,
     pub(crate) update_response: Option<JsonData>,
     pub(crate) insert_response: Option<JsonData>,
-    pub(crate) revoke_error: bool,
-    pub(crate) audit_error: bool,
-    pub(crate) spend_error: bool,
-    pub(crate) evict_error: bool,
+    pub(crate) failures: BTreeSet<ScriptedFailure>,
     pub(crate) failing_keys: BTreeSet<String>,
     // B894 copies the stored metadata into the patch; a case that reads patch values leaves this off.
     pub(crate) metadata_passthrough: bool,
@@ -144,17 +159,13 @@ impl Scripted {
             rows: Vec::new(),
             second_read: None,
             reread: None,
-            reread_error: false,
             permission_id: None,
             permission_error: None,
             hash_error: None,
             metadata_error: None,
             update_response: Some(dict_response("updated-user")),
             insert_response: Some(JsonData::Object(BTreeMap::new())),
-            revoke_error: false,
-            audit_error: false,
-            spend_error: false,
-            evict_error: false,
+            failures: BTreeSet::new(),
             failing_keys: BTreeSet::new(),
             metadata_passthrough: false,
             extra_values: BTreeMap::new(),
@@ -180,6 +191,16 @@ impl Scripted {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(step);
+    }
+
+    // Records the effect, then raises when the case scripted this effect to fail.
+    fn effect(&self, step: Step) -> Result<(), UserUpdateError> {
+        let failure = failure_for(&step);
+        self.record(step);
+        let Some((kind, message)) = failure else {
+            return Ok(());
+        };
+        fail(self.failures.contains(&kind), message)
     }
 
     // The last write the service attempted, whichever branch produced it.
@@ -220,6 +241,32 @@ impl Scripted {
             .filter_map(Step::into_delete_key)
             .collect()
     }
+}
+
+// The failure each effect can be scripted to raise, and the message it reports.
+const fn failure_for(step: &Step) -> Option<(ScriptedFailure, &'static str)> {
+    match step {
+        Step::Reread { .. } => Some((ScriptedFailure::Reread, "the reread failed")),
+        Step::Revoke { .. } => Some((ScriptedFailure::Revoke, "the revocation failed")),
+        Step::Audit { .. } => Some((ScriptedFailure::Audit, "the audit sink failed")),
+        Step::InvalidateSpend { .. } => Some((ScriptedFailure::Spend, "the spend counter failed")),
+        Step::Evict { .. } => Some((ScriptedFailure::Evict, "the eviction failed")),
+        Step::Hash { .. }
+        | Step::FindFirst { .. }
+        | Step::PrepareMetadata { .. }
+        | Step::UpsertPermission { .. }
+        | Step::Update { .. }
+        | Step::Insert { .. }
+        | Step::DeleteKey { .. }
+        | Step::EmailMatches { .. } => None,
+    }
+}
+
+fn fail(failed: bool, message: &str) -> Result<(), UserUpdateError> {
+    if failed {
+        return Err(UserUpdateError::Plain(message.to_owned()));
+    }
+    Ok(())
 }
 
 fn matched<'rows>(

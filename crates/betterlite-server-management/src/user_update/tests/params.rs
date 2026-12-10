@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_core::budget_reset::{ResetClocks, budget_duration_error};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -176,7 +177,7 @@ async fn duration_rejects_invalid() {
     assert_eq!(status, 400);
     let expected = budget_duration_error(
         Some("not-a-duration"),
-        &betterlite_config::sections::budget_reset::BudgetResetSettings::default(),
+        &BudgetResetSettings::default(),
         ResetClocks {
             reset_now: now(),
             calendar_now: now(),
@@ -192,7 +193,7 @@ async fn duration_rejects_invalid() {
 #[tokio::test]
 async fn internal_role_defaults() {
     let config = Defaults {
-        max_internal_user_budget: Some(Number::from(100)),
+        max_internal_user_budget: Some(Number::from(100_i32)),
         internal_user_budget_duration: Some(String::from("30d")),
     };
     let effects = Scripted::connected();
@@ -218,15 +219,15 @@ async fn internal_role_defaults() {
     )
     .await
     .expect("the update succeeds");
-    let values = values_of(&explicit);
-    assert_eq!(values.get("max_budget"), Some(&number(9)));
-    assert_eq!(values.get("budget_duration"), Some(&text("30d")));
+    let explicit_values = values_of(&explicit);
+    assert_eq!(explicit_values.get("max_budget"), Some(&number(9)));
+    assert_eq!(explicit_values.get("budget_duration"), Some(&text("30d")));
 }
 
 #[tokio::test]
 async fn explicit_null_suppresses_defaults() {
     let config = Defaults {
-        max_internal_user_budget: Some(Number::from(100)),
+        max_internal_user_budget: Some(Number::from(100_i32)),
         internal_user_budget_duration: Some(String::from("30d")),
     };
     let effects = Scripted::connected();
@@ -264,15 +265,19 @@ async fn spend_nonfinite_before_write() {
 
     let mut effects = Scripted::connected();
     effects.extra_values.insert("spend".to_owned(), value);
-    let failure = run(r#"{"user_id":"u-1"}"#, &admin(), &effects)
+    let write_failure = run(r#"{"user_id":"u-1"}"#, &admin(), &effects)
         .await
         .expect_err("the guard runs before any write");
-    let UserUpdateError::Http { status, detail } = failure else {
+    let UserUpdateError::Http {
+        status: write_status,
+        detail: write_detail,
+    } = write_failure
+    else {
         panic!("expected an HTTPException");
     };
-    assert_eq!(status, 400);
+    assert_eq!(write_status, 400);
     assert_eq!(
-        detail,
+        write_detail,
         UpdateDetail::Error(String::from("spend must be a finite number. Received: inf"))
     );
     assert!(!effects.executed("upsert_permission"));

@@ -60,12 +60,11 @@ fn validate_budget_config(
             continue;
         }
         let accepted = match (key.as_str(), value) {
-            ("max_budget" | "budget_limit", JsonData::Null) => true,
+            ("max_budget" | "budget_limit" | "tpm_limit" | "rpm_limit", JsonData::Null)
+            | ("budget_duration" | "time_period", JsonData::Null | JsonData::String(_)) => true,
             ("max_budget" | "budget_limit", JsonData::Number(number)) => {
                 finite_number_text(&number.to_string()).is_some()
             }
-            ("budget_duration" | "time_period", JsonData::Null | JsonData::String(_)) => true,
-            ("tpm_limit" | "rpm_limit", JsonData::Null) => true,
             ("tpm_limit" | "rpm_limit", JsonData::Number(number)) => integer_of(number).is_some(),
             (
                 "max_budget" | "budget_duration" | "tpm_limit" | "rpm_limit" | "budget_limit"

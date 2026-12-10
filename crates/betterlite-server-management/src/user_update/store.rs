@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::Arc;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -39,7 +40,7 @@ pub enum WriteFieldsError {
     #[error("{source}")]
     Mapping {
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: Box<dyn Error + Send + Sync>,
     },
 }
 
@@ -73,7 +74,7 @@ impl PostgresUserUpdates {
             .ok_or_else(|| UserUpdateError::Plain(String::from("Not connected to DB!")))
     }
 
-    const fn ports(&self) -> WritePorts<'_> {
+    const fn ports() -> WritePorts<'static> {
         WritePorts {
             clock: &SystemWriteClock,
             jitter: &NoJitter,

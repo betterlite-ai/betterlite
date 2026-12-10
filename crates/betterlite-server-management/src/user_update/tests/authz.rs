@@ -218,16 +218,16 @@ async fn protected_field_error_order() {
 
     let mut second = Scripted::connected();
     second.rows = vec![row(r#"{"user_id":"u-1"}"#)];
-    let failure = run(
+    let second_failure = run(
         r#"{"user_id":"u-1","spend":0,"object_permission":{}}"#,
         &internal("u-1"),
         &second,
     )
     .await
     .expect_err("spend precedes object_permission");
-    let (_, detail) = http_failure(failure);
+    let (_, second_detail) = http_failure(second_failure);
     assert_eq!(
-        detail,
+        second_detail,
         UpdateDetail::Error(String::from(
             "Non-admin users cannot modify 'spend' on their own record. Contact your proxy admin."
         ))

@@ -9,6 +9,13 @@ pub struct WrittenUser<'written> {
     pub bare_model: bool,
 }
 
+// before_for_audit's three outcomes: stop (the old row cannot be encoded), no old row, or its dump.
+enum BeforeAudit {
+    Stop,
+    Missing,
+    Value(String),
+}
+
 // _schedule_user_update_audit_log: reread the row and hand the sink a future; every failure warns.
 pub async fn schedule_update_audit(
     effects: &dyn UserUpdateEffects,
@@ -30,8 +37,10 @@ pub async fn schedule_update_audit(
     let Some(after_value) = dump_for_audit(&updated, written.user_id) else {
         return;
     };
-    let Some(before_value) = before_for_audit(existing) else {
-        return;
+    let before_value = match before_for_audit(existing) {
+        BeforeAudit::Stop => return,
+        BeforeAudit::Missing => None,
+        BeforeAudit::Value(dump) => Some(dump),
     };
     submit_update_audit(
         effects,
@@ -58,29 +67,28 @@ async fn reread_for_audit(
 }
 
 fn dump_for_audit(updated: &LiteLLMUserTable, user_id: &str) -> Option<String> {
-    match user_row_dump(updated) {
-        Ok(text) => Some(text),
-        Err(_) => {
+    user_row_dump(updated).map_or_else(
+        |_error| {
             tracing::warn!(
                 user_id,
                 "Failed to create audit log for user: the updated row cannot be encoded"
             );
             None
-        }
-    }
+        },
+        Some,
+    )
 }
 
-// None stops the audit (an unencodable row); Some(None) means there was no earlier row.
-fn before_for_audit(existing: Option<&LiteLLMUserTable>) -> Option<Option<String>> {
-    match existing {
-        Some(row) => match user_row_dump(row) {
-            Ok(text) => Some(Some(text)),
-            Err(error) => {
-                tracing::warn!(error = %error, "Failed to create audit log for user");
-                None
-            }
-        },
-        None => Some(None),
+fn before_for_audit(existing: Option<&LiteLLMUserTable>) -> BeforeAudit {
+    let Some(row) = existing else {
+        return BeforeAudit::Missing;
+    };
+    match user_row_dump(row) {
+        Ok(text) => BeforeAudit::Value(text),
+        Err(error) => {
+            tracing::warn!(error = %error, "Failed to create audit log for user");
+            BeforeAudit::Stop
+        }
     }
 }
 

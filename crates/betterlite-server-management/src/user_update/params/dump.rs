@@ -26,43 +26,23 @@ fn dump_supplied_fields(
 ) -> Result<(), UserUpdateError> {
     let fields = &request.fields;
     let supplied = &fields.supplied;
-    let values: [(&str, bool, JsonData); 8] = [
-        (
-            "password",
-            supplied.contains("password"),
-            password_json(fields.password.as_ref()),
-        ),
-        ("spend", supplied.contains("spend"), to_json(&fields.spend)?),
-        (
-            "metadata",
-            supplied.contains("metadata"),
-            to_json(&fields.metadata)?,
-        ),
-        (
-            "user_alias",
-            supplied.contains("user_alias"),
-            to_json(&fields.user_alias)?,
-        ),
-        (
-            "user_role",
-            supplied.contains("user_role"),
-            to_json(&fields.user_role)?,
-        ),
-        (
-            "max_budget",
-            supplied.contains("max_budget"),
-            to_json(&fields.max_budget)?,
-        ),
-        (
-            "user_id",
-            request.user_id.is_some(),
-            to_json(&request.user_id)?,
-        ),
-        (
-            "user_email",
-            request.user_email.is_some(),
-            to_json(&request.user_email)?,
-        ),
+    let password = password_json(fields.password.as_ref());
+    let spend = to_json(&fields.spend)?;
+    let metadata = to_json(&fields.metadata)?;
+    let user_alias = to_json(&fields.user_alias)?;
+    let user_role = to_json(&fields.user_role)?;
+    let max_budget = to_json(&fields.max_budget)?;
+    let user_id = to_json(&request.user_id)?;
+    let user_email = to_json(&request.user_email)?;
+    let values = [
+        ("password", supplied.contains("password"), password),
+        ("spend", supplied.contains("spend"), spend),
+        ("metadata", supplied.contains("metadata"), metadata),
+        ("user_alias", supplied.contains("user_alias"), user_alias),
+        ("user_role", supplied.contains("user_role"), user_role),
+        ("max_budget", supplied.contains("max_budget"), max_budget),
+        ("user_id", request.user_id.is_some(), user_id),
+        ("user_email", request.user_email.is_some(), user_email),
     ];
     for (field, was_supplied, value) in values {
         if was_supplied {

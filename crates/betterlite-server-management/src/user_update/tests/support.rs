@@ -40,25 +40,25 @@ use crate::user_update::service::{UpdateCaller, UpdateSettings, update_single_us
 use crate::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 use crate::user_update::tests::fixtures::Scripted;
 
-pub fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
         .expect("a fixed instant")
         .with_timezone(&Utc)
 }
 
-pub fn json(text: &str) -> JsonValue {
+pub(crate) fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).expect("a JSON fixture")
 }
 
-pub fn parse(text: &str) -> UpdateUserRequest {
+pub(crate) fn parse(text: &str) -> UpdateUserRequest {
     UpdateUserRequest::from_value(&json(text)).expect("the request decodes")
 }
 
-pub fn row(text: &str) -> LiteLLMUserTable {
+pub(crate) fn row(text: &str) -> LiteLLMUserTable {
     serde_json::from_str(text).expect("a user row")
 }
 
-pub fn admin() -> CreateCaller {
+pub(crate) fn admin() -> CreateCaller {
     CreateCaller {
         user_id: Some(String::from("admin")),
         user_role: Some(UserRole::ProxyAdmin),
@@ -74,7 +74,7 @@ pub fn admin() -> CreateCaller {
     }
 }
 
-pub fn internal(user_id: &str) -> CreateCaller {
+pub(crate) fn internal(user_id: &str) -> CreateCaller {
     CreateCaller {
         user_id: Some(user_id.to_owned()),
         user_role: Some(UserRole::InternalUser),
@@ -90,7 +90,7 @@ pub fn internal(user_id: &str) -> CreateCaller {
     }
 }
 
-pub async fn execute(
+pub(crate) async fn execute(
     request: &UpdateUserRequest,
     caller: &CreateCaller,
     config: &Defaults,
@@ -117,7 +117,7 @@ pub async fn execute(
     .await
 }
 
-pub async fn run(
+pub(crate) async fn run(
     text: &str,
     caller: &CreateCaller,
     effects: &Scripted,
@@ -125,7 +125,7 @@ pub async fn run(
     run_changed_by(text, caller, effects, None).await
 }
 
-pub async fn run_changed_by(
+pub(crate) async fn run_changed_by(
     text: &str,
     caller: &CreateCaller,
     effects: &Scripted,
@@ -135,7 +135,7 @@ pub async fn run_changed_by(
     execute(&parse(text), caller, &config, changed_by, effects).await
 }
 
-pub async fn run_with(
+pub(crate) async fn run_with(
     request: &UpdateUserRequest,
     caller: &CreateCaller,
     config: &Defaults,
@@ -144,7 +144,7 @@ pub async fn run_with(
     execute(request, caller, config, None, effects).await
 }
 
-pub fn auth(fields: &[(&str, &str)]) -> UserAPIKeyAuth {
+pub(crate) fn auth(fields: &[(&str, &str)]) -> UserAPIKeyAuth {
     let input: BTreeMap<String, JsonData> = fields
         .iter()
         .map(|(name, value)| ((*name).to_owned(), JsonData::String((*value).to_owned())))
@@ -152,7 +152,7 @@ pub fn auth(fields: &[(&str, &str)]) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(input)).expect("a key auth")
 }
 
-pub fn cipher() -> StoredCipher<OsNonces, TracingDiagnostics> {
+pub(crate) fn cipher() -> StoredCipher<OsNonces, TracingDiagnostics> {
     StoredCipher {
         settings: CipherSettings {
             signing_key: Some(SecretString::from("b792-signing-key")),
@@ -306,7 +306,7 @@ fn text_array_value(field: &str, items: &[JsonData]) -> Result<TokenValue, Strin
 }
 
 // The production effects over an optional database; a case that reaches no store runs with None.
-pub fn postgres_effects(store: Option<PostgresStore>) -> PostgresUserUpdates {
+pub(crate) fn postgres_effects(store: Option<PostgresStore>) -> PostgresUserUpdates {
     PostgresUserUpdates {
         store: store.map(Arc::new),
         policy: PolicySettings::default(),

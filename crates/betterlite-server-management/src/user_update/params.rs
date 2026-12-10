@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
 
 use self::model_budget::{normalize_model_budget, validate_model_max_budget};
-use crate::key_patch_fields::Row;
+use crate::key_patch_fields::{Row, string_of};
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 use crate::proxy_request_contracts::user::UpdateUserRequest;
 use crate::user_update::error::UserUpdateError;
@@ -90,17 +90,16 @@ pub fn clears_object_permission(request: &UpdateUserRequest) -> bool {
     if request.fields.base.object_permission.is_none() {
         return false;
     }
-    match request
+    request
         .fields
         .base
         .object_permission
         .as_ref()
         .and_then(Option::as_ref)
-    {
-        None => true,
-        Some(permission) => to_object(permission)
-            .is_ok_and(|fields| fields.values().all(|value| matches!(value, JsonData::Null))),
-    }
+        .is_none_or(|permission| {
+            to_object(permission)
+                .is_ok_and(|fields| fields.values().all(|value| matches!(value, JsonData::Null)))
+        })
 }
 
 // validate_finite_spend(non_default_values.get("spend")) over the raw patch value.
@@ -121,10 +120,10 @@ pub fn check_finite_spend(values: &Row) -> Result<(), UserUpdateError> {
 
 fn guard_amount(number: &serde_json::Number) -> Option<GuardAmount> {
     let text = number.to_string();
-    match Decimal::from_scientific(&text) {
-        Ok(decimal) => Some(GuardAmount::Finite(decimal)),
-        Err(_) => parse_unbounded(&text),
-    }
+    Decimal::from_scientific(&text).map_or_else(
+        |_error| parse_unbounded(&text),
+        |decimal| Some(GuardAmount::Finite(decimal)),
+    )
 }
 
 // A JSON number no Decimal holds is still one Python parsed into a float, where overflow is infinity.
@@ -151,14 +150,10 @@ fn apply_explicit_duration(
     values: &mut Row,
     clock: &ParamsClock<'_>,
 ) -> Result<(), UserUpdateError> {
-    let Some(value) = values.get("budget_duration").cloned() else {
+    let Some(value) = values.get("budget_duration") else {
         return Ok(());
     };
-    let duration = match &value {
-        JsonData::String(spec) => Some(spec.as_str()),
-        JsonData::Null => None,
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => None,
-    };
+    let duration = string_of(value);
     validate_budget_duration(
         duration,
         StatusCode::BAD_REQUEST,

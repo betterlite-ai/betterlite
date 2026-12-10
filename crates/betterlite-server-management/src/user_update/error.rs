@@ -41,7 +41,7 @@ pub enum UserUpdateError {
     #[error("{0}")]
     Plain(String),
     #[error(transparent)]
-    Proxy(#[from] ProxyException),
+    Proxy(Box<ProxyException>),
 }
 
 impl UserUpdateError {
@@ -65,7 +65,7 @@ impl UserUpdateError {
     #[must_use]
     pub fn route_exception(&self) -> ProxyException {
         match self {
-            Self::Proxy(exception) => exception.clone(),
+            Self::Proxy(exception) => exception.as_ref().clone(),
             Self::Http { status, detail } => ProxyException::new(ProxyExceptionInit {
                 message: detail.message(),
                 error_type: ProxyErrorTypes::AuthError.to_string(),
@@ -88,6 +88,12 @@ impl UserUpdateError {
     }
 }
 
+impl From<ProxyException> for UserUpdateError {
+    fn from(exception: ProxyException) -> Self {
+        Self::Proxy(Box::new(exception))
+    }
+}
+
 impl From<DecodeError> for UserUpdateError {
     fn from(error: DecodeError) -> Self {
         Self::Plain(error.to_string())
@@ -103,7 +109,7 @@ impl From<WriteFieldsError> for UserUpdateError {
 impl From<PasswordFieldError> for UserUpdateError {
     fn from(error: PasswordFieldError) -> Self {
         if let PasswordFieldError::Check(policy) = &error {
-            return Self::Proxy(password_exception(policy));
+            return Self::Proxy(Box::new(password_exception(policy)));
         }
         Self::Plain(error.to_string())
     }
@@ -123,17 +129,17 @@ fn password_exception(policy: &PasswordError) -> ProxyException {
 
 impl From<ManagementGuardError> for UserUpdateError {
     fn from(error: ManagementGuardError) -> Self {
-        match error.status_code() {
-            Some(code) => Self::http_error(code.as_u16(), &error.to_string()),
-            None => Self::Plain(error.to_string()),
-        }
+        error.status_code().map_or_else(
+            || Self::Plain(error.to_string()),
+            |code| Self::http_error(code.as_u16(), &error.to_string()),
+        )
     }
 }
 
 impl From<UiSessionError> for UserUpdateError {
     fn from(error: UiSessionError) -> Self {
         if let UiSessionError::Password(policy) = &error {
-            return Self::Proxy(password_exception(policy));
+            return Self::Proxy(Box::new(password_exception(policy)));
         }
         Self::Plain(error.to_string())
     }

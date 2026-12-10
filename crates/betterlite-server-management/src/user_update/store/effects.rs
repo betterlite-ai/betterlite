@@ -108,7 +108,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let writes = KeyUserWrites {
             client: &session,
-            ports: self.ports(),
+            ports: Self::ports(),
         };
         let request = UserUpdate {
             user_id: Some(user_id.to_owned()),
@@ -136,7 +136,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let writes = KeyUserWrites {
             client: &session,
-            ports: self.ports(),
+            ports: Self::ports(),
         };
         let inserted = writes
             .insert_user(&fields)
@@ -174,10 +174,10 @@ impl UserUpdateEffects for PostgresUserUpdates {
     }
 
     fn schedule_audit(&self, audit: UserUpdateAudit) -> Result<(), UserUpdateError> {
-        let Some(sink) = self.audit.as_ref() else {
+        let Some(shared) = self.audit.as_ref() else {
             return Ok(());
         };
-        let sink = Arc::clone(sink);
+        let sink = Arc::clone(shared);
         let caller = self.caller.clone();
         let admin_name = self.proxy_admin_name.clone();
         let task: AuditCallbackFuture = Box::pin(async move {

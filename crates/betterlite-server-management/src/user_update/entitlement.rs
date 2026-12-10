@@ -17,9 +17,9 @@ pub fn entitlement_cache_keys(
         .iter()
         .map(|id| CacheKey::ObjectPermissionId(id).render())
         .collect();
-    if let Some(user_id) = user_id {
-        keys.push(CacheKey::UserObjectPermissionId(user_id).render());
-        keys.push(user_id.to_owned());
+    if let Some(link_user_id) = user_id {
+        keys.push(CacheKey::UserObjectPermissionId(link_user_id).render());
+        keys.push(link_user_id.to_owned());
     }
     keys
 }

@@ -4,9 +4,9 @@ use rstest::rstest;
 use crate::key_patch_fields::Row;
 use crate::proxy_request_contracts::ContractError;
 use crate::proxy_request_contracts::user::UpdateUserRequest;
-use crate::user_update::effects::UserUpdateEffects;
+use crate::user_update::effects::UserUpdateEffects as _;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::tests::fixtures::{Scripted, Step};
+use crate::user_update::tests::fixtures::{Scripted, Step, UpsertedPermission};
 
 use super::support::{admin, json, postgres_effects, row, run};
 
@@ -128,7 +128,7 @@ fn assert_permission_order(effects: &Scripted) {
 fn assert_permission_link(effects: &Scripted) {
     assert_eq!(
         upsert_existing(effects),
-        Some(Some(String::from("perm-old")))
+        Some(UpsertedPermission::Existing(String::from("perm-old")))
     );
 
     let values = effects.values().expect("the update payload");
@@ -139,7 +139,7 @@ fn assert_permission_link(effects: &Scripted) {
     );
 }
 
-fn upsert_existing(effects: &Scripted) -> Option<Option<String>> {
+fn upsert_existing(effects: &Scripted) -> Option<UpsertedPermission> {
     effects
         .steps()
         .into_iter()
