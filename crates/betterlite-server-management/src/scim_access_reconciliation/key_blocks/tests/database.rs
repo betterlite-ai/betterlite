@@ -7,7 +7,8 @@ use super::super::{SCIM_BLOCKED_METADATA_KEY, set_user_keys_blocked};
 use super::support::{EventLog, RecordingEviction};
 use crate::scim_access_reconciliation::tests::postgres_support::Harness;
 
-const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "blocked", "metadata") VALUES ($1, $2, $3, $4::text::jsonb)"#;
+// LiteLLM's Prisma model declares models String[], so every row it writes carries an array, never NULL
+const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "blocked", "metadata", "models") VALUES ($1, $2, $3, $4::text::jsonb, ARRAY[]::TEXT[])"#;
 const SELECT_BLOCKED: &str =
     r#"SELECT "blocked" FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 const SELECT_METADATA: &str =
