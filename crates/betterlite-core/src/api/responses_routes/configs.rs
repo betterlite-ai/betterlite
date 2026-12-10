@@ -45,7 +45,7 @@ pub struct ResponsesProviderConfig<'env> {
 }
 
 impl ResponsesProviderConfig<'_> {
-    fn provider(&self) -> ProviderId {
+    const fn provider(&self) -> ProviderId {
         if let Some(provider) = self.json_provider {
             return provider;
         }
@@ -160,15 +160,15 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         _drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
-        if let Some(provider) = self.json_provider {
-            let registry = JSONProviderRegistry::load();
-            if let Some(descriptor) = registry.get(&provider.to_string()) {
-                let policy = ResponsesPolicy {
-                    descriptor: descriptor.clone(),
-                };
-                if policy.force_store_false() {
-                    mapped.insert(String::from("store"), JsonValue::Bool(false));
-                }
+        let registry = JSONProviderRegistry::load();
+        if let Some(provider) = self.json_provider
+            && let Some(descriptor) = registry.get(&provider.to_string())
+        {
+            let policy = ResponsesPolicy {
+                descriptor: descriptor.clone(),
+            };
+            if policy.force_store_false() {
+                mapped.insert(String::from("store"), JsonValue::Bool(false));
             }
         }
         if self.kind != Kind::GithubCopilot
@@ -256,9 +256,9 @@ impl ConfigLookup for ResponsesConfigs<'_> {
                 encrypted_agent_messages: false,
             }),
             slug => {
-                let provider = slug.parse().ok()?;
+                let selected = slug.parse().ok()?;
                 api_binding(
-                    provider,
+                    selected,
                     ApiEndpoint::Responses,
                     &JSONProviderRegistry::load(),
                 )

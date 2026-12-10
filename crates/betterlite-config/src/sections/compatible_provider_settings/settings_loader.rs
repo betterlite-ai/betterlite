@@ -83,27 +83,25 @@ fn json_provider_credentials<L>(lookup: &L) -> BTreeMap<ProviderId, JsonProvider
 where
     L: EnvironmentLookup,
 {
-    JSONProviderRegistry::load()
-        .providers
-        .into_values()
-        .map(|descriptor| {
-            let api_base = descriptor
-                .config
-                .api_base_env
-                .as_deref()
-                .and_then(|name| lookup.lookup(name))
-                .filter(|value| !value.is_empty())
-                .or(Some(descriptor.config.base_url));
-            let api_key = lookup
-                .lookup(&descriptor.config.api_key_env)
-                .filter(|value| !value.is_empty())
-                .map(SecretString::from);
-            (
-                descriptor.provider,
-                JsonProviderCredentials { api_base, api_key },
-            )
-        })
-        .collect()
+    let mut credentials = BTreeMap::new();
+    for descriptor in JSONProviderRegistry::load().providers.into_values() {
+        let api_base = descriptor
+            .config
+            .api_base_env
+            .as_deref()
+            .and_then(|name| lookup.lookup(name))
+            .filter(|value| !value.is_empty())
+            .or(Some(descriptor.config.base_url));
+        let api_key = lookup
+            .lookup(&descriptor.config.api_key_env)
+            .filter(|value| !value.is_empty())
+            .map(SecretString::from);
+        credentials.insert(
+            descriptor.provider,
+            JsonProviderCredentials { api_base, api_key },
+        );
+    }
+    credentials
 }
 
 pub(super) fn build_settings<L>(

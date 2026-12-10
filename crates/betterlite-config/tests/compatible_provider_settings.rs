@@ -10,6 +10,9 @@ use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+type KeyField = fn(&Settings) -> Option<&SecretString>;
+type BaseField = fn(&Settings) -> Option<&str>;
+
 fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup = environment
         .iter()
@@ -23,11 +26,11 @@ fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
 }
 
 #[rstest]
-#[case::api_key("api_key", |s| s.api_key.as_ref())]
-#[case::openai_like("openai_like_key", |s| s.openai_like_key.as_ref())]
-#[case::cometapi("cometapi_key", |s| s.cometapi_key.as_ref())]
-#[case::gdc("gdc_key", |s| s.gdc_key.as_ref())]
-#[case::bytez("bytez_key", |s| s.bytez_key.as_ref())]
+#[case::api_key("api_key", { let select: KeyField = |s| s.api_key.as_ref(); select })]
+#[case::openai_like("openai_like_key", { let select: KeyField = |s| s.openai_like_key.as_ref(); select })]
+#[case::cometapi("cometapi_key", { let select: KeyField = |s| s.cometapi_key.as_ref(); select })]
+#[case::gdc("gdc_key", { let select: KeyField = |s| s.gdc_key.as_ref(); select })]
+#[case::bytez("bytez_key", { let select: KeyField = |s| s.bytez_key.as_ref(); select })]
 fn reads_every_litellm_global(
     #[case] name: &str,
     #[case] select: fn(&Settings) -> Option<&SecretString>,
@@ -43,16 +46,16 @@ fn reads_every_litellm_global(
 }
 
 #[rstest]
-#[case::cometapi("COMETAPI_KEY", |s| s.cometapi_credentials.api_key.as_ref())]
-#[case::compactifai("COMPACTIFAI_API_KEY", |s| s.host_identity.compactifai_api_key.as_ref())]
-#[case::gdc("GDC_API_KEY", |s| s.gdc_api_key_environment.as_ref())]
-#[case::bytez("BYTEZ_API_KEY", |s| s.bytez_api_key_environment.as_ref())]
-#[case::openai_like("OPENAI_LIKE_API_KEY", |s| s.openai_like.api_key.as_ref())]
-#[case::deepseek("DEEPSEEK_API_KEY", |s| s.deepseek.api_key.as_ref())]
-#[case::heroku("HEROKU_API_KEY", |s| s.agent_hosts.heroku_api_key.as_ref())]
-#[case::datarobot("DATAROBOT_API_TOKEN", |s| s.host_identity.datarobot_api_token.as_ref())]
-#[case::inception("INCEPTION_API_KEY", |s| s.agent_hosts.inception_api_key.as_ref())]
-#[case::gradient("GRADIENT_AI_API_KEY", |s| s.agent_hosts.gradient_ai_api_key.as_ref())]
+#[case::cometapi("COMETAPI_KEY", { let select: KeyField = |s| s.cometapi_credentials.api_key.as_ref(); select })]
+#[case::compactifai("COMPACTIFAI_API_KEY", { let select: KeyField = |s| s.host_identity.compactifai_api_key.as_ref(); select })]
+#[case::gdc("GDC_API_KEY", { let select: KeyField = |s| s.gdc_api_key_environment.as_ref(); select })]
+#[case::bytez("BYTEZ_API_KEY", { let select: KeyField = |s| s.bytez_api_key_environment.as_ref(); select })]
+#[case::openai_like("OPENAI_LIKE_API_KEY", { let select: KeyField = |s| s.openai_like.api_key.as_ref(); select })]
+#[case::deepseek("DEEPSEEK_API_KEY", { let select: KeyField = |s| s.deepseek.api_key.as_ref(); select })]
+#[case::heroku("HEROKU_API_KEY", { let select: KeyField = |s| s.agent_hosts.heroku_api_key.as_ref(); select })]
+#[case::datarobot("DATAROBOT_API_TOKEN", { let select: KeyField = |s| s.host_identity.datarobot_api_token.as_ref(); select })]
+#[case::inception("INCEPTION_API_KEY", { let select: KeyField = |s| s.agent_hosts.inception_api_key.as_ref(); select })]
+#[case::gradient("GRADIENT_AI_API_KEY", { let select: KeyField = |s| s.agent_hosts.gradient_ai_api_key.as_ref(); select })]
 fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&SecretString>) {
     let populated = settings("", &[(name, "environment-key")]);
     assert_eq!(
@@ -66,14 +69,14 @@ fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option
 }
 
 #[rstest]
-#[case::cometapi("COMETAPI_API_BASE", |s| s.cometapi_api_base.as_deref())]
-#[case::gdc("GDC_API_BASE", |s| s.gdc_api_base_environment.as_deref())]
-#[case::openai_like("OPENAI_LIKE_API_BASE", |s| s.openai_like.api_base.as_deref())]
-#[case::deepseek("DEEPSEEK_API_BASE", |s| s.deepseek.api_base.as_deref())]
-#[case::heroku("HEROKU_API_BASE", |s| s.agent_hosts.heroku_api_base.as_deref())]
-#[case::datarobot("DATAROBOT_ENDPOINT", |s| s.host_identity.datarobot_endpoint.as_deref())]
-#[case::inception("INCEPTION_API_BASE", |s| s.agent_hosts.inception_api_base.as_deref())]
-#[case::gradient("GRADIENT_AI_AGENT_ENDPOINT", |s| s.agent_hosts.gradient_ai_agent_endpoint.as_deref())]
+#[case::cometapi("COMETAPI_API_BASE", { let select: BaseField = |s| s.cometapi_api_base.as_deref(); select })]
+#[case::gdc("GDC_API_BASE", { let select: BaseField = |s| s.gdc_api_base_environment.as_deref(); select })]
+#[case::openai_like("OPENAI_LIKE_API_BASE", { let select: BaseField = |s| s.openai_like.api_base.as_deref(); select })]
+#[case::deepseek("DEEPSEEK_API_BASE", { let select: BaseField = |s| s.deepseek.api_base.as_deref(); select })]
+#[case::heroku("HEROKU_API_BASE", { let select: BaseField = |s| s.agent_hosts.heroku_api_base.as_deref(); select })]
+#[case::datarobot("DATAROBOT_ENDPOINT", { let select: BaseField = |s| s.host_identity.datarobot_endpoint.as_deref(); select })]
+#[case::inception("INCEPTION_API_BASE", { let select: BaseField = |s| s.agent_hosts.inception_api_base.as_deref(); select })]
+#[case::gradient("GRADIENT_AI_AGENT_ENDPOINT", { let select: BaseField = |s| s.agent_hosts.gradient_ai_agent_endpoint.as_deref(); select })]
 fn reads_base_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&str>) {
     let populated = settings("", &[(name, "https://environment.example")]);
     assert_eq!(select(&populated), Some("https://environment.example"));
