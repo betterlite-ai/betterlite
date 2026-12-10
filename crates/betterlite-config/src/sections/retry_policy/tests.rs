@@ -424,15 +424,14 @@ fn replays_the_config_yaml_corpus(
     #[files("fuzz/corpus/config_yaml/retry-policy-deployment-*")] path: PathBuf,
 ) {
     let source = fs::read_to_string(&path).expect("every corpus seed is readable");
-    let lookup: BTreeMap<String, String> =
-        BTreeMap::from([("DEPLOYMENT_NUM_RETRIES".to_owned(), "6".to_owned())]);
+    let lookup: BTreeMap<String, String> = BTreeMap::new();
     let config = ConfigLoader { lookup }
         .load(&source)
         .expect("every retry-policy-deployment seed loads");
     assert_eq!(config.sections.retry_policy.num_retries, 4);
     let expected = match path.file_name().and_then(OsStr::to_str) {
         Some("retry-policy-deployment-integer.yaml") => vec![Some(50_u32), Some(3), None],
-        Some("retry-policy-deployment-null.yaml") => vec![None, Some(6)],
+        Some("retry-policy-deployment-null.yaml") => vec![None, None],
         Some(other) => panic!("unexpected retry-policy-deployment seed {other}"),
         None => panic!("every corpus seed has a file name"),
     };

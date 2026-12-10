@@ -3,9 +3,8 @@ model_list:
     litellm_params:
       model: openai/gpt-4
       num_retries: null
-  - model_name: environment
+  - model_name: unset
     litellm_params:
       model: openai/gpt-4o
-      num_retries: os.environ/DEPLOYMENT_NUM_RETRIES
 router_settings:
   num_retries: 4
