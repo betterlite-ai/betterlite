@@ -1,0 +1,37 @@
+kind: helper
+name: user-fields-new-user-defaults
+call:
+  user_fields:
+    calls:
+      - function: new_user
+        data: {user_id: null, auto_create_key: false, teams: [team-a], max_budget: null, models: []}
+        user_role: internal_user
+        defaults: {models: [gpt-4o], user_email: default@example.com, max_budget: 9.0, available_teams: [x]}
+        max_budget: 20.0
+        budget_duration: 30d
+      - function: new_user
+        data: {user_id: given-id, auto_create_key: true, max_budget: 0.0, budget_duration: "", user_email: null}
+        user_role: internal_user
+        defaults: {user_email: default@example.com, max_budget: 9.0, budget_duration: 7d}
+        max_budget: 20.0
+        budget_duration: 30d
+      - function: new_user
+        data: {auto_create_key: 0, models: [custom]}
+        user_role: proxy_admin
+        defaults: {models: [gpt-4o], user_email: default@example.com}
+        max_budget: 20.0
+        budget_duration: 30d
+      - function: new_user
+        data: {user_id: null, models: [custom]}
+        user_role: internal_user_viewer
+        defaults: null
+        max_budget: 20.0
+        budget_duration: 30d
+      - function: new_user
+        data: {user_id: null, teams: null}
+        user_role: null
+        defaults: null
+        max_budget: null
+        budget_duration: null
+env: {}
+compare: {ignore: []}
