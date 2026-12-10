@@ -112,16 +112,20 @@ async fn cli_model_config_applies_initialize_falsy_rules() {
 
 #[test]
 fn cli_model_config_drops_an_empty_api_base() {
-    let mut empty = CliValues::default();
-    empty.api_base = Some(String::new());
+    let empty = CliValues {
+        api_base: Some(String::new()),
+        ..CliValues::default()
+    };
     assert!(
         CliModelConfig::from_values(&empty)
             .params
             .api_base
             .is_none()
     );
-    let mut kept = CliValues::default();
-    kept.api_base = Some("http://localhost:11434".to_owned());
+    let kept = CliValues {
+        api_base: Some("http://localhost:11434".to_owned()),
+        ..CliValues::default()
+    };
     assert_eq!(
         CliModelConfig::from_values(&kept)
             .params

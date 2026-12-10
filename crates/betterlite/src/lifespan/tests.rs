@@ -627,9 +627,13 @@ async fn a_missing_or_failing_startup_hook_port_stops_startup() {
         log,
         fails: Answer::Yes,
     });
-    let error = failing.run().await.result.unwrap_err();
-    assert!(matches!(&error, LifespanError::StartupHook(_)));
-    assert!(error.to_string().contains("worker startup hook failed"));
+    let hook_error = failing.run().await.result.unwrap_err();
+    assert!(matches!(&hook_error, LifespanError::StartupHook(_)));
+    assert!(
+        hook_error
+            .to_string()
+            .contains("worker startup hook failed")
+    );
 }
 
 #[tokio::test]
