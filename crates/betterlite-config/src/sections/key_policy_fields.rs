@@ -12,6 +12,8 @@ const ENV_PREFIX: &str = "os.environ/";
 
 pub const ALIAS_PATTERN_PATH: &str = "litellm_settings.key_alias_pattern";
 pub const VALIDATION_PATH: &str = "litellm_settings.enable_key_alias_format_validation";
+pub const UPDATE_HOOK_PATH: &str = "general_settings.custom_key_update";
+pub const POLICY_HOOK_PATH: &str = "general_settings.custom_key_policy";
 pub const ALIAS_MAX_LENGTH: usize = 255;
 pub const BUILTIN_ALIAS_PATTERN: &str = r"^[a-zA-Z0-9][a-zA-Z0-9_\-/\.@]{0,253}[a-zA-Z0-9]$";
 pub const BUILTIN_ALIAS_MESSAGE: &str = "Invalid key_alias format. Must be 2-255 characters, start/end with alphanumeric, and only contain a-zA-Z0-9_-/.@.";
@@ -21,6 +23,8 @@ pub const CONFIGURED_ALIAS_MESSAGE: &str = "Invalid key_alias format. Must be at
 pub struct Raw {
     #[serde(default, rename = "litellm_settings")]
     pub settings: RawSettings,
+    #[serde(default, rename = "general_settings")]
+    pub general: RawGeneral,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -29,6 +33,14 @@ pub struct RawSettings {
     pub format_validation: Option<JsonValue>,
     #[serde(default, rename = "key_alias_pattern")]
     pub alias_pattern: Option<JsonValue>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RawGeneral {
+    #[serde(default, rename = "custom_key_update")]
+    pub update_hook: Option<JsonValue>,
+    #[serde(default, rename = "custom_key_policy")]
+    pub policy_hook: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +97,9 @@ fn accepts_builtin(alias: &str) -> bool {
 pub struct Settings {
     pub alias_format_validation: bool,
     pub alias_pattern: Option<AliasPattern>,
+    // the dotted module.function of general_settings.custom_key_update and custom_key_policy
+    pub update_hook: Option<String>,
+    pub policy_hook: Option<String>,
 }
 
 impl Settings {
@@ -161,6 +176,40 @@ where
     }
 }
 
+// a configured hook is the module.function text get_instance_fn imports; absent and null leave the slot empty
+fn hook_string<L>(
+    value: Option<JsonValue>,
+    path: &str,
+    lookup: &L,
+) -> Result<Option<String>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let invalid = || ConfigError::InvalidScalar {
+        path: path.to_owned(),
+        value: false,
+    };
+    let Some(present) = value else {
+        return Ok(None);
+    };
+    let text = match present {
+        JsonValue::Null => return Ok(None),
+        JsonValue::String(text) => text,
+        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            return Err(invalid());
+        }
+    };
+    let resolved = resolve_string(text.clone(), path, lookup)?;
+    // a literal empty spec can never name a callable; an empty env var counts as unset
+    if resolved.is_empty() {
+        if text.starts_with(ENV_PREFIX) {
+            return Ok(None);
+        }
+        return Err(invalid());
+    }
+    Ok(Some(resolved))
+}
+
 impl Section for Raw {
     type Settings = Settings;
 
@@ -169,6 +218,7 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let raw = self.settings;
+        let general = self.general;
         Ok(Settings {
             alias_format_validation: format_validation(raw.format_validation, lookup)?,
             alias_pattern: raw
@@ -176,6 +226,8 @@ impl Section for Raw {
                 .map(|value| configured_pattern(value, lookup))
                 .transpose()?
                 .flatten(),
+            update_hook: hook_string(general.update_hook, UPDATE_HOOK_PATH, lookup)?,
+            policy_hook: hook_string(general.policy_hook, POLICY_HOOK_PATH, lookup)?,
         })
     }
 }

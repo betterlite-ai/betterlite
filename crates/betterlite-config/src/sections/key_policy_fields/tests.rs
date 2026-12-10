@@ -6,7 +6,10 @@ use rstest::rstest;
 
 use crate::loader::{ConfigError, ConfigLoader};
 
-use super::{ALIAS_PATTERN_PATH, AliasRule, CONFIGURED_ALIAS_MESSAGE, Settings, VALIDATION_PATH};
+use super::{
+    ALIAS_PATTERN_PATH, AliasRule, CONFIGURED_ALIAS_MESSAGE, POLICY_HOOK_PATH, Settings,
+    UPDATE_HOOK_PATH, VALIDATION_PATH,
+};
 
 fn lookup() -> BTreeMap<String, String> {
     BTreeMap::new()
@@ -226,5 +229,158 @@ fn stored_rotation_alias() {
             ["litellm_settings.key_management_settings".to_owned()]
         ),
         Err(other) => panic!("expected an unsupported key, got: {other}"),
+    }
+}
+
+fn load_with(source: &str, lookup: BTreeMap<String, String>) -> Result<Settings, ConfigError> {
+    ConfigLoader { lookup }
+        .load(source)
+        .map(|config| config.sections.key_policy_fields)
+}
+
+fn assert_invalid_hook(result: Result<Settings, ConfigError>, expected: &str) {
+    let error = match result {
+        Ok(_config) => panic!("{expected} must not load"),
+        Err(error) => error,
+    };
+    match error {
+        ConfigError::InvalidScalar { path, .. } => assert_eq!(path, expected),
+        other @ (ConfigError::CustomDimensions(_)
+        | ConfigError::Environment { .. }
+        | ConfigError::Yaml { .. }
+        | ConfigError::Unsupported { .. }
+        | ConfigError::MissingEnvironment { .. }
+        | ConfigError::InvalidFloat { .. }
+        | ConfigError::InvalidInteger { .. }
+        | ConfigError::LoadThread { .. }) => {
+            panic!("expected an invalid scalar, got: {other}")
+        }
+    }
+}
+
+#[test]
+fn hook_defaults() {
+    let loaded = settings("model_list: []\n");
+    assert!(loaded.update_hook.is_none());
+    assert!(loaded.policy_hook.is_none());
+}
+
+#[test]
+fn null_hooks_are_absent() {
+    let loaded =
+        settings("general_settings:\n  custom_key_update: null\n  custom_key_policy: null\n");
+    assert!(loaded.update_hook.is_none());
+    assert!(loaded.policy_hook.is_none());
+}
+
+#[test]
+fn configured_hooks() {
+    let loaded = settings(
+        "general_settings:\n  custom_key_update: hooks.on_update\n  custom_key_policy: hooks.on_policy\n",
+    );
+    assert_eq!(loaded.update_hook.as_deref(), Some("hooks.on_update"));
+    assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.on_policy"));
+}
+
+// each key stands on its own: a configured update hook leaves the policy hook empty
+#[test]
+fn hooks_are_independent() {
+    let loaded = settings("general_settings:\n  custom_key_update: hooks.on_update\n");
+    assert_eq!(loaded.update_hook.as_deref(), Some("hooks.on_update"));
+    assert!(loaded.policy_hook.is_none());
+    let policy = settings("general_settings:\n  custom_key_policy: hooks.on_policy\n");
+    assert!(policy.update_hook.is_none());
+    assert_eq!(policy.policy_hook.as_deref(), Some("hooks.on_policy"));
+}
+
+#[test]
+fn hooks_from_environment() {
+    let loaded = load_with(
+        "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
+        BTreeMap::from([
+            ("KEY_UPDATE_HOOK".to_owned(), "hooks.env_update".to_owned()),
+            ("KEY_POLICY_HOOK".to_owned(), "hooks.env_policy".to_owned()),
+        ]),
+    )
+    .expect("the env-backed hooks load");
+    assert_eq!(loaded.update_hook.as_deref(), Some("hooks.env_update"));
+    assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.env_policy"));
+}
+
+// the shared rule for env text: an empty value counts as unset, so no hook is configured
+#[test]
+fn empty_environment_hook_is_unset() {
+    let loaded = load_with(
+        "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n",
+        BTreeMap::from([("KEY_UPDATE_HOOK".to_owned(), String::new())]),
+    )
+    .expect("an empty env hook counts as unset");
+    assert!(loaded.update_hook.is_none());
+}
+
+#[test]
+fn empty_literal_hook_rejected() {
+    for (source, path) in [
+        (
+            "general_settings:\n  custom_key_update: ''\n",
+            UPDATE_HOOK_PATH,
+        ),
+        (
+            "general_settings:\n  custom_key_policy: ''\n",
+            POLICY_HOOK_PATH,
+        ),
+    ] {
+        assert_invalid_hook(load_with(source, lookup()), path);
+    }
+}
+
+#[test]
+fn missing_hook_environment() {
+    for (source, path, variable) in [
+        (
+            "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n",
+            UPDATE_HOOK_PATH,
+            "KEY_UPDATE_HOOK",
+        ),
+        (
+            "general_settings:\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
+            POLICY_HOOK_PATH,
+            "KEY_POLICY_HOOK",
+        ),
+    ] {
+        match load_with(source, lookup()) {
+            Ok(_config) => panic!("a missing variable must not load"),
+            Err(ConfigError::MissingEnvironment {
+                variable: named,
+                path: named_path,
+            }) => assert_eq!((named.as_str(), named_path.as_str()), (variable, path)),
+            Err(other) => panic!("expected a missing environment, got: {other}"),
+        }
+    }
+}
+
+#[rstest]
+#[case::boolean("custom_key_policy", "true", POLICY_HOOK_PATH)]
+#[case::number("custom_key_policy", "42", POLICY_HOOK_PATH)]
+#[case::list("custom_key_policy", "[hooks.on_policy]", POLICY_HOOK_PATH)]
+#[case::map("custom_key_policy", "{name: hooks.on_policy}", POLICY_HOOK_PATH)]
+#[case::update_number("custom_key_update", "42", UPDATE_HOOK_PATH)]
+fn nonstring_hook_rejected(#[case] field: &str, #[case] value: &str, #[case] path: &str) {
+    let source = format!("general_settings:\n  {field}: {value}\n");
+    assert_invalid_hook(load_with(&source, lookup()), path);
+}
+
+#[test]
+fn misplaced_hook_is_unsupported() {
+    for (field, path) in [
+        ("custom_key_update", "litellm_settings.custom_key_update"),
+        ("custom_key_policy", "litellm_settings.custom_key_policy"),
+    ] {
+        let source = format!("litellm_settings:\n  {field}: hooks.run\n");
+        match load_with(&source, lookup()) {
+            Ok(_config) => panic!("{field} belongs under general_settings"),
+            Err(ConfigError::Unsupported { paths }) => assert_eq!(paths, [path.to_owned()]),
+            Err(other) => panic!("expected an unsupported key, got: {other}"),
+        }
     }
 }
