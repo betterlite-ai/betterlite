@@ -69,6 +69,8 @@ description: >-
   returned to B826/B827/B828/B1212/B2342, outside this patch's scope.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/stage_request.rs"
+    - "crates/betterlite-server/src/auth/auth_route_policy.rs"
     - ui/dashboard/patches/43-organization-pages.patch
     - ui/dashboard/patches/43-organization-pages.json
     - ui/dashboard/tests/organizations/**
