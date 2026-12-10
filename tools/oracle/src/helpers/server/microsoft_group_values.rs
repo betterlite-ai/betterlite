@@ -60,7 +60,7 @@ enum Failure {
         field: &'static str,
     },
     #[error(transparent)]
-    Graph(#[from] GraphSyncError),
+    Graph(#[from] Box<GraphSyncError>),
     #[error("a helper document could not be encoded: {0}")]
     Encode(#[source] serde_json::Error),
 }
@@ -90,7 +90,7 @@ fn graph_projection(input: &Input) -> Result<Value, Failure> {
         field: "page",
     })?;
     let bytes = serde_json::to_vec(page).map_err(Failure::Encode)?;
-    let response = decode_microsoft_graph_page(&bytes)?;
+    let response = decode_microsoft_graph_page(&bytes).map_err(Box::new)?;
     let group_ids = directory_group_ids(&response);
     Ok(json!({ "response": response, "group_ids": group_ids }))
 }
@@ -128,11 +128,10 @@ fn overlay(
             field: "team_id",
         });
     };
-    projection(&cast_default_team_params(
-        team_id,
-        input.team_name.as_deref(),
-        Some(defaults),
-    )?)
+    projection(
+        &cast_default_team_params(team_id, input.team_name.as_deref(), Some(defaults))
+            .map_err(Box::new)?,
+    )
 }
 
 // the validated request's model_dump() restricted to the keys the defaults can move
