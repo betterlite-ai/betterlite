@@ -254,6 +254,8 @@ async fn the_proxy_url_comes_from_the_request_host_and_root_path() {
         .and_then(AgentJson::as_str)
         .unwrap();
     assert_eq!(provider_url, "http://proxy.test:4000");
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
 }
 
 fn config_with_proxy_base_url(value: Option<&str>) -> Config {

@@ -9,7 +9,7 @@ use betterlite_core::agents::{AgentConfig, PatchAgentRequest};
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use rstest::rstest;
 
-use super::ExistingWriteBody;
+use super::ExistingWriteBody as _;
 
 use crate::agent_endpoints::agent_writes::tests::support::FakeFeature;
 use crate::agent_endpoints::agent_writes::tests::support::FakeReads;
@@ -151,26 +151,26 @@ async fn put_merges_the_card_and_swaps_the_registry_entry_by_the_old_name() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
-    {
-        let records = fake_store.records();
-        let updated = records.updated.first().unwrap();
-        assert_eq!(updated.agent_id, "agent-1");
-        assert_eq!(updated.updated_by, "admin-1");
-        assert_eq!(updated.agent.agent_name, "new-name");
-        let card = updated.agent.agent_card_params.as_ref().unwrap();
-        let value = serde_json::to_value(card).unwrap();
-        assert_eq!(
-            value.pointer("/name").and_then(AgentJson::as_str).unwrap(),
-            "new-name"
-        );
-        assert_eq!(
-            value
-                .pointer("/provider/url")
-                .and_then(AgentJson::as_str)
-                .unwrap(),
-            PROXY_BASE
-        );
-    }
+    let records = fake_store.records();
+    let updated = records.updated.first().unwrap();
+    assert_eq!(updated.agent_id, "agent-1");
+    assert_eq!(updated.updated_by, "admin-1");
+    assert_eq!(updated.agent.agent_name, "new-name");
+    let card = updated.agent.agent_card_params.as_ref().unwrap();
+    let value = serde_json::to_value(card).unwrap();
+    assert_eq!(
+        value.pointer("/name").and_then(AgentJson::as_str).unwrap(),
+        "new-name"
+    );
+    assert_eq!(
+        value
+            .pointer("/provider/url")
+            .and_then(AgentJson::as_str)
+            .unwrap(),
+        PROXY_BASE
+    );
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
     assert_eq!(
         *lock(&fake_registry.deregistered),
         vec![String::from("old-name")]
@@ -197,6 +197,8 @@ async fn patch_without_a_card_keeps_the_stored_card() {
     let patched = records.patched.first().unwrap();
     assert_eq!(patched.agent_id, "agent-1");
     assert!(patched.agent.agent_card_params.is_none());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
     assert_eq!(
         *lock(&fake_registry.deregistered),
         vec![String::from("old-name")]
@@ -224,6 +226,8 @@ async fn patch_with_a_nameless_card_leaves_the_card_name_out() {
         value.pointer("/url").and_then(AgentJson::as_str).unwrap(),
         "http://upstream.test/"
     );
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
 }
 
 #[tokio::test]

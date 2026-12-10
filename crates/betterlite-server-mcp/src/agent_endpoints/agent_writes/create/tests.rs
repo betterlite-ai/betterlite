@@ -125,7 +125,7 @@ async fn create_answers_the_name_conflict_before_any_write() {
 }
 
 #[tokio::test]
-async fn create_pre_generates_the_agent_id_only_with_a_card() {
+async fn create_pre_generates_the_agent_id_and_merges_the_card() {
     let fake_store = plain_store();
     let reply = post(
         CARD_BODY,
@@ -135,43 +135,49 @@ async fn create_pre_generates_the_agent_id_only_with_a_card() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
-    {
-        let records = fake_store.records();
-        let added = records.added.first().unwrap();
-        let generated = added.agent_id.clone().unwrap();
-        assert_eq!(Uuid::parse_str(&generated).unwrap().get_version_num(), 4);
-        let card = added.agent.agent_card_params.as_ref().unwrap();
-        let value = serde_json::to_value(card).unwrap();
-        assert_eq!(
-            value.pointer("/name").and_then(AgentJson::as_str).unwrap(),
-            "Card Agent"
-        );
-        assert_eq!(
-            value
-                .pointer("/provider/url")
-                .and_then(AgentJson::as_str)
-                .unwrap(),
-            PROXY_BASE
-        );
-        assert_eq!(
-            value.pointer("/url").and_then(AgentJson::as_str).unwrap(),
-            "http://upstream.test/"
-        );
-        assert!(value.get("supportedInterfaces").is_none());
-    }
-    let plain_fake_store = plain_store();
-    let plain_reply = post(
+    let records = fake_store.records();
+    let added = records.added.first().unwrap();
+    let generated = added.agent_id.clone().unwrap();
+    assert_eq!(Uuid::parse_str(&generated).unwrap().get_version_num(), 4);
+    let card = added.agent.agent_card_params.as_ref().unwrap();
+    let value = serde_json::to_value(card).unwrap();
+    assert_eq!(
+        value.pointer("/name").and_then(AgentJson::as_str).unwrap(),
+        "Card Agent"
+    );
+    assert_eq!(
+        value
+            .pointer("/provider/url")
+            .and_then(AgentJson::as_str)
+            .unwrap(),
+        PROXY_BASE
+    );
+    assert_eq!(
+        value.pointer("/url").and_then(AgentJson::as_str).unwrap(),
+        "http://upstream.test/"
+    );
+    assert!(value.get("supportedInterfaces").is_none());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
+}
+
+#[tokio::test]
+async fn create_without_a_card_stores_no_id_and_no_card() {
+    let fake_store = plain_store();
+    let reply = post(
         PLAIN_BODY,
         Some("admin-1"),
-        Arc::clone(&plain_fake_store),
+        Arc::clone(&fake_store),
         registry(),
     )
     .await;
-    assert_eq!(plain_reply.status, StatusCode::OK);
-    let plain_records = plain_fake_store.records();
-    let plain_added = plain_records.added.first().unwrap();
-    assert!(plain_added.agent_id.is_none());
-    assert!(plain_added.agent.agent_card_params.is_none());
+    assert_eq!(reply.status, StatusCode::OK);
+    let records = fake_store.records();
+    let added = records.added.first().unwrap();
+    assert!(added.agent_id.is_none());
+    assert!(added.agent.agent_card_params.is_none());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
 }
 
 #[tokio::test]

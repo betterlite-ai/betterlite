@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -11,9 +12,7 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
-use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{AgentConfig, AgentResponse, PatchAgentRequest};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
@@ -27,9 +26,8 @@ use crate::agent_credentials::response::JwtAgentSettings;
 use crate::agent_endpoints::agent_reads::features::{AgentFeatureError, AgentFeatureGate};
 use crate::agent_endpoints::agent_reads::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
 use crate::agent_endpoints::agent_writes::registry::{AgentWriteRegistry, AgentWriteRegistryError};
-use crate::agent_endpoints::agent_writes::{
-    AgentWriteState, AgentWriteStore, ProxyUrls, agent_write_routes,
-};
+use crate::agent_endpoints::agent_writes::state::AgentWriteState;
+use crate::agent_endpoints::agent_writes::{AgentWriteStore, ProxyUrls, agent_write_routes};
 use crate::agent_endpoints::identity_admin::issuers::IdentitySettings;
 use crate::agent_persistence::error::AgentPersistenceError;
 
@@ -38,10 +36,6 @@ pub(crate) const HOST_HEADER: &str = "proxy.test:4000";
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub(crate) fn agent_json(text: &str) -> AgentJson {
-    serde_json::from_str(text).unwrap()
 }
 
 pub(crate) fn core_agent(agent_id: &str, agent_name: &str) -> AgentResponse {
@@ -59,11 +53,8 @@ fn policy_agent() -> PolicyAgent {
 pub(crate) fn key(role: &str, user_id: Option<&str>) -> UserAPIKeyAuth {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     fields.insert(String::from("user_role"), JsonData::String(role.to_owned()));
-    if let Some(user_id) = user_id {
-        fields.insert(
-            String::from("user_id"),
-            JsonData::String(user_id.to_owned()),
-        );
+    if let Some(id) = user_id {
+        fields.insert(String::from("user_id"), JsonData::String(id.to_owned()));
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
@@ -93,8 +84,6 @@ pub(crate) fn caller(role: &str, user_id: Option<&str>) -> AuthContext {
 #[derive(Clone, Copy)]
 pub(crate) enum StoreFailure {
     Conflict,
-    Denied,
-    Unavailable,
     Database,
 }
 
@@ -102,14 +91,6 @@ impl StoreFailure {
     fn error(self) -> AgentPersistenceError {
         match self {
             Self::Conflict => AgentPersistenceError::Conflict("Agent name or Entra application"),
-            Self::Denied => AgentPersistenceError::Identity(AgentIdentityFailure {
-                code: FailureCode::IdentityDenied,
-                message: String::from("identity is not active"),
-            }),
-            Self::Unavailable => AgentPersistenceError::Identity(AgentIdentityFailure {
-                code: FailureCode::PolicyUnavailable,
-                message: String::from("policy lookup is down"),
-            }),
             Self::Database => AgentPersistenceError::Database(DbError::NoDbConnected),
         }
     }
@@ -169,40 +150,84 @@ impl FakeStore {
     }
 
     fn store_failure(&self) -> Result<(), AgentPersistenceError> {
-        match self.failure {
-            Some(failure) => Err(failure.error()),
-            None => Ok(()),
-        }
+        self.failure
+            .map_or_else(|| Ok(()), |failure| Err(failure.error()))
     }
 }
 
 impl AgentWriteStore for FakeStore {
-    #[rustfmt::skip]
-    async fn add_agent(&self, agent: &AgentConfig, created_by: &str, agent_id: Option<&str>) -> Result<AgentResponse, AgentPersistenceError> {
-        self.store_failure()?;
-        lock(&self.records).added.push(AddedAgent { agent: agent.clone(), created_by: created_by.to_owned(), agent_id: agent_id.map(str::to_owned) });
-        Ok(self.result.clone())
+    fn add_agent(
+        &self,
+        agent: &AgentConfig,
+        created_by: &str,
+        agent_id: Option<&str>,
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        let outcome = match self.store_failure() {
+            Ok(()) => {
+                lock(&self.records).added.push(AddedAgent {
+                    agent: agent.clone(),
+                    created_by: created_by.to_owned(),
+                    agent_id: agent_id.map(str::to_owned),
+                });
+                Ok(self.result.clone())
+            }
+            Err(error) => Err(error),
+        };
+        ready(outcome)
     }
 
-    #[rustfmt::skip]
-    async fn update_agent(&self, agent_id: &str, agent: &AgentConfig, updated_by: &str) -> Result<AgentResponse, AgentPersistenceError> {
-        self.store_failure()?;
-        lock(&self.records).updated.push(UpdatedAgent { agent_id: agent_id.to_owned(), agent: agent.clone(), updated_by: updated_by.to_owned() });
-        Ok(self.result.clone())
+    fn update_agent(
+        &self,
+        agent_id: &str,
+        agent: &AgentConfig,
+        updated_by: &str,
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        let outcome = match self.store_failure() {
+            Ok(()) => {
+                lock(&self.records).updated.push(UpdatedAgent {
+                    agent_id: agent_id.to_owned(),
+                    agent: agent.clone(),
+                    updated_by: updated_by.to_owned(),
+                });
+                Ok(self.result.clone())
+            }
+            Err(error) => Err(error),
+        };
+        ready(outcome)
     }
 
-    #[rustfmt::skip]
-    async fn patch_agent(&self, agent_id: &str, agent: &PatchAgentRequest, updated_by: &str) -> Result<AgentResponse, AgentPersistenceError> {
-        self.store_failure()?;
-        lock(&self.records).patched.push(PatchedAgent { agent_id: agent_id.to_owned(), agent: agent.clone(), updated_by: updated_by.to_owned() });
-        Ok(self.result.clone())
+    fn patch_agent(
+        &self,
+        agent_id: &str,
+        agent: &PatchAgentRequest,
+        updated_by: &str,
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        let outcome = match self.store_failure() {
+            Ok(()) => {
+                lock(&self.records).patched.push(PatchedAgent {
+                    agent_id: agent_id.to_owned(),
+                    agent: agent.clone(),
+                    updated_by: updated_by.to_owned(),
+                });
+                Ok(self.result.clone())
+            }
+            Err(error) => Err(error),
+        };
+        ready(outcome)
     }
 
-    #[rustfmt::skip]
-    async fn delete_agent(&self, agent_id: &str) -> Result<(), AgentPersistenceError> {
-        self.store_failure()?;
-        lock(&self.records).deleted.push(agent_id.to_owned());
-        Ok(())
+    fn delete_agent(
+        &self,
+        agent_id: &str,
+    ) -> impl Future<Output = Result<(), AgentPersistenceError>> + Send {
+        let outcome = match self.store_failure() {
+            Ok(()) => {
+                lock(&self.records).deleted.push(agent_id.to_owned());
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        ready(outcome)
     }
 }
 
@@ -233,10 +258,6 @@ impl FakeReads {
         let mut reads = Self::over(None);
         reads.row_failure = Some(detail.to_owned());
         reads
-    }
-
-    pub(crate) fn lookups(&self) -> MutexGuard<'_, Vec<String>> {
-        lock(&self.looked_up)
     }
 }
 
