@@ -160,10 +160,11 @@ fn store_of(call: &Call) -> Result<Option<FakeStore>, Box<HelperError>> {
     if !call.database {
         return Ok(None);
     }
-    let mut users = Vec::new();
-    for value in &call.users {
-        users.push(serde_json::from_value::<LiteLLMUserTable>(value.clone())?);
-    }
+    let users = call
+        .users
+        .iter()
+        .map(|value| serde_json::from_value::<LiteLLMUserTable>(value.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
     let keys = call
         .keys
         .iter()
@@ -216,14 +217,11 @@ impl UserInfoStore for FakeStore {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        let mut found = None;
-        for row in &self.users {
-            if row.user_id == user_id {
-                found = Some(row.clone());
-                break;
-            }
-        }
-        Ok(found)
+        Ok(self
+            .users
+            .iter()
+            .find(|row| row.user_id == user_id)
+            .cloned())
     }
 
     async fn keys(
@@ -242,13 +240,12 @@ impl UserInfoStore for FakeStore {
         &self,
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
-        let mut selected = Vec::new();
-        for team in &self.teams {
-            if team_ids.contains(&team.fields.base.team_id) {
-                selected.push(team.clone());
-            }
-        }
-        Ok(selected)
+        Ok(self
+            .teams
+            .iter()
+            .filter(|team| team_ids.contains(&team.fields.base.team_id))
+            .cloned()
+            .collect())
     }
 
     async fn admin_rows(&self) -> Result<AdminRows, UserInfoStoreError> {
@@ -264,10 +261,11 @@ struct FakeTeams {
 
 impl FakeTeams {
     fn new(call: &Call) -> Result<Self, Box<HelperError>> {
-        let mut listed = Vec::new();
-        for value in &call.listed_teams {
-            listed.push(serde_json::from_value::<LiteLLMTeamTable>(value.clone())?);
-        }
+        let listed = call
+            .listed_teams
+            .iter()
+            .map(|value| serde_json::from_value::<LiteLLMTeamTable>(value.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             listed,
             failure: call.listed_failure.clone(),

@@ -3,7 +3,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::error_body::denial_response;
-use serde_json::json;
 
 use crate::user_contracts::decode_user_info_query;
 use crate::user_contracts::query::{MAX_ENCODED_USER_ID_LENGTH, MAX_USER_ID_LENGTH};
@@ -22,15 +21,13 @@ async fn assert_denial(error: &UserInfoError, status: StatusCode, code: &str, me
     let response = denial_response(&error.proxy_exception());
     assert_eq!(response.status(), status);
     let body = error_body(response).await;
+    assert_eq!(body["error"]["message"].as_str(), Some(message));
     assert_eq!(
-        body,
-        json!({"error": {
-            "message": message,
-            "type": "internal_server_error",
-            "param": null,
-            "code": code,
-        }})
+        body["error"]["type"].as_str(),
+        Some("internal_server_error")
     );
+    assert!(body["error"]["param"].is_null());
+    assert_eq!(body["error"]["code"].as_str(), Some(code));
 }
 
 #[tokio::test]

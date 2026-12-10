@@ -51,7 +51,7 @@ pub enum UserInfoError {
 impl UserInfoError {
     // The status an HTTPException carries; None marks the ordinary exceptions LiteLLM reports with 500.
     #[must_use]
-    pub fn http_status(&self) -> Option<u16> {
+    pub const fn http_status(&self) -> Option<u16> {
         match self {
             Self::Forbidden { .. } => Some(403),
             Self::UserNotFound { .. } | Self::UserNotFoundV2 { .. } => Some(404),
@@ -75,10 +75,7 @@ impl UserInfoError {
                 http_exception(STATUS_NOT_FOUND, self.to_string())
             }
             Self::UserIdRequired => http_exception(STATUS_BAD_REQUEST, self.to_string()),
-            Self::DatabaseNotConnectedV2(text) => {
-                http_exception(STATUS_INTERNAL, (*text).to_owned())
-            }
-            Self::DatabaseNotConnectedV1(text) => {
+            Self::DatabaseNotConnectedV1(text) | Self::DatabaseNotConnectedV2(text) => {
                 http_exception(STATUS_INTERNAL, (*text).to_owned())
             }
             Self::Store(_)

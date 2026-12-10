@@ -1,13 +1,12 @@
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use chrono::Utc;
-use serde_json::json;
 
 use crate::user_info::admin::redacted_results_summary;
 use crate::user_info::source::{AdminRows, UserInfoStoreError, decode_admin_rows};
 use crate::user_info::v1;
 
 use super::support::{
-    FakeStore, FakeTeams, Hours, RecordingCache, auth, json_data, key, request, team, user,
+    FakeStore, FakeTeams, Hours, RecordingCache, auth, json, json_data, key, request, team, user,
 };
 
 fn runtime(hours: &Hours) -> BudgetRuntime<'_> {
@@ -38,7 +37,7 @@ async fn admin_global_projection() {
     store.users.push(user(json!({
         "user_id": "admin",
         "metadata": {"scim_roles": ["r"], "team": "core"},
-        "password": "s3cret",
+        "password": "s3cret"
     })));
     let teams = FakeTeams::listed(Vec::new());
     let caller = auth(Some("admin"), Some("proxy_admin"));
@@ -62,8 +61,8 @@ async fn admin_global_projection() {
     assert_eq!(response.keys[0]["team_alias"], json!("alpha"));
     assert_eq!(response.keys[1]["team_alias"], json!("None"));
     let payload = response.user_info.unwrap();
-    assert!(payload.0.get("password").is_none());
-    let metadata = payload.0.get("metadata").unwrap();
+    assert!(!payload.0.contains_key("password"));
+    let metadata = &payload.0["metadata"];
     assert_eq!(
         serde_json::to_value(metadata).unwrap(),
         json!({"scim_roles": ["r"], "team": "core"})
@@ -124,7 +123,7 @@ fn admin_invalid_row() {
     ));
     let rows = decode_admin_rows(&json_data(json!([{
         "teams": null,
-        "keys": [{"token": "hash-null-models", "models": null}],
+        "keys": [{"token": "hash-null-models", "models": null}]
     }])))
     .unwrap();
     assert!(rows.teams.is_empty());
@@ -163,7 +162,7 @@ async fn admin_metadata_asymmetry() {
     let mut store = FakeStore::new();
     store.users.push(user(json!({
         "user_id": "admin",
-        "metadata": {"scim_roles": ["r"], "team": "core"},
+        "metadata": {"scim_roles": ["r"], "team": "core"}
     })));
     let teams = FakeTeams::listed(Vec::new());
     let admin_caller = auth(Some("admin"), Some("proxy_admin"));
@@ -179,14 +178,14 @@ async fn admin_metadata_asymmetry() {
     .await
     .unwrap();
     let admin_payload = admin_response.user_info.unwrap();
-    let admin_metadata = admin_payload.0.get("metadata").unwrap();
+    let admin_metadata = &admin_payload.0["metadata"];
     assert!(
         serde_json::to_value(admin_metadata)
             .unwrap()
             .get("scim_roles")
             .is_some()
     );
-    assert!(admin_payload.0.get("model_max_budget_usage").is_none());
+    assert!(!admin_payload.0.contains_key("model_max_budget_usage"));
     let self_caller = auth(Some("admin"), Some("internal_user"));
     let self_request = request(None, &self_caller);
     let self_response = v1::user_info(
@@ -199,14 +198,14 @@ async fn admin_metadata_asymmetry() {
     .await
     .unwrap();
     let self_payload = self_response.user_info.unwrap();
-    let self_metadata = self_payload.0.get("metadata").unwrap();
+    let self_metadata = &self_payload.0["metadata"];
     assert!(
         serde_json::to_value(self_metadata)
             .unwrap()
             .get("scim_roles")
             .is_none()
     );
-    assert!(self_payload.0.get("model_max_budget_usage").is_some());
+    assert!(self_payload.0.contains_key("model_max_budget_usage"));
 }
 
 #[test]

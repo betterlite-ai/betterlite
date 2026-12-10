@@ -18,15 +18,12 @@ pub fn process_keys(
     all_teams: Option<&[LiteLLMTeamTable]>,
     options: &KeyOptions<'_>,
 ) -> Result<Vec<JsonValue>, UserInfoError> {
-    let Some(keys) = keys else {
+    let Some(rows) = keys else {
         return Ok(Vec::new());
     };
-    let mut returned = Vec::with_capacity(keys.len());
-    for key in keys {
-        if master_key_dropped(key, options) {
-            continue;
-        }
-        if key.team_id.as_deref() == Some(UI_TEAM_ID) {
+    let mut returned = Vec::with_capacity(rows.len());
+    for key in rows {
+        if master_key_dropped(key, options) || key.team_id.as_deref() == Some(UI_TEAM_ID) {
             continue;
         }
         let mut value =
@@ -43,14 +40,8 @@ pub fn process_keys(
                     .iter()
                     .find(|team| team.fields.base.team_id == team_id)
                     .and_then(|team| team.fields.base.team_alias.clone());
-                match alias {
-                    Some(alias) => {
-                        fields.insert(String::from("team_alias"), JsonValue::String(alias));
-                    }
-                    None => {
-                        fields.insert(String::from("team_alias"), JsonValue::Null);
-                    }
-                }
+                let resolved = alias.map_or(JsonValue::Null, JsonValue::String);
+                fields.insert(String::from("team_alias"), resolved);
             }
             None => {
                 fields.insert(

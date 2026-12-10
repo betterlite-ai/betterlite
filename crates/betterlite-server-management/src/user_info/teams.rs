@@ -156,10 +156,10 @@ where
     if !target_team_ids.is_empty() {
         return Ok(store.teams(target_team_ids).await?);
     }
-    let (Some(caller_id), None) = (caller_id, user_id) else {
+    let (Some(owner_id), None) = (caller_id, user_id) else {
         return Ok(Vec::new());
     };
-    let Some(caller) = store.user(caller_id).await? else {
+    let Some(caller) = store.user(owner_id).await? else {
         return Ok(Vec::new());
     };
     if caller.teams.is_empty() {

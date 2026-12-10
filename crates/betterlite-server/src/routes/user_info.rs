@@ -108,18 +108,16 @@ async fn user_info(
     let effects = NoEffects;
     let deps = no_effect_deps(body_settings, &limits, &effects, &default_auth);
     let call = support::management_call(projection.function_name(), source_key.as_ref());
-    let handler = support::projection_outcome(
-        support::Outcome {
-            server: state.server.as_ref(),
-            database: state.database.as_ref(),
-            lookup: state.lookup.as_deref(),
-            auth: &auth,
-            tasks: &tasks,
-            request: &request,
-            availability: Availability::default(),
-        },
-        projection,
-    );
+    let outcome = support::Outcome {
+        server: state.server.as_ref(),
+        database: state.database.as_ref(),
+        lookup: state.lookup.as_deref(),
+        auth: &auth,
+        tasks: &tasks,
+        request: &request,
+        availability: Availability::default(),
+    };
+    let handler = support::projection_outcome(&outcome, projection);
     match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,

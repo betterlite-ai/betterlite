@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
-use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
 use betterlite_auth::model_budget_values::spend_reads::SpendCache;
-use betterlite_auth::model_budget_values::usage_report::build_model_max_budget_usage;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -15,6 +13,7 @@ use crate::user_info::UserInfoRequest;
 use crate::user_info::error::{DATABASE_NOT_CONNECTED_V2, UserInfoError};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;
+use crate::user_info::v1::user_model_budget_usage;
 
 // user_info_v2: the database check comes first, then the id default, the access check and the projection
 pub async fn user_info_v2<Store, Cache>(
@@ -27,30 +26,17 @@ where
     Store: UserInfoStore,
     Cache: SpendCache + Sync,
 {
-    let Some(store) = store else {
-        return Err(UserInfoError::DatabaseNotConnectedV2(
-            DATABASE_NOT_CONNECTED_V2,
-        ));
-    };
-    let user_id = request
-        .user_id
-        .clone()
-        .or_else(|| request.caller_id.clone());
-    let Some(user_id) = user_id else {
+    let db = store.ok_or(UserInfoError::DatabaseNotConnectedV2(
+        DATABASE_NOT_CONNECTED_V2,
+    ))?;
+    let caller = request.caller_id.clone();
+    let Some(user_id) = request.user_id.clone().or(caller) else {
         return Err(UserInfoError::UserIdRequired);
     };
-    let Some(row) = target_row(store, request, &user_id).await? else {
+    let Some(row) = target_row(db, request, &user_id).await? else {
         return Err(UserInfoError::UserNotFoundV2 { user_id });
     };
-    let usage = build_model_max_budget_usage(
-        BudgetScope::User,
-        Some(row.user_id.as_str()),
-        row.model_max_budget.0.as_ref().map(|payload| &payload.0),
-        usage_cache,
-        runtime,
-    )
-    .await
-    .map_err(|error| UserInfoError::Usage(error.to_string()))?;
+    let usage = user_model_budget_usage(&row, row.user_id.as_str(), usage_cache, runtime).await?;
     let usage_payloads = usage
         .iter()
         .map(|(model, entry)| {

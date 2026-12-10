@@ -1,9 +1,9 @@
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
-use serde_json::json;
 
 use crate::user_info::keys::{KeyOptions, process_keys};
 
-use super::support::{key, team};
+use super::support::{json, key, team};
 
 #[test]
 fn key_master_exact_boolean() {
@@ -37,8 +37,10 @@ fn key_master_exact_boolean() {
 
 #[test]
 fn key_ui_session_filtered() {
+    let mut ui = json!({"token": "ui", "user_id": "u1"});
+    ui["team_id"] = JsonValue::String(String::from(UI_TEAM_ID));
     let keys = vec![
-        key(json!({"token": "ui", "user_id": "u1", "team_id": UI_TEAM_ID})),
+        key(ui),
         key(json!({"token": "normal", "user_id": "u1", "team_id": "t1"})),
     ];
     let options = KeyOptions {
@@ -58,7 +60,7 @@ fn key_dump_fallback() {
         "user_id": "u1",
         "key_alias": "alias",
         "metadata": {"team": "core"},
-        "models": ["gpt-4"],
+        "models": ["gpt-4"]
     }));
     let options = KeyOptions {
         master_key_hash: None,

@@ -3,18 +3,17 @@ use std::collections::BTreeMap;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use chrono::Utc;
 use rust_decimal::Decimal;
-use serde_json::json;
 
 use crate::user_contracts::decode_user_info_query;
 use crate::user_info::error::DATABASE_NOT_CONNECTED_V1;
 use crate::user_info::keys::KeyOptions;
 use crate::user_info::metadata::redact_scim_metadata;
-use crate::user_info::teams::{MergedTeams, merge_teams};
+use crate::user_info::teams::{MergedTeams, TeamEntry, merge_teams};
 use crate::user_info::{enforce_user_info_access, v1};
 
 use super::support::{
-    FakeStore, FakeTeams, Hours, RecordingCache, auth, key, listed_team, payload, request, team,
-    user,
+    FakeStore, FakeTeams, Hours, RecordingCache, auth, json, key, listed_team, payload, request,
+    team, user,
 };
 
 fn runtime(hours: &Hours) -> BudgetRuntime<'_> {
@@ -212,7 +211,7 @@ async fn team_merge_order_and_dedup() {
     let mut entries = merged.entries;
     assert_eq!(entries.len(), 3);
     entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
-    let ids: Vec<&str> = entries.iter().map(|entry| entry.team_id()).collect();
+    let ids: Vec<&str> = entries.iter().map(TeamEntry::team_id).collect();
     assert_eq!(ids, vec!["t1", "t2", "t3"]);
     let listed = entries[0].to_json().unwrap();
     assert!(listed.get("team_memberships").is_some());
@@ -261,7 +260,7 @@ async fn nonlist_team_result() {
         Some(&record),
         Some(&keys),
         merged,
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
@@ -295,7 +294,7 @@ async fn alias_uses_first_list() {
         Some(&record),
         Some(&keys),
         merged,
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
@@ -316,7 +315,7 @@ fn response_nulls_and_spend() {
             entries: Vec::new(),
             first_list: None,
         },
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
@@ -335,12 +334,12 @@ fn password_removed() {
             entries: Vec::new(),
             first_list: None,
         },
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
     let payload = response.user_info.unwrap();
-    assert!(payload.0.get("password").is_none());
+    assert!(!payload.0.contains_key("password"));
     assert!(!serde_json::to_string(&payload).unwrap().contains("s3cret"));
 }
 
@@ -348,7 +347,7 @@ fn password_removed() {
 fn directory_metadata_redacted() {
     let record = user(json!({
         "user_id": "u1",
-        "metadata": {"scim_enterprise": "x", "scim_roles": ["r"], "team": "core", "other": 1},
+        "metadata": {"scim_enterprise": "x", "scim_roles": ["r"], "team": "core", "other": 1}
     }));
     let response = v1::build_user_info_response(
         Some(&record),
@@ -357,12 +356,12 @@ fn directory_metadata_redacted() {
             entries: Vec::new(),
             first_list: None,
         },
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
     let payload = response.user_info.unwrap();
-    let metadata = payload.0.get("metadata").unwrap();
+    let metadata = &payload.0["metadata"];
     assert_eq!(
         serde_json::to_value(metadata).unwrap(),
         json!({"team": "core", "other": 1})
@@ -373,7 +372,7 @@ fn directory_metadata_redacted() {
 fn metadata_other_values_preserved() {
     let record = user(json!({
         "user_id": "u1",
-        "metadata": {"scim_entitlements": "x", "keep": {"nested": true}, "rows": [1, 2]},
+        "metadata": {"scim_entitlements": "x", "keep": {"nested": true}, "rows": [1, 2]}
     }));
     let response = v1::build_user_info_response(
         Some(&record),
@@ -382,12 +381,12 @@ fn metadata_other_values_preserved() {
             entries: Vec::new(),
             first_list: None,
         },
-        BTreeMap::new(),
+        &BTreeMap::new(),
         &options(),
     )
     .unwrap();
     let payload = response.user_info.unwrap();
-    let metadata = payload.0.get("metadata").unwrap();
+    let metadata = &payload.0["metadata"];
     assert_eq!(
         serde_json::to_value(metadata).unwrap(),
         json!({"keep": {"nested": true}, "rows": [1, 2]})
@@ -401,7 +400,7 @@ async fn model_budget_usage() {
     let mut store = FakeStore::new();
     store.users.push(user(json!({
         "user_id": "u1",
-        "model_max_budget": {"gpt-4": {"budget_duration": "1h", "max_budget": 5}},
+        "model_max_budget": {"gpt-4": {"budget_duration": "1h", "max_budget": 5}}
     })));
     let teams = FakeTeams::listed(Vec::new());
     let cache = RecordingCache::new(Decimal::TWO);
@@ -425,6 +424,6 @@ async fn model_budget_usage() {
     let value = serde_json::to_value(&payload).unwrap();
     let usage = &value["model_max_budget_usage"]["gpt-4"];
     assert_eq!(usage["time_period"], json!("1h"));
-    assert_eq!(usage["current_spend"].as_f64(), Some(2.0));
-    assert_eq!(usage["budget_limit"].as_f64(), Some(5.0));
+    assert_eq!(usage["current_spend"].as_f64(), Some(2.0_f64));
+    assert_eq!(usage["budget_limit"].as_f64(), Some(5.0_f64));
 }

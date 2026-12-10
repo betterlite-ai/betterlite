@@ -20,7 +20,7 @@ use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoError};
 use crate::user_info::keys::{KeyOptions, process_keys};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;
-use crate::user_info::teams::{MergedTeams, UserInfoTeamList, merge_teams};
+use crate::user_info::teams::{MergedTeams, TeamEntry, UserInfoTeamList, merge_teams};
 
 #[derive(Serialize)]
 struct SynthesizedSpend {
@@ -42,23 +42,19 @@ where
     Cache: SpendCache + Sync,
 {
     enforce_user_info_access(request.user_id.as_deref(), request)?;
-    let Some(store) = store else {
-        return Err(UserInfoError::DatabaseNotConnectedV1(
-            DATABASE_NOT_CONNECTED_V1,
-        ));
-    };
+    let db = store.ok_or(UserInfoError::DatabaseNotConnectedV1(
+        DATABASE_NOT_CONNECTED_V1,
+    ))?;
     if request.user_id.is_none() && request.admin_view {
-        return proxy_admin_info(store, request).await;
+        return proxy_admin_info(db, request).await;
     }
-    let resolved = request
-        .user_id
-        .clone()
-        .or_else(|| request.caller_id.clone());
+    let caller = request.caller_id.clone();
+    let resolved = request.user_id.clone().or(caller);
     let user_info = match resolved.as_deref() {
-        Some(user_id) => store.user(user_id).await?,
+        Some(target) => db.user(target).await?,
         None => None,
     };
-    let Some(user_info) = user_info else {
+    let Some(row) = user_info else {
         return Err(UserInfoError::UserNotFound {
             user_id: resolved.clone().unwrap_or_else(|| String::from("None")),
         });
@@ -66,33 +62,42 @@ where
     let user_id = resolved.unwrap_or_default();
     let merged = merge_teams(
         service,
-        store,
+        db,
         Some(&user_id),
-        &user_info.teams,
+        &row.teams,
         request.caller_id.as_deref(),
     )
     .await?;
-    let keys = store.keys(&user_id).await?;
-    let usage = build_model_max_budget_usage(
+    let keys = db.keys(&user_id).await?;
+    let usage = user_model_budget_usage(&row, &user_id, usage_cache, runtime).await?;
+    build_user_info_response(
+        Some(&row),
+        Some(&keys),
+        merged,
+        &usage,
+        &request.key_options(),
+    )
+}
+
+// both endpoints read the same per-user usage report through the limiter's dual cache
+pub(crate) async fn user_model_budget_usage<Cache>(
+    row: &LiteLLMUserTable,
+    entity_id: &str,
+    usage_cache: Option<&Cache>,
+    runtime: BudgetRuntime<'_>,
+) -> Result<BTreeMap<String, ModelBudgetUsage>, UserInfoError>
+where
+    Cache: SpendCache + Sync,
+{
+    build_model_max_budget_usage(
         BudgetScope::User,
-        Some(&user_id),
-        user_info
-            .model_max_budget
-            .0
-            .as_ref()
-            .map(|payload| &payload.0),
+        Some(entity_id),
+        row.model_max_budget.0.as_ref().map(|payload| &payload.0),
         usage_cache,
         runtime,
     )
     .await
-    .map_err(|error| UserInfoError::Usage(error.to_string()))?;
-    build_user_info_response(
-        Some(&user_info),
-        Some(&keys),
-        merged,
-        usage,
-        &request.key_options(),
-    )
+    .map_err(|error| UserInfoError::Usage(error.to_string()))
 }
 
 // _build_user_info_response: strip the password, redact the directory metadata, add the usage report
@@ -100,12 +105,12 @@ pub fn build_user_info_response(
     user_info: Option<&LiteLLMUserTable>,
     keys: Option<&[LiteLLMVerificationToken]>,
     merged: MergedTeams,
-    usage: BTreeMap<String, ModelBudgetUsage>,
+    usage: &BTreeMap<String, ModelBudgetUsage>,
     options: &KeyOptions<'_>,
 ) -> Result<UserInfoResponse, UserInfoError> {
     let user_id = user_info.map(|row| row.user_id.clone());
     let user_payload = match (user_info, keys) {
-        (Some(row), _) => Some(user_payload(row, &usage)?),
+        (Some(row), _) => Some(user_payload(row, usage)?),
         (None, Some(rows)) => {
             let spend = rows.iter().map(|key| key.spend).sum::<Decimal>();
             Some(json_of(&SynthesizedSpend { spend })?)
@@ -118,7 +123,7 @@ pub fn build_user_info_response(
     entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
     let teams = entries
         .iter()
-        .map(|entry| entry.to_json())
+        .map(TeamEntry::to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(UserInfoResponse {
         user_id,

@@ -64,17 +64,17 @@ pub fn enforce_user_info_access(
     user_id: Option<&str>,
     request: &UserInfoRequest,
 ) -> Result<(), UserInfoError> {
-    let Some(user_id) = user_id else {
+    let Some(target) = user_id else {
         return Ok(());
     };
     if request.admin_view {
         return Ok(());
     }
-    if Some(user_id) == request.caller_id.as_deref() {
+    if Some(target) == request.caller_id.as_deref() {
         return Ok(());
     }
     Err(UserInfoError::Forbidden {
-        user_id: user_id.to_owned(),
+        user_id: target.to_owned(),
         caller: request
             .caller_id
             .clone()

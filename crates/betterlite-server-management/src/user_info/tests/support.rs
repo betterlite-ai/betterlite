@@ -4,10 +4,12 @@ use std::future::{Future, ready};
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::spend_reads::{CachedSpend, SpendCache};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -18,19 +20,31 @@ use crate::user_info::UserInfoRequest;
 use crate::user_info::source::{AdminRows, UserInfoStore, UserInfoStoreError};
 use crate::user_info::teams::{TeamAnswer, TeamServiceError, UserInfoTeamList};
 
-pub fn user(fields: JsonValue) -> LiteLLMUserTable {
+// serde_json's json! builds through serde_json::Map, which clippy.toml disallows; this one parses the token text
+macro_rules! json {
+    ($($part:tt)+) => {
+        $crate::user_info::tests::support::json_text(stringify!($($part)+))
+    };
+}
+pub(crate) use json;
+
+pub(crate) fn json_text(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("a JSON fixture")
+}
+
+pub(crate) fn user(fields: JsonValue) -> LiteLLMUserTable {
     serde_json::from_value(fields).expect("a user fixture decodes")
 }
 
-pub fn key(fields: JsonValue) -> LiteLLMVerificationToken {
+pub(crate) fn key(fields: JsonValue) -> LiteLLMVerificationToken {
     serde_json::from_value(fields).expect("a key fixture decodes")
 }
 
-pub fn team(fields: JsonValue) -> LiteLLMTeamTable {
+pub(crate) fn team(fields: JsonValue) -> LiteLLMTeamTable {
     serde_json::from_value(fields).expect("a team fixture decodes")
 }
 
-pub fn listed_team(fields: JsonValue) -> TeamListResponseObject {
+pub(crate) fn listed_team(fields: JsonValue) -> TeamListResponseObject {
     TeamListResponseObject {
         team: team(fields),
         team_memberships: Vec::new(),
@@ -38,7 +52,7 @@ pub fn listed_team(fields: JsonValue) -> TeamListResponseObject {
     }
 }
 
-pub fn auth(user_id: Option<&str>, role: Option<&str>) -> UserAPIKeyAuth {
+pub(crate) fn auth(user_id: Option<&str>, role: Option<&str>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     if let Some(id) = user_id {
         fields.insert(String::from("user_id"), JsonData::String(id.to_owned()));
@@ -52,26 +66,31 @@ pub fn auth(user_id: Option<&str>, role: Option<&str>) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the caller fixture")
 }
 
-pub fn request(user_id: Option<&str>, caller: &UserAPIKeyAuth) -> UserInfoRequest {
+pub(crate) fn request(user_id: Option<&str>, caller: &UserAPIKeyAuth) -> UserInfoRequest {
     UserInfoRequest::new(user_id.map(str::to_owned), caller).expect("the endpoint request")
 }
 
-pub fn injected_failure() -> UserInfoStoreError {
+pub(crate) fn injected_failure() -> UserInfoStoreError {
     UserInfoStoreError::Decode(
         serde_json::from_str::<JsonData>("{").expect_err("a broken fixture fails to decode"),
     )
 }
 
-pub struct FakeStore {
-    pub users: Vec<LiteLLMUserTable>,
-    pub keys: Vec<LiteLLMVerificationToken>,
-    pub teams: Vec<LiteLLMTeamTable>,
-    pub admin: AdminRows,
-    pub fail_user: bool,
-    pub fail_object_permission: bool,
-    pub fail_keys: bool,
-    pub fail_teams: bool,
-    pub calls: Mutex<Vec<String>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    User,
+    ObjectPermission,
+    Keys,
+    Teams,
+}
+
+pub(crate) struct FakeStore {
+    pub(crate) users: Vec<LiteLLMUserTable>,
+    pub(crate) keys: Vec<LiteLLMVerificationToken>,
+    pub(crate) teams: Vec<LiteLLMTeamTable>,
+    pub(crate) admin: AdminRows,
+    pub(crate) failures: Vec<Failure>,
+    pub(crate) calls: Mutex<Vec<String>>,
 }
 
 impl Default for FakeStore {
@@ -81,21 +100,18 @@ impl Default for FakeStore {
             keys: Vec::new(),
             teams: Vec::new(),
             admin: AdminRows::default(),
-            fail_user: false,
-            fail_object_permission: false,
-            fail_keys: false,
-            fail_teams: false,
+            failures: Vec::new(),
             calls: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl FakeStore {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn recorded(&self) -> Vec<String> {
+    pub(crate) fn recorded(&self) -> Vec<String> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -113,10 +129,10 @@ impl FakeStore {
         &self,
         call: &str,
         user_id: &str,
-        fail: bool,
+        failure: Failure,
     ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
         self.record(format!("{call}:{user_id}"));
-        if fail {
+        if self.failures.contains(&failure) {
             return Err(injected_failure());
         }
         Ok(self
@@ -130,14 +146,14 @@ impl FakeStore {
 #[async_trait]
 impl UserInfoStore for FakeStore {
     async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        self.find_user("user", user_id, self.fail_user)
+        self.find_user("user", user_id, Failure::User)
     }
 
     async fn user_with_object_permission(
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        self.find_user("user_object", user_id, self.fail_object_permission)
+        self.find_user("user_object", user_id, Failure::ObjectPermission)
     }
 
     async fn keys(
@@ -145,7 +161,7 @@ impl UserInfoStore for FakeStore {
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UserInfoStoreError> {
         self.record(format!("keys:{user_id}"));
-        if self.fail_keys {
+        if self.failures.contains(&Failure::Keys) {
             return Err(injected_failure());
         }
         Ok(self
@@ -161,7 +177,7 @@ impl UserInfoStore for FakeStore {
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
         self.record(format!("teams:{}", team_ids.join(",")));
-        if self.fail_teams {
+        if self.failures.contains(&Failure::Teams) {
             return Err(injected_failure());
         }
         Ok(self
@@ -178,14 +194,14 @@ impl UserInfoStore for FakeStore {
     }
 }
 
-pub struct FakeTeams {
+pub(crate) struct FakeTeams {
     answer: Mutex<Option<TeamAnswer>>,
     fail: bool,
     calls: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeTeams {
-    pub fn listed(teams: Vec<TeamListResponseObject>) -> Self {
+    pub(crate) fn listed(teams: Vec<TeamListResponseObject>) -> Self {
         Self {
             answer: Mutex::new(Some(TeamAnswer::List(teams))),
             fail: false,
@@ -193,7 +209,7 @@ impl FakeTeams {
         }
     }
 
-    pub fn not_a_list() -> Self {
+    pub(crate) fn not_a_list() -> Self {
         Self {
             answer: Mutex::new(Some(TeamAnswer::NotAList)),
             fail: false,
@@ -201,7 +217,7 @@ impl FakeTeams {
         }
     }
 
-    pub fn requested(&self) -> Vec<Option<String>> {
+    pub(crate) fn requested(&self) -> Vec<Option<String>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -230,20 +246,20 @@ impl UserInfoTeamList for FakeTeams {
     }
 }
 
-pub struct RecordingCache {
-    pub keys: Mutex<Vec<String>>,
-    pub spend: Decimal,
+pub(crate) struct RecordingCache {
+    pub(crate) keys: Mutex<Vec<String>>,
+    pub(crate) spend: Decimal,
 }
 
 impl RecordingCache {
-    pub fn new(spend: Decimal) -> Self {
+    pub(crate) fn new(spend: Decimal) -> Self {
         Self {
             keys: Mutex::new(Vec::new()),
             spend,
         }
     }
 
-    pub fn recorded(&self) -> Vec<String> {
+    pub(crate) fn recorded(&self) -> Vec<String> {
         self.keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -278,18 +294,18 @@ impl SpendCache for RecordingCache {
     }
 }
 
-pub struct Hours;
+pub(crate) struct Hours;
 
-impl betterlite_auth::budget_primitives::window_start::DurationParser for Hours {
+impl DurationParser for Hours {
     fn seconds(&self, spec: &str, _now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
         (spec == "1h").then_some(3600)
     }
 }
 
-pub fn payload(value: JsonValue) -> betterlite_db::identity_rows::Payload {
+pub(crate) fn payload(value: JsonValue) -> Payload {
     serde_json::from_value(value).expect("a payload fixture decodes")
 }
 
-pub fn json_data(value: JsonValue) -> JsonData {
+pub(crate) fn json_data(value: JsonValue) -> JsonData {
     serde_json::from_value(value).expect("a JSON fixture decodes")
 }

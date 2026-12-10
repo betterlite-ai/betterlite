@@ -37,7 +37,7 @@ pub struct PostgresUserInfoStore<'store> {
     pub store: &'store PostgresStore,
 }
 
-fn client(store: &PostgresStore) -> StoreTableClient<'_> {
+const fn client(store: &PostgresStore) -> StoreTableClient<'_> {
     StoreTableClient {
         store,
         attributes: &[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE],

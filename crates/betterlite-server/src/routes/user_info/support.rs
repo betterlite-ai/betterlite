@@ -106,7 +106,7 @@ impl Outcome<'_> {
 // The projections share the store, the spend cache and the budget clock; only V1 builds a team service.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn projection_outcome(
-    outcome: Outcome<'_>,
+    outcome: &Outcome<'_>,
     projection: Projection,
 ) -> Result<RouteResponse, ManagementFailure<Response>> {
     let store = outcome.database.map(|database| PostgresUserInfoStore {
@@ -148,13 +148,13 @@ fn spend_cache(
     database: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
 ) -> Result<Option<DatabaseSpend>, UserInfoError> {
-    let Some(database) = database else {
+    let Some(pool) = database else {
         return Ok(None);
     };
     let parser: Arc<dyn DurationParser + Send + Sync> = Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     });
-    DatabaseSpend::new(database.as_ref().clone(), parser, tasks.clone())
+    DatabaseSpend::new(pool.as_ref().clone(), parser, tasks.clone())
         .map(Some)
         .map_err(|error| UserInfoError::Build(error.to_string()))
 }

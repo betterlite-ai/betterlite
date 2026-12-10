@@ -4,12 +4,13 @@ use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_server_base::key_fields::values::Amount;
 use chrono::Utc;
 use rust_decimal::Decimal;
-use serde_json::json;
 
 use crate::user_info::error::DATABASE_NOT_CONNECTED_V2;
 use crate::user_info::v2;
 
-use super::support::{FakeStore, Hours, RecordingCache, auth, payload, request, team, user};
+use super::support::{
+    Failure, FakeStore, Hours, RecordingCache, auth, json, payload, request, team, user,
+};
 
 fn runtime(hours: &Hours) -> BudgetRuntime<'_> {
     BudgetRuntime {
@@ -70,7 +71,7 @@ async fn v2_team_admin_shared_team() {
         .push(user(json!({"user_id": "u2", "teams": ["t1"]})));
     store.teams.push(team(json!({
         "team_id": "t1",
-        "members_with_roles": [{"user_id": "u1", "role": "admin"}],
+        "members_with_roles": [{"user_id": "u1", "role": "admin"}]
     })));
     let caller = auth(Some("u1"), Some("internal_user"));
     let request = request(Some("u2"), &caller);
@@ -105,7 +106,7 @@ async fn v2_org_admin_not_sufficient() {
         .push(user(json!({"user_id": "u2", "teams": ["t1"]})));
     store.teams.push(team(json!({
         "team_id": "t1",
-        "members_with_roles": [{"user_id": "u1", "role": "user"}],
+        "members_with_roles": [{"user_id": "u1", "role": "user"}]
     })));
     let caller = auth(Some("u1"), Some("org_admin"));
     let request = request(Some("u2"), &caller);
@@ -148,7 +149,7 @@ async fn v2_missing_and_forbidden_equal() {
         .push(user(json!({"user_id": "u2", "teams": ["t1"]})));
     forbidden_store.teams.push(team(json!({
         "team_id": "t1",
-        "members_with_roles": [{"user_id": "u1", "role": "user"}],
+        "members_with_roles": [{"user_id": "u1", "role": "user"}]
     })));
     let forbidden = v2::user_info_v2(
         Some(&forbidden_store),
@@ -209,7 +210,7 @@ async fn v2_database_first() {
 async fn v2_db_failure_500() {
     let mut store = FakeStore::new();
     store.users.push(user(json!({"user_id": "u2"})));
-    store.fail_object_permission = true;
+    store.failures.push(Failure::ObjectPermission);
     let caller = auth(Some("admin"), Some("proxy_admin"));
     let request = request(Some("u2"), &caller);
     let hours = Hours;
@@ -269,7 +270,7 @@ async fn v2_models_projection() {
     let mut store = FakeStore::new();
     store.users.push(user(json!({
         "user_id": "u1",
-        "models": ["gpt-4", "claude-3"],
+        "models": ["gpt-4", "claude-3"]
     })));
     let caller = auth(Some("u1"), Some("internal_user"));
     let request = request(None, &caller);
@@ -316,7 +317,7 @@ async fn v2_reset_counter_not_history() {
         "spend": 7.5,
         "budget_reset_at": "2026-01-02T03:04:05Z",
         "created_at": "2025-01-01T00:00:00Z",
-        "updated_at": "2025-02-01T00:00:00Z",
+        "updated_at": "2025-02-01T00:00:00Z"
     }));
     let reset = record.budget_reset_at;
     let created = record.created_at;

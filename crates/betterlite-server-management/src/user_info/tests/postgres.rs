@@ -4,7 +4,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::user_info::source::UserInfoStore as _;
@@ -88,7 +88,7 @@ async fn postgres_reads_the_user_info_sources() {
     let tokens: Vec<&str> = keys
         .iter()
         .filter_map(|key| key.token.as_ref())
-        .map(|token| token.expose_secret())
+        .map(ExposeSecret::expose_secret)
         .collect();
     assert_eq!(tokens.len(), 2);
     assert!(tokens.contains(&"hash-1"));
