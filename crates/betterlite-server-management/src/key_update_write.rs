@@ -12,7 +12,7 @@ use betterlite_config::sections::key_limit_policy::UpperboundKeyGenerateParams;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::key_fields::policy::{PolicyOperation, PolicyRequestBody};
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use self::effects::UpdateEffects;
 use self::error::UpdateError;
@@ -45,18 +45,17 @@ pub async fn process(
     context: UpdateContext<'_>,
 ) -> Result<Row, UpdateError> {
     validation::initial(data, context.deps)?;
-    let existing = match context.existing.as_ref() {
-        Some(prefetched) => prefetched.clone(),
-        None => {
-            let key = data.base.key_fields.key.as_ref().and_then(Option::as_ref);
-            get_and_validate_existing_key(
-                key.map(|value| value.expose_secret()),
-                None,
-                context.deps.client,
-            )
-            .await
-            .map_err(UpdateError::from)?
-        }
+    let existing = if let Some(prefetched) = context.existing.as_ref() {
+        prefetched.clone()
+    } else {
+        let key = data.base.key_fields.key.as_ref().and_then(Option::as_ref);
+        get_and_validate_existing_key(
+            key.map(ExposeSecret::expose_secret),
+            None,
+            context.deps.client,
+        )
+        .await
+        .map_err(UpdateError::from)?
     };
     validation::existing(data, &existing, &context).await?;
     enforce_key_update_hook(context.hooks.update.as_ref(), data).await?;

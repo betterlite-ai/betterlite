@@ -436,6 +436,7 @@ async fn hashed_token_update(#[case] key: &str) {
     let calls = harness.recording.calls.lock().unwrap();
     assert!(calls.contains(&format!("key:{hashed}")));
     assert!(calls.contains(&format!("sync:{hashed}")));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -547,6 +548,7 @@ async fn hook_scheduled_before_null_response_error() {
     assert_eq!(event.row.key_alias.as_deref(), Some("before"));
     assert_eq!(caller.identity.user_id.as_deref(), Some("actor"));
     assert_eq!(changed_by.as_deref(), Some("operator"));
+    drop(events);
 }
 
 #[tokio::test]
@@ -584,6 +586,7 @@ async fn no_spend_counter_write() {
     let result = harness.run(r#"{"key":"stored-hash","spend":2.25}"#).await;
     let stored = harness.database.key_row("stored-hash").await;
     harness.database.close().await;
+    assert!(harness.recording.spend_writes.lock().unwrap().is_empty());
     assert_eq!(
         result.unwrap().get("spend"),
         Some(&serde_json::from_str::<JsonData>("2.25").unwrap())

@@ -52,27 +52,25 @@ struct EffectPorts<'deps> {
     clock: KeyClock<'deps>,
 }
 
-impl Harness {
-    fn team_lookup(&self, invalidation: &Arc<AuthInvalidation>) -> TeamLookup {
-        let rows = Arc::new(TeamRows {
-            row: self.team.clone(),
-            recording: Arc::clone(&self.recording),
-        });
-        TeamLookup {
-            cache: Arc::new(GatewayTeamCache {
-                cache: Arc::clone(&self.cache),
-                invalidation: Arc::clone(invalidation),
-            }),
-            permission_cache: Arc::<MemoryAuth>::clone(&self.cache),
-            database: self.db_present.then(|| TeamDatabase {
-                store: Arc::<TeamRows>::clone(&rows),
-                permission_reader: Arc::<TeamRows>::clone(&rows),
-                permission_writer: Arc::<TeamRows>::clone(&rows),
-            }),
-            provisioner: None,
-            cadence: Arc::new(Cadence::new(32, Arc::new(WallClock))),
-            in_memory_ttl: 60,
-        }
+fn team_lookup(harness: &Harness, invalidation: &Arc<AuthInvalidation>) -> TeamLookup {
+    let rows = Arc::new(TeamRows {
+        row: harness.team.clone(),
+        recording: Arc::clone(&harness.recording),
+    });
+    TeamLookup {
+        cache: Arc::new(GatewayTeamCache {
+            cache: Arc::clone(&harness.cache),
+            invalidation: Arc::clone(invalidation),
+        }),
+        permission_cache: Arc::<MemoryAuth>::clone(&harness.cache),
+        database: harness.db_present.then(|| TeamDatabase {
+            store: Arc::<TeamRows>::clone(&rows),
+            permission_reader: Arc::<TeamRows>::clone(&rows),
+            permission_writer: Arc::<TeamRows>::clone(&rows),
+        }),
+        provisioner: None,
+        cadence: Arc::new(Cadence::new(32, Arc::new(WallClock))),
+        in_memory_ttl: 60,
     }
 }
 
@@ -92,7 +90,7 @@ impl PendingUpdate<'_> {
             clock: Arc::new(SystemClock),
             access_group_ttl: 60.0_f64,
         });
-        let lookup = self.harness.team_lookup(&invalidation);
+        let lookup = team_lookup(self.harness, &invalidation);
         let access = TeamAccess {
             org_roles: Arc::<Recording>::clone(&self.harness.recording),
         };
@@ -118,7 +116,7 @@ impl PendingUpdate<'_> {
             recording: &self.harness.recording,
             missing: self.harness.missing_team,
         };
-        self.run_effects(&teams, &invalidation).await
+        Box::pin(self.run_effects(&teams, &invalidation)).await
     }
 
     async fn run_effects(
@@ -158,7 +156,7 @@ impl PendingUpdate<'_> {
             tasks: &ports.event_tasks,
             delivery: Arc::<Recording>::clone(&self.harness.recording),
         };
-        let result = self.run_native(teams, &ports, &events).await;
+        let result = Box::pin(self.run_native(teams, &ports, &events)).await;
         ports.tasks.shutdown().await;
         ports.event_tasks.close();
         ports.event_tasks.wait().await;
@@ -192,23 +190,20 @@ impl PendingUpdate<'_> {
             recording: &self.harness.recording,
             mode: self.harness.mode,
         };
-        process(
-            self.data,
-            UpdateContext {
-                deps: self.deps,
-                teams,
-                hooks: &self.harness.hooks,
-                upperbound: self.harness.upperbound.as_ref(),
-                time: TimeContext {
-                    now: self.deps.clocks.reset_now,
-                    timezone: None,
-                    database: self.deps.timezones,
-                },
-                existing: self.harness.existing.clone(),
-                effects: &observed,
-                changed_by: Some("operator"),
+        let context = UpdateContext {
+            deps: self.deps,
+            teams,
+            hooks: &self.harness.hooks,
+            upperbound: self.harness.upperbound.as_ref(),
+            time: TimeContext {
+                now: self.deps.clocks.reset_now,
+                timezone: None,
+                database: self.deps.timezones,
             },
-        )
-        .await
+            existing: self.harness.existing.clone(),
+            effects: &observed,
+            changed_by: Some("operator"),
+        };
+        Box::pin(process(self.data, context)).await
     }
 }

@@ -28,9 +28,14 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::key_fields::{decode::TypedValue, update::UpdateKeyRequest};
 use chrono::Utc;
+use futures_util::future::LocalBoxFuture;
 use jiff::tz::TimeZoneDatabase;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+const SETTINGS: GeneralSettingsMap = GeneralSettingsMap {
+    entries: BTreeMap::new(),
+};
 
 type Presence = bool;
 type MemoryAuth = AuthCache<DualCache<LocalMemoryOps>>;
@@ -90,41 +95,43 @@ impl Harness {
         }
     }
 
-    pub(crate) async fn run(&self, document: &str) -> Result<Row, UpdateError> {
-        let data = UpdateKeyRequest::read(&TypedValue {
-            json: serde_json::from_str(document).unwrap(),
+    pub(crate) fn run<'request>(
+        &'request self,
+        document: &'request str,
+    ) -> LocalBoxFuture<'request, Result<Row, UpdateError>> {
+        Box::pin(async move {
+            let data = UpdateKeyRequest::read(&TypedValue {
+                json: serde_json::from_str(document).unwrap(),
+            })
+            .unwrap();
+            let (auth, caller, principal) = self.identity();
+            let now = Utc::now();
+            let reset = BudgetResetSettings::default();
+            let timezones = TimeZoneDatabase::from_env();
+            let deps = PatchDeps {
+                caller: &caller,
+                auth: &auth,
+                principal: &principal,
+                client: self.db_present.then(|| self.database.prisma()),
+                checks: &Grants,
+                grants: &Grants,
+                settings: &SETTINGS,
+                reset: &reset,
+                clocks: ResetClocks {
+                    reset_now: now,
+                    calendar_now: now,
+                    calendar_timezone: None,
+                },
+                timezones: &timezones,
+                llm_router_present: self.router,
+            };
+            let pending = PendingUpdate {
+                harness: self,
+                data: &data,
+                deps: &deps,
+            };
+            Box::pin(pending.run_teams()).await
         })
-        .unwrap();
-        let (auth, caller, principal) = self.identity();
-        let now = Utc::now();
-        let reset = BudgetResetSettings::default();
-        let timezones = TimeZoneDatabase::from_env();
-        let settings = GeneralSettingsMap {
-            entries: BTreeMap::new(),
-        };
-        let deps = PatchDeps {
-            caller: &caller,
-            auth: &auth,
-            principal: &principal,
-            client: self.db_present.then(|| self.database.prisma()),
-            checks: &Grants,
-            grants: &Grants,
-            settings: &settings,
-            reset: &reset,
-            clocks: ResetClocks {
-                reset_now: now,
-                calendar_now: now,
-                calendar_timezone: None,
-            },
-            timezones: &timezones,
-            llm_router_present: self.router,
-        };
-        let pending = PendingUpdate {
-            harness: self,
-            data: &data,
-            deps: &deps,
-        };
-        pending.run_teams().await
     }
 
     fn identity(&self) -> (UserAPIKeyAuth, CreateCaller, Principal) {

@@ -106,7 +106,9 @@ impl PatchPolicyChecks for Grants {
         _team: Option<&LiteLLMTeamTableCachedObj>,
         _access_group_ids: Option<&[String]>,
     ) -> Result<(), CaughtFailure> {
-        panic!("bulk executor does not call access_groups")
+        Err(exception(String::from(
+            "bulk executor does not call access_groups",
+        )))
     }
 }
 

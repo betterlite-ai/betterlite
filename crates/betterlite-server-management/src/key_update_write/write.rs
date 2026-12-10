@@ -1,8 +1,9 @@
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_repository::record::DbRecord;
 use betterlite_db::key_user_writes::{KeyUpdateResult, hash::hash_token_if_needed};
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::{UpdateContext, error::UpdateError};
 use crate::access_group_sync::key::KeyAccessGroupUpdate;
@@ -58,8 +59,8 @@ async fn sync(
         .as_ref()
         .and_then(Option::as_ref);
     let token = resolve_token_to_update(
-        key.map(|value| value.expose_secret()),
-        existing.token.as_ref().map(|value| value.expose_secret()),
+        key.map(ExposeSecret::expose_secret),
+        existing.token.as_ref().map(ExposeSecret::expose_secret),
     )?;
     let update = match &request.base.key_fields.access_group_ids {
         None => KeyAccessGroupUpdate::Absent,
@@ -85,7 +86,7 @@ fn finish(
 ) -> Result<Row, UpdateError> {
     let mut returned = response
         .and_then(|result| result.stored.as_ref())
-        .map(|row| row.project())
+        .map(DbRecord::project)
         .unwrap_or_default();
     let event_response = response.map_or(JsonData::Null, |result| {
         JsonData::Object(Row::from([

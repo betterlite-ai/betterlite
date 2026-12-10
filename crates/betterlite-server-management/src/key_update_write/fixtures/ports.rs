@@ -21,6 +21,7 @@ pub(crate) struct Recording {
     pub(crate) events: Mutex<Vec<(UpdatedEvent, KeyEventCaller, Option<String>)>>,
     pub(crate) team_moves: Mutex<Vec<TeamMove>>,
     pub(crate) retries: Mutex<Vec<String>>,
+    pub(crate) spend_writes: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,8 +48,9 @@ impl SpendCounterCache for Recording {
     fn redis_handle(&self) -> Option<Arc<dyn RedisMarker>> {
         None
     }
-    fn set_memory(&self, _key: &str, _value: f64, _ttl: f64) -> Result<(), BackendError> {
-        panic!("bulk updates must not refresh spend")
+    fn set_memory(&self, key: &str, _value: f64, _ttl: f64) -> Result<(), BackendError> {
+        self.spend_writes.lock().unwrap().push(key.to_owned());
+        Err(BackendError::Unsupported("bulk spend refresh"))
     }
     async fn set_redis(
         &self,
@@ -64,12 +66,15 @@ impl SpendCounterCache for Recording {
 }
 #[async_trait]
 impl InvalidationTransport for Recording {
-    async fn publish(&self, key: &str, value: Option<f64>, ttl: Option<f64>) {
-        assert_eq!((value, ttl), (None, None));
-        self.calls.lock().unwrap().push(format!("publish:{key}"));
+    async fn publish(&self, cache_key: &str, new_value: Option<f64>, ttl: Option<f64>) {
+        assert_eq!((new_value, ttl), (None, None));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("publish:{cache_key}"));
     }
-    async fn evict_and_broadcast(&self, keys: &[String], local: &dyn LocalEviction) {
-        for key in keys {
+    async fn evict_and_broadcast(&self, cache_keys: &[String], local: &dyn LocalEviction) {
+        for key in cache_keys {
             local
                 .apply(Invalidation {
                     cache_key: key.clone(),

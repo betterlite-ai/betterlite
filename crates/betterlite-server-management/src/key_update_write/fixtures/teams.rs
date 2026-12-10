@@ -24,12 +24,12 @@ pub(crate) struct TeamRows {
 }
 #[async_trait]
 impl TeamStore for TeamRows {
-    async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_team(&self, team_id: &str, use_writer: bool) -> StoreAnswer<Option<JsonData>> {
         self.recording
             .calls
             .lock()
             .unwrap()
-            .push(format!("team-db:{id}:{writer}"));
+            .push(format!("team-db:{team_id}:{use_writer}"));
         Ok(Some(self.row.clone()))
     }
     async fn find_by_alias(&self, _alias: &str) -> StoreAnswer<Vec<JsonData>> {
@@ -78,28 +78,31 @@ pub(crate) struct ObservedTeams<'deps> {
 }
 #[async_trait]
 impl TeamChecks for ObservedTeams<'_> {
-    async fn lookup(&self, id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, UpdateError> {
+    async fn lookup(
+        &self,
+        team_id: &str,
+    ) -> Result<Option<LiteLLMTeamTableCachedObj>, UpdateError> {
         self.recording
             .calls
             .lock()
             .unwrap()
-            .push(format!("team:{id}"));
+            .push(format!("team:{team_id}"));
         if self.missing {
             return Ok(None);
         }
-        self.native.lookup(id).await
+        self.native.lookup(team_id).await
     }
     async fn permission(
         &self,
         caller: &TeamCaller,
-        key: &LiteLLMVerificationToken,
+        existing: &LiteLLMVerificationToken,
     ) -> Result<(), UpdateError> {
         self.recording
             .calls
             .lock()
             .unwrap()
             .push(String::from("team-permission:"));
-        self.native.permission(caller, key).await
+        self.native.permission(caller, existing).await
     }
     async fn limits(
         &self,
