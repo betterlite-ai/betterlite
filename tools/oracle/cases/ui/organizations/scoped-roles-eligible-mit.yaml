@@ -221,8 +221,42 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - pointer: /error/message
-          why: the organization role diagnostic text is not part of the error contract
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+        - pointer: /members/0/created_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/updated_at
+          why: each server stamps the membership row with its own clock
+        - pointer: /members/0/organization_id
+          why: each proxy mints its own organization id
+        - pointer: /members/0/user/created_at
+          why: each server stamps the user row with its own clock
+        - pointer: /members/0/user/updated_at
+          why: each server stamps the user row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+        - pointer: /members/0/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
+        - pointer: /members/0/user/spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the raw user row as JSON
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L312
   - request:
       method: GET
       path: /organization/info?organization_id={{capture:organization-id:query}}
