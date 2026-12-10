@@ -1,3 +1,5 @@
+use crate::model_capability_slot::SlotGrant;
+use crate::model_write_fields::member::ModelWriteGrant;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
@@ -48,6 +50,7 @@ pub async fn patch_stored_model<H>(
 ) -> Result<StoredRow, PatchFailure>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+    H::Grant: SlotGrant,
 {
     let checked = dependencies.prepare_patch(model_id, request, caller).await;
     let outcome = match checked {
@@ -68,6 +71,7 @@ where
 impl<H> Dependencies<'_, H>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+    H::Grant: SlotGrant,
 {
     // Every check up to the effective patch; nothing is written yet.
     async fn prepare_patch(
@@ -75,7 +79,7 @@ where
         model_id: &str,
         request: &PatchRequest,
         caller: &TeamCaller,
-    ) -> Result<Prepared, PatchFailure> {
+    ) -> Result<Prepared<H::Grant>, PatchFailure> {
         phases::check_gates(self)?;
         let existing = phases::locate(model_id, self.store, self.config_model_ids).await?;
         let stored_fields = phases::stored_write_fields(&existing.deployment.litellm_params)?;
@@ -87,7 +91,7 @@ where
             self.member_router,
         )
         .await?;
-        let kind = if member {
+        let kind = if matches!(&member, ModelWriteGrant::MemberRouter(_)) {
             MemberGrant::MemberAutoRouter
         } else {
             MemberGrant::Standard
@@ -105,18 +109,25 @@ where
         Ok(Prepared {
             existing,
             effective,
+            member,
         })
     }
 
     // The write, the conditional rename pair, then the reload verdict.
     async fn commit_patch(
         &self,
-        prepared: &Prepared,
+        prepared: &Prepared<H::Grant>,
         request: &PatchRequest,
         caller: &TeamCaller,
         reload: &mut dyn WriteReload,
     ) -> Result<StoredRow, PatchFailure> {
-        let written = phases::write(&prepared.effective, &prepared.existing, caller, self).await?;
+        let written = phases::write(
+            (&prepared.effective, &prepared.existing),
+            &prepared.member,
+            caller,
+            self,
+        )
+        .await?;
         phases::sync_rename(
             request.patch.model_name.as_deref(),
             &prepared.existing,
@@ -141,7 +152,8 @@ where
 }
 
 // prepare_patch's answer: the stored row and the effective patch the checks approved.
-struct Prepared {
+struct Prepared<Grant> {
+    member: ModelWriteGrant<Grant>,
     existing: StoredRow,
     effective: UpdateDeployment,
 }
