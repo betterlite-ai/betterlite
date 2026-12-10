@@ -158,13 +158,13 @@ oracle_cases:
   - tools/oracle/cases/providers/compatible-a-l/gradient-global-base-precedence.yaml
   - tools/oracle/cases/providers/compatible-a-l/gdc-project-auth-and-model-prefix.yaml
   - tools/oracle/cases/providers/compatible-a-l/bytez-preflight-errors.yaml
-  - tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml
   - tools/oracle/cases/providers/compatible-a-l/comet-and-generic-embeddings.yaml
   - tools/oracle/cases/providers/compatible-a-l/deepinfra-rerank-aliases.yaml
   - tools/oracle/cases/providers/compatible-a-l/json-responses.yaml
   - tools/oracle/cases/providers/compatible-a-l/auth-errors-and-upstream-failures.yaml
 deviations: []
 out_of_scope:
+  - "Inception FIM through the HTTP completion routes and its case inception-fim-aliases-and-stream: B9210, which opens route_for and the provider id in text_completion_execution to non-OpenAI text providers."
   - "Native Messages for JSON-configured and compatible providers through /v1/messages and its case json-native-messages: B8634, whose selector chain replaces the gateway GatewaySelector and its Unbuilt JSON arm, and whose gateway port sends OpenAI-like targets."
   - "AIML and CometAPI image generation through the HTTP image routes and its case aiml-comet-image-aliases: B046, which wires the image routes to the gateway dispatch."
   - B1424, B1425, B1426 and B1428–B1440 own the extracted provider source; B1427's shared line iterator remains a B042 part used by B1428.
