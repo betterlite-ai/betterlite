@@ -276,7 +276,10 @@ async fn caller_team_fallback() {
 
 #[tokio::test]
 async fn nonlist_team_result() {
-    let store = FakeStore::new();
+    let mut store = FakeStore::new();
+    store
+        .teams
+        .push(team(json!({"team_id": "t1", "team_alias": "unlisted"})));
     let service = FakeTeams::not_a_list();
     let merged = merge_teams(
         &service,
@@ -288,6 +291,7 @@ async fn nonlist_team_result() {
     .await
     .unwrap();
     assert!(merged.alias_teams.is_none());
+    assert_eq!(merged.entries.len(), 1);
     let record = user(json!({"user_id": "u1", "teams": ["t1"]}));
     let keys = vec![key(
         json!({"token": "hash-1", "user_id": "u1", "team_id": "t1"}),
