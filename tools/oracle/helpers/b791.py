@@ -187,6 +187,7 @@ def request_for(query: str | None) -> Request:
         "method": "GET",
         "path": "/user/info",
         "query_string": query_string,
+        "headers": [],
     }
     return Request(scope=scope)
 
