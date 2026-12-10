@@ -7,18 +7,28 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use axum::Router;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
 use betterlite_auth::auth_pubsub::eviction::LocalEviction;
+use betterlite_auth::master_key_admin::master_key_admin_auth;
+use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::{JitterSource, LockError};
+use betterlite_db::team_rows::member::MemberBase;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::NonceSource;
 use betterlite_server_management::bulk_user_write::ports::MemberSpendInvalidation as _;
+use betterlite_server_management::member_request_contracts::members::{
+    OneOrMany, OrgMember, OrganizationMemberAddRequest,
+};
 use betterlite_server_management::user_bulk_create::ports::Collaborators as _;
+use betterlite_server_management::user_bulk_create::ports::OrganizationCall;
 use chrono::{DateTime, Utc};
+use secrecy::SecretString;
+use tokio_postgres::Client;
 
 use super::{application, database};
 use crate::app::spend::cli_writer_store;
@@ -26,19 +36,25 @@ use crate::routes::bulk_user::Backend;
 use crate::routes::bulk_user::backend::{Dependencies, JitterFactory, SharedNonces};
 use crate::routes::bulk_user::collaborators::Creation;
 use crate::routes::bulk_user::error::CollaboratorError;
+use crate::routes::organization_members;
 use crate::state::auth_key_lookup::Slot;
 
 #[tokio::test]
 async fn production_collaborators() {
     let (fixture, client, connections) = database().await;
-    client.batch_execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_email) VALUES ('one','ONE@example.com'),('two','two@example.com')"#).await.unwrap();
+    client.batch_execute(r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_email,metadata,model_max_budget) VALUES ('one','ONE@example.com','{"note":"kept"}','{}');
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_email) VALUES ('two','two@example.com');
+        INSERT INTO "LiteLLM_BudgetTable" (budget_id,created_by,updated_by) VALUES ('org-budget','master','master');
+        INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,created_by,updated_by) VALUES ('org','Org','org-budget','master','master');
+    "#).await.unwrap();
     let state = application(&fixture);
     Slot::install(&state).await.unwrap();
     let live = state.auth_key_lookup.invalidation.get().unwrap();
     let backend = Backend {
         server: Arc::clone(&state),
         store: cli_writer_store(&state).unwrap(),
-        organizations: Router::new(),
+        organizations: organization_members::routes(&state),
         dependencies: Dependencies::from_environment(&state.shared.environment),
     };
     let creation = Creation {
@@ -46,10 +62,48 @@ async fn production_collaborators() {
         invalidation: live,
     };
     verify_collaborators(&creation).await;
+    verify_organization_add(&creation, &client).await;
     invalidate_membership(&backend, live).await;
     drop(client);
     drop(connections);
     fixture.close_async().await.unwrap();
+}
+
+async fn verify_organization_add(creation: &Creation<'_>, client: &Client) {
+    let master = SecretString::from("master");
+    let caller = master_key_admin_auth(
+        &hash_token("master"),
+        Some(&master),
+        LITELLM_PROXY_ADMIN_NAME,
+    )
+    .unwrap()
+    .unwrap();
+    creation
+        .add_organization(OrganizationCall {
+            request: OrganizationMemberAddRequest {
+                organization_id: "org".to_owned(),
+                member: OneOrMany::One(OrgMember {
+                    base: MemberBase {
+                        user_id: Some("one".to_owned()),
+                        user_email: None,
+                    },
+                    role: UserRole::InternalUser,
+                }),
+                max_budget_in_organization: None,
+            },
+            path: "/user/bulk_new",
+            caller: &caller,
+        })
+        .await
+        .unwrap();
+    let membership = client
+        .query_one(
+            r#"SELECT user_role FROM "LiteLLM_OrganizationMembership" WHERE user_id='one' AND organization_id='org'"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(membership.get::<_, String>(0), "internal_user");
 }
 
 #[derive(Default)]

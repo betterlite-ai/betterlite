@@ -22,6 +22,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::master_key_context;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::{Client, NoTls, connect};
@@ -80,25 +81,16 @@ async fn cancelled_install_retries_into_the_live_invalidation() {
     let token = "sk-bulk-user-cancelled-token";
     let hash = seed_target(&client, token).await;
     let state = application(&fixture);
-    assert!(
-        timeout(Duration::ZERO, Slot::install(&state))
-            .await
-            .is_err()
-    );
-    state.auth_key_lookup.tasks.close();
-    timeout(Duration::from_secs(30), state.auth_key_lookup.tasks.wait())
-        .await
-        .expect("the cancelled composition did not finish");
+    cancel_pending_install(&state).await;
     let published = Arc::clone(state.auth_key_lookup.invalidation.get().unwrap());
     let auth = Slot::install(&state).await.unwrap();
     assert!(Arc::ptr_eq(
         &published,
         state.auth_key_lookup.invalidation.get().unwrap()
     ));
+    let identity = auth.authenticate(token).await.unwrap();
     assert_eq!(
-        key_identity(&auth.authenticate(token).await.unwrap().auth)
-            .user_id
-            .as_deref(),
+        key_identity(&identity.auth).user_id.as_deref(),
         Some("target")
     );
     let registry = state.identity_store.store().unwrap();
@@ -113,6 +105,30 @@ async fn cancelled_install_retries_into_the_live_invalidation() {
     drop(client);
     drop(connections);
     fixture.close_async().await.unwrap();
+}
+
+// Holds the publishing lock so composition stays pending until the install caller is cancelled.
+async fn cancel_pending_install(state: &Arc<ServerState>) {
+    let (held, holding) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let holder_state = Arc::clone(state);
+    let holder = state.auth_key_lookup.tasks.spawn_blocking(move || {
+        let _publishing = holder_state.auth_key_lookup.publishing.lock().unwrap();
+        held.send(()).unwrap();
+        released.blocking_recv().unwrap_err();
+    });
+    holding.await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), Slot::install(state))
+            .await
+            .is_err()
+    );
+    drop(release);
+    holder.await.unwrap();
+    state.auth_key_lookup.tasks.close();
+    timeout(Duration::from_secs(30), state.auth_key_lookup.tasks.wait())
+        .await
+        .expect("the cancelled composition did not finish");
 }
 
 async fn seed_target(client: &Client, token: &str) -> String {

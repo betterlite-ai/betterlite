@@ -24,7 +24,7 @@ pub struct Slot {
     installed: Mutex<Installed>,
     pub(crate) invalidation: OnceCell<Arc<AuthInvalidation>>,
     building: AsyncMutex<()>,
-    publishing: Mutex<()>,
+    pub(crate) publishing: Mutex<()>,
 }
 
 enum Installed {

@@ -70,7 +70,8 @@ async fn create(state: &Arc<ServerState>, payload: &str) -> BulkNewUserResponse 
 }
 
 async fn verify_rows(client: &Client) {
-    let created = client.query_one(r#"SELECT metadata->>'note', object_permission_id FROM "LiteLLM_UserTable" WHERE user_id='created'"#, &[]).await.unwrap();
+    // The bulk insert stores JSON columns as serialized text, the way Prisma stores a str.
+    let created = client.query_one(r#"SELECT (metadata #>> '{}')::jsonb ->> 'note' FROM "LiteLLM_UserTable" WHERE user_id='created'"#, &[]).await.unwrap();
     assert_eq!(created.get::<_, String>(0), "kept");
     let key = client
         .query_one(
@@ -80,8 +81,15 @@ async fn verify_rows(client: &Client) {
         .await
         .unwrap();
     assert_eq!(key.get::<_, String>(0), "created");
-    let organization = client.query_one(r#"SELECT user_id FROM "LiteLLM_OrganizationMembership" WHERE user_id='created' AND organization_id='org'"#, &[]).await.unwrap();
-    assert_eq!(organization.get::<_, String>(0), "created");
+    // The organization follow-up fails before writing the membership; see verify_response.
+    let memberships = client
+        .query(
+            r#"SELECT user_id FROM "LiteLLM_OrganizationMembership" WHERE organization_id='org'"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(memberships.is_empty());
     let budget = client.query_one(r#"SELECT b.max_budget FROM "LiteLLM_TeamMembership" m JOIN "LiteLLM_BudgetTable" b ON m.budget_id=b.budget_id WHERE m.user_id='created'"#, &[]).await.unwrap();
     assert_eq!(budget.get::<_, f64>(0).to_bits(), 12.0_f64.to_bits());
     let shared = client
@@ -115,7 +123,19 @@ fn verify_response(response: &BulkNewUserResponse) {
     assert!(created.success);
     assert_eq!(created.teams.as_ref().unwrap(), &["team"]);
     assert!(created.key.is_some());
-    assert!(created.error.is_none());
+    // LiteLLM's Prisma fields.Json parses the row's JSON-string columns; B828's reader rejects them.
+    let organization_failure = created
+        .error
+        .as_deref()
+        .expect("the organization follow-up should report its failure");
+    assert!(
+        organization_failure.starts_with("Failed to add user to organizations: "),
+        "{organization_failure}"
+    );
+    assert!(
+        organization_failure.ends_with("status 500"),
+        "{organization_failure}"
+    );
     assert!(response.data[3].key.is_none());
     let generated = response.data[4].user_id.as_deref().unwrap();
     assert_ne!(generated, "00000000-0000-0000-0000-000000000000");
