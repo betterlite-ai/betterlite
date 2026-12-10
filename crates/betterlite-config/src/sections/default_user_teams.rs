@@ -114,8 +114,7 @@ pub fn teams(params: Option<&DefaultUserParams>) -> Result<Teams, ConfigError> {
     }
 }
 
-// all() over an empty list is true, so the empty list takes the string scan before the record scan; a mixed
-// list matches neither scan and is dropped without building any record
+// all() over an empty list is true, so an empty list takes the string scan; a mixed list matches neither scan and is dropped
 fn array_teams(items: &[JsonData]) -> Result<Teams, ConfigError> {
     let ids = items
         .iter()
