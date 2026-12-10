@@ -12,10 +12,8 @@ use crate::lifespan::error::LifespanError;
 use crate::proxy_cli::deps::CliParts;
 use crate::proxy_cli::deps::ports::LifespanRunner;
 
-use super::doubles::{
-    Recorder, RecordingProber, RecordingServe, RecordingShutdown, RecordingStartup,
-};
-use super::support::run;
+use super::doubles::Recorder;
+use super::support::{run, serving_parts};
 
 struct HookLoadingRunner {
     recorder: Recorder,
@@ -26,8 +24,8 @@ struct HookLoadingRunner {
 
 impl LifespanRunner for HookLoadingRunner {
     fn run(&self, inputs: LifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
-        let hooks = Arc::clone(&inputs.python_hooks);
-        let startup_hooks = inputs.startup_hooks.clone();
+        let hooks = inputs.python_hooks;
+        let startup_hooks = inputs.startup_hooks;
         let recorder = self.recorder.clone();
         let module = self.module;
         let expected = self.expected.clone();
@@ -49,20 +47,7 @@ impl LifespanRunner for HookLoadingRunner {
 }
 
 fn hook_parts(recorder: &Recorder, runner: Arc<dyn LifespanRunner>) -> CliParts {
-    let mut parts = CliParts::default();
-    parts.prober = Some(Arc::new(RecordingProber {
-        busy: false,
-        recorder: recorder.clone(),
-    }));
-    parts.startup = Some(Arc::new(RecordingStartup {
-        recorder: recorder.clone(),
-    }));
-    parts.shutdown = Some(Arc::new(RecordingShutdown {
-        recorder: recorder.clone(),
-    }));
-    parts.serve = Some(Arc::new(RecordingServe {
-        recorder: recorder.clone(),
-    }));
+    let mut parts = serving_parts(recorder);
     parts.lifespan = Some(runner);
     parts
 }
