@@ -129,9 +129,9 @@ pub fn member_refused(refusal: &dyn Display) -> PatchFailure {
 
 // LiteLLM's checks raise HTTPException for a message/dict detail and ProxyException when they build one.
 #[must_use]
-pub fn from_write(error: ModelWriteError) -> PatchFailure {
+pub fn from_write(error: &ModelWriteError) -> PatchFailure {
     let Some(rejection) = error.rejection() else {
-        return unexpected(&error);
+        return unexpected(error);
     };
     match rejection.detail {
         Detail::Message(message) => PatchFailure::Http(HttpFailure {
@@ -147,7 +147,7 @@ pub fn from_write(error: ModelWriteError) -> PatchFailure {
 }
 
 #[must_use]
-pub fn from_field(error: ModelFieldError) -> PatchFailure {
+pub fn from_field(error: &ModelFieldError) -> PatchFailure {
     let refusal = error.refusal();
     let status = refusal.status;
     refusal_failure(error.to_string(), refusal, status)
@@ -172,10 +172,10 @@ fn refusal_failure(message: String, refusal: Refusal, status: u16) -> PatchFailu
 
 // A refused B836 write keeps its own exception; any other storage failure is the outer 500, except a missing row, which answers 404.
 #[must_use]
-pub fn from_team_assignment(error: ModelTeamAssignmentError, model_id: &str) -> PatchFailure {
-    match error {
-        ModelTeamAssignmentError::Write(error) => from_write(error),
-        ModelTeamAssignmentError::Fields(error) => from_field(error),
+pub fn from_team_assignment(failure: ModelTeamAssignmentError, model_id: &str) -> PatchFailure {
+    match failure {
+        ModelTeamAssignmentError::Write(error) => from_write(&error),
+        ModelTeamAssignmentError::Fields(error) => from_field(&error),
         ModelTeamAssignmentError::Ptu(error) => from_ptu(&error),
         ModelTeamAssignmentError::Failure { message } if message == MISSING_ROW => {
             unknown_model(model_id)
@@ -184,13 +184,15 @@ pub fn from_team_assignment(error: ModelTeamAssignmentError, model_id: &str) -> 
         ModelTeamAssignmentError::Table(error) => unexpected(&error),
         ModelTeamAssignmentError::Rows(error) => unexpected(&error),
         ModelTeamAssignmentError::Secrets(error) => unexpected(&error),
-        ModelTeamAssignmentError::TeamModels(error) => match error.detail() {
-            Some(detail) => PatchFailure::Http(HttpFailure {
-                status: error.status_code(),
-                detail: HttpDetail::Error(detail),
-            }),
-            None => unexpected(&error),
-        },
+        ModelTeamAssignmentError::TeamModels(error) => error.detail().map_or_else(
+            || unexpected(&error),
+            |detail| {
+                PatchFailure::Http(HttpFailure {
+                    status: error.status_code(),
+                    detail: HttpDetail::Error(detail),
+                })
+            },
+        ),
         ModelTeamAssignmentError::Cleanup(error) => unexpected(&error),
         ModelTeamAssignmentError::Row { source } => unexpected(&source),
         ModelTeamAssignmentError::NoDatabase => unexpected(&"No db connected"),

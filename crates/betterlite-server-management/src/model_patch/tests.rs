@@ -194,7 +194,7 @@ async fn no_database() {
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
+        .patch("{}", &mut reload, None::<&TestRouter>)
         .await
         .expect_err("no database client refuses the patch");
     let http = http_failure(&failure);
@@ -213,7 +213,7 @@ async fn storage_disabled() {
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
+        .patch("{}", &mut reload, None::<&TestRouter>)
         .await
         .expect_err("storage off refuses the patch");
     let exception = proxy_error(&failure);
@@ -232,7 +232,7 @@ async fn config_only_model() {
         config_model_ids: vec![String::from("m-1")],
         ..Harness::new(FakePatchStore::without_row())
     };
-    let failure = rejected(&world, r#"{}"#, None).await;
+    let failure = rejected(&world, "{}", None).await;
     assert!(world.store.writes().is_empty(), "nothing is written");
     let exception = proxy_error(&failure);
     assert_eq!(exception.message, CONFIG_MODEL);
@@ -245,7 +245,7 @@ async fn config_only_model() {
 
 async fn unknown_model() {
     let world = Harness::new(FakePatchStore::without_row());
-    let failure = rejected(&world, r#"{}"#, None).await;
+    let failure = rejected(&world, "{}", None).await;
     assert_proxy_error(
         &failure,
         "Model m-1 not found on proxy.",
@@ -280,7 +280,7 @@ async fn unauthorized_patch() {
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
+        .patch("{}", &mut reload, None::<&TestRouter>)
         .await
         .expect_err("a non-admin naming no team is refused");
     let http = http_failure(&failure);
@@ -451,7 +451,7 @@ async fn http_exception_unchanged() {
     let router = TestRouter {
         refusal: Some(String::from("the member policy refused")),
     };
-    let failure = rejected(&world, r#"{}"#, Some(&router)).await;
+    let failure = rejected(&world, "{}", Some(&router)).await;
     let http = http_failure(&failure);
     assert_eq!(http.status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -484,7 +484,7 @@ async fn unexpected_error_500() {
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
+        .patch("{}", &mut reload, None::<&TestRouter>)
         .await
         .expect_err("a storage failure becomes the outer 500");
     let exception = proxy_error(&failure);

@@ -28,7 +28,7 @@ use crate::model_team_assignment::types::{PatchSources, TeamAssignment};
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_models::store::{PostgresTeamModels, TeamModelStore};
 
-use super::super::error::PatchFailure;
+use super::super::error::{HttpDetail, PatchFailure};
 use super::super::request::decode;
 use super::super::service::{Dependencies, patch_stored_model};
 use super::super::store::PostgresPatchStore;
@@ -536,8 +536,7 @@ async fn grant_failure_keeps_row() {
             assert_eq!(http.status, axum::http::StatusCode::NOT_FOUND);
             assert!(matches!(
                 http.detail,
-                super::super::error::HttpDetail::Error(ref detail)
-                    if detail.contains("team-2")
+                HttpDetail::Error(ref detail) if detail.contains("team-2")
             ));
         }
         other => panic!("a missing team answers an HTTPException, not {other:?}"),

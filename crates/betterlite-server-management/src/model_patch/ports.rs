@@ -104,10 +104,10 @@ pub async fn storage_enabled(configured: bool, reader: Option<&dyn GeneralSettin
     if configured {
         return true;
     }
-    let Some(reader) = reader else {
+    let Some(source) = reader else {
         return false;
     };
-    match reader.general_settings().await {
+    match source.general_settings().await {
         Ok(Some(JsonData::Object(fields))) => {
             let enabled = database_flag(fields.get("store_model_in_db"));
             if enabled {

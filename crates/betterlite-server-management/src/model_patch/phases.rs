@@ -100,9 +100,12 @@ where
     Ok(matches!(grant, ModelWriteGrant::MemberRouter(_)))
 }
 
-fn member_failure<Refusal: Display>(error: MemberCallError<Refusal>) -> PatchFailure {
+fn member_failure<Refusal>(error: MemberCallError<Refusal>) -> PatchFailure
+where
+    Refusal: Display,
+{
     match error {
-        MemberCallError::Access(access) => from_write(access),
+        MemberCallError::Access(access) => from_write(&access),
         MemberCallError::Refused(refusal) => member_refused(&refusal),
     }
 }
@@ -136,19 +139,20 @@ where
         true,
         dependencies.sources.cipher,
     )
-    .map_err(from_write)?;
+    .map_err(|error| from_write(&error))?;
     let incoming = request.patch.litellm_params.as_ref();
     let existing = Some(existing_params);
     dependencies
         .policy
         .check_credential_name(incoming, existing)
         .await
-        .map_err(from_field)?;
-    can_set_session_tags(request.fields.as_ref(), Some(stored), caller).map_err(from_write)?;
+        .map_err(|error| from_field(&error))?;
+    can_set_session_tags(request.fields.as_ref(), Some(stored), caller)
+        .map_err(|error| from_write(&error))?;
     dependencies
         .policy
         .check_strategy(incoming, existing)
-        .map_err(from_field)
+        .map_err(|error| from_field(&error))
 }
 
 // _update_team_model_in_db over this pod's stamped row table: updated_by is the caller or the admin name, updated_at the clock at millisecond precision.
@@ -213,27 +217,32 @@ pub(super) async fn sync_rename(
 }
 
 // live_model_ids_snapshot, clear_cache, the audit event, then raise_if_reload_degraded_serving.
+pub(super) struct ReloadCheck<'check> {
+    pub existing: &'check StoredRow,
+    pub written: &'check StoredRow,
+    pub caller: &'check TeamCaller,
+    pub audit: &'check dyn PatchAudit,
+    pub catalog: Option<&'check CatalogHandle>,
+    pub environment: Option<&'check str>,
+}
+
 pub(super) async fn judge_reload(
-    existing: &StoredRow,
-    written: &StoredRow,
-    caller: &TeamCaller,
-    audit: &dyn PatchAudit,
-    catalog: Option<&CatalogHandle>,
-    environment: Option<&str>,
+    check: &ReloadCheck<'_>,
     reload: &mut dyn WriteReload,
 ) -> Result<(), PatchFailure> {
-    let live_before = live_model_ids_snapshot(catalog);
+    let live_before = live_model_ids_snapshot(check.catalog);
     let outcome = reload.reload_after_write().await;
-    let (before_value, after_value) = values(existing, written)?;
-    audit.schedule(PatchAuditEntry {
-        model_id: written.deployment.model_id.clone(),
+    let (before_value, after_value) = values(check.existing, check.written)?;
+    check.audit.schedule(PatchAuditEntry {
+        model_id: check.written.deployment.model_id.clone(),
         before_value,
         after_value,
-        litellm_changed_by: caller.user_id.clone(),
+        litellm_changed_by: check.caller.user_id.clone(),
     });
     let models = [WrittenModel {
-        id: written.deployment.model_id.clone(),
-        model_info: written
+        id: check.written.deployment.model_id.clone(),
+        model_info: check
+            .written
             .dump
             .get("model_info")
             .cloned()
@@ -244,8 +253,8 @@ pub(super) async fn judge_reload(
         written: &models,
         still_desired: outcome.still_desired.as_ref(),
         live_after: outcome.live_after.as_ref(),
-        catalog,
-        environment,
+        catalog: check.catalog,
+        environment: check.environment,
     };
     raise_if_degraded(&state, "update").map_err(PatchFailure::Proxy)
 }

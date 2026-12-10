@@ -6,7 +6,7 @@ use betterlite_models::model_registration::JsonObject;
 use crate::model_team_assignment::json::text_field;
 use crate::model_team_assignment::types::{StoredDeployment, UpdateDeployment};
 
-use super::ports::{MemberGrant, MemberMarker, PatchPolicy};
+use super::ports::{MemberGrant, PatchPolicy};
 
 // patch_model after the member check: a policy marker replaces model_info, and a member write also drops model_name and starts model_info from the stored id.
 pub fn effective_patch(

@@ -92,7 +92,7 @@ fn storage_env_false_preserves_yaml(
 fn storage_plain_text_is_not_a_reference() {
     let error = load("general_settings:\n  store_model_in_db: yes\n").unwrap_err();
     assert!(matches!(
-        error,
-        ConfigError::InvalidScalar { ref path, .. } if path == "general_settings.store_model_in_db"
+        &error,
+        ConfigError::InvalidScalar { path, .. } if path.as_str() == "general_settings.store_model_in_db"
     ));
 }

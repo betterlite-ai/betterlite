@@ -1,4 +1,3 @@
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
@@ -26,7 +25,7 @@ pub struct Dependencies<
     pub store: &'deps dyn PatchStore,
     pub store_model_in_db: bool,
     pub config_model_ids: &'deps [String],
-    pub teams: TeamAssignment<'deps, dyn TeamModelStore>,
+    pub teams: TeamAssignment<'deps, dyn TeamModelStore + 'deps>,
     pub model_write: &'deps ModelWriteAccess<'deps>,
     pub sources: PatchSources<'deps>,
     pub policy: &'deps dyn PatchPolicy,
@@ -67,6 +66,20 @@ async fn run_patch<H>(
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
+    let prepared = prepare_patch(model_id, request, caller, dependencies).await?;
+    commit_patch(&prepared, request, caller, dependencies, reload).await
+}
+
+// Every check up to the effective patch; nothing is written yet.
+async fn prepare_patch<H>(
+    model_id: &str,
+    request: &PatchRequest,
+    caller: &TeamCaller,
+    dependencies: &Dependencies<'_, H>,
+) -> Result<Prepared, PatchFailure>
+where
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+{
     phases::check_gates(dependencies)?;
     let existing =
         phases::locate(model_id, dependencies.store, dependencies.config_model_ids).await?;
@@ -99,23 +112,54 @@ where
         dependencies,
     )
     .await?;
-    let written = phases::write(&effective, &existing, caller, dependencies).await?;
+    Ok(Prepared {
+        existing,
+        effective,
+    })
+}
+
+// The write, the conditional rename pair, then the reload verdict.
+async fn commit_patch<H>(
+    prepared: &Prepared,
+    request: &PatchRequest,
+    caller: &TeamCaller,
+    dependencies: &Dependencies<'_, H>,
+    reload: &mut dyn WriteReload,
+) -> Result<StoredRow, PatchFailure>
+where
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+{
+    let written = phases::write(
+        &prepared.effective,
+        &prepared.existing,
+        caller,
+        dependencies,
+    )
+    .await?;
     phases::sync_rename(
         request.patch.model_name.as_deref(),
-        &existing,
+        &prepared.existing,
         &written,
         dependencies.rename,
     )
     .await?;
     phases::judge_reload(
-        &existing,
-        &written,
-        caller,
-        dependencies.audit,
-        dependencies.catalog,
-        dependencies.environment,
+        &phases::ReloadCheck {
+            existing: &prepared.existing,
+            written: &written,
+            caller,
+            audit: dependencies.audit,
+            catalog: dependencies.catalog,
+            environment: dependencies.environment,
+        },
         reload,
     )
     .await?;
     Ok(written)
+}
+
+// prepare_patch's answer: the stored row and the effective patch the checks approved.
+struct Prepared {
+    existing: StoredRow,
+    effective: UpdateDeployment,
 }

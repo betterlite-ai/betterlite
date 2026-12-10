@@ -26,7 +26,7 @@ use super::error::MISSING_ROW;
 const NO_CREATE: &str = "the patch writer does not create models";
 
 // A row the patch read or wrote: the Deployment the checks judge, and the row LiteLLM's response and audit dump.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct StoredRow {
     pub deployment: StoredDeployment,
     pub dump: JsonObject,
@@ -154,7 +154,7 @@ fn stored_row(row: &ProxyModelTable) -> Result<StoredRow, ModelTeamAssignmentErr
     ] {
         dump.insert(
             field.to_owned(),
-            stamp.map_or(Json::Null, |stamp| Json::Text(isoformat(stamp))),
+            stamp.map_or(Json::Null, |instant| Json::Text(isoformat(instant))),
         );
     }
     let mut deployment: StoredDeployment = serde_json::from_str(&encoded).map_err(encode)?;

@@ -138,7 +138,7 @@ async fn answer(input: &Input) -> HelperResult {
     let teams = FakeTeams::new(input.member)?;
     let team_store = FakeTeamStore;
     let cache = FakeCache;
-    let assignment: TeamAssignment<'_, dyn TeamModelStore> = TeamAssignment {
+    let assignment: TeamAssignment<'_, dyn TeamModelStore + '_> = TeamAssignment {
         store: Some(&team_store),
         deployments: None,
         access: Some(&team_access),
