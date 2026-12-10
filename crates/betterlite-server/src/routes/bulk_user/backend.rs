@@ -10,8 +10,8 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::key_user_writes::retry::SystemWriteClock;
-use betterlite_db::migration_ledger::lock::SystemJitter;
+use betterlite_db::key_user_writes::retry::{SystemWriteClock, WriteClock};
+use betterlite_db::migration_ledger::lock::{JitterSource, LockError, SystemJitter};
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{NonceSource, OsNonces, StoredCipher};
@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 use super::Backend;
 use super::collaborators::Creation;
-use super::error::BackendError;
+use super::error::{BackendError, TimezoneFailure};
 use crate::key_persistence::metadata::{MetadataLimits as KeyLimits, metadata_json_with_limits};
 use crate::state::auth_key_lookup::Slot;
 
@@ -45,30 +45,45 @@ pub(super) struct Dependencies {
     pub(super) now: fn() -> DateTime<Utc>,
     pub(super) new_id: fn() -> Uuid,
     pub(super) nonces: SharedNonces,
-    pub(super) timezone: TimeZoneDatabase,
-    pub(super) write_clock: SystemWriteClock,
-    pub(super) jitter: Option<Arc<SystemJitter>>,
+    pub(super) timezone: Result<TimeZoneDatabase, TimezoneFailure>,
+    pub(super) write_clock: Arc<dyn WriteClock>,
+    pub(super) jitter: fn() -> Result<Arc<dyn JitterSource>, LockError>,
 }
 
 impl Dependencies {
+    // TZDIR is read once at mount, so the load failure is reported at the first route that needs the database.
+    pub(super) fn timezone_database(&self) -> Result<&TimeZoneDatabase, TimezoneFailure> {
+        self.timezone.as_ref().map_err(Clone::clone)
+    }
+
     pub(super) fn from_environment(environment: &BTreeMap<String, String>) -> Self {
         Self {
             now: Utc::now,
             new_id: Uuid::new_v4,
             nonces: SharedNonces(Arc::new(OsNonces)),
             timezone: timezone(environment),
-            write_clock: SystemWriteClock,
-            jitter: SystemJitter::try_new().ok().map(Arc::new),
+            write_clock: Arc::new(SystemWriteClock),
+            jitter: seeded_jitter,
         }
     }
 }
 
-// TZDIR is the only environment input jiff's database lookup reads; without it the bundled IANA data stands in.
-fn timezone(environment: &BTreeMap<String, String>) -> TimeZoneDatabase {
-    let Some(directory) = environment.get("TZDIR") else {
-        return TimeZoneDatabase::bundled();
+// TZDIR is the only environment input jiff's database lookup reads; without it, or with it empty, the bundled data stands in.
+fn timezone(environment: &BTreeMap<String, String>) -> Result<TimeZoneDatabase, TimezoneFailure> {
+    let configured = environment.get("TZDIR").filter(|value| !value.is_empty());
+    let Some(directory) = configured else {
+        return Ok(TimeZoneDatabase::bundled());
     };
-    TimeZoneDatabase::from_dir(directory).unwrap_or_else(|_| TimeZoneDatabase::bundled())
+    TimeZoneDatabase::from_dir(directory).map_err(|source| TimezoneFailure {
+        directory: directory.clone(),
+        source,
+    })
+}
+
+// Key generation seeds its retry jitter per key, so the OS failure stays a LockError for the caller to report.
+fn seeded_jitter() -> Result<Arc<dyn JitterSource>, LockError> {
+    let jitter: Arc<dyn JitterSource> = Arc::new(SystemJitter::try_new()?);
+    Ok(jitter)
 }
 
 // StoredCipher takes its nonce source by value, so one shared source is wrapped instead of cloned.
@@ -120,10 +135,15 @@ impl BulkUsers for Backend {
             backend: self,
             invalidation: &invalidation,
         };
+        let database = self
+            .dependencies
+            .timezone_database()
+            .map_err(BackendError::Timezone)
+            .map_err(Failure::Exception)?;
         let clock = KeyClock {
             now: (self.dependencies.now)(),
             reset: &self.server.config.sections.budget_reset,
-            database: &self.dependencies.timezone,
+            database,
         };
         let creation = context.prepare(call, clock)?;
         creation.run(users).await

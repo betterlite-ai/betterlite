@@ -5,7 +5,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{FailureEvent, FailureFuture, FailureSink};
-use betterlite_db::migration_ledger::lock::SystemJitter;
+use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secrets::secret_codec::StoredCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -26,26 +26,25 @@ pub(super) async fn generate(
     context: &Creation<'_>,
     input: &KeyInput<'_>,
 ) -> Result<KeyResponse, CollaboratorError> {
-    let Some(jitter) = context.backend.dependencies.jitter.as_deref() else {
-        return Err(CollaboratorError::Random);
-    };
+    let jitter = (context.backend.dependencies.jitter)()?;
     let availability = Availability::default();
     let prisma = PrismaClient {
         writer: context.backend.store.as_ref(),
         reader: context.backend.store.as_ref(),
         availability: &availability,
     };
-    persist(context, input, prisma, jitter).await
+    persist(context, input, prisma, jitter.as_ref()).await
 }
 
 async fn persist(
     context: &Creation<'_>,
     input: &KeyInput<'_>,
     prisma: PrismaClient<'_>,
-    jitter: &SystemJitter,
+    jitter: &dyn JitterSource,
 ) -> Result<KeyResponse, CollaboratorError> {
     let config = &context.backend.server.config;
     let settings = KeyPersistenceSettings::from_config(config);
+    let database = context.backend.dependencies.timezone_database()?;
     let membership = PostgresKeyMembership {
         client: Some(prisma),
     };
@@ -62,7 +61,7 @@ async fn persist(
         cache: context.invalidation,
         settings: &settings,
         ports: WritePorts {
-            clock: &context.backend.dependencies.write_clock,
+            clock: context.backend.dependencies.write_clock.as_ref(),
             jitter,
             pause: &TokioPause,
             sink: &KeyFailures,
@@ -70,7 +69,7 @@ async fn persist(
         clock: KeyClock {
             now: (context.backend.dependencies.now)(),
             reset: &config.sections.budget_reset,
-            database: &context.backend.dependencies.timezone,
+            database,
         },
     };
     let row = generate_key_helper_fn(

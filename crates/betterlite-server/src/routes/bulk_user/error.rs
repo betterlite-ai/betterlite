@@ -1,3 +1,4 @@
+use betterlite_db::migration_ledger::lock::LockError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::user_repository::RowDecodeError;
@@ -32,7 +33,18 @@ pub(crate) enum CollaboratorError {
     #[error("organization membership failed with status {status}")]
     Organization { status: u16 },
     #[error("key generation could not initialize its random source")]
-    Random,
+    Random(#[from] LockError),
+    #[error(transparent)]
+    Timezone(#[from] TimezoneFailure),
+}
+
+// The directory the operator configured, kept beside jiff's failure so a request reports both.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("the TZDIR directory {directory} could not be loaded")]
+pub(crate) struct TimezoneFailure {
+    pub(crate) directory: String,
+    #[source]
+    pub(crate) source: jiff::Error,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +53,8 @@ pub(crate) enum BackendError {
     Create(#[from] CreateError<CollaboratorError>),
     #[error(transparent)]
     Delete(#[from] UserBatchError),
+    #[error(transparent)]
+    Timezone(#[from] TimezoneFailure),
     #[error("the configured audit log callbacks cannot be delivered")]
     AuditCallbacks,
     #[error("the bulk user dependencies are unavailable")]

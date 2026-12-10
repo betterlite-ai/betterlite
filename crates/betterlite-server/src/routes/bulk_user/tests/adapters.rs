@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -7,10 +9,13 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
 use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_user_writes::retry::WriteClock;
+use betterlite_db::migration_ledger::lock::{JitterSource, LockError};
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::NonceSource;
 use betterlite_server_management::bulk_user_write::ports::MemberSpendInvalidation as _;
 use betterlite_server_management::user_bulk_create::ports::Collaborators as _;
+use chrono::{DateTime, Utc};
 
 use super::{application, database};
 use crate::app::spend::cli_writer_store;
@@ -122,8 +127,89 @@ async fn verify_permission(creation: &Creation<'_>) {
 #[test]
 fn injected_timezone_uses_the_bundled_database() {
     let dependencies = Dependencies::from_environment(&BTreeMap::new());
-    let zone = dependencies.timezone.get("America/New_York").unwrap();
+    let zone = dependencies
+        .timezone
+        .as_ref()
+        .unwrap()
+        .get("America/New_York")
+        .unwrap();
     assert_eq!(zone.iana_name(), Some("America/New_York"));
+}
+
+#[test]
+fn an_empty_tzdir_uses_the_bundled_database() {
+    let environment = BTreeMap::from([("TZDIR".to_owned(), String::new())]);
+    let dependencies = Dependencies::from_environment(&environment);
+    let zone = dependencies
+        .timezone
+        .as_ref()
+        .unwrap()
+        .get("America/New_York")
+        .unwrap();
+    assert_eq!(zone.iana_name(), Some("America/New_York"));
+}
+
+#[test]
+fn an_unreadable_tzdir_is_reported() {
+    let environment = BTreeMap::from([("TZDIR".to_owned(), "/nonexistent/zoneinfo".to_owned())]);
+    let dependencies = Dependencies::from_environment(&environment);
+    let failure = match &dependencies.timezone {
+        Ok(_) => panic!("the unreadable TZDIR fell back to the bundled data"),
+        Err(failure) => failure,
+    };
+    assert_eq!(failure.directory, "/nonexistent/zoneinfo");
+    assert_eq!(
+        failure.to_string(),
+        "the TZDIR directory /nonexistent/zoneinfo could not be loaded"
+    );
+    assert!(failure.source().is_some());
+}
+
+#[test]
+fn injected_clock_and_retry_randomness_are_used() {
+    let mut dependencies = Dependencies::from_environment(&BTreeMap::new());
+    dependencies.write_clock = Arc::new(FixedClock);
+    dependencies.jitter = fixed_jitter;
+    assert_eq!(
+        dependencies.write_clock.now(),
+        DateTime::from_timestamp(1_000, 0).unwrap()
+    );
+    let jitter = (dependencies.jitter)().unwrap();
+    assert_eq!(jitter.uniform_nanos(9), 3);
+}
+
+#[test]
+fn random_seed_failures_keep_their_source() {
+    let failure = CollaboratorError::from(LockError::CoordinatorTimeout { seconds: 1 });
+    assert_eq!(
+        failure.to_string(),
+        "key generation could not initialize its random source"
+    );
+    assert!(failure.source().is_some());
+}
+
+struct FixedClock;
+
+impl WriteClock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_000, 0).unwrap()
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+struct FixedJitter;
+
+impl JitterSource for FixedJitter {
+    fn uniform_nanos(&self, _upper_exclusive_nanos: u64) -> u64 {
+        3
+    }
+}
+
+fn fixed_jitter() -> Result<Arc<dyn JitterSource>, LockError> {
+    Ok(Arc::new(FixedJitter))
 }
 
 #[test]
