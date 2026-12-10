@@ -644,6 +644,29 @@ async fn storage_db_enable_or_debug_failure() {
     let other_text_failure = rejected(&other_text, "{}", None).await;
     assert_eq!(proxy_error(&other_text_failure).message, STORAGE_DISABLED);
 
+    let numeric = Harness {
+        store_model_in_db: false,
+        settings: Some(Ok(
+            serde_json::from_str(r#"{"store_model_in_db":1}"#).expect("the settings row is JSON")
+        )),
+        ..Harness::with_row()
+    };
+    let numeric_failure = rejected(&numeric, "{}", None).await;
+    assert_eq!(proxy_error(&numeric_failure).message, STORAGE_DISABLED);
+
+    let not_an_object = Harness {
+        store_model_in_db: false,
+        settings: Some(Ok(
+            serde_json::from_str(r#"[true]"#).expect("the settings row is JSON")
+        )),
+        ..Harness::with_row()
+    };
+    let not_an_object_failure = rejected(&not_an_object, "{}", None).await;
+    assert_eq!(
+        proxy_error(&not_an_object_failure).message,
+        STORAGE_DISABLED
+    );
+
     let absent = Harness {
         store_model_in_db: false,
         settings: Some(Ok(None)),
