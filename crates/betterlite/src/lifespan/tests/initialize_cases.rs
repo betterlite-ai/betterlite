@@ -81,6 +81,21 @@ async fn feedback_box_is_suppressed_by_the_environment_flag() {
 }
 
 #[tokio::test]
+async fn an_unreadable_feedback_box_flag_fails_startup() {
+    let mut harness = base_harness();
+    harness
+        .environment
+        .insert("WORKER_CONFIG".to_owned(), "{}".to_owned());
+    harness.environment.insert(
+        "LITELLM_DONT_SHOW_FEEDBACK_BOX".to_owned(),
+        "maybe".to_owned(),
+    );
+    let error = harness.run().await.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Environment(_)));
+    assert!(error.to_string().contains("LITELLM_DONT_SHOW_FEEDBACK_BOX"));
+}
+
+#[tokio::test]
 async fn cli_model_config_applies_initialize_falsy_rules() {
     let mut harness = base_harness();
     harness.environment.insert(
