@@ -26,7 +26,7 @@ pub(super) const FILE_FIELD: &str = "file";
 const FORM_BODY_LIMIT: usize = 17 * 1024 * 1024;
 const MAX_FORM_FIELDS: usize = 1000;
 const UPLOAD_SAFETY_CAP: usize = 16 * 1024 * 1024;
-const UPLOAD_SAFETY_LIMITS: ApiLimits = ApiLimits {
+pub(super) const UPLOAD_SAFETY_LIMITS: ApiLimits = ApiLimits {
     max_json_bytes: UPLOAD_SAFETY_CAP,
     max_event_bytes: 1024 * 1024,
     max_items: 64 * 1024,

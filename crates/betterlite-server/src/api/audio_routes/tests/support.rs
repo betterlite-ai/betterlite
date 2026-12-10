@@ -14,19 +14,23 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
@@ -146,6 +150,28 @@ pub(super) fn audio_state(
         hooks: erased_hooks,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
+}
+
+// the deployment the speech route hands the provider, resolved from the config loader's own params
+pub(super) fn speech_deployment(api_base: Option<&str>) -> ChatDeployment {
+    let listed = ModelDeployment {
+        model_name: String::from("tts"),
+        litellm_params: LiteLlmParams {
+            ssl_verify: None,
+            model: Some(String::from("openai/tts-1")),
+            api_base: api_base.map(str::to_owned),
+            api_key: Some(SecretString::from("sk-upstream")),
+            api_version: None,
+            timeout: None,
+            stream_timeout: None,
+            max_retries: None,
+            rpm: None,
+            tpm: None,
+            weight: None,
+        },
+        model_info: ModelInfo::default(),
+    };
+    ChatDeployment::resolve(&listed, &OpenAiDefaults::default()).expect("the deployment resolves")
 }
 
 #[derive(Clone, Debug)]
@@ -472,6 +498,15 @@ pub(super) fn user_caller(id: &str) -> AuthContext {
             source_key: SourceKey::default(),
         },
     }
+}
+
+// a caller whose source key carries rate limits, so the key headers have values to answer with
+pub(super) fn key_caller(fields: &str) -> AuthContext {
+    let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).expect("the key fields");
+    let record = UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).expect("a key record");
+    let mut caller = user_caller("key-user");
+    caller.principal.source_key = SourceKey(Some(record));
+    caller
 }
 
 pub(super) async fn post(

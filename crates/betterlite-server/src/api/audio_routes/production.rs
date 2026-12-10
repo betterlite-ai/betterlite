@@ -86,13 +86,13 @@ fn openai_deployment<'executor>(
     };
     Ok((deployment, provider_model.as_str()))
 }
-struct ConnectionBase {
-    api_key: Option<SecretString>,
-    api_base: Option<String>,
-    timeout: Duration,
-    max_retries: u32,
+pub(super) struct ConnectionBase {
+    pub(super) api_key: Option<SecretString>,
+    pub(super) api_base: Option<String>,
+    pub(super) timeout: Duration,
+    pub(super) max_retries: u32,
 }
-fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
+pub(super) fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
     let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
     ConnectionBase {
         api_key: deployment.api_key.clone(),
