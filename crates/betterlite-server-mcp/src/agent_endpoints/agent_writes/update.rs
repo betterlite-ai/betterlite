@@ -10,7 +10,6 @@ use betterlite_core::agents::{AgentConfig, AgentResponse, PatchAgentRequest};
 use betterlite_server_management::key_management::flow::DATABASE_MESSAGE;
 use serde::de::DeserializeOwned;
 
-use super::AgentWriteState;
 use super::AgentWriteStore;
 use super::ProxyUrls;
 use super::card::build_merged_agent_card;
@@ -20,6 +19,7 @@ use super::identity_request::identity_request_from_config;
 use super::identity_request::identity_request_from_patch;
 use super::registry::AgentWriteRegistry;
 use super::response::redacted_answer;
+use super::state::AgentWriteState;
 use super::state::Prepared;
 use super::state::RequestFacts;
 use super::state::route_input;
@@ -49,21 +49,38 @@ where
     Registry: AgentWriteRegistry,
     Features: AgentFeatureGate,
 {
-    write_existing::<Body, Store, Reads, Urls, Registry, Features>(
-        &state,
-        request,
-        &agent_id,
-        DATABASE_MESSAGE,
-    )
-    .await
+    write_existing::<Body, Store, Reads, Urls, Registry, Features>(&state, request, &agent_id).await
 }
 
-// The stored row, the identity checks, the card merge, the write and the registry swap, in LiteLLM's order.
+// The request body and the stored row, read before any check runs.
+async fn read_existing<Body, Store, Reads, Urls, Registry, Features>(
+    state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
+    request: Request,
+    agent_id: &str,
+) -> Result<(Prepared<Body>, AgentResponse), Box<Response>>
+where
+    Body: ExistingWriteBody + DeserializeOwned,
+    Store: AgentWriteStore,
+    Reads: AgentReads,
+    Urls: ProxyUrls,
+    Registry: AgentWriteRegistry,
+    Features: AgentFeatureGate,
+{
+    let prepared = route_input::<Body, Store, Reads, Urls, Registry, Features>(
+        state,
+        request,
+        DATABASE_MESSAGE,
+    )
+    .await?;
+    let existing = load_existing(state.reads.as_ref(), agent_id).await?;
+    Ok((prepared, existing))
+}
+
+// The identity checks, the card merge, the write and the registry swap, in LiteLLM's order.
 async fn write_existing<Body, Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     request: Request,
     agent_id: &str,
-    database_detail: &'static str,
 ) -> Response
 where
     Body: ExistingWriteBody + DeserializeOwned,
@@ -73,33 +90,22 @@ where
     Registry: AgentWriteRegistry,
     Features: AgentFeatureGate,
 {
-    let decoded = route_input::<Body, Store, Reads, Urls, Registry, Features>(
-        state,
-        request,
-        database_detail,
-    )
-    .await;
-    let Prepared { facts, body } = match decoded {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    let existing = match load_existing(state.reads.as_ref(), agent_id).await {
-        Ok(existing) => existing,
-        Err(response) => return response,
-    };
-    let identity = match body.identity_request() {
-        Ok(identity) => identity,
-        Err(error) => return write_failure(error, LOG_PREFIX),
-    };
-    if let Err(response) =
-        check_existing_agent(&state.identity, identity, body.legacy_identity(), &existing)
-    {
-        return response;
+    let (Prepared { facts, body }, existing) =
+        match read_existing::<Body, Store, Reads, Urls, Registry, Features>(
+            state, request, agent_id,
+        )
+        .await
+        {
+            Ok(read) => read,
+            Err(response) => return *response,
+        };
+    if let Err(response) = check_existing_agent(&state.identity, &body, &existing) {
+        return *response;
     }
     let updated_by = facts.user_id.as_deref().unwrap_or(UNKNOWN_UPDATER);
     let stored = match body.merge_card(state.urls.as_ref(), &facts, agent_id) {
         Ok(stored) => stored,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let result = match stored
         .store(state.store.as_ref(), agent_id, updated_by)
@@ -108,8 +114,9 @@ where
         Ok(result) => result,
         Err(error) => return write_failure(AgentWriteError::Persistence(error), LOG_PREFIX),
     };
-    let registry = state.registry.as_ref();
-    if let Err(error) = replace_registry_entry(registry, &existing, &result, agent_id) {
+    if let Err(error) =
+        replace_registry_entry(state.registry.as_ref(), &existing, &result, agent_id)
+    {
         return write_failure(error, LOG_PREFIX);
     }
     redacted_answer(&result, state.jwt, state.masker.as_ref(), LOG_PREFIX)
@@ -121,19 +128,23 @@ pub(crate) trait ExistingWriteBody: Sized + Send {
 
     fn legacy_identity(&self) -> Option<&BTreeMap<String, AgentJson>>;
 
-    fn merge_card<Urls: ProxyUrls>(
+    fn merge_card<Urls>(
         self,
         urls: &Urls,
         facts: &RequestFacts,
         agent_id: &str,
-    ) -> Result<Self, Response>;
+    ) -> Result<Self, Box<Response>>
+    where
+        Urls: ProxyUrls;
 
-    fn store<Store: AgentWriteStore>(
+    fn store<Store>(
         &self,
         store: &Store,
         agent_id: &str,
         updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send;
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
+    where
+        Store: AgentWriteStore;
 }
 
 impl ExistingWriteBody for AgentConfig {
@@ -145,14 +156,34 @@ impl ExistingWriteBody for AgentConfig {
         self.litellm_params.as_ref()
     }
 
-    #[rustfmt::skip]
-    fn merge_card<Urls: ProxyUrls>(mut self, urls: &Urls, facts: &RequestFacts, agent_id: &str) -> Result<Self, Response> {
-        self.agent_card_params = merge_stored_card(urls, facts, agent_id, self.agent_card_params.as_ref(), &self.agent_name)?;
+    fn merge_card<Urls>(
+        mut self,
+        urls: &Urls,
+        facts: &RequestFacts,
+        agent_id: &str,
+    ) -> Result<Self, Box<Response>>
+    where
+        Urls: ProxyUrls,
+    {
+        self.agent_card_params = merge_stored_card(
+            urls,
+            facts,
+            agent_id,
+            self.agent_card_params.as_ref(),
+            &self.agent_name,
+        )?;
         Ok(self)
     }
 
-    #[rustfmt::skip]
-    fn store<Store: AgentWriteStore>(&self, store: &Store, agent_id: &str, updated_by: &str) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+    fn store<Store>(
+        &self,
+        store: &Store,
+        agent_id: &str,
+        updated_by: &str,
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
+    where
+        Store: AgentWriteStore,
+    {
         store.update_agent(agent_id, self, updated_by)
     }
 }
@@ -166,77 +197,116 @@ impl ExistingWriteBody for PatchAgentRequest {
         self.litellm_params.as_ref()
     }
 
-    #[rustfmt::skip]
-    fn merge_card<Urls: ProxyUrls>(mut self, urls: &Urls, facts: &RequestFacts, agent_id: &str) -> Result<Self, Response> {
+    fn merge_card<Urls>(
+        mut self,
+        urls: &Urls,
+        facts: &RequestFacts,
+        agent_id: &str,
+    ) -> Result<Self, Box<Response>>
+    where
+        Urls: ProxyUrls,
+    {
         let agent_name = self.agent_name.as_deref().unwrap_or("");
-        self.agent_card_params = merge_stored_card(urls, facts, agent_id, self.agent_card_params.as_ref(), agent_name)?;
+        self.agent_card_params = merge_stored_card(
+            urls,
+            facts,
+            agent_id,
+            self.agent_card_params.as_ref(),
+            agent_name,
+        )?;
         Ok(self)
     }
 
-    #[rustfmt::skip]
-    fn store<Store: AgentWriteStore>(&self, store: &Store, agent_id: &str, updated_by: &str) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+    fn store<Store>(
+        &self,
+        store: &Store,
+        agent_id: &str,
+        updated_by: &str,
+    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
+    where
+        Store: AgentWriteStore,
+    {
         store.patch_agent(agent_id, self, updated_by)
     }
 }
 
 // A card on the request is merged and written back; without one the stored card stays as it is.
-fn merge_stored_card<Urls: ProxyUrls>(
+fn merge_stored_card<Urls>(
     urls: &Urls,
     facts: &RequestFacts,
     agent_id: &str,
     upstream: Option<&AgentCard>,
     agent_name: &str,
-) -> Result<Option<AgentCard>, Response> {
+) -> Result<Option<AgentCard>, Box<Response>>
+where
+    Urls: ProxyUrls,
+{
     let Some(card) = upstream else {
         return Ok(None);
     };
     let proxy_base = urls.custom_url(&facts.request_base_url, &facts.root_path);
     match build_merged_agent_card(card, agent_id, &proxy_base, agent_name) {
         Ok(merged) => Ok(Some(merged)),
-        Err(error) => Err(write_failure(error, LOG_PREFIX)),
+        Err(error) => Err(Box::new(write_failure(error, LOG_PREFIX))),
     }
 }
 
 // The stored row, or the 404 both write routes answer before they check the identity request.
-async fn load_existing<Reads: AgentReads>(
-    reads: &Reads,
-    agent_id: &str,
-) -> Result<AgentResponse, Response> {
+async fn load_existing<Reads>(reads: &Reads, agent_id: &str) -> Result<AgentResponse, Box<Response>>
+where
+    Reads: AgentReads,
+{
     let row = match reads.agent_row(agent_id).await {
         Ok(row) => row,
-        Err(error) => return Err(write_failure(AgentWriteError::Read(error), LOG_PREFIX)),
+        Err(error) => {
+            return Err(Box::new(write_failure(
+                AgentWriteError::Read(error),
+                LOG_PREFIX,
+            )));
+        }
     };
     let Some(existing) = row else {
         let detail = format!("Agent with ID {agent_id} not found");
-        return Err(AgentWriteError::NotFound { detail }.into_response());
+        return Err(Box::new(
+            AgentWriteError::NotFound { detail }.into_response(),
+        ));
     };
     Ok(existing)
 }
 
-// validate_managed_identity_request against the stored agent, then reject_legacy_identity.
-fn check_existing_agent(
+// The identity request against the stored agent, then reject_legacy_identity.
+fn check_existing_agent<Body>(
     settings: &IdentitySettings,
-    identity: IdentityRequest,
-    legacy: Option<&BTreeMap<String, AgentJson>>,
+    body: &Body,
     existing: &AgentResponse,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>>
+where
+    Body: ExistingWriteBody,
+{
+    let identity = match body.identity_request() {
+        Ok(identity) => identity,
+        Err(error) => return Err(Box::new(write_failure(error, LOG_PREFIX))),
+    };
     // ast-grep-ignore: no-long-names - B4781's request check keeps its published name
     if let Err(error) = validate_managed_identity_request(&identity, Some(existing), settings) {
-        return Err(error.into_response());
+        return Err(Box::new(error.into_response()));
     }
-    if let Err(error) = reject_legacy_identity(legacy) {
-        return Err(IdentityAdminError::from(error).into_response());
+    if let Err(error) = reject_legacy_identity(body.legacy_identity()) {
+        return Err(Box::new(IdentityAdminError::from(error).into_response()));
     }
     Ok(())
 }
 
 // deregister in memory, register in memory: the old name leaves, even when the write renamed the agent.
-fn replace_registry_entry<Registry: AgentWriteRegistry>(
+fn replace_registry_entry<Registry>(
     registry: &Registry,
     existing: &AgentResponse,
     result: &AgentResponse,
     agent_id: &str,
-) -> Result<(), AgentWriteError> {
+) -> Result<(), AgentWriteError>
+where
+    Registry: AgentWriteRegistry,
+{
     registry.deregister_agent(&existing.agent_name);
     registry.register_agent(result)?;
     tracing::info!(

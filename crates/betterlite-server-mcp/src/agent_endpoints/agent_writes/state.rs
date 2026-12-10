@@ -70,18 +70,18 @@ pub(crate) struct Prepared<Body> {
 }
 
 // The caller's UserApiKeyAuth; the auth middleware already put the context on the request.
-fn caller_auth(parts: &Parts) -> Result<UserAPIKeyAuth, Response> {
+fn caller_auth(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
     let Some(context) = parts.extensions.get::<AuthContext>() else {
-        return Err(unauthenticated());
+        return Err(Box::new(unauthenticated()));
     };
     match default_management_auth(context.principal.source_key.0.as_ref()) {
         Ok(auth) => Ok(auth),
-        Err(_error) => Err(AgentWriteError::UnreadableCaller.into_response()),
+        Err(_error) => Err(Box::new(AgentWriteError::UnreadableCaller.into_response())),
     }
 }
 
 // auth first; every route after that reads the body, except DELETE, which has none.
-fn authenticated_request(request: Request) -> Result<(Parts, Body, UserAPIKeyAuth), Response> {
+fn authenticated_request(request: Request) -> Result<(Parts, Body, UserAPIKeyAuth), Box<Response>> {
     let (parts, body) = request.into_parts();
     let auth = caller_auth(&parts)?;
     Ok((parts, body, auth))
@@ -92,7 +92,7 @@ pub(crate) async fn route_input<Data, Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     request: Request,
     database_detail: &'static str,
-) -> Result<Prepared<Data>, Response>
+) -> Result<Prepared<Data>, Box<Response>>
 where
     Data: DeserializeOwned,
     Store: AgentWriteStore,
@@ -104,11 +104,13 @@ where
     let (parts, body, auth) = authenticated_request(request)?;
     let bytes = match to_bytes(body, TransportLimits::DEFAULT.body_bytes).await {
         Ok(bytes) => bytes,
-        Err(_error) => return Err(AgentWriteError::PayloadTooLarge.into_response()),
+        Err(_error) => {
+            return Err(Box::new(AgentWriteError::PayloadTooLarge.into_response()));
+        }
     };
     let decoded = match decode_body::<Data>(&bytes) {
         Ok(decoded) => decoded,
-        Err(error) => return Err(error.into_response()),
+        Err(error) => return Err(Box::new(error.into_response())),
     };
     let facts = route_checks(state, &parts, &auth, database_detail).await?;
     Ok(Prepared {
@@ -122,7 +124,7 @@ pub(crate) async fn route_call<Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     request: Request,
     database_detail: &'static str,
-) -> Result<RequestFacts, Response>
+) -> Result<RequestFacts, Box<Response>>
 where
     Store: AgentWriteStore,
     Reads: AgentReads,
@@ -140,7 +142,7 @@ async fn route_checks<Store, Reads, Urls, Registry, Features>(
     parts: &Parts,
     auth: &UserAPIKeyAuth,
     database_detail: &'static str,
-) -> Result<RequestFacts, Response>
+) -> Result<RequestFacts, Box<Response>>
 where
     Store: AgentWriteStore,
     Reads: AgentReads,
@@ -149,24 +151,28 @@ where
     Features: AgentFeatureGate,
 {
     let Some(context) = parts.extensions.get::<AuthContext>() else {
-        return Err(unauthenticated());
+        return Err(Box::new(unauthenticated()));
     };
     if let Err(error) = state.features.check(&context.principal).await {
-        return Err(ListingRefusal::Feature(error).into_response());
+        return Err(Box::new(ListingRefusal::Feature(error).into_response()));
     }
     // ast-grep-ignore: no-long-names - B4781's shared management check keeps its published name
     if let Err(error) = check_agent_management_permission(auth) {
-        return Err(error.into_response());
+        return Err(Box::new(error.into_response()));
     }
     if !state.reads.has_database() {
-        return Err(AgentWriteError::NoDatabase {
-            detail: database_detail,
-        }
-        .into_response());
+        return Err(Box::new(
+            AgentWriteError::NoDatabase {
+                detail: database_detail,
+            }
+            .into_response(),
+        ));
     }
     let identity = match caller_identity(&context.principal) {
         Ok(identity) => identity,
-        Err(_error) => return Err(AgentWriteError::UnreadableCaller.into_response()),
+        Err(_error) => {
+            return Err(Box::new(AgentWriteError::UnreadableCaller.into_response()));
+        }
     };
     let root_path = get_request_root_path(&parts.extensions, "");
     let request_base_url = RequestHost::read(&parts.uri, &parts.headers).base_url(&root_path);

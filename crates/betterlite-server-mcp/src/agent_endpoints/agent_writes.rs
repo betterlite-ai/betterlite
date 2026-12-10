@@ -6,7 +6,7 @@ pub mod pg;
 pub mod registry;
 pub mod remove;
 mod response;
-mod state;
+pub mod state;
 mod tests;
 pub mod update;
 
@@ -23,7 +23,7 @@ use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
 use crate::agent_persistence::error::AgentPersistenceError;
 
 use self::registry::AgentWriteRegistry;
-pub use self::state::AgentWriteState;
+use self::state::AgentWriteState;
 
 const AGENTS_PATH: &str = "/v1/agents";
 const AGENT_PATH: &str = "/v1/agents/{agent_id}";
@@ -98,7 +98,7 @@ pub trait ProxyUrls: Send + Sync {
 
 impl ProxyUrls for CustomUrls {
     fn custom_url(&self, request_base_url: &str, request_root_path: &str) -> String {
-        CustomUrls::custom_url(self, request_base_url, request_root_path)
+        Self::custom_url(self, request_base_url, request_root_path)
     }
 }
 

@@ -3,12 +3,12 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use serde::Serialize;
 
-use super::AgentWriteState;
 use super::AgentWriteStore;
 use super::ProxyUrls;
 use super::error::AgentWriteError;
 use super::error::write_failure;
 use super::registry::AgentWriteRegistry;
+use super::state::AgentWriteState;
 use super::state::route_call;
 use crate::agent_endpoints::agent_reads::AgentReads;
 use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
@@ -34,7 +34,7 @@ where
     Features: AgentFeatureGate,
 {
     if let Err(response) = route_call(&state, request, NO_DATABASE).await {
-        return response;
+        return *response;
     }
     let row = match state.reads.agent_row(&agent_id).await {
         Ok(row) => row,

@@ -18,10 +18,10 @@ pub(crate) fn redacted_answer(
     log_prefix: &str,
 ) -> Response {
     match redact_sensitive_agent_fields(from_ref(result), true, jwt, masker) {
-        Ok(values) => match values.into_iter().next() {
-            Some(value) => Json(value).into_response(),
-            None => write_failure(AgentWriteError::EmptyRedaction, log_prefix),
-        },
+        Ok(values) => values.into_iter().next().map_or_else(
+            || write_failure(AgentWriteError::EmptyRedaction, log_prefix),
+            |value| Json(value).into_response(),
+        ),
         Err(error) => write_failure(AgentWriteError::Redact(error), log_prefix),
     }
 }

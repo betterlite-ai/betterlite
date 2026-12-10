@@ -5,7 +5,6 @@ use betterlite_core::agents::AgentConfig;
 use betterlite_core::agents::AgentResponse;
 use uuid::Uuid;
 
-use super::AgentWriteState;
 use super::AgentWriteStore;
 use super::ProxyUrls;
 use super::card::build_merged_agent_card;
@@ -14,6 +13,7 @@ use super::error::write_failure;
 use super::identity_request::identity_request_from_config;
 use super::registry::AgentWriteRegistry;
 use super::response::redacted_answer;
+use super::state::AgentWriteState;
 use super::state::Prepared;
 use super::state::RequestFacts;
 use super::state::route_input;
@@ -38,18 +38,18 @@ where
     Registry: AgentWriteRegistry,
     Features: AgentFeatureGate,
 {
-    let decoded: Result<Prepared<AgentConfig>, Response> =
+    let decoded: Result<Prepared<AgentConfig>, Box<Response>> =
         route_input(&state, request, NO_DATABASE).await;
     let Prepared { facts, body: agent } = match decoded {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(response) = check_new_agent(&state, &agent) {
-        return response;
+        return *response;
     }
     let (agent_to_create, new_agent_id) = match prepare_create(&state, agent, &facts) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let created_by = facts.user_id.as_deref().unwrap_or(UNKNOWN_CREATOR);
     let result = match state
@@ -68,7 +68,7 @@ where
 fn check_new_agent<Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     agent: &AgentConfig,
-) -> Result<(), Response>
+) -> Result<(), Box<Response>>
 where
     Store: AgentWriteStore,
     Reads: AgentReads,
@@ -78,14 +78,14 @@ where
 {
     let identity = match identity_request_from_config(agent) {
         Ok(identity) => identity,
-        Err(error) => return Err(write_failure(error, LOG_PREFIX)),
+        Err(error) => return Err(Box::new(write_failure(error, LOG_PREFIX))),
     };
     // ast-grep-ignore: no-long-names - B4781's request check keeps its published name
     if let Err(error) = validate_managed_identity_request(&identity, None, &state.identity) {
-        return Err(error.into_response());
+        return Err(Box::new(error.into_response()));
     }
     if let Err(error) = reject_legacy_identity(agent.litellm_params.as_ref()) {
-        return Err(IdentityAdminError::from(error).into_response());
+        return Err(Box::new(IdentityAdminError::from(error).into_response()));
     }
     if state
         .registry
@@ -93,7 +93,9 @@ where
         .is_some()
     {
         let detail = format!("Agent with name {} already exists", agent.agent_name);
-        return Err(AgentWriteError::NameConflict { detail }.into_response());
+        return Err(Box::new(
+            AgentWriteError::NameConflict { detail }.into_response(),
+        ));
     }
     Ok(())
 }
@@ -103,7 +105,7 @@ fn prepare_create<Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     agent: AgentConfig,
     facts: &RequestFacts,
-) -> Result<(AgentConfig, Option<String>), Response>
+) -> Result<(AgentConfig, Option<String>), Box<Response>>
 where
     Store: AgentWriteStore,
     Reads: AgentReads,
@@ -120,7 +122,7 @@ where
     let agent_id = Uuid::new_v4().to_string();
     let merged = match build_merged_agent_card(card, &agent_id, &proxy_base, &agent.agent_name) {
         Ok(merged) => merged,
-        Err(error) => return Err(write_failure(error, LOG_PREFIX)),
+        Err(error) => return Err(Box::new(write_failure(error, LOG_PREFIX))),
     };
     let mut configured = agent;
     configured.agent_card_params = Some(merged);
@@ -128,7 +130,10 @@ where
 }
 
 // A create whose in-memory registration raises still answers the stored agent, as LiteLLM's POST does.
-fn register_in_memory<Registry: AgentWriteRegistry>(registry: &Registry, result: &AgentResponse) {
+fn register_in_memory<Registry>(registry: &Registry, result: &AgentResponse)
+where
+    Registry: AgentWriteRegistry,
+{
     if let Err(error) = registry.register_agent(result) {
         tracing::warn!(
             "Failed to register agent '{}' (ID: {}) in memory: {error}",

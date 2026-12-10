@@ -77,7 +77,7 @@ impl IntoResponse for AgentWriteError {
     }
 }
 
-fn persistence_status(error: &AgentPersistenceError) -> StatusCode {
+const fn persistence_status(error: &AgentPersistenceError) -> StatusCode {
     match error {
         AgentPersistenceError::Conflict(_) => StatusCode::CONFLICT,
         AgentPersistenceError::Identity(failure) => match failure.code {
@@ -92,7 +92,7 @@ fn persistence_status(error: &AgentPersistenceError) -> StatusCode {
     }
 }
 
-fn card_status(error: &AgentCardMergeError) -> StatusCode {
+const fn card_status(error: &AgentCardMergeError) -> StatusCode {
     match error {
         AgentCardMergeError::UnsupportedProtocolVersion { .. } => StatusCode::BAD_REQUEST,
         AgentCardMergeError::Convert(_) => StatusCode::INTERNAL_SERVER_ERROR,
