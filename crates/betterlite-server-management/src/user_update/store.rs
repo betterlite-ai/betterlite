@@ -73,7 +73,7 @@ impl PostgresUserUpdates {
             .ok_or_else(|| UserUpdateError::Plain(String::from("Not connected to DB!")))
     }
 
-    fn ports(&self) -> WritePorts<'_> {
+    const fn ports(&self) -> WritePorts<'_> {
         WritePorts {
             clock: &SystemWriteClock,
             jitter: &NoJitter,

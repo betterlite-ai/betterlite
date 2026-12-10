@@ -7,7 +7,7 @@ use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use crate::key_create_caller::CreateCaller;
-use crate::key_patch_fields::Row;
+use crate::key_patch_fields::{Row, string_of};
 use crate::proxy_request_contracts::user::UpdateUserRequest;
 use crate::user_fields::strip::strip_password_from_response;
 use crate::user_update::audit::{WrittenUser, schedule_update_audit};
@@ -318,15 +318,4 @@ fn strip_written_response(written: Written) -> JsonData {
         strip_password_from_response(&mut response);
     }
     response
-}
-
-fn string_of(value: &JsonData) -> Option<&str> {
-    match value {
-        JsonData::String(text) => Some(text),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_) => None,
-    }
 }
