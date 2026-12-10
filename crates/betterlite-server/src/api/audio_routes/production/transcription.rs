@@ -69,7 +69,7 @@ pub(super) async fn transcription(
     served(answer, deployment)
 }
 
-fn served(
+pub(super) fn served(
     answer: TranscriptionAnswer,
     deployment: &ChatDeployment,
 ) -> Result<ServedTranscription, AudioFailure> {

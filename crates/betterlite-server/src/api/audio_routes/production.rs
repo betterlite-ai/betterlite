@@ -10,6 +10,9 @@ use super::calls::{
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
+};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -102,12 +105,13 @@ async fn openai_transcription(
         &request,
     )
     .await?;
-    Ok(ServedTranscription {
-        response: reply.response,
-        additional_headers: reply.provider_headers.additional_headers,
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
-    })
+    transcription::served(
+        TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
+            response: reply.response,
+            provider_headers: reply.provider_headers,
+        })),
+        deployment,
+    )
 }
 fn route<'executor>(
     executor: &'executor ChatExecutor,
