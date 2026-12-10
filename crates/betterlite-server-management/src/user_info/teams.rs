@@ -89,8 +89,8 @@ impl TeamEntry {
 
 pub struct MergedTeams {
     pub entries: Vec<TeamEntry>,
-    // teams_1 alone feeds the key alias lookup, exactly as LiteLLM passes it
-    pub first_list: Option<Vec<LiteLLMTeamTable>>,
+    // LiteLLM binds team_list to teams_1, so appended teams feed the key alias lookup
+    pub alias_teams: Option<Vec<LiteLLMTeamTable>>,
 }
 
 // _get_user_info_teams: the listed teams first, then the target's own teams that are not in it yet
@@ -106,7 +106,7 @@ where
     Service: UserInfoTeamList,
 {
     let answer = service.list_team(user_id).await?;
-    let (mut entries, first_list) = match answer {
+    let (mut entries, mut alias_teams) = match answer {
         TeamAnswer::List(list) => {
             let rows = list.iter().map(|entry| entry.team.clone()).collect();
             (
@@ -127,12 +127,15 @@ where
             .any(|known_id| known_id == &team.fields.base.team_id)
         {
             known.push(team.fields.base.team_id.clone());
+            if let Some(rows) = &mut alias_teams {
+                rows.push(team.clone());
+            }
             entries.push(TeamEntry::Row(team));
         }
     }
     Ok(MergedTeams {
         entries,
-        first_list,
+        alias_teams,
     })
 }
 

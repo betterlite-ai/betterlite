@@ -222,7 +222,7 @@ async fn team_merge_order_and_dedup() {
     )
     .await
     .unwrap();
-    assert_eq!(merged.first_list.as_ref().unwrap().len(), 2);
+    assert_eq!(merged.alias_teams.as_ref().unwrap().len(), 3);
     let mut entries = merged.entries;
     assert_eq!(entries.len(), 3);
     entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
@@ -269,7 +269,7 @@ async fn caller_team_fallback() {
         .await
         .unwrap();
     assert_eq!(service.requested(), vec![None]);
-    assert!(merged.first_list.is_none());
+    assert!(merged.alias_teams.is_none());
     assert_eq!(merged.entries.len(), 1);
     assert_eq!(merged.entries[0].team_id(), "t1");
 }
@@ -287,7 +287,7 @@ async fn nonlist_team_result() {
     )
     .await
     .unwrap();
-    assert!(merged.first_list.is_none());
+    assert!(merged.alias_teams.is_none());
     let record = user(json!({"user_id": "u1", "teams": ["t1"]}));
     let keys = vec![key(
         json!({"token": "hash-1", "user_id": "u1", "team_id": "t1"}),
@@ -304,7 +304,7 @@ async fn nonlist_team_result() {
 }
 
 #[tokio::test]
-async fn alias_uses_first_list() {
+async fn alias_uses_merged_teams() {
     let mut store = FakeStore::new();
     store
         .teams
@@ -335,7 +335,7 @@ async fn alias_uses_first_list() {
     )
     .unwrap();
     assert_eq!(response.keys[0]["team_alias"], json!("listed"));
-    assert_eq!(response.keys[1]["team_alias"], json!(null));
+    assert_eq!(response.keys[1]["team_alias"], json!("appended"));
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn response_nulls_and_spend() {
         Some(&keys),
         MergedTeams {
             entries: Vec::new(),
-            first_list: None,
+            alias_teams: None,
         },
         &usage,
         &options(),
@@ -383,7 +383,7 @@ fn password_removed() {
         Some(&[]),
         MergedTeams {
             entries: Vec::new(),
-            first_list: None,
+            alias_teams: None,
         },
         &BTreeMap::new(),
         &options(),
@@ -405,7 +405,7 @@ fn directory_metadata_redacted() {
         Some(&[]),
         MergedTeams {
             entries: Vec::new(),
-            first_list: None,
+            alias_teams: None,
         },
         &BTreeMap::new(),
         &options(),
@@ -430,7 +430,7 @@ fn metadata_other_values_preserved() {
         Some(&[]),
         MergedTeams {
             entries: Vec::new(),
-            first_list: None,
+            alias_teams: None,
         },
         &BTreeMap::new(),
         &options(),

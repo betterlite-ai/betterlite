@@ -124,7 +124,7 @@ pub fn build_user_info_response(
         }
         (None, None) => None,
     };
-    let returned_keys = process_keys(keys, merged.first_list.as_deref(), options)?;
+    let returned_keys = process_keys(keys, merged.alias_teams.as_deref(), options)?;
     let mut entries = merged.entries;
     // Python's stable sort on team_alias or the empty string, which also settles appended rows.
     entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));

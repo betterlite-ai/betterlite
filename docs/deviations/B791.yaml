@@ -50,3 +50,13 @@ kept_bugs:
       as a string therefore keeps receiving the master key; betterlite's config section matches the
       exact value so those setups behave the same.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1256-L1260
+  - what: >-
+      The team list that feeds key-alias enrichment is the same list object the target's own team
+      rows are appended to, so a key on a team the user belongs to gets that team's alias even when
+      the B813 list-team answer did not include the team.
+    why: >-
+      _get_user_info_teams binds team_list to the teams_1 list and appends the extra rows to it,
+      then the response builder passes teams_1 to _process_keys_for_user_info; a working UI reads
+      the alias from that merged list, and the oracle case v1-self-default records the alias Beta
+      for a key on an appended team.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L839-L876
