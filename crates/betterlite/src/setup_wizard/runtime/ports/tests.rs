@@ -11,9 +11,8 @@ use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, PromptManagement as _, PromptRequest, TimeoutRequest,
 };
 use chrono::Utc;
+use futures_util::poll;
 use rstest::rstest;
-use std::future::Future as _;
-use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 use tokio::time::{Instant as TokioInstant, advance};
 use uuid::Uuid;
@@ -67,12 +66,7 @@ async fn sleeper_observes_duration() {
     let ports = ports();
     let sleeper = ports.sleep(Duration::from_secs(2));
     tokio::pin!(sleeper);
-    assert!(
-        sleeper
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
+    assert!(poll!(sleeper.as_mut()).is_pending());
     let start = TokioInstant::now();
     advance(Duration::from_secs(2)).await;
     sleeper.await;
