@@ -25,7 +25,6 @@ from litellm.proxy.management_endpoints.internal_user_endpoints import (
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 from starlette.requests import Request
-from starlette.types import Scope
 
 JSON: Final = TypeAdapter(JsonValue)
 
@@ -182,12 +181,13 @@ class ListedTeams:
 
 def request_for(query: str | None) -> Request:
     query_string = b"" if query is None else query.encode()
-    scope: Scope = {
+    headers: list[tuple[bytes, bytes]] = [(b"host", b"testserver")]
+    scope: dict[str, str | bytes | list[tuple[bytes, bytes]]] = {
         "type": "http",
         "method": "GET",
         "path": "/user/info",
         "query_string": query_string,
-        "headers": [(b"host", b"testserver")],
+        "headers": headers,
     }
     return Request(scope=scope)
 
