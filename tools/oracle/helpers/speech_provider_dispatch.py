@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import Awaitable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
 
@@ -63,6 +63,17 @@ def synchronous_response(kwargs: dict[str, HandlerArgument]) -> TranscriptionRes
 
 
 class CapturingHandler(LiteLLMHandler):
+    async def dispatch(
+        self,
+        asynchronous: bool,
+        arguments: dict[str, HandlerArgument],
+    ) -> TranscriptionResponse:
+        if asynchronous:
+            result = await self._async_audio_transcriptions(**arguments)
+        else:
+            result = self._sync_audio_transcriptions(**arguments)
+        return result
+
     @override
     def _sync_audio_transcriptions(
         self,
@@ -82,13 +93,6 @@ class CapturingHandler(LiteLLMHandler):
         )
         headers = TypeAdapter(dict[str, str]).validate_python(kwargs["headers"])
         return captured_response(client_kind, headers)
-
-
-async def await_response(
-    pending: Awaitable[TranscriptionResponse],
-) -> TranscriptionResponse:
-    response = await pending
-    return TypeAdapter(TranscriptionResponse).validate_python(response)
 
 
 def run(input_value: Input) -> Output:
@@ -125,11 +129,7 @@ def run(input_value: Input) -> Output:
         "client": client,
         "headers": headers,
     }
-    if input_value["asynchronous"]:
-        pending = handler._async_audio_transcriptions(**arguments)
-        result = asyncio.run(await_response(pending))
-    else:
-        result = handler._sync_audio_transcriptions(**arguments)
+    result = asyncio.run(handler.dispatch(input_value["asynchronous"], arguments))
 
     if result.text is None:
         raise RuntimeError("Soniox dispatch did not return captured pipeline values")
