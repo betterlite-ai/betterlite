@@ -119,7 +119,6 @@ async fn ordinary(
     }
 }
 
-// _update_key_row_with_soft_budget: the budget row and the key row in one transaction, naming who changed it
 #[cfg_attr(test, mutants::skip)]
 async fn soft(
     effects: &ProductionEffects<'_>,

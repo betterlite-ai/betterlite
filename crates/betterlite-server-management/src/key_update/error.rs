@@ -4,7 +4,6 @@ use crate::key_reassignment::error::KeyReassignmentError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use std::collections::BTreeMap;
 
-// The existing-key read answers with its own status, type and param: a missing token is the 404 on `key`, a missing or ambiguous alias the 404 or 400 on `key_alias`.
 #[must_use]
 pub fn resolve_failure(error: &KeyReassignmentError) -> CaughtFailure {
     if let Some(proxy) = error.proxy_exception() {

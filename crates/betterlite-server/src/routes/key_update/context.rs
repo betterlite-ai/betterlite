@@ -11,6 +11,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_update::changed_by::changed_by;
+use betterlite_server_management::key_update_write::effects::SupervisedUpdateEvents;
 use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
@@ -144,5 +145,13 @@ pub(super) fn build_effects<'deps, 'call: 'deps>(
             .sections
             .key_policy_fields
             .alias_rule(),
+        events: call
+            .state
+            .event_dispatch
+            .as_ref()
+            .map(|delivery| SupervisedUpdateEvents {
+                tasks: call.tasks,
+                delivery: Arc::clone(delivery),
+            }),
     }
 }

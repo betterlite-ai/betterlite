@@ -1,4 +1,4 @@
-mod deps;
+pub(crate) mod deps;
 mod failure;
 mod handlers;
 mod health;

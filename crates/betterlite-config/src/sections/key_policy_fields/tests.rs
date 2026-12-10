@@ -282,7 +282,6 @@ fn configured_hooks() {
     assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.on_policy"));
 }
 
-// each key stands on its own: a configured update hook leaves the policy hook empty
 #[test]
 fn hooks_are_independent() {
     let loaded = settings("general_settings:\n  custom_key_update: hooks.on_update\n");
@@ -307,7 +306,6 @@ fn hooks_from_environment() {
     assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.env_policy"));
 }
 
-// the shared rule for env text: an empty value counts as unset, so no hook is configured
 #[test]
 fn empty_environment_hook_is_unset() {
     let loaded = load_with(

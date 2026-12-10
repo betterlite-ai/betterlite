@@ -46,7 +46,6 @@ use betterlite_server_management::key_update::error::resolve_failure;
 
 use super::support::{NO_DATABASE, block_failure, failure, limit_failure, org_failure};
 
-// The reads _validate_update_key_data makes after the key row is known: teams, orgs, limits and model access.
 pub(super) struct Checks<'deps> {
     pub(super) store: Option<&'deps PostgresStore>,
     pub(super) teams: &'deps TeamLookup,

@@ -3,9 +3,9 @@ deviations:
   - what: general_settings.custom_key_update and general_settings.custom_key_policy are imported on the first /key/update request and the result is kept, not while the proxy starts.
     why: betterlite's Python hook runtime starts lazily, so a broken hook module fails the updates that need it instead of refusing to boot.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6785-L6791
-  - what: The async_key_updated_hook event is not enqueued; the route logs the litellm-changed-by value instead.
-    why: no key event sink is composed into this server state yet, so there is no task owner to enqueue onto.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3586-L3594
+  - what: Updated-event dispatch has no secret-manager client, so alias renames are skipped.
+    why: the server does not yet compose a client into its update-event dispatcher; B898 owns that integration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L97-L154
   - what: 'Every failure the route converts to an auth_error carries the fixed message "Authentication Error: key update failed" instead of the source exception''s text.'
     why: betterlite does not put internal exception text on the wire; the response type, param and code follow the source.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3601-L3617
@@ -18,7 +18,4 @@ deviations:
   - what: The spend counter and the object-permission and access-group cache effects are skipped when the live key runtime is not installed.
     why: without a database the update already fails its prisma requirement, so the runtime is absent only on a server that cannot update keys at all.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3546-L3568
-kept_bugs:
-  - what: A write that returns no row still enqueues the updated event before the route fails with ValueError.
-    why: the enqueue has no observable sink here yet, and the ordering is copied so the sequence matches the source once a sink exists.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3586-L3597
+kept_bugs: []

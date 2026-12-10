@@ -18,6 +18,7 @@ use jiff::tz::TimeZoneDatabase;
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 
+use super::events::{self, UpdatedEventDispatch};
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
@@ -28,6 +29,7 @@ pub(super) struct UpdateState {
     pub(super) access: Arc<TeamAccess>,
     pub(super) general: GeneralSettingsMap,
     pub(super) zones: TimeZoneDatabase,
+    pub(super) event_dispatch: Option<Arc<UpdatedEventDispatch>>,
     python: Arc<PythonHooks>,
     hooks: OnceCell<Arc<LoadedHooks>>,
 }
@@ -58,6 +60,9 @@ impl UpdateState {
         {
             entries.insert(EDITABLE_FIELDS_SETTING.to_owned(), value.clone());
         }
+        let event_dispatch = database
+            .as_deref()
+            .map(|store| Arc::new(events::configured(state, store)));
         Self {
             server: Arc::clone(state),
             database,
@@ -65,6 +70,7 @@ impl UpdateState {
             access,
             general: GeneralSettingsMap { entries },
             zones: TimeZoneDatabase::from_env(),
+            event_dispatch,
             python: Arc::clone(python),
             hooks: OnceCell::new(),
         }

@@ -211,7 +211,7 @@ fn cipher_decryptor(state: &Arc<ServerState>) -> CipherDecryptor {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn key_audit(state: &Arc<ServerState>, store: &PostgresStore) -> KeyEventAudit {
+pub(crate) fn key_audit(state: &Arc<ServerState>, store: &PostgresStore) -> KeyEventAudit {
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
         config: state.config.sections.audit_events.clone(),
         callbacks: Vec::new(),

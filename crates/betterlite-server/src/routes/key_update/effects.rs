@@ -29,6 +29,9 @@ use betterlite_server_management::key_reassignment::existing_key::get_and_valida
 use betterlite_server_management::key_update::changed_by::ChangedBy;
 use betterlite_server_management::key_update::error::resolve_failure;
 use betterlite_server_management::key_update::ports::{UpdateEffects, WriteMode};
+use betterlite_server_management::key_update_write::effects::{
+    SupervisedUpdateEvents, UpdateEvents,
+};
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -36,6 +39,7 @@ use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
 use super::checks::Checks;
+use super::events;
 use super::support::{
     NO_DATABASE, alias_uniqueness_failure, column_decode, failure, rotation_failure,
 };
@@ -66,6 +70,7 @@ pub(super) struct ProductionEffects<'deps> {
     pub(super) changed_by: ChangedBy<'deps>,
     pub(super) zones: &'deps TimeZoneDatabase,
     pub(super) alias_rule: Option<AliasRule<'deps>>,
+    pub(super) events: Option<SupervisedUpdateEvents<'deps>>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -233,14 +238,17 @@ impl UpdateEffects for ProductionEffects<'_> {
 
     fn enqueue(
         &self,
-        _data: UpdateKeyRequest,
-        _existing: LiteLLMVerificationToken,
-        _response: &Option<Row>,
+        data: UpdateKeyRequest,
+        existing: LiteLLMVerificationToken,
+        response: &Option<Row>,
     ) {
-        tracing::debug!(
-            changed_by = self.changed_by.event,
-            "no key event sink is configured for an updated key"
-        );
+        if let Some(events) = &self.events {
+            events.schedule(
+                events::updated(data, existing, response),
+                self.caller.key_event_caller(),
+                self.changed_by.event,
+            );
+        }
     }
 }
 

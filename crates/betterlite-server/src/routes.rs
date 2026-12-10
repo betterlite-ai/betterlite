@@ -40,7 +40,7 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
-mod key_block;
+pub(super) mod key_block;
 mod key_bulk_update;
 mod key_delete;
 mod key_info;

@@ -97,7 +97,6 @@ fn accepts_builtin(alias: &str) -> bool {
 pub struct Settings {
     pub alias_format_validation: bool,
     pub alias_pattern: Option<AliasPattern>,
-    // the dotted module.function of general_settings.custom_key_update and custom_key_policy
     pub update_hook: Option<String>,
     pub policy_hook: Option<String>,
 }
@@ -176,7 +175,6 @@ where
     }
 }
 
-// a configured hook is the module.function text get_instance_fn imports; absent and null leave the slot empty
 fn hook_string<L>(
     value: Option<JsonValue>,
     path: &str,
@@ -200,7 +198,6 @@ where
         }
     };
     let resolved = resolve_string(text.clone(), path, lookup)?;
-    // a literal empty spec can never name a callable; an empty env var counts as unset
     if resolved.is_empty() {
         if text.starts_with(ENV_PREFIX) {
             return Ok(None);

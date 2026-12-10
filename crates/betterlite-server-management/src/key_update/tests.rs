@@ -494,7 +494,6 @@ async fn postgres_failure_effects() {
         team_id: None,
     })
     .await;
-    // object-permission preparation writes its row before the key row, and that row survives the later failure
     let mut prepared = Row::from([(
         "object_permission".to_owned(),
         JsonData::Object(BTreeMap::from([(
@@ -511,7 +510,6 @@ async fn postgres_failure_effects() {
     .await
     .unwrap();
     assert!(prepared_id.is_some());
-    // the row constraint rejects the alias, so the key write fails after the budget update in the same transaction
     let write = KeyPatchWrite {
         key: "sk-fail",
         soft_budget: Some(Amount::Finite(Decimal::new(9, 0))),
@@ -538,7 +536,6 @@ async fn postgres_failure_effects() {
         stored.get("key_alias"),
         Some(&JsonData::String("ok".to_owned()))
     );
-    // the prepared permission row is not part of the rolled-back transaction
     assert_eq!(db.permission_count().await, 1);
     db.close().await;
 }
