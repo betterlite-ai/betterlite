@@ -60,7 +60,16 @@ impl Operation {
             Self::Create => prepare(caller, body, BulkNewUserRequest::from_value)
                 .map(|(auth, data)| (auth, Request::Create(data))),
             Self::Delete => {
-                prepare_delete(caller, body, uri).map(|(auth, data)| (auth, Request::Delete(data)))
+                if caller.is_none() {
+                    return Err(Box::new(unauthenticated()));
+                }
+                let names = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                    .map(|(name, _)| name.into_owned())
+                    .collect::<Vec<_>>();
+                reject_unknown_query_params(&names, &BTreeSet::new())
+                    .map_err(|problem| Box::new(problem.into_response()))?;
+                prepare(caller, body, BulkDeleteUserRequest::from_value)
+                    .map(|(auth, data)| (auth, Request::Delete(data)))
             }
         }
     }
@@ -117,22 +126,6 @@ pub(super) async fn endpoint<B: BulkUsers>(
             .map_err(|error| caught(error, action))
     })
     .await
-}
-
-fn prepare_delete(
-    caller: Option<Extension<AuthContext>>,
-    body: &[u8],
-    uri: &Uri,
-) -> Result<(UserAPIKeyAuth, BulkDeleteUserRequest), Box<Response>> {
-    if caller.is_none() {
-        return Err(Box::new(unauthenticated()));
-    }
-    let names = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-        .map(|(name, _)| name.into_owned())
-        .collect::<Vec<_>>();
-    reject_unknown_query_params(&names, &BTreeSet::new())
-        .map_err(|problem| Box::new(problem.into_response()))?;
-    prepare(caller, body, BulkDeleteUserRequest::from_value)
 }
 
 fn prepare<T>(
