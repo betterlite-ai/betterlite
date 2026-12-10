@@ -8,7 +8,7 @@ use betterlite_auth::auth_org_lookup::ports::OrgCache;
 use betterlite_auth::auth_prefetch::rows::CachedProject;
 use betterlite_db::key_user_writes::retry::{FailureEvent, FailureFuture, FailureSink};
 use betterlite_db::resource_rows::organization::OrganizationTable;
-use betterlite_server_base::key_fields::decode::DecodeError;
+use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_management::access_group_sync::cache::AccessGroupCache;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_limit_policy::error::KeyLimitError;

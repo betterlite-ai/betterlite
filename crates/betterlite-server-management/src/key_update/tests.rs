@@ -351,7 +351,7 @@ fn ambiguous_alias() {
     let error = super::error::caught(failure);
     assert_eq!(error.code, "400");
     assert_eq!(error.param.as_deref(), Some("key_alias"));
-    assert_eq!(error.error_type, "BadRequestError");
+    assert_eq!(error.error_type, "bad_request_error");
     assert!(
         error
             .message
