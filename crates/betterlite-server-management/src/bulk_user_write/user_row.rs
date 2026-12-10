@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_auth::user_roles::UserRole;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::team_rows::member::BudgetLimitEntry;
 use betterlite_server_base::key_fields::values::Amount;
@@ -16,7 +15,7 @@ pub struct UserRow {
     #[serde(default)]
     pub user_alias: Option<String>,
     #[serde(default)]
-    pub user_role: Option<UserRole>,
+    pub user_role: Option<String>,
     #[serde(default)]
     pub team_id: Option<String>,
     #[serde(default)]
