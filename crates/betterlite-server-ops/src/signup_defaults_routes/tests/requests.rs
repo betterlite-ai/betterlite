@@ -80,6 +80,12 @@ fn replays_the_signup_defaults_corpus(#[files("fuzz/corpus/signup_defaults/*")] 
 }
 
 #[test]
+fn team_limits_are_i64() {
+    decode_signup_defaults(b"{\"tpm_limit\":9223372036854775808}", SignupKind::Team).unwrap_err();
+    decode_signup_defaults(b"{\"tpm_limit\":9223372036854775807}", SignupKind::Team).unwrap();
+}
+
+#[test]
 fn parser_size_boundary_and_complete_document() {
     let mut bytes = b"{}".to_vec();
     bytes.resize(0x0010_0000, b' ');

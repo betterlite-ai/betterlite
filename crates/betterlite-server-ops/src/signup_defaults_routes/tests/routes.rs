@@ -1,10 +1,14 @@
+use super::super::routes::router;
 use super::super::testing::support::{send, state};
 use super::super::testing::{Fixture, Observations};
 use crate::config_overlay_port::ConfigOverlayPortError;
+use axum::{body::Body, http::Request};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tower::ServiceExt as _;
 
 #[rstest]
 #[case::user("/get/internal_user_settings", None)]
@@ -174,6 +178,22 @@ async fn get_invalid_stored_settings_is_500(
         .unwrap()
     );
     assert_eq!(*fake.observed.events.lock().unwrap(), ["reload"]);
+}
+
+#[tokio::test]
+async fn oversized_patch_is_413() {
+    let fake = Arc::new(Fixture::default());
+    let request = Request::builder()
+        .method("PATCH")
+        .uri("/update/internal_user_settings")
+        .extension(master_caller())
+        .body(Body::from(" ".repeat(0x0010_0001)))
+        .unwrap();
+    let response = router(state(&fake, true), Arc::<Fixture>::clone(&fake))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 413);
 }
 
 #[rstest]
