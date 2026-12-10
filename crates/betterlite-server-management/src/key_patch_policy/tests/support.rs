@@ -93,6 +93,7 @@ pub(super) struct Script {
     pub events: Mutex<Vec<String>>,
     pub mcp_denied: bool,
     pub normalize_mcp: bool,
+    pub end_user_denied: bool,
 }
 
 impl Script {
@@ -103,6 +104,7 @@ impl Script {
             events: Mutex::new(Vec::new()),
             mcp_denied: false,
             normalize_mcp: false,
+            end_user_denied: false,
         }
     }
 
@@ -236,6 +238,12 @@ impl PatchPolicyChecks for Script {
         let requested = requested.unwrap_or("");
         let existing = existing.unwrap_or("");
         self.record(format!("end_user_budget:{requested}:{existing}"));
+        if self.end_user_denied {
+            return Err(http_error(
+                403,
+                String::from("end-user budget change denied"),
+            ));
+        }
         Ok(())
     }
 
