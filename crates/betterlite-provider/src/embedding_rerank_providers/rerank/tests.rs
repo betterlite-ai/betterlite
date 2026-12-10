@@ -65,7 +65,7 @@ fn deepinfra_response_projects_scores_and_request_identity() {
 }
 
 #[test]
-fn deepinfra_family_config_maps_requests_and_errors() {
+fn deepinfra_family_config_resolves_keys_and_errors() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
     let environment =
@@ -90,7 +90,29 @@ fn deepinfra_family_config_maps_requests_and_errors() {
         headers.get("Authorization").map(String::as_str),
         Some("Bearer env-key")
     );
+    assert_eq!(
+        family
+            .get_error_class(
+                "{\"detail\":{\"error\":\"bad key\"}}",
+                401,
+                HeaderMap::new()
+            )
+            .message,
+        "bad key"
+    );
+}
 
+#[test]
+fn deepinfra_family_config_maps_supported_parameters() {
+    let cohere = cohere_rerank_settings::Settings::default();
+    let host = jina_infinity_rerank::Settings::default();
+    let environment = BTreeMap::new();
+    let family = FamilyRerankConfig {
+        config: RerankConfig::Deepinfra,
+        cohere: &cohere,
+        host: &host,
+        environment: &environment,
+    };
     let documents = [RerankDocument::Text(String::from("doc"))];
     let mut params = Params::new();
     let mapped = family
@@ -117,29 +139,28 @@ fn deepinfra_family_config_maps_requests_and_errors() {
         family.supported_rerank_params("reranker"),
         [String::from("query"), String::from("documents")]
     );
-    assert_eq!(
-        family
-            .get_error_class(
-                "{\"detail\":{\"error\":\"bad key\"}}",
-                401,
-                HeaderMap::new()
-            )
-            .message,
-        "bad key"
-    );
-
     let request = Params::from([(String::from("query"), Json::Text(String::from("query")))]);
+    let headers = betterlite_openai::openai_base_config::Headers::new();
     assert_eq!(
         family
             .transform_rerank_request("reranker", &request, &headers, None)
             .unwrap(),
         request
     );
+}
+
+#[test]
+fn deepinfra_family_prepare_and_decode_use_leaf_shapes() {
+    let headers = betterlite_openai::openai_base_config::Headers::new();
+    let body = Params::from([(
+        String::from("queries"),
+        Json::List(vec![Json::Text(String::from("query"))]),
+    )]);
     let prepared = super::prepare(
         RerankConfig::Deepinfra,
         "https://api.deepinfra.com/v1/inference/reranker",
         &headers,
-        &mapped,
+        &body,
         std::time::Duration::from_secs(5),
     )
     .unwrap();
@@ -147,7 +168,7 @@ fn deepinfra_family_config_maps_requests_and_errors() {
         prepared.0.url.as_str(),
         "https://api.deepinfra.com/v1/inference/reranker"
     );
-    assert_eq!(prepared.0.client_model, None);
+    assert_eq!(prepared.0.body, serde_json::to_vec(&body).unwrap());
     let decoded = super::decode(RerankConfig::Deepinfra, 200, br#"{"scores":[0.8]}"#).unwrap();
     assert_eq!(decoded.results.as_ref().map(Vec::len), Some(1));
 }
