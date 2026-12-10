@@ -43,7 +43,7 @@ mod request;
 const TEAM_MERGE_PATCH_PATH: &str = "/team/{team_id}";
 const UPDATE_PATH: &str = "/team/update";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
-const MAX_EXECUTOR_RESPONSE_BYTES: usize = 8_388_608;
+const MAX_EXECUTOR_RESPONSE_BYTES: usize = 0x0080_0000;
 const INTERNAL_SERVER_ERROR: &str = "internal_server_error";
 const EXCEPTION: &str = "Exception";
 
