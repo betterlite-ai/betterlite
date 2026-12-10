@@ -4,7 +4,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::model_team_assignment::json::{text_field, without_nulls};
-use crate::model_team_assignment::types::{MIRRORED_PRICING_FIELDS, StoredDeployment};
+use crate::model_team_assignment::store::mirror_pricing_fields;
+use crate::model_team_assignment::types::StoredDeployment;
 
 use super::error::{PatchFailure, unexpected};
 use super::store::StoredRow;
@@ -46,13 +47,6 @@ fn model_info(params: &JsonObject, info: &JsonObject) -> JsonObject {
     for flag in ["db_model", "member_auto_router"] {
         built.entry(flag.to_owned()).or_insert(Json::Bool(false));
     }
-    for field in MIRRORED_PRICING_FIELDS {
-        if let Some(price) = params
-            .get(field)
-            .filter(|price| !matches!(price, Json::Null))
-        {
-            built.insert(field.to_owned(), price.clone());
-        }
-    }
+    mirror_pricing_fields(params, &mut built);
     built
 }

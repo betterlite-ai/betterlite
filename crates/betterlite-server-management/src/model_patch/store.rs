@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -15,9 +14,10 @@ use betterlite_redis::config_sync::publish::PublishChange;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 
 use crate::model_team_assignment::error::ModelTeamAssignmentError;
-use crate::model_team_assignment::types::{
-    MIRRORED_PRICING_FIELDS, ModelTable, PreparedUpdate, StoredDeployment,
+use crate::model_team_assignment::store::{
+    deployment_from_row, update_write as prepared_update_write,
 };
+use crate::model_team_assignment::types::{ModelTable, PreparedUpdate, StoredDeployment};
 use crate::scim_projections::timestamps::isoformat;
 
 use super::error::MISSING_ROW;
@@ -114,24 +114,7 @@ fn update_write(
     updated_by: &str,
     updated_at: &str,
 ) -> Result<RowWrite, ModelTeamAssignmentError> {
-    let mut record: BTreeMap<String, JsonData> = BTreeMap::new();
-    record.insert(
-        "model_name".to_owned(),
-        JsonData::String(update.model_name.clone()),
-    );
-    record.insert(
-        "litellm_params".to_owned(),
-        serde_json::from_str(&update.litellm_params)
-            .map_err(|source| ModelTeamAssignmentError::Row { source })?,
-    );
-    record.insert(
-        "model_info".to_owned(),
-        serde_json::from_str(&update.model_info)
-            .map_err(|source| ModelTeamAssignmentError::Row { source })?,
-    );
-    if let Some(blocked) = update.blocked {
-        record.insert("blocked".to_owned(), JsonData::Bool(blocked));
-    }
+    let RowWrite(mut record) = prepared_update_write(update)?;
     record.insert(
         "updated_by".to_owned(),
         JsonData::String(updated_by.to_owned()),
@@ -157,18 +140,7 @@ fn stored_row(row: &ProxyModelTable) -> Result<StoredRow, ModelTeamAssignmentErr
             stamp.map_or(Json::Null, |instant| Json::Text(isoformat(instant))),
         );
     }
-    let mut deployment: StoredDeployment = serde_json::from_str(&encoded).map_err(encode)?;
-    for field in MIRRORED_PRICING_FIELDS {
-        if let Some(price) = deployment
-            .litellm_params
-            .get(field)
-            .filter(|price| !matches!(price, Json::Null))
-        {
-            deployment
-                .model_info
-                .insert(field.to_owned(), price.clone());
-        }
-    }
+    let deployment = deployment_from_row(row)?;
     Ok(StoredRow { deployment, dump })
 }
 
