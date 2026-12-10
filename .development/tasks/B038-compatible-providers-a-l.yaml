@@ -76,8 +76,10 @@ description: >-
   cases get a 501. Leave the extension point B039 uses for the M to Z slugs inside that answer.
 scope:
   paths:
+    - "crates/betterlite-provider/src/embedding_rerank_providers/error.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/config.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/tests.rs"
     - "crates/betterlite-core/src/embedding_rerank_providers.rs"
     - crates/betterlite-core/src/api/rerank_provider_plan/selection.rs
     - "crates/betterlite-provider/src/api/rerank_operations/choice.rs"
@@ -138,7 +140,7 @@ dod:
   - text: Existing API aliases serve native supported families and preserve auth, error and upstream contracts.
     proof: [compatible-provider-http, oracle]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: compatible-provider-tests
       run: cargo nextest run --locked -p betterlite-provider -p betterlite-core --no-tests=fail -E 'test(/^compatible_providers::/)'

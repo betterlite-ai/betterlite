@@ -9,8 +9,7 @@ use betterlite_openai::cohere_rerank::{self, RerankVersion};
 use betterlite_openai::deepinfra::rerank::response::{
     LoggingFailure, RerankLogging, ResponseRequest, transform_rerank_response,
 };
-use betterlite_openai::deepinfra::rerank::{self as deepinfra_rerank, RerankError, RerankLimits};
-use betterlite_openai::host_rerank::error::HostRerankError;
+use betterlite_openai::deepinfra::rerank::{self as deepinfra_rerank, RerankLimits};
 use betterlite_openai::host_rerank::{self, HostProvider};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::voyage_rerank;
@@ -22,6 +21,8 @@ use crate::embedding_rerank_providers::request::{http_headers, url};
 use crate::embedding_rerank_providers::{Call, Decode, EmbeddingRerankPrepared};
 
 mod config;
+#[cfg(test)]
+mod tests;
 mod voyage;
 
 // a rerank answer is small next to an embedding batch, and these are the limits the host leaves use
@@ -77,12 +78,8 @@ impl FamilyRerankConfig<'_> {
     }
 }
 
-// LiteLLM raises the leaf's own ValueError text for a missing base or key, and this family keeps no variant that carries it.
-fn deepinfra_failure(error: RerankError) -> FamilyError {
-    FamilyError::HostRerank(HostRerankError::Status {
-        status_code: 500,
-        message: error.to_string(),
-    })
+fn deepinfra_failure(error: deepinfra_rerank::RerankError) -> FamilyError {
+    FamilyError::DeepinfraRerank(error)
 }
 
 // LiteLLM's DeepInfra transform reads the body and falls back to the supplied response when it cannot.
@@ -131,7 +128,6 @@ pub fn prepare(
     }))
 }
 
-// a rerank answer from any of the four families, in the shared rerank response records
 pub fn decode(
     config: RerankConfig,
     status: u16,

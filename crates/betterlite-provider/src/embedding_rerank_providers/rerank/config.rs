@@ -32,8 +32,8 @@ fn map_family_params(config: RerankConfig, request: &MapCohereRerankParams<'_>) 
         RerankConfig::CohereV2 => {
             cohere_rerank::map_rerank_params(RerankVersion::V2, options, options)
         }
-        RerankConfig::Infinity => map_host_params(HostProvider::Infinity, options),
-        RerankConfig::JinaAi => map_host_params(HostProvider::Jina, options),
+        RerankConfig::Infinity => host_rerank::map_params(HostProvider::Infinity, options, options),
+        RerankConfig::JinaAi => host_rerank::map_params(HostProvider::Jina, options, options),
         RerankConfig::Deepinfra => {
             let non_default_params = indexmap_params(request.non_default_params);
             rerank::map_cohere_rerank_params(&rerank::MapRequest {
@@ -46,13 +46,6 @@ fn map_family_params(config: RerankConfig, request: &MapCohereRerankParams<'_>) 
         }
         RerankConfig::Voyage => voyage_params(request),
     }
-}
-
-fn map_host_params(provider: HostProvider, params: &Params) -> Params {
-    let options = indexmap_params(params);
-    host_rerank::map_params(provider, &options, &options)
-        .into_iter()
-        .collect()
 }
 
 fn indexmap_params(params: &Params) -> IndexMap<String, Json> {
@@ -211,5 +204,47 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
             message,
             headers,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use betterlite_openai::api::rerank_contracts::records::RerankDocument;
+
+    #[test]
+    fn deepinfra_maps_queries_and_supported_overlays() {
+        let mut options = Params::from([
+            (
+                String::from("instruction"),
+                Json::Text(String::from("rank")),
+            ),
+            (
+                String::from("webhook"),
+                Json::Text(String::from("https://hook")),
+            ),
+        ]);
+        let documents = [RerankDocument::Text(String::from("one"))];
+        let request = MapCohereRerankParams {
+            non_default_params: &mut options,
+            model: "deepinfra/model",
+            drop_params: false,
+            query: "find it",
+            documents: &documents,
+            custom_llm_provider: Some("deepinfra"),
+            top_n: None,
+            rank_fields: None,
+            return_documents: None,
+            max_chunks_per_doc: None,
+            max_tokens_per_doc: None,
+            instruction: None,
+        };
+        let mapped = map_family_params(RerankConfig::Deepinfra, &request);
+        assert_eq!(
+            mapped.get("queries"),
+            Some(&Json::List(vec![Json::Text(String::from("find it"))]))
+        );
+        assert_eq!(mapped.get("instruction"), options.get("instruction"));
+        assert_eq!(mapped.get("webhook"), options.get("webhook"));
     }
 }
