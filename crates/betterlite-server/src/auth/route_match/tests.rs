@@ -198,10 +198,12 @@ fn organization_daily_activity_is_admitted() {
 
 // LiteLLM's route tables carry the organization info and delete paths only in ORG_ADMIN_ONLY_ROUTES
 #[rstest]
-#[case::info("/organization/info", "GET")]
-#[case::delete("/organization/delete", "DELETE")]
-fn organization_admin_only_routes_are_admitted(#[case] path: &str, #[case] method: &str) {
-    admit(path, method).unwrap();
+#[case::info("/organization/info", true)]
+#[case::delete("/organization/delete", true)]
+#[case::info_trailing_slash("/organization/info/", false)]
+#[case::delete_trailing_slash("/organization/delete/", false)]
+fn organization_admin_only_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
 }
 
 // B2342's v2 patch route is a path template its own router registers
