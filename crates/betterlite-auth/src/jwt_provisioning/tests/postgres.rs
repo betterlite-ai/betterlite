@@ -5,6 +5,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
 use tokio_postgres::NoTls;
+use tokio_postgres::types::ToSql;
 
 use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::fixtures::writes::proxy_exception;
@@ -70,25 +71,15 @@ impl Pg {
 
     pub(super) async fn user_role(&self, user_id: &str) -> Option<String> {
         let client = self.pool.get().await.unwrap();
-        let row = client
-            .query_opt(
-                r#"SELECT user_role FROM "LiteLLM_UserTable" WHERE user_id = $1"#,
-                &[&user_id],
-            )
-            .await
-            .unwrap()?;
-        row.get(0)
+        let sql = r#"SELECT user_role FROM "LiteLLM_UserTable" WHERE user_id = $1"#;
+        client.query_opt(sql, &[&user_id]).await.unwrap()?.get(0)
     }
 
     pub(super) async fn teams_of(&self, user_id: &str) -> Vec<String> {
         let client = self.pool.get().await.unwrap();
-        let rows = client
-            .query(
-                r#"SELECT team_id FROM "LiteLLM_TeamMembership" WHERE user_id = $1 ORDER BY team_id"#,
-                &[&user_id],
-            )
-            .await
-            .unwrap();
+        let sql =
+            r#"SELECT team_id FROM "LiteLLM_TeamMembership" WHERE user_id = $1 ORDER BY team_id"#;
+        let rows = client.query(sql, &[&user_id]).await.unwrap();
         rows.into_iter().map(|row| row.get(0)).collect()
     }
 
@@ -110,35 +101,36 @@ impl PgWrites {
     }
 
     async fn insert(&self, user_id: &str, team_id: &str) -> Result<(), ProvisioningError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|error| database_error(error.to_string()))?;
-        client
-            .execute(
-                r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id) VALUES ($1, $2)"#,
-                &[&user_id, &team_id],
-            )
-            .await
-            .map(|_inserted| ())
-            .map_err(|error| database_error(db_message(&error)))
+        self.execute(
+            r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id) VALUES ($1, $2)"#,
+            &[&user_id, &team_id],
+        )
+        .await
     }
 
     async fn delete(&self, user_id: &str, team_id: &str) -> Result<(), ProvisioningError> {
+        self.execute(
+            r#"DELETE FROM "LiteLLM_TeamMembership" WHERE user_id = $1 AND team_id = $2"#,
+            &[&user_id, &team_id],
+        )
+        .await
+    }
+
+    async fn execute(
+        &self,
+        statement: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(), ProvisioningError> {
         let client = self
             .pool
             .get()
             .await
             .map_err(|error| database_error(error.to_string()))?;
         client
-            .execute(
-                r#"DELETE FROM "LiteLLM_TeamMembership" WHERE user_id = $1 AND team_id = $2"#,
-                &[&user_id, &team_id],
-            )
+            .execute(statement, params)
             .await
-            .map(|_removed| ())
-            .map_err(|error| database_error(db_message(&error)))
+            .map_err(|error| database_error(db_message(&error)))?;
+        Ok(())
     }
 }
 

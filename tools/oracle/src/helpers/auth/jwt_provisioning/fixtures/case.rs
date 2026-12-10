@@ -51,21 +51,24 @@ impl Fields {
 
     // B869's sync settings live in three groups of the parsed section, not beside the claim readers.
     pub(crate) fn settings(&self) -> Settings {
+        let sync = SyncFields {
+            jwt_litellm_role_map: self.jwt_litellm_role_map.clone(),
+            sync_user_role_and_teams: self.sync_user_role_and_teams,
+        };
+        let rbac = RbacFields {
+            roles_jwt_field: self.roles_jwt_field.clone(),
+            // ast-grep-ignore: no-default-struct-update - only roles_jwt_field matters here
+            ..RbacFields::default()
+        };
+        let routing = RoutingFields {
+            fallback_to_db_teams: self.fallback_to_db_teams,
+            // ast-grep-ignore: no-default-struct-update - only fallback_to_db_teams matters here
+            ..RoutingFields::default()
+        };
         Settings {
-            sync: SyncFields {
-                jwt_litellm_role_map: self.jwt_litellm_role_map.clone(),
-                sync_user_role_and_teams: self.sync_user_role_and_teams,
-            },
-            rbac: RbacFields {
-                roles_jwt_field: self.roles_jwt_field.clone(),
-                // ast-grep-ignore: no-default-struct-update - only roles_jwt_field matters here
-                ..RbacFields::default()
-            },
-            routing: RoutingFields {
-                fallback_to_db_teams: self.fallback_to_db_teams,
-                // ast-grep-ignore: no-default-struct-update - only fallback_to_db_teams matters here
-                ..RoutingFields::default()
-            },
+            sync,
+            rbac,
+            routing,
             // ast-grep-ignore: no-default-struct-update - only the sync, rbac and routing groups matter here
             ..Settings::default()
         }
