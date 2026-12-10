@@ -202,16 +202,16 @@ impl Section for Raw {
             .map(|deployment| deployment.litellm_params)
             .collect();
         gdc.global = gdc_settings::GlobalSettings {
-            api_base: self.litellm_settings.api_base.clone(),
+            api_base: self.litellm_settings.api_base,
             gdc_api_base: self.litellm_settings.gdc_api_base.clone(),
-            vertex_project: self.litellm_settings.vertex_project.clone(),
-            vertex_ai_project: self.litellm_settings.vertex_ai_project.clone(),
-            vertex_location: self.litellm_settings.vertex_location.clone(),
-            vertex_ai_location: self.litellm_settings.vertex_ai_location.clone(),
+            vertex_project: self.litellm_settings.vertex_project,
+            vertex_ai_project: self.litellm_settings.vertex_ai_project,
+            vertex_location: self.litellm_settings.vertex_location,
+            vertex_ai_location: self.litellm_settings.vertex_ai_location,
         };
         Ok(Settings {
-            api_base: resource.api_base.clone(),
-            api_key: resource.api_key.clone(),
+            api_base: resource.api_base,
+            api_key: resource.api_key,
             openai_like_key: resolve_secret(
                 self.litellm_settings.openai_like_key,
                 "litellm_settings.openai_like_key",
