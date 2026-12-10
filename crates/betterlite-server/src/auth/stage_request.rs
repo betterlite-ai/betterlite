@@ -84,6 +84,11 @@ mod inline_tests {
             facts.body.get("organization_id"),
             Some(&Json::Text("org-1".to_owned()))
         );
+        let unbuffered = StageRequest::read(&request, None);
+        assert_eq!(
+            unbuffered.body.get("organization_id"),
+            Some(&Json::Text("org-1".to_owned()))
+        );
     }
 
     #[test]
