@@ -32,8 +32,8 @@ description: >-
   a string interval and a string flag are errors naming their field; and a config file with the shipped file's
   general_settings values (min 60, max 64, write_at 1) and disable_reset_budget loads through `ConfigLoader::load`
   (loader.rs) without ConfigError::Unsupported. In crates/betterlite/src/background_jobs/tests, add a case that loads
-  that file, fills the SettingsStore from the loaded document's general_settings the way
-  crates/betterlite/src/db_config_overlay/reload.rs L52 does, and checks with a seeded rng that the budget job is
+  that file, fills the SettingsStore with load_yaml from the loaded document's general_settings (production does this in
+  crates/betterlite/src/db_config_overlay/reload.rs), and checks with a seeded rng that the budget job is
   scheduled every 60 to 64 seconds and the batch writer every 1 to 6 seconds. Add config_yaml corpus seeds named
   background-job-settings-*.yaml, one with every key and one with nulls.
 scope:

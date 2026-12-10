@@ -19,8 +19,11 @@ description: >-
 
   The field list exists once, in the deployment_pricing! invocation in crates/betterlite-models/src/token_rates/deployment.rs,
   each field with its LiteLLM wire name in LiteLLM's order. Don't write a second list in betterlite-config. Extend the
-  macro so it also generates a Deserialize input struct with the same fields under their wire names, each an Option of
-  a raw value that takes a number or a string, and tiered_pricing as the list of tables LiteLLM declares (kept as Json).
+  macro so it also generates a Deserialize input struct with the same fields under their wire names, generic over the
+  field value type (`DeploymentPricingInput<V>`, each price field an `Option<V>`), so betterlite-config instantiates it
+  with its own RawNumber and betterlite-models needs no config type; tiered_pricing, a list of tables in LiteLLM, stays
+  Json. Don't use tiered_pricing.rs's Scalar for it: its IgnoredAny arms would make serde_ignored report a wrong-typed
+  price as an unsupported key instead of a type error.
   Then add the config section `deployment_pricing_params` in crates/betterlite-config/src/sections/deployment_pricing_params.rs,
   with its tests in sections/deployment_pricing_params/tests.rs, and add its `pub mod` line and its entry in the
   sections! list in sections.rs yourself. Its Raw view is model_list with each entry's litellm_params typed as that
