@@ -168,7 +168,8 @@ async fn v2_projection_reads_the_limiter_spend_counter() {
         spend: Decimal::TWO,
         keys: Mutex::new(Vec::new()),
     });
-    let spend_reader: Arc<dyn JobSpendReader> = Arc::clone(&reader);
+    let concrete = Arc::clone(&reader);
+    let spend_reader: Arc<dyn JobSpendReader> = concrete;
     let response = application(route_state(spend_reader))
         .oneshot(
             Request::get("/v2/user/info?user_id=u1")

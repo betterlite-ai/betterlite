@@ -33,8 +33,11 @@ use super::{Projection, RouteResponse};
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
-use crate::error_body::denial_response;
-use crate::management_effects::wrapper::{ManagementCall, ManagementFailure};
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::{denial_response, unauthenticated};
+use crate::management_effects::wrapper::{
+    ManagementCall, ManagementFailure, default_management_auth,
+};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::state::ServerState;
@@ -61,6 +64,42 @@ pub(super) fn user_info_request(
         .map(|key| hash_token(key.expose_secret()));
     let disable = server.config.sections.user_info.disable_master_key_return;
     Ok(UserInfoRequest::new(user_id, auth)?.with_master_key(master_hash, disable))
+}
+
+// The caller, the wrapper's default key and the projection's authenticated request, resolved once.
+pub(super) struct RouteInputs {
+    pub(super) source_key: Option<UserAPIKeyAuth>,
+    pub(super) default_auth: UserAPIKeyAuth,
+    pub(super) auth: UserAPIKeyAuth,
+    pub(super) request: UserInfoRequest,
+}
+
+// LiteLLM's decorator authenticates the caller; the endpoint then resolves user_id and the master-key fallback.
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn route_inputs(
+    caller: Option<Extension<AuthContext>>,
+    raw: Option<&str>,
+    server: &ServerState,
+) -> Result<RouteInputs, Response> {
+    let Some(Extension(context)) = caller else {
+        return Err(unauthenticated());
+    };
+    let source_key = context.principal.source_key.0;
+    let default_auth = match default_management_auth(source_key.as_ref()) {
+        Ok(auth) => auth,
+        Err(error) => return Err(validation_error(&error.to_string())),
+    };
+    let auth = source_key.clone().unwrap_or_else(|| default_auth.clone());
+    let request = match user_info_request(decoded_user_id(raw), &auth, server) {
+        Ok(request) => request,
+        Err(error) => return Err(failure(server, &error).error),
+    };
+    Ok(RouteInputs {
+        source_key,
+        default_auth,
+        auth,
+        request,
+    })
 }
 
 // The management call the wrapper times: the projection's function name, the caller's key and its parent span.

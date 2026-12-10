@@ -30,10 +30,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::error_body::unauthenticated;
-use crate::management_effects::wrapper::{
-    NoEffects, default_management_auth, management_endpoint_wrapper, no_effect_deps,
-};
+use crate::management_effects::wrapper::{NoEffects, management_endpoint_wrapper, no_effect_deps};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
@@ -123,37 +120,27 @@ async fn user_info(
     Extension(tasks): Extension<TaskTracker>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
+    let inputs = match support::route_inputs(caller, raw.as_deref(), state.server.as_ref()) {
+        Ok(inputs) => inputs,
+        Err(response) => return response,
     };
     let projection = Projection::of(uri.path());
-    let user_id = support::decoded_user_id(raw.as_deref());
-    let source_key = context.principal.source_key.0;
-    let default_auth = match default_management_auth(source_key.as_ref()) {
-        Ok(auth) => auth,
-        Err(error) => return support::validation_error(&error.to_string()),
-    };
-    let auth = source_key.clone().unwrap_or_else(|| default_auth.clone());
-    let request = match support::user_info_request(user_id, &auth, state.server.as_ref()) {
-        Ok(request) => request,
-        Err(error) => return support::failure(state.server.as_ref(), &error).error,
-    };
     let body_settings = &state.server.config.sections.request_body;
     let limits = ApiLimits::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(body_settings, &limits, &effects, &default_auth);
-    let call = support::management_call(projection, source_key.as_ref(), parent.as_ref());
+    let deps = no_effect_deps(body_settings, &limits, &effects, &inputs.default_auth);
+    let call = support::management_call(projection, inputs.source_key.as_ref(), parent.as_ref());
     let outcome = support::Outcome {
         server: state.server.as_ref(),
         database: state.database.as_ref(),
         store: state.store.as_deref(),
         lookup: state.lookup.as_deref(),
         counters: state.counters.counters(),
-        auth: &auth,
+        auth: &inputs.auth,
         tasks: &tasks,
         durations: &state.durations,
         now: state.clock.now(),
-        request: &request,
+        request: &inputs.request,
         availability: Availability::default(),
     };
     let handler = async {

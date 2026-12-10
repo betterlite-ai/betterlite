@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::budget_primitives::window_start::DurationParser;
@@ -8,6 +9,7 @@ use betterlite_auth::model_budget_values::spend_reads::{CachedSpend, SpendCache}
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::DatabaseSpend;
 use betterlite_server_management::user_info::error::{UserInfoBuildError, UserInfoError};
+use futures_util::future::Either;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
@@ -49,12 +51,10 @@ impl SpendCache for UsageSpend {
         keys: &[String],
     ) -> impl Future<Output = Result<Option<BTreeMap<String, CachedSpend>>, Infallible>> + Send
     {
-        async move {
-            match self {
-                Self::Database(spend) => SpendCache::redis_batch_get(spend, keys).await,
-                // the counters sit behind the reader, and this route can see no Redis tier of its own
-                Self::Limiter(_) => Ok(None),
-            }
+        match self {
+            Self::Database(spend) => Either::Left(SpendCache::redis_batch_get(spend, keys)),
+            // the counters sit behind the reader, and this route can see no Redis tier of its own
+            Self::Limiter(_) => Either::Right(ready(Ok(None))),
         }
     }
 
