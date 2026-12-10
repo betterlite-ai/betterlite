@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-azure-empty-deployment
+call:
+  b8542: {"providers": ["azure"], "env_vars": {"AZURE_AI_API_KEY": "key", "_LITELLM_AZURE_DEPLOYMENT_AZURE": ""}, "master_key": ""}
+env: {}
+compare:
+  ignore: []
