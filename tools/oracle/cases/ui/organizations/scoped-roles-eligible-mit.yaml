@@ -105,6 +105,8 @@ steps:
           why: each server stamps the membership row with its own clock
         - pointer: /0/members/0/updated_at
           why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/organization_id
+          why: each proxy mints its own organization id
       expected_difference:
         - pointer: /0/spend
           reference: 0.0
@@ -140,6 +142,8 @@ steps:
           why: each server stamps the membership row with its own clock
         - pointer: /0/members/0/updated_at
           why: each server stamps the membership row with its own clock
+        - pointer: /0/members/0/organization_id
+          why: each proxy mints its own organization id
       expected_difference:
         - pointer: /0/spend
           reference: 0.0
@@ -185,6 +189,8 @@ steps:
           why: each server stamps the membership row with its own clock
         - pointer: /members/0/updated_at
           why: each server stamps the membership row with its own clock
+        - pointer: /members/0/organization_id
+          why: each proxy mints its own organization id
         - pointer: /members/0/user/created_at
           why: each server stamps the user row with its own clock
         - pointer: /members/0/user/updated_at

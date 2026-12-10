@@ -99,23 +99,12 @@ steps:
           why: each server stamps the row with its own clock
         - pointer: /0/updated_at
           why: each server stamps the row with its own clock
-        - pointer: /0/members/0/organization_id
-          why: each proxy mints its own organization id
-        - pointer: /0/members/0/created_at
-          why: each server stamps the membership row with its own clock
-        - pointer: /0/members/0/updated_at
-          why: each server stamps the membership row with its own clock
       expected_difference:
         - pointer: /0/spend
           reference: 0.0
           rust: 0
           why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
-        - pointer: /0/members/0/spend
-          reference: 0.0
-          rust: 0
-          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L800
   - request:
       method: GET
       path: /organization/list
