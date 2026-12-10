@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use axum::Json;
@@ -86,7 +85,12 @@ async fn respond(
     };
     let (auth, caller, identity) = parts;
     let effects = update_effects(state, &auth, identity, tasks);
-    let settings = update_settings(state);
+    let settings = UpdateSettings {
+        config: &state.server.config.sections.user_update,
+        budget_reset: &state.server.config.sections.budget_reset,
+        now: Utc::now(),
+        database: &state.zones,
+    };
     let update_caller = UpdateCaller {
         caller: &caller,
         changed_by: None,
@@ -104,18 +108,33 @@ async fn respond(
         http_request: None,
     };
     let limits = ApiLimits::default();
-    let deps = management_deps(state, &auth, &limits);
+    let deps = ManagementDeps {
+        alert: None,
+        span: ManagementSpanDeps {
+            transport: None,
+            otel_v2_enabled: false,
+            body_settings: &state.server.config.sections.request_body,
+            limits: &limits,
+        },
+        cache: &state.cache,
+        default_auth: &auth,
+        clock: Arc::new(SystemClock),
+    };
     let future = update_future(request, &update_caller, &settings, &effects);
     let handler = async move { future.await.map_err(|failure| *failure) };
-    finish(Box::pin(management_endpoint_wrapper::<
+    match Box::pin(management_endpoint_wrapper::<
         JsonData,
         UserUpdateError,
         _,
         NoEffects,
         NoEffects,
         RouteCache,
-    >(call, deps, handler)))
+    >(call, deps, handler))
     .await
+    {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => denial_response(&error.route_exception()),
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -136,36 +155,6 @@ fn read_caller(
         return None;
     };
     Some((auth, caller, identity))
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn update_settings(state: &UserUpdateRouteState) -> UpdateSettings<'_> {
-    UpdateSettings {
-        config: &state.server.config.sections.user_update,
-        budget_reset: &state.server.config.sections.budget_reset,
-        now: Utc::now(),
-        database: &state.zones,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn management_deps<'deps>(
-    state: &'deps UserUpdateRouteState,
-    auth: &'deps UserAPIKeyAuth,
-    limits: &'deps ApiLimits,
-) -> ManagementDeps<'deps, NoEffects, NoEffects, RouteCache> {
-    ManagementDeps {
-        alert: None,
-        span: ManagementSpanDeps {
-            transport: None,
-            otel_v2_enabled: false,
-            body_settings: &state.server.config.sections.request_body,
-            limits,
-        },
-        cache: &state.cache,
-        default_auth: auth,
-        clock: Arc::new(SystemClock),
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -197,15 +186,4 @@ fn audit_callback_rejection(settings: &AuditPolicy) -> Option<UserUpdateError> {
         configured.join(", ")
     );
     Some(UserUpdateError::http_error(500, &message))
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn finish<F>(future: F) -> Response
-where
-    F: Future<Output = Result<JsonData, UserUpdateError>>,
-{
-    match future.await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => denial_response(&error.route_exception()),
-    }
 }
