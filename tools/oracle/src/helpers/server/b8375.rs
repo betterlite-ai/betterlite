@@ -7,6 +7,7 @@ use betterlite::proxy_cli::run_cli;
 use betterlite::startup_input::PortProber;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::runtime::Builder;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -45,11 +46,23 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let (io, output, stderr) = CliIo::buffered();
         let mut environment = input.env.clone();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let mut parts = CliParts::default();
-        parts.prober = Some(Arc::new(FreePort));
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        let parts = CliParts {
+            health: None,
+            processes: None,
+            prober: Some(Arc::new(FreePort)),
+            random: None,
+            xai_login: None,
+            kms: None,
+            tokens: None,
+            database: None,
+            metrics: None,
+            backends: None,
+            lifespan: None,
+            startup: None,
+            shutdown: None,
+            serve: None,
+        };
         let code = runtime.block_on(run_cli(&input.args, &mut environment, &io, &parts));
         let exit_code = exit_number(code);
         match input.operation {
