@@ -69,13 +69,7 @@ impl Section for Raw {
         let disable_reset_budget = match general.disable_reset_budget {
             None => None,
             Some(RawFlag::Boolean(enabled)) => Some(enabled),
-            Some(RawFlag::Text(text)) if !text.starts_with(ENV_MARKER) => {
-                return Err(ConfigError::InvalidScalar {
-                    path: DISABLE_RESET_PATH.to_owned(),
-                    value: false,
-                });
-            }
-            Some(RawFlag::Text(text)) => {
+            Some(RawFlag::Text(text)) if text.starts_with(ENV_MARKER) => {
                 let name = text
                     .strip_prefix(ENV_MARKER)
                     .unwrap_or(DISABLE_RESET_PATH)
@@ -83,7 +77,7 @@ impl Section for Raw {
                 let resolved = resolve_string(text, DISABLE_RESET_PATH, lookup)?;
                 betterlite_env::flag(&name, &resolved)?
             }
-            Some(RawFlag::Other(_)) => {
+            Some(RawFlag::Text(_) | RawFlag::Other(_)) => {
                 return Err(ConfigError::InvalidScalar {
                     path: DISABLE_RESET_PATH.to_owned(),
                     value: false,
@@ -92,20 +86,20 @@ impl Section for Raw {
         };
         Ok(Settings {
             // ast-grep-ignore: no-long-names
-            proxy_budget_rescheduler_min_time: integer(general.min_time, MIN_TIME_PATH)?,
+            proxy_budget_rescheduler_min_time: integer(general.min_time.as_ref(), MIN_TIME_PATH)?,
             // ast-grep-ignore: no-long-names
-            proxy_budget_rescheduler_max_time: integer(general.max_time, MAX_TIME_PATH)?,
-            proxy_batch_write_at: integer(general.batch_write_at, BATCH_WRITE_PATH)?,
+            proxy_budget_rescheduler_max_time: integer(general.max_time.as_ref(), MAX_TIME_PATH)?,
+            proxy_batch_write_at: integer(general.batch_write_at.as_ref(), BATCH_WRITE_PATH)?,
             disable_reset_budget,
         })
     }
 }
 
 // LiteLLM reads these as ints, so a string, float or list is refused where the file enters
-fn integer(value: Option<RawInteger>, path: &str) -> Result<Option<i64>, ConfigError> {
+fn integer(value: Option<&RawInteger>, path: &str) -> Result<Option<i64>, ConfigError> {
     match value {
         None => Ok(None),
-        Some(RawInteger::Integer(seconds)) => Ok(Some(seconds)),
+        Some(RawInteger::Integer(seconds)) => Ok(Some(*seconds)),
         Some(RawInteger::Other(_)) => Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
