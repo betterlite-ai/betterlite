@@ -1,6 +1,7 @@
 use crate::banner::LITELLM_BANNER;
 use crate::lifespan::LifespanError;
-use crate::lifespan::config_source::ConfigSourceError;
+use crate::lifespan::config_source::{CliValues, ConfigSourceError};
+use crate::lifespan::initialize::CliModelConfig;
 
 use super::{TTL_FILE_CONFIG, WORKER_OBJECT, base_harness, called, write_file};
 
@@ -50,6 +51,20 @@ async fn worker_config_json_object_runs_initialize() {
 }
 
 #[tokio::test]
+async fn worker_config_json_config_path_loads_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_file(&directory, "worker-config-path.yaml", TTL_FILE_CONFIG);
+    let mut harness = base_harness();
+    harness.environment.insert(
+        "WORKER_CONFIG".to_owned(),
+        format!(r#"{{"config": "{}"}}"#, path),
+    );
+    let outcome = harness.run().await;
+    assert!(called(&outcome, "jwt_auth memory=42.0 redis=Some(42.0)"));
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
 async fn feedback_box_is_suppressed_by_the_environment_flag() {
     let mut harness = base_harness();
     harness
@@ -78,6 +93,27 @@ async fn cli_model_config_applies_initialize_falsy_rules() {
         r#"install_cli_model model=Some("gpt-cli") alias=None timeout=None max_tokens=None temperature=None headers=None drop=false prompt=false budget=None"#
     ));
     outcome.result.unwrap();
+}
+
+#[test]
+fn cli_model_config_drops_an_empty_api_base() {
+    let mut empty = CliValues::default();
+    empty.api_base = Some(String::new());
+    assert!(
+        CliModelConfig::from_values(&empty)
+            .params
+            .api_base
+            .is_none()
+    );
+    let mut kept = CliValues::default();
+    kept.api_base = Some("http://localhost:11434".to_owned());
+    assert_eq!(
+        CliModelConfig::from_values(&kept)
+            .params
+            .api_base
+            .as_deref(),
+        Some("http://localhost:11434")
+    );
 }
 
 #[tokio::test]
