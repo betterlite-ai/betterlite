@@ -182,8 +182,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     Ok(())
 }
 
-// The organization routes the dashboard pages call: activity and create, B828's member writes and
-// the info and delete paths LiteLLM lists in ORG_ADMIN_ONLY_ROUTES, plus B2342's v2 template.
+// The organization paths the dashboard pages request, including the v2 PATCH template
 fn organization_route(route: &str) -> bool {
     [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
         || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
