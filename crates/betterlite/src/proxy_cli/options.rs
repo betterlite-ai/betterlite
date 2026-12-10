@@ -69,7 +69,7 @@ pub(crate) fn resolve(
     environment: &BTreeMap<String, String>,
 ) -> Result<Resolved, RunError> {
     // B4176 has no concurrency limit to hand the server, so the value is checked and dropped
-    let concurrency = flag_then_env(cli.limit_concurrency, environment, "LIMIT_CONCURRENCY")?;
+    let concurrency = number_option(cli.limit_concurrency, environment, "LIMIT_CONCURRENCY")?;
     let _checked = positive(concurrency, "--limit_concurrency")?;
     let server = server_options(cli, environment)?;
     let worker = worker_options(cli, environment)?;
@@ -97,10 +97,10 @@ fn server_options(
         .clone()
         .or_else(|| env_text(environment, "HOST"))
         .unwrap_or_else(|| DEFAULT_HOST.to_owned());
-    let port = flag_then_env(cli.port, environment, "PORT")?.unwrap_or(DEFAULT_PORT);
+    let port = number_option(cli.port, environment, "PORT")?.unwrap_or(DEFAULT_PORT);
     let num_workers = resolve_num_workers(cli, environment)?;
     let granian_threads = positive(
-        flag_then_env(cli.granian_threads, environment, "GRANIAN_RUNTIME_THREADS")?,
+        number_option(cli.granian_threads, environment, "GRANIAN_RUNTIME_THREADS")?,
         "--granian_threads",
     )?;
     let ssl_keyfile_path = optional_path(
@@ -114,7 +114,7 @@ fn server_options(
         "SSL_CERTFILE_PATH",
     );
     let prometheus_metrics_port = positive(
-        flag_then_env(
+        number_option(
             cli.prometheus_metrics_port,
             environment,
             "PROMETHEUS_METRICS_PORT",
@@ -137,18 +137,18 @@ fn worker_options(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
 ) -> Result<WorkerOptions, RunError> {
-    let keepalive_timeout = flag_then_env(cli.keepalive_timeout, environment, "KEEPALIVE_TIMEOUT")?;
-    let timeout_worker_healthcheck = flag_then_env(
+    let keepalive_timeout = number_option(cli.keepalive_timeout, environment, "KEEPALIVE_TIMEOUT")?;
+    let timeout_worker_healthcheck = number_option(
         cli.timeout_worker_healthcheck,
         environment,
         "TIMEOUT_WORKER_HEALTHCHECK",
     )?;
-    let max_requests_before_restart = flag_then_env(
+    let max_requests_before_restart = number_option(
         cli.max_requests_before_restart,
         environment,
         "MAX_REQUESTS_BEFORE_RESTART",
     )?;
-    let max_requests_jitter = flag_then_env(
+    let max_requests_jitter = number_option(
         cli.max_requests_jitter,
         environment,
         "MAX_REQUESTS_BEFORE_RESTART_JITTER",
@@ -162,8 +162,8 @@ fn worker_options(
 }
 
 fn resolve_num_workers(cli: &Cli, environment: &BTreeMap<String, String>) -> Result<u32, RunError> {
-    let workers = flag_then_env(cli.num_workers, environment, "NUM_WORKERS")?;
-    let fallback = env_number(environment, DEFAULT_WORKERS_VARIABLE)?;
+    let workers = number_option(cli.num_workers, environment, "NUM_WORKERS")?;
+    let fallback = number_option(None, environment, DEFAULT_WORKERS_VARIABLE)?;
     Ok(workers.or(fallback).unwrap_or(DEFAULT_WORKERS))
 }
 
@@ -198,24 +198,17 @@ where
     Ok(value)
 }
 
-fn flag_then_env<T>(
-    flag: Option<T>,
+fn number_option<T>(
+    option: Option<T>,
     environment: &BTreeMap<String, String>,
     name: &str,
 ) -> Result<Option<T>, RunError>
 where
     T: FromStr,
 {
-    if let Some(value) = flag {
+    if let Some(value) = option {
         return Ok(Some(value));
     }
-    env_number(environment, name)
-}
-
-fn env_number<T>(environment: &BTreeMap<String, String>, name: &str) -> Result<Option<T>, RunError>
-where
-    T: FromStr,
-{
     let Some(text) = environment.get(name) else {
         return Ok(None);
     };
