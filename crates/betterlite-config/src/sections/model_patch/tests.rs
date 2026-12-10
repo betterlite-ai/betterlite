@@ -70,11 +70,6 @@ fn storage_env_enables(
     &[("STORE_MODEL_IN_DB", "false")],
     false
 )]
-#[case::reference_to_unset_variable(
-    "general_settings:\n  store_model_in_db: os.environ/UNSET_PATCH_STORAGE\n",
-    &[],
-    false
-)]
 #[case::reference_to_false(
     "general_settings:\n  store_model_in_db: os.environ/PATCH_STORAGE\n",
     &[("PATCH_STORAGE", "false")],
@@ -93,10 +88,27 @@ fn storage_plain_text_is_not_a_reference() {
     let error = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  store_model_in_db: yes\n")
+    .load("general_settings:\n  store_model_in_db: enabled\n")
     .unwrap_err();
     assert!(matches!(
         &error,
         ConfigError::InvalidScalar { path, .. } if path.as_str() == "general_settings.store_model_in_db"
     ));
+}
+
+// An unset os.environ/ reference is a load error that names the variable and the field, not a null default.
+#[test]
+fn storage_unset_reference_is_a_load_error() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  store_model_in_db: os.environ/UNSET_PATCH_STORAGE\n")
+    .unwrap_err();
+    let ConfigError::MissingEnvironment { variable, path } = error else {
+        panic!("expected a missing environment error");
+    };
+    assert_eq!(
+        (variable.as_str(), path.as_str()),
+        ("UNSET_PATCH_STORAGE", "general_settings.store_model_in_db")
+    );
 }
