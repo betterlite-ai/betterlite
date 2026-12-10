@@ -87,17 +87,17 @@ pub(super) const fn provider(config: &Config) -> Option<LoginProvider> {
 }
 
 pub(super) async fn readiness(AxumState(state): AxumState<State>) -> Response {
-    let Some(selected) = provider(&state.config) else {
-        return Json(Readiness {
+    match provider(&state.config) {
+        Some(selected) => readiness_response(&state.config, selected),
+        None => Json(Readiness {
             status: "healthy",
             sso_configured: false,
             provider: None,
             missing_environment_variables: Vec::new(),
             message: "No SSO provider configured".to_owned(),
         })
-        .into_response();
-    };
-    readiness_response(&state.config, selected)
+        .into_response(),
+    }
 }
 
 fn readiness_response(config: &Config, selected: LoginProvider) -> Response {

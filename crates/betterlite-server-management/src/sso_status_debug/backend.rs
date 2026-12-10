@@ -47,6 +47,12 @@ pub struct Backend<Rows, Redis, User> {
     pub teams: Arc<dyn SsoTeamService>,
 }
 
+struct Exchange<'request> {
+    callback: CallbackRequest<'request>,
+    redirect: &'request str,
+    client_id: &'request str,
+}
+
 #[async_trait]
 impl<Rows, Redis, User> DebugFlow for Backend<Rows, Redis, User>
 where
@@ -84,14 +90,24 @@ where
                 .map_or("/", |path| path.as_str())
         );
         let cookie = callback_cookie(&request, provider, self.login.settings.pkce.use_pkce);
-        let callback = CallbackRequest {
-            url: &url,
-            sso_state_cookie: cookie.as_deref(),
+        let sources = &self.login.settings.providers;
+        let client_id = match provider {
+            LoginProvider::Google => &sources.google_client_id,
+            LoginProvider::Microsoft => &sources.microsoft_client_id,
+            LoginProvider::Generic => &sources.generic_client_id,
+        };
+        let exchange = Exchange {
+            callback: CallbackRequest {
+                url: &url,
+                sso_state_cookie: cookie.as_deref(),
+            },
+            redirect,
+            client_id: client_id.as_deref().unwrap_or_default(),
         };
         let claims = match provider {
-            LoginProvider::Google => self.google(callback, redirect).await?,
-            LoginProvider::Microsoft => self.microsoft(callback, redirect).await?,
-            LoginProvider::Generic => self.generic(callback, redirect).await?,
+            LoginProvider::Google => self.google(exchange).await?,
+            LoginProvider::Microsoft => self.microsoft(exchange).await?,
+            LoginProvider::Generic => self.generic(exchange).await?,
         };
         Ok(Some(claims))
     }
@@ -103,25 +119,19 @@ where
     Redis: VerifierCache,
     User: VerifierCache,
 {
-    async fn google(&self, callback: CallbackRequest<'_>, redirect: &str) -> Result<Claims, Error> {
+    async fn google(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
         match get_google_callback_response(
             &self.login.transport,
             &GoogleSsoConfig {
-                client_id: self
-                    .login
-                    .settings
-                    .providers
-                    .google_client_id
-                    .clone()
-                    .unwrap_or_default(),
-                redirect_url: redirect.to_owned(),
+                client_id: exchange.client_id.to_owned(),
+                redirect_url: exchange.redirect.to_owned(),
                 client_secret: self.login.settings.google.client_secret.clone(),
                 discovery_url: self.login.google.discovery_url.clone(),
                 allow_insecure_http: self.login.google.allow_insecure_http,
             },
             &GoogleCallback {
-                url: callback.url,
-                sso_state_cookie: callback.sso_state_cookie,
+                url: exchange.callback.url,
+                sso_state_cookie: exchange.callback.sso_state_cookie,
             },
             true,
         )
@@ -132,12 +142,7 @@ where
         }
     }
 
-    async fn microsoft(
-        &self,
-        callback: CallbackRequest<'_>,
-        redirect: &str,
-    ) -> Result<Claims, Error> {
-        let settings = &self.login.settings;
+    async fn microsoft(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
         let graph = GraphSync {
             transport: &self.login.transport,
             settings: &self.graph,
@@ -151,17 +156,13 @@ where
         let config = LoginConfig {
             sso: &self.login.settings.microsoft,
             attributes: &self.microsoft,
-            client_id: settings
-                .providers
-                .microsoft_client_id
-                .as_deref()
-                .unwrap_or_default(),
-            redirect_url: redirect,
+            client_id: exchange.client_id,
+            redirect_url: exchange.redirect,
         };
         let result = microsoft_callback(
             &graph,
             &config,
-            callback,
+            exchange.callback,
             &mut LoginContext::default(),
             true,
         )
@@ -172,35 +173,25 @@ where
         }
     }
 
-    async fn generic(
-        &self,
-        callback: CallbackRequest<'_>,
-        redirect: &str,
-    ) -> Result<Claims, Error> {
-        let settings = &self.login.settings;
+    async fn generic(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
         let handler = sso_jwt_handler(&self.groups);
-        let config = GenericSsoConfig {
-            client_id: settings
-                .providers
-                .generic_client_id
-                .as_deref()
-                .unwrap_or_default(),
-            redirect_url: redirect,
-            sources: &self.login.settings.mappings,
-            pkce: &self.login.settings.pkce,
-            callback_settings: &self.callback_settings,
-            attributes: &self.attributes,
-            jwt_handler: &self.jwt,
-            sso_jwt_handler: handler.as_ref(),
-        };
         generic_claims(
             get_generic_sso_response(
                 &self.login.transport,
                 &GenericSsoCallback {
-                    url: callback.url,
-                    sso_state_cookie: callback.sso_state_cookie,
+                    url: exchange.callback.url,
+                    sso_state_cookie: exchange.callback.sso_state_cookie,
                 },
-                &config,
+                &GenericSsoConfig {
+                    client_id: exchange.client_id,
+                    redirect_url: exchange.redirect,
+                    sources: &self.login.settings.mappings,
+                    pkce: &self.login.settings.pkce,
+                    callback_settings: &self.callback_settings,
+                    attributes: &self.attributes,
+                    jwt_handler: &self.jwt,
+                    sso_jwt_handler: handler.as_ref(),
+                },
                 &self.rows,
                 &PkceCaches {
                     redis: self.redis.as_ref(),
