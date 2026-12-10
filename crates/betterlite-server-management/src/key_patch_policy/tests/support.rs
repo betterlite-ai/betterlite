@@ -44,12 +44,14 @@ pub(super) fn token(text: &str) -> LiteLLMVerificationToken {
 }
 
 pub(super) fn team(team_id: &str, admin: Option<&str>) -> LiteLLMTeamTableCachedObj {
-    let text = match admin {
-        Some(user) => format!(
-            r#"{{"team_id":"{team_id}","members_with_roles":[{{"user_id":"{user}","role":"admin"}}]}}"#
-        ),
-        None => format!(r#"{{"team_id":"{team_id}"}}"#),
-    };
+    let text = admin.map_or_else(
+        || format!(r#"{{"team_id":"{team_id}"}}"#),
+        |user| {
+            format!(
+                r#"{{"team_id":"{team_id}","members_with_roles":[{{"user_id":"{user}","role":"admin"}}]}}"#
+            )
+        },
+    );
     serde_json::from_str(&text).expect("the team fixture is a row")
 }
 

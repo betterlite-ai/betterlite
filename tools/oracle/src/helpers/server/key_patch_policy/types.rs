@@ -25,7 +25,7 @@ pub(super) struct CallerInput {
 // The collaborators the update policy reads, injected the way the proxy injects its globals.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) entry: Entry,
     pub(super) request: JsonData,
     pub(super) existing: serde_json::Value,

@@ -80,7 +80,7 @@ impl World {
     }
 
     fn deps<'setup>(&'setup self, input: &Input, script: &'setup Script) -> PatchDeps<'setup> {
-        let client = input.database.unwrap_or(true).then(|| PrismaClient {
+        let client = input.database.unwrap_or(true).then_some(PrismaClient {
             writer: &self.writer,
             reader: &self.reader,
             availability: &self.availability,
@@ -137,7 +137,7 @@ fn detail_value(detail: &DetailValue) -> Value {
     }
 }
 
-fn view(result: &Result<(), CaughtFailure>, events: Vec<String>, permission: Value) -> Value {
+fn view(result: &Result<(), CaughtFailure>, events: &[String], permission: &Value) -> Value {
     let (outcome, status, detail) = match result {
         Ok(()) => ("allowed", Value::Null, Value::Null),
         Err(CaughtFailure::Http { status, detail }) => {
@@ -168,8 +168,7 @@ pub(super) async fn answer(input: &Input) -> HelperResult {
         Entry::Validate => validate_update_key_data(&mut request, &existing, &deps).await,
         Entry::WithPermission => {
             // ast-grep-ignore: no-long-names - the LiteLLM helper this task owns
-            let updated = with_validated_object_permission(&request, None, &existing, &deps).await;
-            match updated {
+            match with_validated_object_permission(&request, None, &existing, &deps).await {
                 Ok(updated) => {
                     request = updated;
                     Ok(())
@@ -178,9 +177,10 @@ pub(super) async fn answer(input: &Input) -> HelperResult {
             }
         }
     };
+    let events = script.events();
     let permission = match &request.base.base.object_permission {
         Some(Some(permission)) => serde_json::to_value(permission)?,
         Some(None) | None => Value::Null,
     };
-    Ok(view(&result, script.events(), permission))
+    Ok(view(&result, &events, &permission))
 }

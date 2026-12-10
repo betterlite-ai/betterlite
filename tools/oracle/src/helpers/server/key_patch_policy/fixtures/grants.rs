@@ -51,17 +51,17 @@ impl PermissionGrants for Script {
     async fn vector_stores(
         &self,
         _permission: Option<&JsonData>,
-        scope: Option<&TeamFields>,
-        admin: bool,
+        team: Option<&TeamFields>,
+        is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        if let Some(fields) = scope {
+        if let Some(fields) = team {
             self.note(format!(
                 "vector_stores:{}:{}",
                 fields.base.team_id,
-                u8::from(admin)
+                u8::from(is_proxy_admin)
             ));
         } else {
-            self.note(format!("vector_stores::{}", u8::from(admin)));
+            self.note(format!("vector_stores::{}", u8::from(is_proxy_admin)));
         }
         self.deny("vector_stores", 403)
     }
