@@ -2,7 +2,7 @@ import asyncio
 import inspect
 import json
 from collections.abc import Coroutine, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal, TypedDict
 
 import litellm
@@ -48,7 +48,9 @@ HandlerArgument = (
 )
 
 
-def captured_response(client_kind: Literal["sync", "async", "none"], headers: dict[str, str]) -> TranscriptionResponse:
+def captured_response(
+    client_kind: Literal["sync", "async", "none"], headers: dict[str, str],
+) -> TranscriptionResponse:
     payload: Capture = {"client": client_kind, "headers": headers}
     return TranscriptionResponse(text=json.dumps(payload))
 
@@ -71,12 +73,23 @@ class CapturingHandler(LiteLLMHandler):
         client: HTTPHandler | AsyncHTTPHandler | None = None, atranscription: bool = False,
         headers: dict[str, str] | None = None,
         provider_config: SonioxAudioTranscriptionConfig | None = None,
-    ) -> TranscriptionResponse | Coroutine[object, object, TranscriptionResponse]:
-        return super().audio_transcriptions(
-            model, audio_file, optional_params, litellm_params, model_response,
-            timeout, max_retries, logging_obj, api_key, api_base, client,
-            atranscription, headers, provider_config,
-        )
+    ) -> TranscriptionResponse | Coroutine[JsonValue, JsonValue, TranscriptionResponse]:
+        arguments: dict[str, HandlerArgument] = {
+            "model": model, "audio_file": audio_file,
+            "optional_params": optional_params,
+            "litellm_params": litellm_params,
+            "model_response": model_response,
+            "timeout": timeout, "max_retries": max_retries,
+            "logging_obj": logging_obj,
+            "api_key": api_key,
+            "api_base": api_base,
+            "client": client,
+            "headers": headers or {},
+            "provider_config": provider_config,
+        }
+        if atranscription is True:
+            return self._async_audio_transcriptions(**arguments)
+        return self._sync_audio_transcriptions(**arguments)
 
     @override
     def _sync_audio_transcriptions(
@@ -100,7 +113,7 @@ class CapturingHandler(LiteLLMHandler):
 
 
 async def await_response(
-    pending: Coroutine[object, object, TranscriptionResponse],
+    pending: Coroutine[JsonValue, JsonValue, TranscriptionResponse],
 ) -> TranscriptionResponse:
     response = await pending
     return TypeAdapter(TranscriptionResponse).validate_python(response)
@@ -109,9 +122,9 @@ async def await_response(
 def run(input_value: Input) -> Output:
     logging = Logging(
         model="soniox/soniox", messages=None, stream=False,
-        call_type="audio_transcriptions", start_time=datetime.min,
+        call_type="audio_transcriptions", start_time=datetime.min.replace(tzinfo=timezone.utc),
         litellm_call_id="speech-provider-dispatch", function_id="speech-provider-dispatch",
-    )  # noqa: E501  # type: ignore[no-untyped-call]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L576-L608
+    )  # type: ignore[no-untyped-call]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L576-L608
     optional_params: dict[str, JsonValue] = {}
     litellm_params: dict[str, JsonValue] = {}
 
@@ -135,6 +148,8 @@ def run(input_value: Input) -> Output:
             raise RuntimeError("synchronous Soniox dispatch returned an awaitable")
         result = pending
 
+    if result.text is None:
+        raise RuntimeError("Soniox dispatch did not return captured pipeline values")
     captured = TypeAdapter(Capture).validate_json(result.text)
     return {
         "asynchronous": input_value["asynchronous"],
