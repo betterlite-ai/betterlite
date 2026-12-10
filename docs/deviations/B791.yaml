@@ -18,14 +18,24 @@ deviations:
       emits.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1263-L1267
   - what: >-
-      Both projections read the model-budget spend counters through B8481's shared services, the
-      spend counter reader BudgetServices hands out, and fall back to the route's database-backed
-      spend cache when that cell holds no services; LiteLLM reads model_max_budget_limiter.dual_cache.
+      A V1 user or admin user_info object carries the fields of LiteLLM's declared
+      LiteLLM_UserTable model; LiteLLM's Postgres client dumps the whole Prisma row model, so its
+      objects also carry the five null relation keys litellm_organization_table,
+      invitations_created, invitations_updated, invitations_user and verified_subjects.
     why: >-
-      BudgetServices keeps the limiter's dual cache private and this task cannot change it, while
-      the counter reader sits over the same spend_counter_cache the limiter enforces on. With
-      B8481's services installed the report carries the limiter's values, including counters it has
-      settled; without them the route reseeds the same counter keys from the database instead.
+      betterlite's row type is the declared model, which does not name those Prisma relations, and
+      a relation that was not included is always null; clients that read the declared fields see
+      the same values, and the HTTP oracle case ignores exactly those five pointers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4986-L4989
+  - what: >-
+      Model-budget spend comes from B8481's shared services when they hand out a spend counter
+      reader; if services are installed without a settlement backend, or none are installed at all,
+      the projection reads its own database-backed DualCache instead of the limiter's cache.
+    why: >-
+      BudgetServices keeps the limiter's DualCache private and only builds a counter reader with a
+      settlement engine; exposing a reader over the limiter's cache without settlement belongs to
+      B8481's file, which this task may not change. The route's own cache starts empty, so counts
+      settled by a limiter without settlement are not visible until that change lands.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L992-L998
 kept_bugs:
   - what: >-
