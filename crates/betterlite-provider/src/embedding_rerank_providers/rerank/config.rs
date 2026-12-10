@@ -143,7 +143,7 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
         request: MapCohereRerankParams<'_>,
     ) -> Result<Params, Self::Error> {
         let options: &Params = request.non_default_params;
-        let params = match self.config {
+        Ok(match self.config {
             RerankConfig::Cohere => {
                 cohere_rerank::map_rerank_params(RerankVersion::V1, options, options)
             }
@@ -160,8 +160,7 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
                 documents: request.documents,
             }),
             RerankConfig::Voyage => voyage_params(&request),
-        };
-        Ok(params)
+        })
     }
 
     // DeepInfra's error may carry {"detail": {"error": ...}}, which LiteLLM unwraps before raising the error class.

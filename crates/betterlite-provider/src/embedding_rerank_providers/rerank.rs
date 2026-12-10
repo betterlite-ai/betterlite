@@ -49,11 +49,6 @@ impl RerankLogging for NoRerankLogging {
 }
 
 impl FamilyRerankConfig<'_> {
-    // the contract's get_complete_url has no error path, so preparation calls this one to keep the failure
-    pub fn url(&self, api_base: Option<&str>) -> Result<String, FamilyError> {
-        self.endpoint(api_base, "")
-    }
-
     // DeepInfra names the model in its endpoint, and the HTTP driver always has the model the caller asked for
     pub(super) fn endpoint(
         &self,
