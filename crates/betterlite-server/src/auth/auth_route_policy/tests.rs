@@ -166,7 +166,7 @@ fn keyed_context() -> AuthContext {
 }
 
 // the router matched the request before this runs, so MatchedPath is what the production stage reads
-async fn decide_route_policy(request: Request<Body>) -> StatusCode {
+async fn decide_route_policy(mut request: Request<Body>) -> StatusCode {
     let context = keyed_context();
     let body = mem::take(request.body_mut());
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
