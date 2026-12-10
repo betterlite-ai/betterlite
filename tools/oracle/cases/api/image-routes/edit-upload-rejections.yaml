@@ -9,6 +9,7 @@ config: |-
         api_key: sk-upstream
   general_settings:
     master_key: sk-test
+    disable_model_info_refresh: true
   router_settings:
     num_retries: 0
 env: {}

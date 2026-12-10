@@ -29,6 +29,7 @@ config: |-
         api_key: sk-upstream
   general_settings:
     master_key: sk-test
+    disable_model_info_refresh: true
     image_generation_model: config
     completion_model: complete
   litellm_settings:
