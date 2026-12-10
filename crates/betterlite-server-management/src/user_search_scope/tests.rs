@@ -34,7 +34,7 @@ use betterlite_server_base::key_fields::values::{InsensitiveContains, MatchMode}
 use rstest::rstest;
 use support::{
     FakeSearch, FakeSettings, FakeTeams, FakeUsers, SearchMode, SettingsMode, TeamMode, UserMode,
-    default_params, filtered_user, params_for, params_with_filters, params_with_team,
+    default_params, filtered_params, filtered_user, params_for, params_with_team,
     params_with_user_id, principal, settings_with_flag, team_row, user_in,
     user_table_with_memberships,
 };
@@ -374,7 +374,7 @@ async fn no_match_empty_array() {
 
 #[tokio::test]
 async fn contains_insensitive_and_combined_or() {
-    let params = params_with_filters("Ab", "cd", Some("xy"));
+    let params = filtered_params("Ab", "cd", Some("xy"));
     let query = UserQuery::from_params(&params, None);
     let mut params_sql = Vec::new();
     let predicate = query.predicate_sql(&mut params_sql);
@@ -400,7 +400,7 @@ async fn contains_insensitive_and_combined_or() {
     assert!(search_sql.starts_with('('));
     assert!(search_sql.contains(" OR "));
     assert!(search_sql.matches("%xy%").count() >= 2);
-    let empty = params_with_filters("", "", None);
+    let empty = filtered_params("", "", None);
     let empty_query = UserQuery::from_params(&empty, None);
     assert_eq!(empty_query.user_id, None);
     assert_eq!(empty_query.user_email, None);
@@ -479,12 +479,14 @@ fn transient_outage_body() -> JsonValue {
     })
 }
 
-async fn search_outage_is_transient() {
-    let settings = FakeSettings::flag(false);
-    let users = FakeUsers::found(user_in(&[]));
-    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+enum OutageCase {
+    Search,
+    User,
+    Settings,
+}
+
+async fn assert_transient((settings, users, teams, search): Fakes<'_>, case: &OutageCase) {
     let caller = principal(Some("caller"), None, &[]);
-    let search = FakeSearch::failing(SearchMode::Unavailable);
     let error = run(
         (&settings, &users, &teams, &search),
         &caller,
@@ -492,53 +494,41 @@ async fn search_outage_is_transient() {
     )
     .await
     .unwrap_err();
+    match case {
+        OutageCase::Search => assert!(matches!(error, UserSearchError::Search(_))),
+        OutageCase::User => assert!(matches!(error, UserSearchError::User(_))),
+        OutageCase::Settings => assert!(matches!(error, UserSearchError::Settings(_))),
+    }
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
     assert_eq!(
         serde_json::to_value(response.body).unwrap(),
         transient_outage_body()
     );
+}
+
+async fn search_outage_is_transient() {
+    let settings = FakeSettings::flag(false);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = FakeSearch::failing(SearchMode::Unavailable);
+    assert_transient((&settings, &users, &teams, &search), &OutageCase::Search).await;
 }
 
 async fn user_outage_is_transient() {
     let settings = FakeSettings::flag(true);
     let users = FakeUsers::failing(UserMode::Unavailable);
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
-    let caller = principal(Some("caller"), None, &[]);
-    let error = run(
-        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
-        &caller,
-        &SearchParams::default(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(error, UserSearchError::User(_)));
-    let response = answer(Err(error));
-    assert_eq!(response.status, 503);
-    assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        transient_outage_body()
-    );
+    let search = FakeSearch::rows(Vec::new());
+    assert_transient((&settings, &users, &teams, &search), &OutageCase::User).await;
 }
 
 async fn settings_outage_is_transient() {
     let settings = FakeSettings::failure(SettingsMode::Outage);
     let users = FakeUsers::found(user_in(&[]));
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
-    let caller = principal(Some("caller"), None, &[]);
-    let error = run(
-        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
-        &caller,
-        &SearchParams::default(),
-    )
-    .await
-    .unwrap_err();
-    let response = answer(Err(error));
-    assert_eq!(response.status, 503);
-    assert_eq!(
-        serde_json::to_value(response.body).unwrap(),
-        transient_outage_body()
-    );
+    let search = FakeSearch::rows(Vec::new());
+    assert_transient((&settings, &users, &teams, &search), &OutageCase::Settings).await;
 }
 
 #[tokio::test]

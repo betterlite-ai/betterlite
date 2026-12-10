@@ -317,34 +317,24 @@ pub fn default_params() -> SearchParams {
 
 pub fn params_with_team(team_id: &str) -> SearchParams {
     SearchParams {
-        user_id: None,
-        user_email: None,
-        search: None,
         team_id: Some(team_id.to_owned()),
-        page: DEFAULT_PAGE,
-        page_size: UI_DEFAULT_PAGE_SIZE,
+        ..default_params()
     }
 }
 
 pub fn params_with_user_id(user_id: &str) -> SearchParams {
     SearchParams {
         user_id: Some(user_id.to_owned()),
-        user_email: None,
-        search: None,
-        team_id: None,
-        page: DEFAULT_PAGE,
-        page_size: UI_DEFAULT_PAGE_SIZE,
+        ..default_params()
     }
 }
 
-pub fn params_with_filters(user_id: &str, user_email: &str, search: Option<&str>) -> SearchParams {
+pub fn filtered_params(user_id: &str, user_email: &str, search: Option<&str>) -> SearchParams {
     SearchParams {
         user_id: Some(user_id.to_owned()),
         user_email: Some(user_email.to_owned()),
         search: search.map(str::to_owned),
-        team_id: None,
-        page: DEFAULT_PAGE,
-        page_size: UI_DEFAULT_PAGE_SIZE,
+        ..default_params()
     }
 }
 
