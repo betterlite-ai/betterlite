@@ -255,7 +255,7 @@ fn route_policy_stage(route: &str, method: &str) -> RoutePolicyStageInput {
         serde_json::from_str(r#"{"user_id":"user-1","user_role":"internal_user"}"#).unwrap();
     let rule = AuthRoutePolicyRule {
         token: Some(UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap()),
-        user: user_record_to_model(Some(&row)).unwrap().unwrap(),
+        user: Some(user_record_to_model(Some(&row)).unwrap().unwrap()),
     };
     let mut request = Request::builder()
         .method(method)
