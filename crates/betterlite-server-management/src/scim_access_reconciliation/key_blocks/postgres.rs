@@ -11,8 +11,8 @@ use super::ports::ScimKeyRows;
 // the blocked column is nullable with no default, and SQL equality on NULL would silently skip those rows
 const BLOCK_CANDIDATES_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."user_id" = $1 AND (entry."blocked" = FALSE OR entry."blocked" IS NULL) ORDER BY entry."token""#;
 const UNBLOCK_CANDIDATES_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."user_id" = $1 AND entry."blocked" = TRUE ORDER BY entry."token""#;
-// Prisma's @updatedAt bumps the column on this update too, and its writer keeps the value in UTC
-const WRITE_BLOCK_SQL: &str = r#"UPDATE "LiteLLM_VerificationToken" SET "blocked" = $2, "metadata" = $3::jsonb, "updated_at" = (NOW() AT TIME ZONE 'UTC') WHERE "token" = $1"#;
+// Prisma's @updatedAt bumps the column in UTC; $3 is text, so the explicit text cast stops the server demanding jsonb
+const WRITE_BLOCK_SQL: &str = r#"UPDATE "LiteLLM_VerificationToken" SET "blocked" = $2, "metadata" = $3::text::jsonb, "updated_at" = (NOW() AT TIME ZONE 'UTC') WHERE "token" = $1"#;
 
 pub struct PostgresScimKeyRows<'deps> {
     pub store: &'deps PostgresStore,
