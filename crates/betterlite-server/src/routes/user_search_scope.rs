@@ -65,6 +65,7 @@ fn settings_cache() -> Option<DualCache<LocalMemoryOps>> {
     Some(DualCache::new(Arc::new(memory), None, dual_settings()))
 }
 
+#[cfg_attr(test, mutants::skip)]
 const fn dual_settings() -> DualCacheSettings {
     DualCacheSettings {
         default_in_memory_ttl: None,

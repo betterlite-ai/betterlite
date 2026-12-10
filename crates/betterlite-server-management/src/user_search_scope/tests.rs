@@ -24,9 +24,11 @@ use crate::user_search_predicate::{user_search_sql, user_search_where, user_term
 use crate::user_search_scope::answer::answer;
 use crate::user_search_scope::error::{ScopeRejection, UserSearchError};
 use crate::user_search_scope::outage::{backend_marks_outage, class_name};
-use crate::user_search_scope::ports::{ScopeMembership, ScopeUser, ScopeUsers as _};
+use crate::user_search_scope::ports::{
+    ScopeMembership, ScopeTeams as _, ScopeUser, ScopeUsers as _,
+};
 use crate::user_search_scope::postgres::{
-    CachedScopeSettings, LookupScopeUsers, PostgresScopeSearch, scope_user,
+    CachedScopeSettings, LookupScopeTeams, LookupScopeUsers, PostgresScopeSearch, scope_user,
 };
 use crate::user_search_scope::search::UserQuery;
 use crate::user_search_scope::{FilteredUser, SearchDeps, SearchParams, ui_search};
@@ -651,6 +653,13 @@ async fn scope_user_lookup_without_a_source_is_no_database() {
     let users = LookupScopeUsers { lookup: None };
     let error = users.get_user("someone").await.unwrap_err();
     assert!(matches!(error, UserLookupError::NoDatabase));
+}
+
+#[tokio::test]
+async fn scope_team_lookup_without_a_source_is_no_database() {
+    let teams = LookupScopeTeams { lookup: None };
+    let error = teams.get_team("someone").await.unwrap_err();
+    assert!(matches!(error, TeamLookupError::NoDatabase));
 }
 
 #[test]
