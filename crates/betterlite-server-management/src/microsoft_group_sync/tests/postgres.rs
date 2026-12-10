@@ -205,6 +205,91 @@ fn cipher() -> DbCipher {
     }
 }
 
+struct Fakes {
+    users: UserLookup,
+    budget: FakeBudget,
+    cipher: DbCipher,
+    audit: DisabledAudit,
+    writes: UnusedBudgetWrites,
+    ids: UnusedIds,
+}
+
+fn sso_fakes() -> Fakes {
+    Fakes {
+        users: user_lookup(),
+        budget: FakeBudget::resolving(None),
+        cipher: cipher(),
+        audit: DisabledAudit,
+        writes: UnusedBudgetWrites,
+        ids: UnusedIds,
+    }
+}
+
+struct SettingsValues {
+    team_limits: TeamLimitSettings,
+    legacy: LegacyDefaults,
+    budget_reset: BudgetResetSettings,
+    metadata_validators: TeamMetadataValidatorRegistry,
+    metadata_settings: TeamFieldsSettings,
+    zones: TimeZoneDatabase,
+    now: DateTime<Utc>,
+}
+
+fn settings_values() -> SettingsValues {
+    SettingsValues {
+        team_limits: TeamLimitSettings::default(),
+        legacy: LegacyDefaults::default(),
+        budget_reset: BudgetResetSettings::default(),
+        metadata_validators: TeamMetadataValidatorRegistry::default(),
+        metadata_settings: TeamFieldsSettings::default(),
+        zones: TimeZoneDatabase::from_env(),
+        now: "2026-01-02T03:04:05Z".parse().expect("a fixed instant"),
+    }
+}
+
+fn backend_of<'a>(database: &'a Database, budget: &'a FakeBudget) -> PostgresTeamCreate<'a> {
+    PostgresTeamCreate {
+        store: &database.store,
+        cache: None,
+        member_settings: &database.member_settings,
+        member_params: None,
+        member_budget: budget,
+        availability: &database.availability,
+        timeout: MEMBER_ADD_TX_TIMEOUT,
+    }
+}
+
+fn ports_of<'a>(backend: &'a PostgresTeamCreate<'a>, fakes: &'a Fakes) -> TeamCreatePorts<'a> {
+    TeamCreatePorts {
+        backend,
+        budget_writes: &fakes.writes,
+        budget_ids: &fakes.ids,
+        users: &fakes.users,
+        cipher: &fakes.cipher,
+        audit: &fakes.audit,
+    }
+}
+
+fn settings_of(values: &SettingsValues) -> TeamCreateSettings<'_> {
+    TeamCreateSettings {
+        team_limits: &values.team_limits,
+        legacy_defaults: &values.legacy,
+        budget_reset: &values.budget_reset,
+        clocks: ResetClocks {
+            reset_now: values.now,
+            calendar_now: values.now,
+            calendar_timezone: None,
+        },
+        timezone_database: &values.zones,
+        models: None,
+        configured: None,
+        metadata_validators: &values.metadata_validators,
+        metadata_settings: &values.metadata_settings,
+        proxy_admin_name: "litellm_proxy_admin",
+        now: values.now,
+    }
+}
+
 #[tokio::test]
 async fn partial_team_writes_survive_a_later_membership_failure() {
     let database = Database::open().await;
@@ -213,53 +298,11 @@ async fn partial_team_writes_survive_a_later_membership_failure() {
         failure(502, "<html>bad gateway</html>"),
     ])
     .await;
-    let users = user_lookup();
-    let budget = FakeBudget::resolving(None);
-    let cipher = cipher();
-    let audit = DisabledAudit;
-    let writes = UnusedBudgetWrites;
-    let ids = UnusedIds;
-    let team_limits = TeamLimitSettings::default();
-    let legacy = LegacyDefaults::default();
-    let budget_reset = BudgetResetSettings::default();
-    let metadata_validators = TeamMetadataValidatorRegistry::default();
-    let metadata_settings = TeamFieldsSettings::default();
-    let zones = TimeZoneDatabase::from_env();
-    let now: DateTime<Utc> = "2026-01-02T03:04:05Z".parse().expect("a fixed instant");
-    let backend = PostgresTeamCreate {
-        store: &database.store,
-        cache: None,
-        member_settings: &database.member_settings,
-        member_params: None,
-        member_budget: &budget,
-        availability: &database.availability,
-        timeout: MEMBER_ADD_TX_TIMEOUT,
-    };
-    let ports = TeamCreatePorts {
-        backend: &backend,
-        budget_writes: &writes,
-        budget_ids: &ids,
-        users: &users,
-        cipher: &cipher,
-        audit: &audit,
-    };
-    let settings = TeamCreateSettings {
-        team_limits: &team_limits,
-        legacy_defaults: &legacy,
-        budget_reset: &budget_reset,
-        clocks: ResetClocks {
-            reset_now: now,
-            calendar_now: now,
-            calendar_timezone: None,
-        },
-        timezone_database: &zones,
-        models: None,
-        configured: None,
-        metadata_validators: &metadata_validators,
-        metadata_settings: &metadata_settings,
-        proxy_admin_name: "litellm_proxy_admin",
-        now,
-    };
+    let fakes = sso_fakes();
+    let values = settings_values();
+    let backend = backend_of(&database, &fakes.budget);
+    let ports = ports_of(&backend, &fakes);
+    let settings = settings_of(&values);
     let service = TeamCreateSsoService {
         ports: &ports,
         settings: &settings,
@@ -281,5 +324,6 @@ async fn partial_team_writes_survive_a_later_membership_failure() {
     drop(service);
     drop(ports);
     drop(backend);
+    drop(fakes);
     database.close().await;
 }

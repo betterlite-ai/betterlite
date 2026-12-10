@@ -115,6 +115,7 @@ pub fn decode_microsoft_graph_page(
 }
 
 // _get_group_ids_from_graph_api_response: every nonnull id is kept, duplicates included
+#[must_use]
 pub fn directory_group_ids(response: &MicrosoftGraphGroupResponse) -> Vec<String> {
     response
         .value

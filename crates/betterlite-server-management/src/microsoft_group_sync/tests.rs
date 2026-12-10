@@ -283,7 +283,7 @@ fn the_directory_page_renames_the_odata_keys() {
 
 #[test]
 fn a_directory_page_without_a_value_list_has_an_empty_one() {
-    let response = decode_microsoft_graph_page(br"{}").unwrap();
+    let response = decode_microsoft_graph_page(b"{}").unwrap();
     assert_eq!(response.value, Some(Vec::new()));
     assert!(directory_group_ids(&response).is_empty());
 }
@@ -291,7 +291,7 @@ fn a_directory_page_without_a_value_list_has_an_empty_one() {
 #[test]
 fn a_null_id_is_skipped_and_duplicates_are_kept() {
     let response = decode_microsoft_graph_page(
-        br##"{"value":[{"id":null},{"id":""},{"id":"g1"},{"id":"g1"}]}"##,
+        br#"{"value":[{"id":null},{"id":""},{"id":"g1"},{"id":"g1"}]}"#,
     )
     .unwrap();
     assert_eq!(directory_group_ids(&response), vec!["", "g1", "g1"]);
@@ -300,14 +300,14 @@ fn a_null_id_is_skipped_and_duplicates_are_kept() {
 #[test]
 fn a_directory_page_that_is_not_an_object_is_an_error() {
     decode_microsoft_graph_page(b"not json").unwrap_err();
-    decode_microsoft_graph_page(br"[]").unwrap_err();
+    decode_microsoft_graph_page(b"[]").unwrap_err();
     decode_microsoft_graph_page(br#"{"value":null}"#).unwrap_err();
 }
 
 #[test]
 fn the_assignment_page_keeps_only_group_assignments() {
     let page = decode_service_principal_page(
-        br##"{"@odata.nextLink":"next","value":[{"principalType":"User","principalId":"u1"},{"principalType":"Group","principalId":null,"principalDisplayName":"Broken"},{"principalType":"Group","principalId":"g1","principalDisplayName":"Group One"}]}"##,
+        br#"{"@odata.nextLink":"next","value":[{"principalType":"User","principalId":"u1"},{"principalType":"Group","principalId":null,"principalDisplayName":"Broken"},{"principalType":"Group","principalId":"g1","principalDisplayName":"Group One"}]}"#,
     )
     .unwrap();
     assert_eq!(page.odata_next_link.as_deref(), Some("next"));
@@ -323,7 +323,7 @@ fn the_assignment_page_keeps_only_group_assignments() {
 
 #[test]
 fn an_assignment_page_without_a_value_list_has_an_empty_one() {
-    let page = decode_service_principal_page(br"{}").unwrap();
+    let page = decode_service_principal_page(b"{}").unwrap();
     assert!(page.group_ids.is_empty());
     assert!(page.teams.is_empty());
 }
