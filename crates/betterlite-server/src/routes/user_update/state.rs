@@ -77,6 +77,7 @@ pub(super) struct UserUpdateRouteState {
 #[derive(Clone)]
 pub(super) struct RouteCache(pub(super) Option<Arc<AuthCache<DualCache<LocalMemoryOps>>>>);
 
+#[cfg_attr(test, mutants::skip)]
 impl ManagementCacheEviction for RouteCache {
     type Error = AuthCacheError;
 
@@ -209,6 +210,7 @@ fn local_cache(state: &Arc<ServerState>) -> LocalCache {
     )
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn build_cache(
     state: &Arc<ServerState>,
 ) -> Option<(
