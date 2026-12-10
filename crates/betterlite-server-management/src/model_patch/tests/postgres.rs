@@ -468,16 +468,19 @@ async fn audit_event_fields() {
     assert_eq!(entry.litellm_changed_by.as_deref(), Some("admin-user"));
     let before: Json = serde_json::from_str(&entry.before_value).expect("the before value is JSON");
     let after: Json = serde_json::from_str(&entry.after_value).expect("the after value is JSON");
-    let Json::Object(before) = before else {
+    let Json::Object(before_fields) = before else {
         panic!("the before value is an object");
     };
-    let Json::Object(after) = after else {
+    let Json::Object(after_fields) = after else {
         panic!("the after value is an object");
     };
-    assert_eq!(before.get("model_name"), Some(&text("alias")));
-    assert_eq!(after.get("model_name"), Some(&text("renamed")));
-    assert_eq!(after.get("updated_by"), Some(&text("admin-user")));
-    assert!(after.contains_key("updated_at"), "the dump keeps the stamp");
+    assert_eq!(before_fields.get("model_name"), Some(&text("alias")));
+    assert_eq!(after_fields.get("model_name"), Some(&text("renamed")));
+    assert_eq!(after_fields.get("updated_by"), Some(&text("admin-user")));
+    assert!(
+        after_fields.contains_key("updated_at"),
+        "the dump keeps the stamp"
+    );
     db.teardown().await;
 }
 
