@@ -1,9 +1,21 @@
-use crate::state::ServerState;
-use axum::Router;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+use axum::Router;
+
+use crate::api::audio_routes::production::ProductionCalls;
+use crate::api::audio_routes::{AudioState, router};
+use crate::state::ServerState;
+
+// B083 owns the four speech and transcription aliases; the route table lives with the audio API
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    router(AudioState {
+        config: Arc::new(state.config.clone()),
+        user_model: None,
+        calls: Arc::new(ProductionCalls {
+            executor: Arc::clone(&state.executor),
+        }),
+        hooks: None,
+        upload_closes: Arc::new(AtomicUsize::new(0)),
+    })
 }

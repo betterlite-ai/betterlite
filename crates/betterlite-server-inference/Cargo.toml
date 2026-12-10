@@ -19,6 +19,7 @@ betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
@@ -27,6 +28,7 @@ betterlite-server-management = { path = "../betterlite-server-management" }
 chrono = { workspace = true, features = ["clock"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 num-traits = "0.2.19"
+pyo3 = { version = "0.30.1", default-features = false }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
@@ -51,6 +53,7 @@ betterlite-server-management = { path = "../betterlite-server-management", featu
 clap = { version = "4.6.7", features = ["derive", "env"] }
 deadpool-postgres.workspace = true
 rstest = "=0.27.0"
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 

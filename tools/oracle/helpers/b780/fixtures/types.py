@@ -1,8 +1,8 @@
-from typing import Final
+from typing import Final, NotRequired
 
 from litellm.models.team import LiteLLM_TeamTable
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 FLOOR_TTL: Final = 5
