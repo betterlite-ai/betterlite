@@ -2,6 +2,7 @@ use betterlite_config::sections::settings::JsonValue;
 use tracing::Level;
 
 use super::support::{Harness, capture, delete};
+use crate::scim_user_delete::user_row::delete_user_row;
 
 #[tokio::test]
 async fn the_user_leaves_every_named_team_and_missing_team_ids_are_skipped() {
@@ -122,6 +123,16 @@ async fn keys_outside_a_team_end_blocked_while_an_admin_blocked_key_keeps_its_me
             String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
         ]
     );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn an_absent_user_row_counts_as_deleted() {
+    let harness = Harness::open().await;
+
+    delete_user_row(&harness.store, "scim-user-absent")
+        .await
+        .unwrap();
     harness.close().await;
 }
 
