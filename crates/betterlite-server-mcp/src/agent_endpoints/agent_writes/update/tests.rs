@@ -33,6 +33,7 @@ const RENAME_CARD_BODY: &str = r#"{"agent_name":"new-name","agent_card_params":{
 const RENAME_BODY: &str = r#"{"agent_name":"renamed"}"#;
 const NAMELESS_CARD_BODY: &str =
     r#"{"agent_card_params":{"protocolVersion":"1.0","url":"http://upstream.test/"}}"#;
+const NAMED_CARD_BODY: &str = r#"{"agent_name":"renamed","agent_card_params":{"protocolVersion":"0.3.0-rc1","url":"http://upstream.test/"}}"#;
 const LEGACY_BODY: &str =
     r#"{"agent_name":"new-name","litellm_params":{"identity":{"provider":"microsoft_entra"}}}"#;
 
@@ -222,6 +223,41 @@ async fn patch_with_a_nameless_card_leaves_the_card_name_out() {
     let card = patched.agent.agent_card_params.as_ref().unwrap();
     let value = serde_json::to_value(card).unwrap();
     assert!(value.pointer("/name").is_none());
+    assert_eq!(
+        value.pointer("/url").and_then(AgentJson::as_str).unwrap(),
+        "http://upstream.test/"
+    );
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(records);
+}
+
+#[tokio::test]
+async fn patch_merges_a_card_under_the_requested_agent_name() {
+    let fake_store = store(OLD_AGENT);
+    let reply = write(
+        "PATCH",
+        NAMED_CARD_BODY,
+        reads(Some(OLD_AGENT)),
+        Arc::clone(&fake_store),
+        registry(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let records = fake_store.records();
+    let patched = records.patched.first().unwrap();
+    let card = patched.agent.agent_card_params.as_ref().unwrap();
+    let value = serde_json::to_value(card).unwrap();
+    assert_eq!(
+        value.pointer("/name").and_then(AgentJson::as_str).unwrap(),
+        "renamed"
+    );
+    assert_eq!(
+        value
+            .pointer("/protocolVersion")
+            .and_then(AgentJson::as_str)
+            .unwrap(),
+        "0.3"
+    );
     assert_eq!(
         value.pointer("/url").and_then(AgentJson::as_str).unwrap(),
         "http://upstream.test/"
