@@ -1,6 +1,7 @@
 use std::panic::Location;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -15,17 +16,16 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::key_info::spend::{DatabaseSpend, OwnedDurations};
+use betterlite_server_management::key_info::spend::DatabaseSpend;
 use betterlite_server_management::user_contracts::decode_user_info_query;
 use betterlite_server_management::user_info::UserInfoRequest;
-use betterlite_server_management::user_info::error::UserInfoError;
+use betterlite_server_management::user_info::error::{UserInfoBuildError, UserInfoError};
 use betterlite_server_management::user_info::source::postgres::PostgresUserInfoStore;
 use betterlite_server_management::user_info::teams::LegacyTeamList;
 use betterlite_server_management::user_info::{v1, v2};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use form_urlencoded::parse;
 use indexmap::IndexMap;
-use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
@@ -35,6 +35,7 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::error_body::denial_response;
 use crate::management_effects::wrapper::{ManagementCall, ManagementFailure};
+use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
 // Starlette binds the query parameter with a plus read as a space, then B2334 reparses only a space-bearing value.
@@ -61,18 +62,19 @@ pub(super) fn user_info_request(
     Ok(UserInfoRequest::new(user_id, auth)?.with_master_key(master_hash, disable))
 }
 
-// the management call each route hands the wrapper; user info reads nothing from the request body
+// The management call the wrapper times: the projection's function name, the caller's key and its parent span.
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn management_call<'call>(
-    function_name: &'call str,
+    projection: Projection,
     source_key: Option<&'call UserAPIKeyAuth>,
+    parent: Option<&'call Extension<RequestParentSpan>>,
 ) -> ManagementCall<'call> {
     ManagementCall {
-        function_name,
+        function_name: projection.function_name(),
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: source_key,
-        parent_otel_span: None,
+        parent_otel_span: parent.map(|extension| &extension.0.0),
         http_request: None,
     }
 }
@@ -83,6 +85,8 @@ pub(super) struct Outcome<'route> {
     pub(super) lookup: Option<&'route UserLookup>,
     pub(super) auth: &'route UserAPIKeyAuth,
     pub(super) tasks: &'route TaskTracker,
+    pub(super) durations: &'route Arc<dyn DurationParser + Send + Sync>,
+    pub(super) now: DateTime<Utc>,
     pub(super) request: &'route UserInfoRequest,
     pub(super) availability: Availability,
 }
@@ -112,14 +116,11 @@ pub(super) async fn projection_outcome(
     let store = outcome.database.map(|database| PostgresUserInfoStore {
         store: database.as_ref(),
     });
-    let durations = OwnedDurations {
-        zones: TimeZoneDatabase::from_env(),
-    };
     let runtime = BudgetRuntime {
-        durations: &durations,
-        now: Utc::now(),
+        durations: outcome.durations.as_ref(),
+        now: outcome.now,
     };
-    let spend = spend_cache(outcome.database, outcome.tasks)?;
+    let spend = spend_cache(outcome.database, outcome.durations, outcome.tasks)?;
     let response = match projection {
         Projection::V1 => RouteResponse::V1(
             v1::user_info(
@@ -142,17 +143,15 @@ pub(super) async fn projection_outcome(
 #[cfg_attr(test, mutants::skip)]
 fn spend_cache(
     database: Option<&Arc<PostgresStore>>,
+    durations: &Arc<dyn DurationParser + Send + Sync>,
     tasks: &TaskTracker,
 ) -> Result<Option<DatabaseSpend>, UserInfoError> {
     let Some(pool) = database else {
         return Ok(None);
     };
-    let parser: Arc<dyn DurationParser + Send + Sync> = Arc::new(OwnedDurations {
-        zones: TimeZoneDatabase::from_env(),
-    });
-    DatabaseSpend::new(pool.as_ref().clone(), parser, tasks.clone())
-        .map(Some)
-        .map_err(|error| UserInfoError::Build(error.to_string()))
+    let spend = DatabaseSpend::new(pool.as_ref().clone(), Arc::clone(durations), tasks.clone())
+        .map_err(UserInfoBuildError::from)?;
+    Ok(Some(spend))
 }
 
 // Every user-info error keeps LiteLLM's classes: an HTTPException detail, or an ordinary exception text.
