@@ -28,11 +28,11 @@ use ports::ShutdownSteps;
 use ports::StartupSteps;
 
 pub trait SemanticFilterStartup: Send + Sync {
-    fn run<'a>(
-        &'a self,
-        block: Option<&'a ConfigValue>,
-        router: Option<&'a Arc<dyn SemanticFilterRuntime>>,
-    ) -> BoxFuture<'a, ()>;
+    fn run<'filter>(
+        &'filter self,
+        block: Option<&'filter ConfigValue>,
+        router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
+    ) -> BoxFuture<'filter, ()>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +45,10 @@ pub enum StartupHookError {
 }
 
 pub trait StartupHooks: Send + Sync {
-    fn run<'a>(&'a self, specs: &'a [String]) -> BoxFuture<'a, Result<(), StartupHookError>>;
+    fn run<'hooks>(
+        &'hooks self,
+        specs: &'hooks [String],
+    ) -> BoxFuture<'hooks, Result<(), StartupHookError>>;
 }
 
 pub struct LifespanInputs {
@@ -53,7 +56,7 @@ pub struct LifespanInputs {
     pub environment: BTreeMap<String, String>,
     pub host: String,
     pub port: u16,
-    pub output: Box<dyn Write + Send>,
+    pub output: Box<dyn Write + Send + Sync>,
     pub python_hooks: Arc<PythonHooks>,
     pub startup_hooks: Option<Arc<dyn StartupHooks>>,
     pub semantic_filter: Option<Arc<dyn SemanticFilterStartup>>,

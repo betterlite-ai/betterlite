@@ -145,7 +145,7 @@ async fn a_failed_tracing_close_fails_shutdown() {
 #[tokio::test]
 async fn a_tolerated_shutdown_failure_is_logged_and_shutdown_continues() {
     let (logs, _guard) = capture_logs();
-    let mut harness = database_harness();
+    let harness = database_harness();
     *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::FlushSpendCounters);
     let outcome = harness.run().await;
     let entries = &outcome.entries;
@@ -195,7 +195,7 @@ async fn a_serve_failure_wins_over_a_shutdown_failure() {
 
 #[tokio::test]
 async fn a_startup_step_failure_skips_serving_and_shutdown() {
-    let mut harness = base_harness();
+    let harness = base_harness();
     harness
         .startup
         .steps_that_fail

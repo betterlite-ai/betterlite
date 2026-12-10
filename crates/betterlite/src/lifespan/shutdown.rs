@@ -9,9 +9,9 @@ use crate::lifespan::startup::Started;
 
 const LANGFUSE_INCOMPLETE: &str = "Langfuse shutdown flush incomplete: a channel did not finish within 10000ms or a batch was rejected (see the export errors above); remaining spans are left to the background exporter";
 
-pub struct ShutdownInputs<'a> {
-    pub steps: &'a dyn ShutdownSteps,
-    pub python_hooks: &'a PythonHooks,
+pub struct ShutdownInputs<'steps> {
+    pub steps: &'steps dyn ShutdownSteps,
+    pub python_hooks: &'steps PythonHooks,
 }
 
 pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), LifespanError> {
@@ -34,13 +34,13 @@ pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), Lif
     first.map_or(Ok(()), Err)
 }
 
-struct Runner<'a> {
-    inputs: ShutdownInputs<'a>,
+struct Runner<'steps> {
+    inputs: ShutdownInputs<'steps>,
     started: Started,
 }
 
 impl Runner<'_> {
-    async fn sequence(&mut self) -> Result<(), LifespanError> {
+    async fn sequence(&self) -> Result<(), LifespanError> {
         let database = self.started.database;
         if self.started.model_info {
             self.step(ShutdownStep::RemoveModelInfoJob).await?;
@@ -48,17 +48,9 @@ impl Runner<'_> {
         self.step(ShutdownStep::PauseScheduledJobs).await?;
         self.step(ShutdownStep::StartShutdown).await?;
         self.step(ShutdownStep::WaitForDrain).await?;
-        if database {
-            self.step(ShutdownStep::StopTokenRefresh).await?;
-            self.step(ShutdownStep::StopHealthWatchdog).await?;
-            self.step(ShutdownStep::StopViewSetup).await?;
-        }
+        self.database_before_spend(database).await?;
         self.step(ShutdownStep::DrainSpendProducer).await?;
-        if database {
-            self.step(ShutdownStep::StopInFlightJobs).await?;
-            self.step(ShutdownStep::FlushSpendCounters).await?;
-            self.step(ShutdownStep::DrainSpendLogs).await?;
-        }
+        self.database_after_spend(database).await?;
         self.step(ShutdownStep::StopConfigSync).await?;
         self.step(ShutdownStep::StopAuthInvalidation).await?;
         self.shutdown_event(database).await?;
@@ -66,7 +58,27 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn shutdown_event(&mut self, database: bool) -> Result<(), LifespanError> {
+    // the database-only steps between WaitForDrain and DrainSpendProducer
+    async fn database_before_spend(&self, database: bool) -> Result<(), LifespanError> {
+        if database {
+            self.step(ShutdownStep::StopTokenRefresh).await?;
+            self.step(ShutdownStep::StopHealthWatchdog).await?;
+            self.step(ShutdownStep::StopViewSetup).await?;
+        }
+        Ok(())
+    }
+
+    // the database-only steps between DrainSpendProducer and StopConfigSync
+    async fn database_after_spend(&self, database: bool) -> Result<(), LifespanError> {
+        if database {
+            self.step(ShutdownStep::StopInFlightJobs).await?;
+            self.step(ShutdownStep::FlushSpendCounters).await?;
+            self.step(ShutdownStep::DrainSpendLogs).await?;
+        }
+        Ok(())
+    }
+
+    async fn shutdown_event(&self, database: bool) -> Result<(), LifespanError> {
         tracing::info!("Shutting down LiteLLM Proxy Server");
         if database {
             self.step(ShutdownStep::DeregisterHeartbeat).await?;

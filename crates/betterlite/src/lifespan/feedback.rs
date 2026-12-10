@@ -60,9 +60,7 @@ fn centered(text: &str, width: usize) -> String {
 }
 
 pub(crate) fn chosen_message() -> &'static str {
-    let index = match StdRng::try_from_rng(&mut SysRng) {
-        Ok(mut random) => random.random_range(0..MESSAGES.len()),
-        Err(_) => 0,
-    };
+    let index = StdRng::try_from_rng(&mut SysRng)
+        .map_or(0, |mut random| random.random_range(0..MESSAGES.len()));
     MESSAGES.get(index).copied().unwrap_or(MESSAGES[0])
 }

@@ -338,10 +338,10 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async move { Ok(buffer.is_yes()) })
     }
 
-    fn jwt_auth<'a>(
-        &'a self,
-        cache: &'a Arc<GatewayAuthCache>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn jwt_auth<'cache>(
+        &'cache self,
+        cache: &'cache Arc<GatewayAuthCache>,
+    ) -> BoxFuture<'cache, Result<(), StepError>> {
         let memory = cache.memory_ttl;
         let redis = cache.redis_ttl;
         self.log
@@ -349,10 +349,10 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async { Ok(()) })
     }
 
-    fn install_cli_model<'a>(
-        &'a self,
-        model: &'a CliModelConfig,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn install_cli_model<'model>(
+        &'model self,
+        model: &'model CliModelConfig,
+    ) -> BoxFuture<'model, Result<(), StepError>> {
         let model_name = &model.model;
         let alias = &model.params.alias;
         let timeout = model.params.request_timeout;
@@ -429,13 +429,13 @@ struct FakeServe {
 }
 
 impl ProxyServe for FakeServe {
-    fn run<'a>(
-        &'a self,
+    fn run<'serve>(
+        &'serve self,
         config: Config,
-        environment: &'a BTreeMap<String, String>,
-        host: &'a str,
+        environment: &'serve BTreeMap<String, String>,
+        host: &'serve str,
         port: u16,
-    ) -> BoxFuture<'a, Result<(), ServeError>> {
+    ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let models = config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");
         self.log.push(&format!(
@@ -458,7 +458,10 @@ struct FakeHooks {
 }
 
 impl StartupHooks for FakeHooks {
-    fn run<'a>(&'a self, specs: &'a [String]) -> BoxFuture<'a, Result<(), StartupHookError>> {
+    fn run<'hooks>(
+        &'hooks self,
+        specs: &'hooks [String],
+    ) -> BoxFuture<'hooks, Result<(), StartupHookError>> {
         let joined = specs.join("|");
         self.log.push(&format!("startup_hooks {joined}"));
         let fails = self.fails;
@@ -479,11 +482,11 @@ struct FakeFilter {
 }
 
 impl SemanticFilterStartup for FakeFilter {
-    fn run<'a>(
-        &'a self,
-        block: Option<&'a ConfigValue>,
-        _router: Option<&'a Arc<dyn SemanticFilterRuntime>>,
-    ) -> BoxFuture<'a, ()> {
+    fn run<'filter>(
+        &'filter self,
+        block: Option<&'filter ConfigValue>,
+        _router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
+    ) -> BoxFuture<'filter, ()> {
         let enabled = filter::enabled(block);
         self.log.push(&format!("semantic_filter enabled={enabled}"));
         Box::pin(async {})
@@ -536,7 +539,7 @@ impl Harness {
         let semantic_filter = self
             .filter
             .map(|filter| -> Arc<dyn SemanticFilterStartup> { Arc::new(filter) });
-        let output: Box<dyn Write + Send> = Box::new(self.output);
+        let output: Box<dyn Write + Send + Sync> = Box::new(self.output);
         let inputs = LifespanInputs {
             config: self.config,
             environment: self.environment,
@@ -730,7 +733,7 @@ async fn auth_cache_ttl_override_sets_memory_and_redis() {
 #[tokio::test]
 async fn a_failed_password_migration_is_logged_and_startup_continues() {
     let (logs, _guard) = capture_logs();
-    let mut harness = database_harness();
+    let harness = database_harness();
     *harness.startup.password_error.lock().unwrap() = Some("no accounts table");
     let outcome = harness.run().await;
     assert!(called(&outcome, "serve 127.0.0.1:4000 models=0 azure=None"));
@@ -744,7 +747,7 @@ async fn a_failed_password_migration_is_logged_and_startup_continues() {
 #[tokio::test(start_paused = true)]
 async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
     let (logs, _guard) = capture_logs();
-    let mut harness = database_harness();
+    let harness = database_harness();
     harness.startup.grants.lock().unwrap().extend([
         GrantAnswer::Rows(AgentGrantMigration {
             rewritten: 2,
@@ -896,7 +899,7 @@ async fn agent_grant_migration_waits_five_seconds_between_attempts() {
 #[tokio::test]
 async fn agent_grant_migration_stops_after_a_clean_first_attempt() {
     let (logs, _guard) = capture_logs();
-    let mut harness = database_harness();
+    let harness = database_harness();
     harness
         .startup
         .grants

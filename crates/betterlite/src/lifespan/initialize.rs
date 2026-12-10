@@ -30,7 +30,7 @@ pub struct CliModelParams {
     pub request_timeout: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliGeneralConfig {
     pub drop_params: bool,
     pub add_function_to_prompt: bool,
@@ -75,7 +75,7 @@ pub async fn run(
     config: &mut Config,
     environment: &mut BTreeMap<String, String>,
     values: &CliValues,
-    output: &mut dyn Write,
+    output: &mut (dyn Write + Send),
     steps: &dyn StartupSteps,
 ) -> Result<Option<String>, LifespanError> {
     show_banner(output)?;

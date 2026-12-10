@@ -30,7 +30,7 @@ impl RedisSelection {
 }
 
 pub(super) async fn select_redis(
-    runner: &mut Runner<'_>,
+    runner: &Runner<'_>,
     coordination: &CoordinationGeneralSettings,
 ) -> Result<RedisSelection, LifespanError> {
     let usage = runner.inputs.startup.select_usage_redis().await?;

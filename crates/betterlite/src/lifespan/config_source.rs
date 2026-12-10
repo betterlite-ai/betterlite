@@ -42,7 +42,7 @@ pub enum ConfigSource {
     ConfigFile(String),
     WorkerFile(String),
     Bucket,
-    WorkerObject(CliValues),
+    WorkerObject(Box<CliValues>),
     None,
 }
 
@@ -99,10 +99,9 @@ pub fn load(path: &str, environment: &BTreeMap<String, String>) -> Result<Config
 pub fn redact_worker_config(raw: Option<&str>) -> Option<String> {
     let text = raw?;
     match serde_json::from_str::<Payload>(text) {
-        Ok(payload @ Payload::Object(_)) => match dump_redacted_config(Some(&payload), false) {
-            Some(redacted) => Some(redacted),
-            None => Some(text.to_owned()),
-        },
+        Ok(payload @ Payload::Object(_)) => {
+            Some(dump_redacted_config(Some(&payload), false).unwrap_or_else(|| text.to_owned()))
+        }
         Ok(
             Payload::Null
             | Payload::Bool(_)
@@ -123,7 +122,7 @@ fn worker_object(raw: &str) -> Result<ConfigSource, ConfigSourceError> {
     drop(fields.remove("telemetry"));
     let values = serde_json::from_value(Payload::Object(fields))
         .map_err(|source| ConfigSourceError::Shape { source })?;
-    Ok(ConfigSource::WorkerObject(values))
+    Ok(ConfigSource::WorkerObject(Box::new(values)))
 }
 
 fn is_yaml_file(raw: &str) -> bool {

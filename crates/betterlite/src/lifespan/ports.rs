@@ -135,14 +135,14 @@ pub trait StartupSteps: Send + Sync {
     fn agent_grant_migration(&self) -> BoxFuture<'_, Result<AgentGrantMigration, StepError>>;
     fn select_usage_redis(&self) -> BoxFuture<'_, Result<bool, StepError>>;
     fn build_buffer_redis(&self) -> BoxFuture<'_, Result<bool, StepError>>;
-    fn jwt_auth<'a>(
-        &'a self,
-        cache: &'a Arc<GatewayAuthCache>,
-    ) -> BoxFuture<'a, Result<(), StepError>>;
-    fn install_cli_model<'a>(
-        &'a self,
-        model: &'a CliModelConfig,
-    ) -> BoxFuture<'a, Result<(), StepError>>;
+    fn jwt_auth<'cache>(
+        &'cache self,
+        cache: &'cache Arc<GatewayAuthCache>,
+    ) -> BoxFuture<'cache, Result<(), StepError>>;
+    fn install_cli_model<'model>(
+        &'model self,
+        model: &'model CliModelConfig,
+    ) -> BoxFuture<'model, Result<(), StepError>>;
     fn model_info_refresh(&self) -> BoxFuture<'_, Result<bool, StepError>>;
     fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>>;
     fn run(&self, step: StartupStep) -> BoxFuture<'_, Result<(), StepError>>;
@@ -154,26 +154,26 @@ pub trait ShutdownSteps: Send + Sync {
 }
 
 pub trait ProxyServe: Send + Sync {
-    fn run<'a>(
-        &'a self,
+    fn run<'serve>(
+        &'serve self,
         config: Config,
-        environment: &'a BTreeMap<String, String>,
-        host: &'a str,
+        environment: &'serve BTreeMap<String, String>,
+        host: &'serve str,
         port: u16,
-    ) -> BoxFuture<'a, Result<(), ServeError>>;
+    ) -> BoxFuture<'serve, Result<(), ServeError>>;
 }
 
 pub struct RealProxyServe;
 
 impl ProxyServe for RealProxyServe {
     #[cfg_attr(test, mutants::skip)]
-    fn run<'a>(
-        &'a self,
+    fn run<'serve>(
+        &'serve self,
         config: Config,
-        environment: &'a BTreeMap<String, String>,
-        host: &'a str,
+        environment: &'serve BTreeMap<String, String>,
+        host: &'serve str,
         port: u16,
-    ) -> BoxFuture<'a, Result<(), ServeError>> {
+    ) -> BoxFuture<'serve, Result<(), ServeError>> {
         Box::pin(async move {
             let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
             let chat = chat_executor(&config, environment, random)?;

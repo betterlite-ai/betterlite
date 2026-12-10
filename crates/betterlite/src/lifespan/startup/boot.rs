@@ -65,8 +65,8 @@ pub(super) async fn run(
     Ok(())
 }
 
-struct StderrReporter<'a> {
-    output: &'a mut dyn Write,
+struct StderrReporter<'output> {
+    output: &'output mut dyn Write,
 }
 
 impl BootReporter for StderrReporter<'_> {

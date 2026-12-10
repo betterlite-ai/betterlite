@@ -53,7 +53,7 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         migrations::run(runner.inputs.startup.as_ref()).await;
     }
     let coordination = runner.inputs.startup.coordination_settings();
-    let redis = redis::select_redis(&mut runner, &coordination).await?;
+    let redis = redis::select_redis(&runner, &coordination).await?;
     runner
         .checks(&auth_cache, &coordination, redis, database)
         .await?;
@@ -68,12 +68,12 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
     })
 }
 
-struct Runner<'a> {
-    inputs: &'a mut LifespanInputs,
+struct Runner<'inputs> {
+    inputs: &'inputs mut LifespanInputs,
 }
 
 impl Runner<'_> {
-    async fn early(&mut self, prometheus_directory: Option<&Path>) -> Result<(), LifespanError> {
+    async fn early(&self, prometheus_directory: Option<&Path>) -> Result<(), LifespanError> {
         self.apply_verbose_levels();
         if let Some(directory) = prometheus_directory {
             match mark_dead_workers(directory, process::id()) {
@@ -111,7 +111,7 @@ impl Runner<'_> {
         self.inputs.startup.apply_verbose_levels(plan);
     }
 
-    async fn startup_hooks(&mut self) -> Result<(), LifespanError> {
+    async fn startup_hooks(&self) -> Result<(), LifespanError> {
         let Some(raw) = self.inputs.environment.get(STARTUP_HOOKS) else {
             return Ok(());
         };
@@ -133,18 +133,20 @@ impl Runner<'_> {
 
     // proxy_startup_event's config source branch, initialize included
     async fn configuration(&mut self) -> Result<Option<String>, LifespanError> {
-        match config_source::redact_worker_config(
+        if let Some(text) = config_source::redact_worker_config(
             self.inputs
                 .environment
                 .get(config_source::WORKER_CONFIG_VARIABLE)
                 .map(String::as_str),
         ) {
-            Some(text) => tracing::debug!("worker_config: {text}"),
-            None => tracing::debug!("worker_config: None"),
+            tracing::debug!("worker_config: {text}");
+        } else {
+            tracing::debug!("worker_config: None");
         }
         match config_source::resolve(&self.inputs.environment)? {
-            ConfigSource::ConfigFile(path) => self.load_config_file(path),
-            ConfigSource::WorkerFile(path) => self.load_config_file(path),
+            ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
+                self.load_config_file(path)
+            }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
@@ -168,7 +170,7 @@ impl Runner<'_> {
         Ok(Some(path))
     }
 
-    async fn database(&mut self) -> Result<bool, LifespanError> {
+    async fn database(&self) -> Result<bool, LifespanError> {
         if !self.inputs.environment.contains_key(DATABASE_URL) {
             return Ok(false);
         }
@@ -176,7 +178,7 @@ impl Runner<'_> {
     }
 
     async fn checks(
-        &mut self,
+        &self,
         cache: &Arc<GatewayAuthCache>,
         coordination: &CoordinationGeneralSettings,
         redis: RedisSelection,
@@ -210,7 +212,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn semantic_filter(&mut self) -> Result<(), LifespanError> {
+    async fn semantic_filter(&self) -> Result<(), LifespanError> {
         let block = filter::block(&self.inputs.config);
         if !filter::enabled(block) {
             return Ok(());
@@ -225,7 +227,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn service_steps(&mut self, database: bool) -> Result<bool, LifespanError> {
+    async fn service_steps(&self, database: bool) -> Result<bool, LifespanError> {
         if database {
             self.inputs.startup.run(StartupStep::BackgroundJobs).await?;
             self.inputs
@@ -253,7 +255,7 @@ impl Runner<'_> {
     }
 
     // manage_tracing: only when general_settings.tracing.store is clickhouse
-    async fn tracing(&mut self) -> Result<Option<Box<dyn TracingSession>>, LifespanError> {
+    async fn tracing(&self) -> Result<Option<Box<dyn TracingSession>>, LifespanError> {
         if !self.inputs.config.sections.agent_tracing.enabled {
             return Ok(None);
         }

@@ -140,7 +140,7 @@ async fn cli_headers_are_dropped_when_empty_and_kept_otherwise() {
     let dropped = empty.run().await;
     assert!(called(
         &dropped,
-        r#"install_cli_model model=None alias=None timeout=Some(600.0) max_tokens=None temperature=None headers=None drop=true prompt=true budget=None"#
+        "install_cli_model model=None alias=None timeout=Some(600.0) max_tokens=None temperature=None headers=None drop=true prompt=true budget=None"
     ));
     dropped.result.unwrap();
     let mut kept = base_harness();
@@ -166,14 +166,14 @@ async fn worker_config_bucket_is_not_built() {
         .environment
         .insert("LITELLM_CONFIG_BUCKET_NAME".to_owned(), "bucket".to_owned());
     let outcome = harness.run().await;
+    assert!(!called(
+        &outcome,
+        "serve 127.0.0.1:4000 models=0 azure=None"
+    ));
     let error = outcome.result.unwrap_err();
     assert!(matches!(
         &error,
         LifespanError::NotBuilt { feature } if *feature == "LITELLM_CONFIG_BUCKET_NAME"
-    ));
-    assert!(!called(
-        &outcome,
-        "serve 127.0.0.1:4000 models=0 azure=None"
     ));
 }
 
