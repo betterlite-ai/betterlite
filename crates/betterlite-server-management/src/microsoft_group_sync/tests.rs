@@ -482,6 +482,28 @@ async fn an_absent_token_sends_no_authorization_header() {
 }
 
 #[tokio::test]
+async fn an_absent_token_sends_no_authorization_header_for_assignments() {
+    let server = peer(vec![
+        page(r#"{"value":[{"principalType":"Group","principalId":"g1"}]}"#),
+        page(r#"{"value":[{"id":"g1"}]}"#),
+    ])
+    .await;
+    let service = teams_with_database();
+    let groups = run_membership(Run {
+        base: &server.base,
+        service_principal_id: Some("sp-1"),
+        defaults: None,
+        service: &service,
+        token: None,
+    })
+    .await;
+    assert_eq!(groups, vec!["g1"]);
+    let seen = server.handle.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].authorization, None);
+}
+
+#[tokio::test]
 async fn the_membership_traversal_stops_after_two_hundred_pages() {
     let replies: Vec<Reply> = (0..MAX_GRAPH_API_PAGES)
         .map(|index| {
@@ -582,6 +604,33 @@ async fn a_next_link_on_another_origin_receives_no_request() {
     assert!(groups.is_empty());
     assert_eq!(server.handle.seen.lock().unwrap().len(), 1);
     assert!(other.handle.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_assignment_next_link_on_another_origin_receives_no_request() {
+    let other = peer(Vec::new()).await;
+    let server = peer(vec![page(&format!(
+        r#"{{"value":[{{"principalType":"Group","principalId":"g1"}}],"@odata.nextLink":"{}/stolen"}}"#,
+        other.base
+    ))])
+    .await;
+    let token = SecretString::from(String::from("token-1"));
+    let service = teams_with_database();
+    let groups = run_membership(Run {
+        base: &server.base,
+        service_principal_id: Some("sp-1"),
+        defaults: None,
+        service: &service,
+        token: Some(&token),
+    })
+    .await;
+    assert!(groups.is_empty());
+    let seen = server.handle.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].authorization.as_deref(), Some("Bearer token-1"));
+    assert_eq!(seen[0].content_type.as_deref(), Some("application/json"));
+    assert!(other.handle.seen.lock().unwrap().is_empty());
+    assert!(service.created.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
