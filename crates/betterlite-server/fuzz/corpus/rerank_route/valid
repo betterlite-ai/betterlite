@@ -1,0 +1,1 @@
+{"model":"cohere/rerank-english-v3.0","query":"q","documents":["a","b"],"top_n":1}

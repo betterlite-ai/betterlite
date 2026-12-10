@@ -2,7 +2,7 @@ use super::convert::{
     HiddenFacts, RerankAnswer, RerankCallWire, call_id, declared_api_base, hidden_params,
     model_info_id,
 };
-use super::error::CallFailure;
+use super::error::{CallFailure, SessionError};
 use super::operations::Operations;
 use super::session::RerankSession;
 use crate::completion::setup::global_credentials;
@@ -11,6 +11,7 @@ use betterlite_core::api::rerank_provider_plan::plan::{CatalogIdentity, RerankPl
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_provider::api::rerank_operations::logging::logging_state;
 use std::time::Instant;
 
 // aembedding stamps the provider on every answer it awaits, and arerank measures the wrapper's overhead
@@ -55,8 +56,14 @@ pub(crate) async fn call(
     let identity = CatalogIdentity { context: &context };
     let facts = CallFacts::read(&wire);
     let operations = Operations::new(session, &cohere, &host);
-    let mut logging =
-        session.logging(call_type(entry), &facts.model, &facts.call_id, &wire.kwargs)?;
+    let mut logging = logging_state(
+        &session.redactor,
+        call_type(entry),
+        &facts.model,
+        &facts.call_id,
+        &wire.kwargs,
+    )
+    .map_err(SessionError::from)?;
     let plan = RerankPlan {
         identity: &identity,
         operations: &operations,

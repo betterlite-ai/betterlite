@@ -1,0 +1,15 @@
+kind: helper
+name: user-fields-duplicate-query-semantics
+call:
+  user_fields:
+    calls:
+      - {function: duplicate, field: email, value: null, stored: Stored@Example.com, connected: false}
+      - {function: duplicate, field: email, value: "", stored: Stored@Example.com, connected: false}
+      - {function: duplicate, field: email, value: "   ", stored: null, connected: true}
+      - {function: duplicate, field: email, value: "  Alice@Example.com ", stored: Stored@Example.com, connected: true}
+      - {function: duplicate, field: email, value: new@example.com, stored: null, connected: true}
+      - {function: duplicate, field: id, value: User-One, stored: User-One, connected: true}
+      - {function: duplicate, field: id, value: user-one, stored: null, connected: true}
+      - {function: duplicate, field: email, value: db@example.com, stored: null, connected: false}
+env: {}
+compare: {ignore: []}

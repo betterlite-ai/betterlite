@@ -133,3 +133,10 @@ path = "fuzz_targets/tool_policy_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tool_report"
+path = "fuzz_targets/tool_report.rs"
+test = false
+doc = false
+bench = false

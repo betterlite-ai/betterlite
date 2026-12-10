@@ -1,0 +1,60 @@
+task: B1085
+deviations:
+  - what: >-
+      DELETE /v1/assistants/folder/asst_a and DELETE /assistants/folder/asst_a answer
+      404 {"detail":"Not Found"} on the production router before the handler runs: betterlite's route
+      admission (crates/betterlite-server/src/auth/route_match.rs over betterlite-auth's
+      inference_routes.rs) lists only the single-segment /assistants/{assistant_id} template, while the
+      handler's {*assistant_id} catch-all would forward the full folder/asst_a identifier. The handler is
+      mounted with axum's catch-all and is reached through the router's direct mount, which is where
+      assistant_object_aliases proves the full identifier reaches the SDK; the oracle cases send only
+      single-segment identifiers.
+    why: >-
+      route_match.rs, inference_routes.rs and the auth route tables are outside this task's scope and
+      belong to the tasks that own route admission. The registration itself uses the path converter the
+      task requires; only the shared admission gate cannot express a multi-segment item route yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13236-L13245
+  - what: >-
+      A request with no bearer key answers 401 {"error":{"message":"Authentication Error, No api key passed
+      in.","type":"auth_error","param":"None","code":"401"}} and a "Bearer " header with an empty token
+      answers the same envelope with the malformed-key message, where the pinned LiteLLM raises the bare
+      exceptions "No api key passed in." / "Malformed API Key passed in. Ensure Key has `Bearer ` prefix."
+      and its unhandled-exception handler answers 500 {"error":{"message":"Internal server error",
+      "type":"internal_server_error"}}. The oracle's object-auth case sends an invalid (not missing) key,
+      which both peers refuse with 400 no_db_connection.
+    why: >-
+      The missing-credential envelope belongs to the shared auth stage and B003's final error rendering
+      (docs/deviations/B785.yaml, B1034.yaml and B1654.yaml record the same difference); this route only
+      mirrors the shared answer. The task text's "authentication_error, param=null" wording matches
+      neither peer: the shared stage emits auth_error with the literal "None" for param.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1883-L1887
+  - what: >-
+      With a configuration that has no model_list, betterlite's deployments are empty and its handlers
+      answer 500 with message "{'error': 'No models configured on proxy'}", while LiteLLM always builds a
+      Router from a configuration file, so llm_router is not None and the same request fails later with the
+      multiline required-provider message. Both answers have status 500 and type/param/code
+      "None"/"None"/"500", so the oracle can compare the envelope but not the message; the literal
+      llm_router-is-None branch is proven only by assistant_router_and_config_errors.
+    why: >-
+      betterlite's router presence is the executor's deployment list, not a separately built Router object;
+      the empty-deployment check is this route's own llm_router-is-None translation and is required by the
+      task. The oracle scenario boots LiteLLM with a config file, where its no-router branch is unreachable.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13093-L13094
+  - what: >-
+      A POST /v1/assistants or /assistants whose body is valid JSON with a non-object top level (an
+      array, a string, null, a number or a bool) answers 400 {"error":{"code":"400","message":"the
+      request body must be a JSON object","param":"request_body","type":"invalid_request_error"}}. The
+      pinned LiteLLM answers 500 {"error":{"message":"Internal server error","type":"internal_server_error"}}
+      and closes the request's keep-alive connection: its auth reads the body without a top-level type
+      check, the endpoint then calls .get on the non-dict value, and the handler that renders the
+      failure repeats the .get, so the AttributeError escapes after Starlette wrote the 500.
+    why: >-
+      A 500 where a 4xx belongs is the kind of LiteLLM bug this project fixes, and docs/compatibility.md
+      says a value of the wrong type is an error that names the field. betterlite's shared auth body read
+      answers the 400 before the endpoint runs, so the route's own pop-text conversion for these bodies
+      is unreachable in production; assistant_body_failure proves that conversion at the direct mount,
+      assistant_non_object_body_rejected proves the production 400 through the full router, and the
+      assistant_body corpus replays the same bytes through the strict decoder. The oracle's body-failure
+      case keeps only the empty-body steps, whose answers match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L221
+kept_bugs: []
