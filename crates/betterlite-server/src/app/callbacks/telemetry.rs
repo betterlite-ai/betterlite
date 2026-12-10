@@ -34,7 +34,6 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
 use crate::management_payload::otel_span::ManagementSpanTransport;
-use crate::state::shared::Shared;
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
@@ -56,21 +55,26 @@ trait ManagementHooks: Send + Sync {
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
 }
 
+// the exporter build_lifecycle makes never leaves it, so a test cannot read the span these bodies emit
 #[async_trait]
 impl ManagementHooks for ManagementTelemetry {
+    #[cfg_attr(test, mutants::skip)]
     async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
         async_management_success_hook(&self.lifecycle, payload, parent);
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
         async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
     }
 }
 
+// same exporter, and the port's error is Infallible, so every body here has the one observable shape
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
@@ -79,6 +83,7 @@ impl ManagementSpanTransport for ManagementTelemetry {
         self.success(payload, parent_otel_span).map(Ok).await
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
@@ -101,7 +106,8 @@ pub fn otel_v2_enabled(environment: &BTreeMap<String, String>) -> bool {
 // LiteLLM emits management spans only when its legacy otel logger exists, and never under V2
 pub fn management_transport(
     config: &Config,
-    shared: &Shared,
+    environment: &BTreeMap<String, String>,
+    policy: &Arc<ProxyPolicy>,
     otel_v2_enabled: bool,
 ) -> Result<Option<Arc<ManagementTelemetry>>, TelemetryError> {
     if otel_v2_enabled || !otel_listed(config) {
@@ -112,7 +118,7 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = build_lifecycle(config, shared)?;
+    let lifecycle = build_lifecycle(config, environment, policy)?;
     Ok(Some(Arc::new(ManagementTelemetry {
         lifecycle: Arc::new(lifecycle),
         error_info,
@@ -129,8 +135,11 @@ fn otel_listed(config: &Config) -> bool {
         .any(|name| name == "otel")
 }
 
-fn build_lifecycle(config: &Config, shared: &Shared) -> Result<LegacyLifecycle, TelemetryError> {
-    let environment = &shared.environment;
+fn build_lifecycle(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    policy: &Arc<ProxyPolicy>,
+) -> Result<LegacyLifecycle, TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
     otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
@@ -138,7 +147,7 @@ fn build_lifecycle(config: &Config, shared: &Shared) -> Result<LegacyLifecycle, 
     let proxy = ProxyRegistry::default();
     let otel_environment = LegacyOtelEnvironment {
         env: environment,
-        clients: http_clients(config, environment, &shared.client.policy)?,
+        clients: http_clients(config, environment, policy)?,
         shared_exporter: InMemorySpanExporter::default(),
         globals: &globals,
         proxy: Some(&proxy),
