@@ -22,6 +22,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::master_key_context;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::{Client, NoTls, connect};
@@ -80,11 +81,24 @@ async fn cancelled_install_retries_into_the_live_invalidation() {
     let token = "sk-bulk-user-cancelled-token";
     let hash = seed_target(&client, token).await;
     let state = application(&fixture);
+    // Holding the publishing lock keeps composition pending until the caller is cancelled.
+    let (held, holding) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let holder_state = Arc::clone(&state);
+    let holder = state.auth_key_lookup.tasks.spawn_blocking(move || {
+        let _publishing = holder_state.auth_key_lookup.publishing.lock().unwrap();
+        held.send(())
+            .expect("the test observes the held publishing lock");
+        released.blocking_recv().unwrap_err();
+    });
+    holding.await.unwrap();
     assert!(
-        timeout(Duration::ZERO, Slot::install(&state))
+        timeout(Duration::from_millis(100), Slot::install(&state))
             .await
             .is_err()
     );
+    drop(release);
+    holder.await.unwrap();
     state.auth_key_lookup.tasks.close();
     timeout(Duration::from_secs(30), state.auth_key_lookup.tasks.wait())
         .await
