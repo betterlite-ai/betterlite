@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use secrecy::ExposeSecret as _;
+use serde::{Deserialize, Deserializer};
 use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
@@ -8,7 +9,7 @@ use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
-    seed::{CallerRole, FixtureSeed},
+    seed::{CallerRole, FixtureSeed, TeamRow},
     sql::BASELINE,
 };
 
@@ -27,8 +28,8 @@ const USERS_INSERT: &str =
 // the project and access group tables exist only in the pinned schema, so a seed without those rows inserts nothing
 const PROJECTS_SQL: &str = "INSERT INTO \"LiteLLM_ProjectTable\" (\"project_id\",\"models\",\"created_by\",\"updated_by\") VALUES ($1,$2,$3,$4)";
 
-const TEAMS_INSERT: &str =
-    "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\") VALUES ($1,$2,$3)";
+// the three list columns are the only team columns the pinned schema declares without a default, so NULL has to be written
+const TEAMS_INSERT: &str = "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\",\"admins\",\"members\") VALUES ($1,$2,$3,$4,$5)";
 
 const GROUPS_SQL: &str = "INSERT INTO \"LiteLLM_AccessGroupTable\" (\"access_group_id\",\"access_group_name\",\"access_model_names\") VALUES ($1,$2,$3)";
 
@@ -60,6 +61,56 @@ const ROLE_UPDATE: &str =
 
 const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
 
+// a team seed's null_lists rides on the row metadata until the insert, and seed_base_rows strips it before the metadata update
+pub(crate) const NULL_LISTS_METADATA: &str = "$betterlite_null_lists";
+const TEAM_LIST_COLUMNS: [&str; 3] = ["admins", "members", "models"];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TeamRowWire {
+    team_id: String,
+    #[serde(default)]
+    team_alias: Option<String>,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default, deserialize_with = "list_columns")]
+    null_lists: Vec<String>,
+    #[serde(default)]
+    access_group_ids: Vec<String>,
+    #[serde(default)]
+    metadata: BTreeMap<String, JsonPayload>,
+}
+
+impl From<TeamRowWire> for TeamRow {
+    fn from(wire: TeamRowWire) -> Self {
+        let mut metadata = wire.metadata;
+        if !wire.null_lists.is_empty() {
+            let names = wire.null_lists.into_iter().map(JsonPayload::Text).collect();
+            metadata.insert(NULL_LISTS_METADATA.to_owned(), JsonPayload::Array(names));
+        }
+        Self {
+            team_id: wire.team_id,
+            team_alias: wire.team_alias,
+            models: wire.models,
+            access_group_ids: wire.access_group_ids,
+            metadata,
+        }
+    }
+}
+
+fn list_columns<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let unknown = names
+        .iter()
+        .find(|name| !TEAM_LIST_COLUMNS.contains(&name.as_str()));
+    if let Some(name) = unknown {
+        return Err(serde::de::Error::custom(format!(
+            "unknown team list column {name}"
+        )));
+    }
+    Ok(names)
+}
+
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
@@ -79,11 +130,34 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
 async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
-    insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
+    // a row that names no NULL list keeps the legacy write: models from the seed, admins and members NULL
     for row in &seed.teams {
-        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
+        let mut metadata = row.metadata.clone();
+        let null_lists = take_null_lists(&mut metadata);
+        let opted_in = !null_lists.is_empty();
+        let no_lists: &[String] = &[];
+        let models = (!null_lists.contains("models")).then_some(row.models.as_slice());
+        let admins = (opted_in && !null_lists.contains("admins")).then_some(no_lists);
+        let members = (opted_in && !null_lists.contains("members")).then_some(no_lists);
+        let params: &[&(dyn ToSql + Sync)] = &[&row.team_id, &row.team_alias, &models, &admins, &members];
+        execute(client, TEAMS_INSERT, params).await?;
+        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &metadata).await?;
     }
     Ok(())
+}
+
+// the marker is ours, so a value of another shape is dropped with it rather than failed
+fn take_null_lists(metadata: &mut BTreeMap<String, JsonPayload>) -> BTreeSet<String> {
+    let Some(JsonPayload::Array(names)) = metadata.remove(NULL_LISTS_METADATA) else {
+        return BTreeSet::new();
+    };
+    let mut columns = BTreeSet::new();
+    for name in names {
+        if let JsonPayload::Text(name) = name {
+            columns.insert(name);
+        }
+    }
+    columns
 }
 
 async fn execute(

@@ -113,17 +113,14 @@ pub struct UserRow {
     pub models: Vec<String>,
 }
 
+// TeamRowWire in seed_sql reads the null_lists key the row itself has no field for
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "crate::seed_sql::TeamRowWire")]
 pub struct TeamRow {
     pub team_id: String,
-    #[serde(default)]
     pub team_alias: Option<String>,
-    #[serde(default)]
     pub models: Vec<String>,
-    #[serde(default)]
     pub access_group_ids: Vec<String>,
-    #[serde(default)]
     pub metadata: BTreeMap<String, JsonPayload>,
 }
 
