@@ -7,12 +7,15 @@ use rstest::rstest;
 use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
 
+// the model_patch section is an alias of the cost adjustments one, so both reads must resolve the same flag
 fn load_from(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup = environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    Ok(ConfigLoader { lookup }.load(source)?.sections.model_patch)
+    let sections = ConfigLoader { lookup }.load(source)?.sections;
+    assert_eq!(sections.model_patch, sections.cost_adjustments);
+    Ok(sections.model_patch)
 }
 
 fn load(source: &str) -> Result<Settings, ConfigError> {
