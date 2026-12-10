@@ -69,15 +69,10 @@ impl FamilyRerankConfig<'_> {
         api_base: Option<&str>,
         model: &str,
     ) -> Result<String, FamilyError> {
-        match self.config {
-            RerankConfig::Deepinfra => {
-                deepinfra_rerank::complete_url(api_base, model).map_err(deepinfra_failure)
-            }
-            RerankConfig::Cohere
-            | RerankConfig::CohereV2
-            | RerankConfig::Infinity
-            | RerankConfig::JinaAi
-            | RerankConfig::Voyage => self.url(api_base),
+        if self.config == RerankConfig::Deepinfra {
+            deepinfra_rerank::complete_url(api_base, model).map_err(deepinfra_failure)
+        } else {
+            self.url(api_base)
         }
     }
 }
