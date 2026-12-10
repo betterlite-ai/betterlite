@@ -102,17 +102,15 @@ impl TeamUpdateEffects for Fixture {
             &write.existing.fields.base.team_id,
             limits.team_member_budget,
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn clear_member_budget(
         &self,
         write: MemberBudgetWrite<'_>,
     ) -> Result<(), TeamUpdateError> {
-        self.persist_budget(&write.existing.fields.base.team_id, None)
-            .await?;
-        Ok(())
+        self.upsert_member_budget(write, &MemberBudgetLimits::default())
+            .await
     }
 
     async fn backfill_member_budgets(

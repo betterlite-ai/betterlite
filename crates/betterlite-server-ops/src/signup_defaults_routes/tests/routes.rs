@@ -1,9 +1,9 @@
-use super::super::testing::Fixture;
-use super::support::{send, state};
+use super::super::testing::support::{send, state};
+use super::super::testing::{Fixture, Observations};
 use crate::config_overlay_port::ConfigOverlayPortError;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[rstest]
@@ -13,12 +13,18 @@ use std::sync::Arc;
 async fn get_reload_database_unavailable_body(#[case] path: &str) {
     let fake = Arc::new(Fixture {
         reload_error: Some(ConfigOverlayPortError::DatabaseUnavailable),
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = send(&fake, state(&fake, true), path, None).await;
     assert_eq!(status, 503);
     assert_eq!(body, serde_json::from_str::<JsonValue>(r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#).unwrap());
-    assert_eq!(*fake.events.lock().unwrap(), ["reload"]);
+    assert_eq!(*fake.observed.events.lock().unwrap(), ["reload"]);
 }
 
 #[rstest]
@@ -30,7 +36,13 @@ async fn get_reload_database_unavailable_body(#[case] path: &str) {
 async fn get_reload_failure_body(#[case] path: &str, #[case] failure: ConfigOverlayPortError) {
     let fake = Arc::new(Fixture {
         reload_error: Some(failure),
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = send(&fake, state(&fake, true), path, None).await;
     assert_eq!(status, 500);
@@ -69,7 +81,13 @@ async fn get_reads_overlay_and_schema(
     .unwrap();
     let fake = Arc::new(Fixture {
         config,
-        ..Fixture::default()
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        reload_error: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = send(&fake, state(&fake, false), path, None).await;
     assert_eq!(status, 200);
@@ -83,7 +101,7 @@ async fn get_reads_overlay_and_schema(
             .unwrap()
             .starts_with("Default")
     );
-    assert_eq!(*fake.events.lock().unwrap(), ["reload"]);
+    assert_eq!(*fake.observed.events.lock().unwrap(), ["reload"]);
 }
 
 #[rstest]
@@ -105,8 +123,8 @@ async fn references_keep_input_order(
     .await;
     assert_eq!(status, 400);
     assert_eq!(body["detail"]["error"], message);
-    assert_eq!(*fake.events.lock().unwrap(), events);
-    assert!(fake.runtime.lock().unwrap().is_none());
+    assert_eq!(*fake.observed.events.lock().unwrap(), events);
+    assert!(fake.observed.runtime.lock().unwrap().is_none());
 }
 
 #[rstest]
@@ -125,7 +143,7 @@ async fn empty_references(
         send(&fake, state(&fake, true), path, Some(body)).await.0,
         status
     );
-    assert_eq!(*fake.events.lock().unwrap(), events);
+    assert_eq!(*fake.observed.events.lock().unwrap(), events);
 }
 
 #[rstest]
@@ -136,7 +154,12 @@ async fn budgets_precede_storage_and_continue(#[case] enabled: bool, #[case] exp
     let fake = Arc::new(Fixture {
         teams: ["a", "b", "c"].map(str::to_owned).into_iter().collect(),
         failed_team: Some("b".to_owned()),
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        organizations: BTreeSet::new(),
+        reload_error: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let body = r#"{"teams":[{"team_id":"a","max_budget_in_team":1},{"team_id":"b","max_budget_in_team":2},{"team_id":"c","max_budget_in_team":0}]}"#;
     let (status, _) = send(
@@ -148,13 +171,13 @@ async fn budgets_precede_storage_and_continue(#[case] enabled: bool, #[case] exp
     .await;
     assert_eq!(status, expected);
     assert_eq!(
-        *fake.budgets.lock().unwrap(),
+        *fake.observed.budgets.lock().unwrap(),
         BTreeMap::from([
             ("a".to_owned(), Some("1".to_owned())),
             ("c".to_owned(), Some("0".to_owned()))
         ])
     );
-    let events = fake.events.lock().unwrap();
+    let events = fake.observed.events.lock().unwrap();
     assert_eq!(
         &events[..4],
         [
@@ -164,7 +187,7 @@ async fn budgets_precede_storage_and_continue(#[case] enabled: bool, #[case] exp
             "budget:c:master_key"
         ]
     );
-    assert_eq!(fake.runtime.lock().unwrap().is_some(), enabled);
+    assert_eq!(fake.observed.runtime.lock().unwrap().is_some(), enabled);
 }
 
 #[rstest]
@@ -195,7 +218,11 @@ async fn replacement_and_exact_success(
         config,
         teams: ["a".to_owned()].into_iter().collect(),
         organizations: ["org".to_owned()].into_iter().collect(),
-        ..Fixture::default()
+        failed_team: None,
+        reload_error: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = send(&fake, state(&fake, true), path, Some(input)).await;
     assert_eq!(status, 200);
@@ -203,15 +230,21 @@ async fn replacement_and_exact_success(
     assert_eq!(body["status"], "success");
     assert!(body["settings"].get("budget_duration").is_none());
     assert_eq!(
-        fake.runtime.lock().unwrap().as_ref(),
+        fake.observed.runtime.lock().unwrap().as_ref(),
         Some(&body["settings"])
     );
     assert_eq!(
-        fake.saved.lock().unwrap().as_ref().unwrap().get(setting),
+        fake.observed
+            .saved
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get(setting),
         Some(&body["settings"])
     );
-    assert!(fake.budgets.lock().unwrap().is_empty());
-    assert_eq!(fake.audits.lock().unwrap().len(), 1);
+    assert!(fake.observed.budgets.lock().unwrap().is_empty());
+    assert_eq!(fake.observed.audits.lock().unwrap().len(), 1);
 }
 
 #[rstest]
@@ -245,5 +278,5 @@ async fn invalid_patch_is_422_before_effects() {
     .await;
     assert_eq!(status, 422);
     assert_eq!(body["detail"][0]["loc"][1], "user_role");
-    assert!(fake.events.lock().unwrap().is_empty());
+    assert!(fake.observed.events.lock().unwrap().is_empty());
 }

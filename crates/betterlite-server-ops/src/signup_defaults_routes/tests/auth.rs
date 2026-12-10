@@ -1,5 +1,5 @@
+use super::super::testing::support::state;
 use super::super::{routes::router, testing::Fixture};
-use super::support::state;
 use axum::{
     body::{Body, to_bytes},
     http::Request,
@@ -29,5 +29,5 @@ async fn missing_identity_denied(#[case] method: &str, #[case] path: &str) {
     assert_eq!(response.status().as_u16(), 401);
     let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
     assert_eq!(serde_json::from_slice::<JsonValue>(&bytes).unwrap(), serde_json::from_str::<JsonValue>(r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#).unwrap());
-    assert!(fake.events.lock().unwrap().is_empty());
+    assert!(fake.observed.events.lock().unwrap().is_empty());
 }

@@ -3,7 +3,7 @@ use super::{
     decode::{SignupDefaults, SignupKind, decode_signup_defaults},
     error::SignupError,
     record::record,
-    references::validate_teams,
+    references::{validate_organization, validate_teams},
     state::SignupState,
 };
 use crate::config_overlay_port::ConfigOverlayPort;
@@ -74,20 +74,13 @@ async fn validate(
     defaults: &SignupDefaults,
 ) -> Result<SignupKind, SignupError> {
     match defaults {
-        SignupDefaults::User(user) => {
-            validate_user(state, caller, user).await?;
-            Ok(SignupKind::User)
-        }
+        SignupDefaults::User(user) => validate_user(state, caller, user)
+            .await
+            .map(|()| SignupKind::User),
         SignupDefaults::Team(team) => {
-            if let Some(id) = &team.organization_id {
-                let database = state.references.as_deref().ok_or(SignupError::NoDatabase)?;
-                if !database.organization_exists(id).await? {
-                    return Err(SignupError::Reference(format!(
-                        "Organization not found: {id}. An organization must exist before it can be set as the default organization for new teams."
-                    )));
-                }
-            }
-            Ok(SignupKind::Team)
+            validate_organization(team.organization_id.as_deref(), state.references.as_deref())
+                .await
+                .map(|()| SignupKind::Team)
         }
     }
 }

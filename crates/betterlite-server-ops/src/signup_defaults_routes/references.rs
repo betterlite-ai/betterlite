@@ -93,3 +93,19 @@ fn duplicate_ids(ids: &[String]) -> Vec<&str> {
         .map(String::as_str)
         .collect()
 }
+
+pub async fn validate_organization(
+    id: Option<&str>,
+    database: Option<&dyn References>,
+) -> Result<(), SignupError> {
+    let Some(organization) = id else {
+        return Ok(());
+    };
+    let source = database.ok_or(SignupError::NoDatabase)?;
+    if source.organization_exists(organization).await? {
+        return Ok(());
+    }
+    Err(SignupError::Reference(format!(
+        "Organization not found: {organization}. An organization must exist before it can be set as the default organization for new teams."
+    )))
+}

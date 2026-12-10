@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::super::{routes::router, state::SignupState, testing::Fixture};
 use axum::{
     body::{Body, to_bytes},
@@ -10,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
-pub(super) fn state(fake: &Arc<Fixture>, enabled: bool) -> SignupState {
+pub(crate) fn state(fake: &Arc<Fixture>, enabled: bool) -> SignupState {
     let mut config = ProxyConfigState::new(PathBuf::from("unused"), enabled);
     config.replace_snapshot(&fake.config);
     SignupState {
@@ -23,7 +25,7 @@ pub(super) fn state(fake: &Arc<Fixture>, enabled: bool) -> SignupState {
     }
 }
 
-pub(super) async fn send(
+pub(crate) async fn send(
     fake: &Arc<Fixture>,
     state: SignupState,
     path: &str,

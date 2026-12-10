@@ -1,5 +1,16 @@
 #![cfg(test)]
 
+use super::super::budgets::MemberBudgets;
+use super::super::state::SignupState;
+use super::Fixture;
+use betterlite_config::sections::{budget_reset::BudgetResetSettings, team_fields::Settings};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
+use chrono::Utc;
+use jiff::tz::TimeZoneDatabase;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -42,4 +53,18 @@ pub(crate) async fn stored_budgets(pool: &Pool) -> Vec<Option<String>> {
         .await
         .unwrap();
     rows.iter().map(|row| row.get(0)).collect()
+}
+
+pub(crate) fn attach_budgets(routes: &mut SignupState, store: PostgresStore, fake: &Arc<Fixture>) {
+    routes.references = Some(Arc::new(store));
+    routes.budgets = Arc::new(MemberBudgets {
+        effects: Arc::<Fixture>::clone(fake),
+        general: GeneralSettingsMap {
+            entries: BTreeMap::new(),
+        },
+        fields: Settings::default(),
+        reset: BudgetResetSettings::default(),
+        timezone: TimeZoneDatabase::from_env(),
+        now: Utc::now,
+    });
 }

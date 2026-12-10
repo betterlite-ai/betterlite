@@ -2,6 +2,8 @@
 pub(crate) mod database;
 
 mod effects;
+#[cfg(test)]
+pub(crate) mod support;
 
 use super::{budgets::TeamBudgets, error::SignupError, references::References};
 use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
@@ -34,6 +36,11 @@ pub struct Fixture {
     pub reload_error: Option<ConfigOverlayPortError>,
     pub fail_save: bool,
     pub postgres: Option<PostgresStore>,
+    pub observed: Observations,
+}
+
+#[derive(Default)]
+pub struct Observations {
     pub events: Mutex<Vec<String>>,
     pub budgets: Mutex<BTreeMap<String, Option<String>>>,
     pub runtime: Mutex<Option<JsonValue>>,
@@ -45,7 +52,8 @@ pub struct Fixture {
 #[mutants::skip]
 impl ConfigOverlayPort for Fixture {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("reload".to_owned());
@@ -69,14 +77,16 @@ impl ConfigOverlayPort for Fixture {
 #[mutants::skip]
 impl References for Fixture {
     async fn team_ids(&self, ids: &[String]) -> Result<BTreeSet<String>, SignupError> {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("teams:{}", ids.join(",")));
         Ok(self.teams.clone())
     }
     async fn organization_exists(&self, id: &str) -> Result<bool, SignupError> {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("org:{id}"));
@@ -92,7 +102,8 @@ impl TeamBudgets for Fixture {
         team: &NewUserRequestTeam,
         caller: &Principal,
     ) -> Result<(), TeamUpdateError> {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("budget:{}:{}", team.team_id, caller.subject));
@@ -104,22 +115,29 @@ impl TeamBudgets for Fixture {
 #[mutants::skip]
 impl LitellmSettingPublisher for Fixture {
     fn publish(&self, _setting: SettingKey, value: &JsonValue) {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("publish".to_owned());
-        *self.runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(value.clone());
+        *self
+            .observed
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(value.clone());
     }
 }
 #[async_trait]
 #[mutants::skip]
 impl ConfigAudit for Fixture {
     async fn record_config_update(&self, entry: ConfigAuditEntry) {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("audit".to_owned());
-        self.audits
+        self.observed
+            .audits
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(entry);
@@ -138,7 +156,8 @@ impl ConfigStateDatabase for Fixture {
         &self,
         write: &SectionWrite,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
-        self.events
+        self.observed
+            .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("save".to_owned());
@@ -147,7 +166,11 @@ impl ConfigStateDatabase for Fixture {
                 source: DbError::CreateNull,
             });
         }
-        *self.saved.lock().unwrap_or_else(PoisonError::into_inner) = Some(write.changed.clone());
+        *self
+            .observed
+            .saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(write.changed.clone());
         Ok(Some(write.changed.clone()))
     }
     async fn insert_config(&self, _rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
@@ -186,7 +209,8 @@ impl Fixture {
                 .await
                 .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
         }
-        self.budgets
+        self.observed
+            .budgets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(team_id.to_owned(), amount);

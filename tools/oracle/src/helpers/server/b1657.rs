@@ -10,7 +10,9 @@ use betterlite_oracle_helper_api::{
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::signup_defaults_routes::{
-    routes::router, state::SignupState, testing::Fixture,
+    routes::router,
+    state::SignupState,
+    testing::{Fixture, Observations},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -56,7 +58,9 @@ async fn observe(input: &Input) -> HelperResult {
         organizations: input.organizations.clone(),
         failed_team: input.failed_team.clone(),
         fail_save: input.fail_save.0,
-        ..Fixture::default()
+        reload_error: None,
+        postgres: None,
+        observed: Observations::default(),
     });
     let state = SignupState {
         config: Arc::new(ProxyConfigState::new(
@@ -79,16 +83,22 @@ async fn observe(input: &Input) -> HelperResult {
 
 fn project(fake: &Fixture, status: u16, body: JsonValue) -> JsonValue {
     let runtime = fake
+        .observed
         .runtime
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let budgets = fake
+        .observed
         .budgets
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let events = fake.events.lock().unwrap_or_else(PoisonError::into_inner);
+    let events = fake
+        .observed
+        .events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let reloads = events.iter().filter(|event| *event == "reload").count();
     let team_reads = events
         .iter()

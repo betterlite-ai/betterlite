@@ -74,11 +74,11 @@ fn accepted_roles(#[case] role: &str) {
 #[test]
 fn replays_the_signup_defaults_corpus() {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/signup_defaults");
-    for entry in fs::read_dir(directory).unwrap() {
+    fs::read_dir(directory).unwrap().for_each(|entry| {
         let bytes = fs::read(entry.unwrap().path()).unwrap();
         drop(decode_signup_defaults(&bytes, SignupKind::User));
         drop(decode_signup_defaults(&bytes, SignupKind::Team));
-    }
+    });
 }
 
 #[test]
