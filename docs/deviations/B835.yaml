@@ -1,3 +1,35 @@
 task: B835
-deviations: []
+deviations:
+  - what: >-
+      The route reloads with no serving router: PodReload hands clear_cache a None router and the
+      dependency catalog is None, so live_model_ids_snapshot is always empty. A successful PATCH of an
+      ordinary DB model therefore answers the degraded "Model update was saved to the database, but ..."
+      500 where LiteLLM's proxy answers 200 with the updated row; the ids in that message are
+      comma-joined where LiteLLM prints Python's list form, which B841 owns.
+    why: >-
+      ServerState carries no RouterHandle and no deployment catalog yet. B8610 puts the router in
+      Shared, B8611 builds the ProxyRouter and its catalog, and the route needs B841's ServingRouter
+      seam implemented over that router so the verdict sees what this pod serves. Until those land the
+      durable write and the degraded answer stay rather than the route pretending a reload it did not
+      run succeeded; the success contract is proven only by the helper cases against the pinned proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1282-L1304
+  - what: >-
+      A rename runs the two sync statements and then invalidates nothing: each touched access group is
+      left in the auth cache and no allowlist key is evicted or broadcast, so a renamed model stays
+      visible to the cached checks until their TTL, where LiteLLM deletes every touched access group
+      and evicts the five allowlist key shapes.
+    why: >-
+      The server-wide AuthInvalidation cache is not installed in ServerState yet (B10265 builds one for
+      its own key write-back); the renamed rows are written and only the cache effects are skipped.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1260-L1280
+  - what: >-
+      Both cost-map echoes carry only scalar fields. A price record keeps no content for array and
+      object values, so a nested cost-map field such as tiered_pricing or off_peak_pricing never
+      matches the incoming model_info: the submitted value is stored where LiteLLM drops it as a
+      cost-map echo, and PTU pricing reads no tiers from the echo.
+    why: >-
+      betterlite's shared PriceRecord keeps only a shape marker for composite values, the Scalar
+      limitation B1698 records, so the adapter cannot recover the tables; B4841 records the same
+      limitation on the pricing path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1004-L1021
 kept_bugs: []

@@ -1,0 +1,25 @@
+name: model-patch-http-unknown-model
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true"}
+request:
+  method: PATCH
+  path: /model/ghost-model/update
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body: {}
+upstream: []
+# The handler reads the model table before it can answer, so both gateways get a database, and the
+# dashboard seed installs LiteLLM's pinned migration history because its Prisma client selects every
+# column a model declares; the empty log list leaves no model row and no config deployment names
+# ghost-model.
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
