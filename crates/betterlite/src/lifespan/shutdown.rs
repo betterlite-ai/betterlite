@@ -48,9 +48,25 @@ impl Runner<'_> {
         self.step(ShutdownStep::PauseScheduledJobs).await?;
         self.step(ShutdownStep::StartShutdown).await?;
         self.step(ShutdownStep::WaitForDrain).await?;
-        self.database_before_spend(database).await?;
+        self.database_steps(
+            database,
+            &[
+                ShutdownStep::StopTokenRefresh,
+                ShutdownStep::StopHealthWatchdog,
+                ShutdownStep::StopViewSetup,
+            ],
+        )
+        .await?;
         self.step(ShutdownStep::DrainSpendProducer).await?;
-        self.database_after_spend(database).await?;
+        self.database_steps(
+            database,
+            &[
+                ShutdownStep::StopInFlightJobs,
+                ShutdownStep::FlushSpendCounters,
+                ShutdownStep::DrainSpendLogs,
+            ],
+        )
+        .await?;
         self.step(ShutdownStep::StopConfigSync).await?;
         self.step(ShutdownStep::StopAuthInvalidation).await?;
         self.shutdown_event(database).await?;
@@ -58,22 +74,16 @@ impl Runner<'_> {
         Ok(())
     }
 
-    // the database-only steps between WaitForDrain and DrainSpendProducer
-    async fn database_before_spend(&self, database: bool) -> Result<(), LifespanError> {
+    // a database-gated group of steps, for the two blocks LiteLLM wraps in `if db`
+    async fn database_steps(
+        &self,
+        database: bool,
+        steps: &[ShutdownStep],
+    ) -> Result<(), LifespanError> {
         if database {
-            self.step(ShutdownStep::StopTokenRefresh).await?;
-            self.step(ShutdownStep::StopHealthWatchdog).await?;
-            self.step(ShutdownStep::StopViewSetup).await?;
-        }
-        Ok(())
-    }
-
-    // the database-only steps between DrainSpendProducer and StopConfigSync
-    async fn database_after_spend(&self, database: bool) -> Result<(), LifespanError> {
-        if database {
-            self.step(ShutdownStep::StopInFlightJobs).await?;
-            self.step(ShutdownStep::FlushSpendCounters).await?;
-            self.step(ShutdownStep::DrainSpendLogs).await?;
+            for step in steps {
+                self.step(*step).await?;
+            }
         }
         Ok(())
     }
