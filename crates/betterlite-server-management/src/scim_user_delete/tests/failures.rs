@@ -1,5 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::database_faults::is_read_only_transaction_error;
+use betterlite_db::database_faults::{ErrorType, is_read_only_transaction_error};
 use betterlite_db::postgres_store::session::PostgresStore;
 
 use super::support::{Harness, delete, delete_with};
@@ -118,10 +118,12 @@ async fn a_second_teams_member_delete_failure_keeps_the_first_teams_writes_and_b
         ScimUserDeleteError::MemberDelete { team_id, .. } => assert_eq!(team_id.as_str(), "team-b"),
         other => panic!("expected the roster removal failure, got {other:?}"),
     }
-    assert!(matches!(
-        error.caught(),
-        ScimUserDeleteCaught::Failure { .. }
-    ));
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the roster removal failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("P0001"));
     assert_eq!(
         harness.members("team-a").await,
         vec![String::from("scim-user-b")]
@@ -155,6 +157,14 @@ async fn an_invitation_delete_failure_keeps_the_blocked_keys() {
         matches!(&error, ScimUserDeleteError::Cleanup { .. }),
         "{error:?}"
     );
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the invitation delete failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("P0001"));
+    assert_eq!(fault.message, "db error");
+    assert!(!is_read_only_transaction_error(&fault));
     let (blocked, metadata) = harness.key("key-open").await;
     assert_eq!(blocked, Some(true));
     assert_eq!(metadata.get("scim_blocked"), Some(&JsonValue::Bool(true)));
@@ -183,6 +193,12 @@ async fn a_user_delete_failure_keeps_the_cleanup_and_skips_the_eviction() {
         matches!(&error, ScimUserDeleteError::UserDelete { .. }),
         "{error:?}"
     );
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the user delete failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("P0001"));
     assert!(harness.user_exists("scim-user-a").await);
     assert!(!harness.invitation_exists("inv-a").await);
     assert!(!harness.org_membership_exists("scim-user-a").await);
@@ -206,6 +222,162 @@ async fn a_read_only_user_delete_failure_carries_the_writer_recovery_fault() {
     };
     let fault = database_error.expect("the database failure carries its fault");
     assert!(is_read_only_transaction_error(&fault));
+    assert!(harness.user_exists("scim-user-a").await);
+    assert!(harness.events().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_user_read_database_failure_is_a_500_before_any_write() {
+    let harness = Harness::open().await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+    harness
+        .exec(
+            r#"ALTER TABLE "LiteLLM_UserTable" RENAME TO "LiteLLM_UserTable_hidden""#,
+            &[],
+        )
+        .await;
+
+    let error = delete(&harness, "scim-user-a").await.unwrap_err();
+
+    assert!(
+        matches!(&error, ScimUserDeleteError::UserRead { .. }),
+        "{error:?}"
+    );
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the user read failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("42P01"));
+    let (blocked, metadata) = harness.key("key-open").await;
+    assert!(blocked.is_none());
+    assert!(metadata.get("scim_blocked").is_none());
+    assert!(harness.events().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_team_read_database_failure_leaves_every_team_unwritten() {
+    let harness = Harness::open().await;
+    harness.seed_user("scim-user-a", None, &["team-a"]).await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+    harness
+        .exec(
+            r#"ALTER TABLE "LiteLLM_TeamTable" RENAME TO "LiteLLM_TeamTable_hidden""#,
+            &[],
+        )
+        .await;
+
+    let error = delete(&harness, "scim-user-a").await.unwrap_err();
+
+    match &error {
+        ScimUserDeleteError::TeamRead { team_id, .. } => assert_eq!(team_id.as_str(), "team-a"),
+        other => panic!("expected the team read failure, got {other:?}"),
+    }
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the team read failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("42P01"));
+    let (blocked, metadata) = harness.key("key-open").await;
+    assert!(blocked.is_none());
+    assert!(metadata.get("scim_blocked").is_none());
+    assert!(harness.user_exists("scim-user-a").await);
+    assert!(harness.events().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_legacy_members_write_failure_keeps_the_roster_untouched() {
+    let harness = Harness::open().await;
+    harness.seed_user("scim-user-a", None, &["team-b"]).await;
+    harness.seed_team("team-b", &["scim-user-a"], "[]").await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+    harness.fail("team-b").await;
+
+    let error = delete(&harness, "scim-user-a").await.unwrap_err();
+
+    match &error {
+        ScimUserDeleteError::LegacyMembers { team_id, .. } => {
+            assert_eq!(team_id.as_str(), "team-b");
+        }
+        other => panic!("expected the legacy members failure, got {other:?}"),
+    }
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the legacy members failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("P0001"));
+    assert_eq!(fault.message, "db error");
+    assert_eq!(
+        harness.members("team-b").await,
+        vec![String::from("scim-user-a")]
+    );
+    assert!(harness.roster("team-b").await.is_empty());
+    assert!(!harness.updated_at_moved("team-b").await);
+    let (blocked, metadata) = harness.key("key-open").await;
+    assert!(blocked.is_none());
+    assert!(metadata.get("scim_blocked").is_none());
+    assert!(harness.user_exists("scim-user-a").await);
+    assert!(harness.events().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_key_block_database_failure_keeps_the_user_and_its_key_unblocked() {
+    let harness = Harness::open().await;
+    harness.seed_user("scim-user-a", None, &[]).await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+    harness.fail("key-block").await;
+
+    let error = delete(&harness, "scim-user-a").await.unwrap_err();
+
+    assert!(
+        matches!(&error, ScimUserDeleteError::KeyBlock { .. }),
+        "{error:?}"
+    );
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the key block failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Prisma);
+    assert_eq!(fault.code.as_deref(), Some("P0001"));
+    assert_eq!(fault.message, "db error");
+    assert!(!is_read_only_transaction_error(&fault));
+    let (blocked, metadata) = harness.key("key-open").await;
+    assert!(blocked.is_none());
+    assert!(metadata.get("scim_blocked").is_none());
+    assert!(harness.user_exists("scim-user-a").await);
+    assert!(harness.events().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_key_block_connection_failure_is_a_connect_500() {
+    let harness = Harness::open().await;
+    harness.seed_user("scim-user-a", None, &[]).await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+    harness.fail("key-connection").await;
+
+    let error = delete(&harness, "scim-user-a").await.unwrap_err();
+
+    assert!(
+        matches!(&error, ScimUserDeleteError::KeyBlock { .. }),
+        "{error:?}"
+    );
+    let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
+        panic!("expected the key block connection failure to be a 500");
+    };
+    let fault = database_error.expect("the database failure carries its fault");
+    assert_eq!(fault.error_type, ErrorType::Connect);
+    assert_eq!(fault.code.as_deref(), Some("08006"));
+    assert_eq!(fault.message, "db error");
+    let (blocked, metadata) = harness.key("key-open").await;
+    assert!(blocked.is_none());
+    assert!(metadata.get("scim_blocked").is_none());
     assert!(harness.user_exists("scim-user-a").await);
     assert!(harness.events().is_empty());
     harness.close().await;

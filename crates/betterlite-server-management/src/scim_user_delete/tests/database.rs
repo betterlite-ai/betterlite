@@ -126,6 +126,27 @@ async fn keys_outside_a_team_end_blocked_while_an_admin_blocked_key_keeps_its_me
 }
 
 #[tokio::test]
+async fn a_legacy_member_who_is_the_only_member_leaves_the_array_empty() {
+    let harness = Harness::open().await;
+    harness.seed_user("scim-user-a", None, &["team-solo"]).await;
+    harness.seed_team("team-solo", &["scim-user-a"], "[]").await;
+    harness.seed_key("key-open", None, "scim-user-a").await;
+
+    delete(&harness, "scim-user-a").await.unwrap();
+
+    assert!(harness.members("team-solo").await.is_empty());
+    assert!(harness.updated_at_moved("team-solo").await);
+    assert_eq!(
+        harness.events(),
+        vec![
+            String::from("evict:scim-user-a"),
+            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
+        ]
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn the_debug_log_names_the_user() {
     let harness = Harness::open().await;
     harness.seed_user("scim-user-a", None, &[]).await;

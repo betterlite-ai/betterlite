@@ -150,9 +150,21 @@ BEGIN
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
+CREATE OR REPLACE FUNCTION test_fail_key_update() RETURNS TRIGGER AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = 'key-block') THEN
+        RAISE EXCEPTION 'injected failure at key block';
+    END IF;
+    IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = 'key-connection') THEN
+        RAISE EXCEPTION 'injected connection loss' USING ERRCODE = '08006';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 CREATE TRIGGER test_fail_team BEFORE UPDATE ON "LiteLLM_TeamTable" FOR EACH ROW EXECUTE FUNCTION test_fail_team_update();
 CREATE TRIGGER test_fail_invitation BEFORE DELETE ON "LiteLLM_InvitationLink" FOR EACH ROW EXECUTE FUNCTION test_fail_invitation_delete();
-CREATE TRIGGER test_fail_user BEFORE DELETE ON "LiteLLM_UserTable" FOR EACH ROW EXECUTE FUNCTION test_fail_user_delete();"#;
+CREATE TRIGGER test_fail_user BEFORE DELETE ON "LiteLLM_UserTable" FOR EACH ROW EXECUTE FUNCTION test_fail_user_delete();
+CREATE TRIGGER test_fail_key BEFORE UPDATE ON "LiteLLM_VerificationToken" FOR EACH ROW EXECUTE FUNCTION test_fail_key_update();"#;
 
 // the columns the pinned schema leaves nullable are seeded with arrays, and the past updated_at marks any later write
 const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members", "admins", "models", "members_with_roles", "updated_at") VALUES ($1, $2, ARRAY[]::TEXT[], ARRAY[]::TEXT[], to_jsonb($3::TEXT), TIMESTAMP '2000-01-01 00:00:00')"#;
