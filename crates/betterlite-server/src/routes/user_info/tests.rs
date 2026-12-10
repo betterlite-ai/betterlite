@@ -147,9 +147,10 @@ struct ModelUsage {
 // the shared fixture records each hook; the route's span port cannot fail, so its error is dropped
 struct RecordingTelemetry(Arc<RecordingSpanTransport>);
 
-async fn recorded(
-    hook: impl Future<Output = Result<(), FakeTransportError>>,
-) -> Result<(), Infallible> {
+async fn recorded<Hook>(hook: Hook) -> Result<(), Infallible>
+where
+    Hook: Future<Output = Result<(), FakeTransportError>>,
+{
     let _outcome = hook.await;
     Ok(())
 }
