@@ -1,0 +1,39 @@
+{
+  "kind": "helper",
+  "name": "unusable-team-errors",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "teams": [
+            "missing",
+            "denied",
+            "missing"
+          ]
+        }
+      ],
+      "caller_role": "internal_user",
+      "defaults": null,
+      "stored": [],
+      "teams": [
+        {
+          "team_id": "denied"
+        }
+      ],
+      "failures": {},
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/value/response/data/0/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      }
+    ]
+  }
+}

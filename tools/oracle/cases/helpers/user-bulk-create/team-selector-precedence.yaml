@@ -1,0 +1,37 @@
+{
+  "kind": "helper",
+  "name": "team-selector-precedence",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "team_id": "",
+          "teams": [
+            "ignored"
+          ]
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": {
+        "teams": [
+          "default"
+        ]
+      },
+      "stored": [],
+      "teams": [
+        {
+          "team_id": ""
+        }
+      ],
+      "failures": {},
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
