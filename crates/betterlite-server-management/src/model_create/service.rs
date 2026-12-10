@@ -260,16 +260,13 @@ where
         actor: writer.actor,
     };
     let result = persist(priced, &scoped_writer, teams).await;
-    if let Some(error) = slot
-        .failure
-        .lock()
+    slot.failure
+        .into_inner()
         .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        return Err(CreateFailure::http(
-            i64::from(error.status()),
-            error.to_string(),
-        ));
-    }
-    result
+        .map_or(result, |error| {
+            Err(CreateFailure::http(
+                i64::from(error.status()),
+                error.to_string(),
+            ))
+        })
 }

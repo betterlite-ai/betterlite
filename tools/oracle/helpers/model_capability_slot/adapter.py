@@ -5,7 +5,6 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Final, Protocol, TypedDict, Unpack, cast
-from unittest.mock import patch
 
 import litellm
 from fastapi import HTTPException
@@ -18,7 +17,7 @@ from litellm.types.management_endpoints.auto_router_endpoints import (
 )
 from pydantic import JsonValue, TypeAdapter
 
-from .database import (
+from model_capability_slot.database import (
     Client,
     Database,
     ModelRepository,
@@ -128,6 +127,14 @@ async def write(client: Client, member: MemberAutoRouterWrite | None) -> int | N
     return None
 
 
+def install(policy: Policy) -> None:
+    endpoints.TeamRepository = TeamRepository  # type: ignore[attr-defined,assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L578
+    endpoints.ModelRepository = ModelRepository  # type: ignore[attr-defined,assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L255
+    endpoints.authorize_member_auto_router_team = policy.authorize_team  # type: ignore[attr-defined]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L584
+    endpoints.authorize_member_auto_router_dependencies = policy.authorize_dependencies  # type: ignore[attr-defined,assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L638
+    endpoints.publish_config_change = policy.publish  # type: ignore[attr-defined,assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L675
+
+
 async def answer(input_value: Input) -> Report:
     scenario = input_value["scenario"]
     events: list[str] = []
@@ -137,22 +144,23 @@ async def answer(input_value: Input) -> Report:
     proxy = Proxy("litellm.proxy.proxy_server")
     proxy.llm_router = None if scenario == "missing_catalog" else Router()
     member = member_for(scenario)
-    with (
-        patch.dict(sys.modules, {"litellm.proxy.proxy_server": proxy}),
-        patch.object(endpoints, "TeamRepository", TeamRepository),
-        patch.object(endpoints, "ModelRepository", ModelRepository),
-        patch.object(endpoints, "authorize_member_auto_router_team", policy.authorize_team),
-        patch.object(
-            endpoints, "authorize_member_auto_router_dependencies", policy.authorize_dependencies
-        ),
-        patch.object(endpoints, "publish_config_change", policy.publish),
-        patch.object(litellm, "model_alias_map", {}),
-    ):
+    saved_proxy = sys.modules.get(proxy.__name__)
+    saved_aliases = litellm.model_alias_map
+    sys.modules[proxy.__name__] = proxy
+    install(policy)
+    litellm.model_alias_map = {}
+    try:
         if scenario == "concurrent":
             outcomes = await asyncio.gather(write(client, member), write(client, member))
             status = next((value for value in outcomes if value is not None), None)
         else:
             status = await write(client, member)
+    finally:
+        litellm.model_alias_map = saved_aliases
+        if saved_proxy is None:
+            del sys.modules[proxy.__name__]
+        else:
+            sys.modules[proxy.__name__] = saved_proxy
     return Report(
         events=events, rows=len(table.rows), status=status, error_type=None, param=None, code=None
     )

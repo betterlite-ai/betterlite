@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -77,7 +77,7 @@ class Database:
     lock: asyncio.Lock
 
     @asynccontextmanager
-    async def tx(self, *, timeout: timedelta) -> AsyncIterator["Database"]:  # noqa: ASYNC109  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L214
+    async def tx(self, *, timeout: timedelta) -> AsyncGenerator["Database", None]:  # noqa: ASYNC109  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L214
         if timeout != timedelta(seconds=30):
             raise ValueError("unexpected transaction timeout")
         async with self.lock:

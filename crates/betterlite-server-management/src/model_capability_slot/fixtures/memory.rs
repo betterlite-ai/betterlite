@@ -64,6 +64,16 @@ impl Memory {
             public_name: "router",
         })
     }
+    fn authorize(&self, event: &str, denied: Scenario) -> Result<(), SlotError> {
+        self.event(event);
+        if self.scenario == denied {
+            return Err(SlotError::Refused {
+                status: 403,
+                message: "Forbidden".to_owned(),
+            });
+        }
+        Ok(())
+    }
     pub fn seed(&self) -> Result<(), SlotError> {
         if matches!(
             self.scenario,
@@ -204,28 +214,14 @@ impl SlotTransaction for Memory {
 #[async_trait]
 impl MemberPolicy for Memory {
     async fn authorize_team(&self, _team: &LiteLLMTeamTable) -> Result<(), SlotError> {
-        self.event("authorize");
-        if self.scenario == Scenario::TeamDenied {
-            return Err(SlotError::Refused {
-                status: 403,
-                message: "Forbidden".to_owned(),
-            });
-        }
-        Ok(())
+        self.authorize("authorize", Scenario::TeamDenied)
     }
     async fn authorize_dependencies(
         &self,
         _transaction: &dyn SlotTransaction,
         _team: &LiteLLMTeamTable,
     ) -> Result<(), SlotError> {
-        self.event("dependencies");
-        if self.scenario == Scenario::DependencyDenied {
-            return Err(SlotError::Refused {
-                status: 403,
-                message: "Forbidden".to_owned(),
-            });
-        }
-        Ok(())
+        self.authorize("dependencies", Scenario::DependencyDenied)
     }
 }
 

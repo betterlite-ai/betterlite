@@ -8,8 +8,10 @@ use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use deadpool_postgres::Transaction as PooledTransaction;
+use serde::de::DeserializeOwned;
 use tokio::time::timeout;
-use tokio_postgres::Transaction;
+use tokio_postgres::{Row, Transaction};
 
 pub struct PostgresSlot<'db> {
     pub store: &'db PostgresStore,
@@ -39,16 +41,7 @@ impl SlotBackend for PostgresSlot<'_> {
                 mutation,
             )
             .await;
-            match outcome {
-                Ok(row) => {
-                    transaction.commit().await.map_err(backend)?;
-                    Ok(row)
-                }
-                Err(error) => {
-                    transaction.rollback().await.map_err(backend)?;
-                    Err(error)
-                }
-            }
+            settle(transaction, outcome).await
         })
         .await??;
         self.publisher.publish("litellm_proxymodeltable").await?;
@@ -88,20 +81,11 @@ impl SlotTransaction for Pinned<'_, '_> {
             "SELECT (to_jsonb(t) || jsonb_build_object('litellm_model_table', to_jsonb(m)))::text FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON m.id = t.model_id WHERE t.team_id = $1",
             &[&team_id],
         ).await.map_err(backend)?;
-        row.map(|found| {
-            let text: String = found.try_get(0).map_err(backend)?;
-            serde_json::from_str(&text).map_err(SlotError::Row)
-        })
-        .transpose()
+        row.as_ref().map(decode_row).transpose()
     }
     async fn models(&self, model_id: Option<&str>) -> Result<Vec<ProxyModelTable>, SlotError> {
         let rows = self.transaction.query("SELECT row_to_json(t)::text FROM \"LiteLLM_ProxyModelTable\" t WHERE $1::text IS NULL OR model_id = $1", &[&model_id]).await.map_err(backend)?;
-        rows.iter()
-            .map(|row| {
-                let text: String = row.try_get(0).map_err(backend)?;
-                serde_json::from_str(&text).map_err(SlotError::Row)
-            })
-            .collect()
+        rows.iter().map(decode_row).collect()
     }
     async fn write(&self, mutation: &Mutation<'_>) -> Result<ProxyModelTable, SlotError> {
         let row = match mutation {
@@ -114,7 +98,24 @@ impl SlotTransaction for Pinned<'_, '_> {
                 &[model_id, &update.model_name, &update.litellm_params, &update.model_info, &update.blocked, updated_by, updated_at],
             ).await,
         }.map_err(backend)?;
-        let text: String = row.try_get(0).map_err(backend)?;
-        serde_json::from_str(&text).map_err(SlotError::Row)
+        decode_row(&row)
     }
+}
+
+fn decode_row<T: DeserializeOwned>(row: &Row) -> Result<T, SlotError> {
+    row.try_get::<_, String>(0)
+        .map_err(|error| SlotError::Database(backend(error)))
+        .and_then(|text| serde_json::from_str(&text).map_err(SlotError::Row))
+}
+
+async fn settle(
+    transaction: PooledTransaction<'_>,
+    outcome: Result<ProxyModelTable, SlotError>,
+) -> Result<ProxyModelTable, SlotError> {
+    if outcome.is_err() {
+        transaction.rollback().await.map_err(backend)?;
+    } else {
+        transaction.commit().await.map_err(backend)?;
+    }
+    outcome
 }
