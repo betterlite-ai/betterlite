@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use crate::user_update::entitlement::entitlement_cache_keys;
 use crate::user_update::error::UserUpdateError;
-use crate::user_update::fixtures::{Scripted, Step};
+use crate::user_update::tests::fixtures::{Scripted, Step};
 
 use super::support::{admin, row, run, run_changed_by};
 

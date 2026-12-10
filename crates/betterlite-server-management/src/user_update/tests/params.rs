@@ -8,8 +8,8 @@ use serde_json::Number;
 
 use crate::key_patch_fields::Row;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::fixtures::Scripted;
 use crate::user_update::params::check_finite_spend;
+use crate::user_update::tests::fixtures::Scripted;
 
 use super::support::{admin, now, parse, run, run_with};
 

@@ -36,9 +36,9 @@ use crate::ui_sessions::error::UiSessionError;
 use crate::ui_sessions::ports::{BreachScreening, PasswordHashing};
 use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::UserUpdateError;
-use crate::user_update::fixtures::Scripted;
 use crate::user_update::service::{UpdateCaller, UpdateSettings, update_single_user};
 use crate::user_update::store::{PostgresUserUpdates, WriteFieldsError};
+use crate::user_update::tests::fixtures::Scripted;
 
 pub fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")

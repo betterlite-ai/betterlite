@@ -6,7 +6,7 @@ use crate::proxy_request_contracts::ContractError;
 use crate::proxy_request_contracts::user::UpdateUserRequest;
 use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::fixtures::{Scripted, Step};
+use crate::user_update::tests::fixtures::{Scripted, Step};
 
 use super::support::{admin, json, postgres_effects, row, run};
 

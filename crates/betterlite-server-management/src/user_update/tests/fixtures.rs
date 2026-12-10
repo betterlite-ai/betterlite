@@ -12,7 +12,7 @@ mod effects;
 
 // One effect the service ran, in call order, with the arguments the tests read back.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     Hash {
         prevalidated: bool,
     },
@@ -62,7 +62,7 @@ pub enum Step {
 impl Step {
     // The effect's name, for tests that assert the call order.
     #[must_use]
-    pub const fn name(&self) -> &'static str {
+    pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::Hash { .. } => "hash",
             Self::FindFirst { .. } => "find_first",
@@ -82,28 +82,28 @@ impl Step {
 }
 
 // The scripted effects of one update call: every answer a case needs to steer and every step it reads.
-pub struct Scripted {
-    pub connected: bool,
-    pub rows: Vec<LiteLLMUserTable>,
-    pub second_read: Option<Vec<LiteLLMUserTable>>,
-    pub reread: Option<LiteLLMUserTable>,
-    pub reread_error: bool,
-    pub permission_id: Option<String>,
-    pub permission_error: Option<UserUpdateError>,
-    pub hash_error: Option<UserUpdateError>,
-    pub metadata_error: Option<UserUpdateError>,
-    pub update_response: Option<JsonData>,
-    pub insert_response: Option<JsonData>,
-    pub revoke_error: bool,
-    pub audit_error: bool,
-    pub spend_error: bool,
-    pub evict_error: bool,
-    pub failing_keys: BTreeSet<String>,
+pub(crate) struct Scripted {
+    pub(crate) connected: bool,
+    pub(crate) rows: Vec<LiteLLMUserTable>,
+    pub(crate) second_read: Option<Vec<LiteLLMUserTable>>,
+    pub(crate) reread: Option<LiteLLMUserTable>,
+    pub(crate) reread_error: bool,
+    pub(crate) permission_id: Option<String>,
+    pub(crate) permission_error: Option<UserUpdateError>,
+    pub(crate) hash_error: Option<UserUpdateError>,
+    pub(crate) metadata_error: Option<UserUpdateError>,
+    pub(crate) update_response: Option<JsonData>,
+    pub(crate) insert_response: Option<JsonData>,
+    pub(crate) revoke_error: bool,
+    pub(crate) audit_error: bool,
+    pub(crate) spend_error: bool,
+    pub(crate) evict_error: bool,
+    pub(crate) failing_keys: BTreeSet<String>,
     // B894 copies the stored metadata into the patch; a case that reads patch values leaves this off.
-    pub metadata_passthrough: bool,
+    pub(crate) metadata_passthrough: bool,
     // Values B894's preparation leaves in the patch, so a guard downstream of it can be reached.
-    pub extra_values: BTreeMap<String, JsonData>,
-    pub steps: Mutex<Vec<Step>>,
+    pub(crate) extra_values: BTreeMap<String, JsonData>,
+    pub(crate) steps: Mutex<Vec<Step>>,
 }
 
 impl Default for Scripted {
@@ -134,7 +134,7 @@ impl Default for Scripted {
 
 impl Scripted {
     #[must_use]
-    pub fn connected() -> Self {
+    pub(crate) fn connected() -> Self {
         Self {
             connected: true,
             ..Self::default()
@@ -142,7 +142,7 @@ impl Scripted {
     }
 
     #[must_use]
-    pub fn steps(&self) -> Vec<Step> {
+    pub(crate) fn steps(&self) -> Vec<Step> {
         self.steps
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -158,7 +158,7 @@ impl Scripted {
 
     // The last write the service attempted, whichever branch produced it.
     #[must_use]
-    pub fn values(&self) -> Option<Row> {
+    pub(crate) fn values(&self) -> Option<Row> {
         self.steps().into_iter().rev().find_map(|step| match step {
             Step::Update { values, .. } | Step::Insert { values } => Some(values),
             Step::Hash { .. }
@@ -176,13 +176,13 @@ impl Scripted {
     }
 
     #[must_use]
-    pub fn executed(&self, name: &str) -> bool {
+    pub(crate) fn executed(&self, name: &str) -> bool {
         self.steps().iter().any(|step| step.name() == name)
     }
 
     // The effect names in call order, which is what an ordering case asserts.
     #[must_use]
-    pub fn order(&self) -> Vec<&'static str> {
+    pub(crate) fn order(&self) -> Vec<&'static str> {
         self.steps().iter().map(Step::name).collect()
     }
 }
@@ -211,7 +211,7 @@ fn by_email(email: &str, rows: &[LiteLLMUserTable]) -> Vec<LiteLLMUserTable> {
 
 // The id-keyed dict prisma's update_data returns.
 #[must_use]
-pub fn dict_response(user_id: &str) -> JsonData {
+pub(crate) fn dict_response(user_id: &str) -> JsonData {
     let mut response = BTreeMap::new();
     response.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
     response.insert("data".to_owned(), JsonData::Object(BTreeMap::new()));

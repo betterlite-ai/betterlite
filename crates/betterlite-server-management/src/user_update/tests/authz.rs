@@ -2,7 +2,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::fixtures::Scripted;
+use crate::user_update::tests::fixtures::Scripted;
 
 use super::support::{admin, internal, row, run};
 

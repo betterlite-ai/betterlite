@@ -17,6 +17,7 @@ use crate::user_update::error::{UpdateDetail, UserUpdateError};
 
 mod after;
 mod authz;
+mod fixtures;
 mod params;
 mod support;
 mod workflow;
