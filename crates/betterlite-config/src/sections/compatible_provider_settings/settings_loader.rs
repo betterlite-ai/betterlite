@@ -1,6 +1,6 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
-use crate::sections::Section;
+use crate::sections::Section as _;
 use crate::sections::{
     agent_host_settings, cometapi_embedding_credentials, compatible_embedding_settings,
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
@@ -15,22 +15,6 @@ pub(super) struct Components {
     agent_hosts: agent_host_settings::Settings,
     gdc: gdc_settings::Settings,
     hosted_chat: hosted_chat_settings::Settings,
-}
-
-impl Components {
-    fn new(
-        resource: resource_sdk_settings::Settings,
-        agent_hosts: agent_host_settings::Settings,
-        gdc: gdc_settings::Settings,
-        hosted_chat: hosted_chat_settings::Settings,
-    ) -> Self {
-        Self {
-            resource,
-            agent_hosts,
-            gdc,
-            hosted_chat,
-        }
-    }
 }
 
 pub(super) fn convert_components<L>(
@@ -68,7 +52,12 @@ where
         vertex_location: raw.vertex_location.clone(),
         vertex_ai_location: raw.vertex_ai_location.clone(),
     };
-    Ok(Components::new(resource, agent_hosts, gdc, hosted_chat))
+    Ok(Components {
+        resource,
+        agent_hosts,
+        gdc,
+        hosted_chat,
+    })
 }
 
 fn host_components<L>(

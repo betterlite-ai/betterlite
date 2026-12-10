@@ -84,51 +84,39 @@ pub enum CompatibleIdentity {
 }
 
 impl CompatibleIdentity {
-    const fn slot(self) -> usize {
-        match self {
-            Self::Cometapi => 0,
-            Self::Compactifai => 1,
-            Self::Gdc => 2,
-            Self::Bytez => 3,
-        }
-    }
-
     fn resolve_key(
         self,
         settings: &Settings,
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
     ) -> Option<SecretString> {
-        let host_key = if self == Self::Compactifai {
-            let (_, key) = settings
-                .host_identity
-                .resolve_compactifai(api_base, api_key);
-            Some(key)
-        } else {
-            None
-        };
-        let candidates = [
-            [
+        match self {
+            Self::Cometapi => first_secret([
                 api_key,
                 settings.cometapi_key.as_ref(),
                 settings.cometapi_credentials.api_key.as_ref(),
                 settings.api_key.as_ref(),
-            ],
-            [host_key.as_ref(), settings.api_key.as_ref(), None, None],
-            [
+            ]),
+            Self::Compactifai => {
+                let host_key = settings
+                    .host_identity
+                    .resolve_compactifai(api_base, api_key)
+                    .1;
+                first_secret([Some(&host_key), settings.api_key.as_ref(), None, None])
+            }
+            Self::Gdc => first_secret([
                 api_key,
                 settings.gdc_key.as_ref(),
                 settings.gdc_api_key_environment.as_ref(),
                 settings.api_key.as_ref(),
-            ],
-            [
+            ]),
+            Self::Bytez => first_secret([
                 api_key,
                 settings.bytez_key.as_ref(),
                 settings.bytez_api_key_environment.as_ref(),
                 settings.api_key.as_ref(),
-            ],
-        ];
-        first_secret(candidates[self.slot()])
+            ]),
+        }
     }
 }
 
