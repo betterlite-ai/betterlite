@@ -109,9 +109,7 @@ pub(crate) fn run_stage(stage: &RoutePolicyStageInput) -> Result<AuthContext, St
     if stage.user.is_none() && stage.context.principal.roles.contains(&Role::PlatformAdmin) {
         return Ok(stage.context.clone());
     }
-    // organization_role_based_access_check runs before _is_api_route_allowed, and only the admission
-    // carries the caller's memberships, so the organization routes wait for its check order
-    // (auth_checks.py L1249-L1270)
+    // auth_checks.py L1249-L1270 runs the organization check before _is_api_route_allowed on these routes
     if ORG_ADMIN_ONLY_ROUTES.contains(&stage.route.as_str()) {
         return Ok(stage.context.clone());
     }
