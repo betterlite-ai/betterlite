@@ -49,3 +49,37 @@ fn check_method(
     }
     object.repr()?.extract::<String>().map(Some)
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum PluginKind {
+    Routing,
+    Classifier,
+}
+
+pub(super) async fn require_interface(
+    hook: &LoadedHook,
+    label: &str,
+    kind: PluginKind,
+) -> Result<(), PluginResolveError> {
+    let method = match kind {
+        PluginKind::Routing => "run",
+        PluginKind::Classifier => "classify",
+    };
+    let Some(repr) = invalid_repr(hook, method).await? else {
+        return Ok(());
+    };
+    let source_label = label.to_owned();
+    let path = hook.value.clone();
+    Err(match kind {
+        PluginKind::Routing => PluginResolveError::NotRoutingPlugin {
+            label: source_label,
+            path,
+            repr,
+        },
+        PluginKind::Classifier => PluginResolveError::NotClassifierPlugin {
+            label: source_label,
+            path,
+            repr,
+        },
+    })
+}

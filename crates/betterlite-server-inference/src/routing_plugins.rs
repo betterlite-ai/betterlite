@@ -5,7 +5,11 @@ use betterlite_server_management::python_hooks::slots::{HookSlot, LoadedHook};
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use thiserror::Error;
 
+use self::interface::{PluginKind, require_interface};
+use self::load::load_plugin;
+
 mod interface;
+mod load;
 mod tests;
 
 #[derive(Debug, Error)]
@@ -63,28 +67,11 @@ pub async fn resolve_routing_plugins(
 ) -> Result<Vec<LoadedHook>, PluginResolveError> {
     let mut resolved = Vec::with_capacity(paths.len());
     for path in paths {
-        let host = hooks.ok_or_else(|| PluginResolveError::PythonHostMissing {
-            label: label.to_owned(),
-        })?;
-        let loaded = host
-            .load_hook(HookSlot::RoutingPlugin, path)
-            .await
-            .map_err(|source| PluginResolveError::Load {
-                label: label.to_owned(),
-                config_path: config_path.map(Path::to_path_buf),
-                source,
-            })?;
-        resolved.push(loaded);
+        resolved.push(load_plugin(hooks, path, config_path, label, HookSlot::RoutingPlugin).await?);
     }
     // LiteLLM loads the entire list before checking interfaces, so import failures take precedence.
     for hook in &resolved {
-        if let Some(repr) = interface::invalid_repr(hook, "run").await? {
-            return Err(PluginResolveError::NotRoutingPlugin {
-                label: label.to_owned(),
-                path: hook.value.clone(),
-                repr,
-            });
-        }
+        require_interface(hook, label, PluginKind::Routing).await?;
     }
     Ok(resolved)
 }
@@ -95,24 +82,8 @@ pub async fn resolve_classifier_plugin(
     config_path: Option<&Path>,
     label: &str,
 ) -> Result<LoadedHook, PluginResolveError> {
-    let host = hooks.ok_or_else(|| PluginResolveError::PythonHostMissing {
-        label: label.to_owned(),
-    })?;
-    let loaded = host
-        .load_hook(HookSlot::ClassifierPlugin, path)
-        .await
-        .map_err(|source| PluginResolveError::Load {
-            label: label.to_owned(),
-            config_path: config_path.map(Path::to_path_buf),
-            source,
-        })?;
-    if let Some(repr) = interface::invalid_repr(&loaded, "classify").await? {
-        return Err(PluginResolveError::NotClassifierPlugin {
-            label: label.to_owned(),
-            path: path.to_owned(),
-            repr,
-        });
-    }
+    let loaded = load_plugin(hooks, path, config_path, label, HookSlot::ClassifierPlugin).await?;
+    require_interface(&loaded, label, PluginKind::Classifier).await?;
     Ok(loaded)
 }
 
