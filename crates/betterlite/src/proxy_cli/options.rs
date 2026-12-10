@@ -206,10 +206,10 @@ fn flag_then_env<T>(
 where
     T: FromStr,
 {
-    match flag {
-        Some(value) => Ok(Some(value)),
-        None => env_number(environment, name),
+    if let Some(value) = flag {
+        return Ok(Some(value));
     }
+    env_number(environment, name)
 }
 
 fn env_number<T>(environment: &BTreeMap<String, String>, name: &str) -> Result<Option<T>, RunError>
