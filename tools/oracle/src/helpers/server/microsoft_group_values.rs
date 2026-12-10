@@ -38,7 +38,7 @@ enum Function {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     function: Function,
     #[serde(default)]
     page: Option<Value>,
@@ -54,11 +54,8 @@ struct Input {
 
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("the {function} function needs a {field}")]
-    Missing {
-        function: &'static str,
-        field: &'static str,
-    },
+    #[error("{0}")]
+    Missing(&'static str),
     #[error(transparent)]
     Graph(#[from] Box<GraphSyncError>),
     #[error("a helper document could not be encoded: {0}")]
@@ -85,10 +82,9 @@ fn answer(input: &Input) -> Result<Value, Failure> {
 
 // _cast_graph_api_response_dict and _get_group_ids_from_graph_api_response on one raw page
 fn graph_projection(input: &Input) -> Result<Value, Failure> {
-    let page = input.page.as_ref().ok_or(Failure::Missing {
-        function: "graph_projection",
-        field: "page",
-    })?;
+    let page = input.page.as_ref().ok_or(Failure::Missing(
+        "the graph_projection function needs a page",
+    ))?;
     let bytes = serde_json::to_vec(page).map_err(Failure::Encode)?;
     let response = decode_microsoft_graph_page(&bytes).map_err(Box::new)?;
     let group_ids = directory_group_ids(&response);
@@ -97,36 +93,35 @@ fn graph_projection(input: &Input) -> Result<Value, Failure> {
 
 // the dict branch of _cast_and_deepcopy_litellm_default_team_params
 fn dictionary_defaults(input: &Input) -> Result<Value, Failure> {
-    let defaults = input.default_team_params.as_ref().ok_or(Failure::Missing {
-        function: "dictionary_defaults",
-        field: "default_team_params",
-    })?;
+    let defaults = input.default_team_params.as_ref().ok_or(Failure::Missing(
+        "the dictionary_defaults function needs a default_team_params",
+    ))?;
     overlay(
         input,
-        "dictionary_defaults",
+        "the dictionary_defaults function needs a team_id",
         TeamDefaults::Dictionary(defaults),
     )
 }
 
 // the DefaultTeamSSOParams branch of _cast_and_deepcopy_litellm_default_team_params
 fn typed_defaults(input: &Input) -> Result<Value, Failure> {
-    let params = input.params.as_ref().ok_or(Failure::Missing {
-        function: "typed_defaults",
-        field: "params",
-    })?;
-    overlay(input, "typed_defaults", TeamDefaults::Typed(params))
+    let params = input.params.as_ref().ok_or(Failure::Missing(
+        "the typed_defaults function needs a params",
+    ))?;
+    overlay(
+        input,
+        "the typed_defaults function needs a team_id",
+        TeamDefaults::Typed(params),
+    )
 }
 
 fn overlay(
     input: &Input,
-    function: &'static str,
+    missing: &'static str,
     defaults: TeamDefaults<'_>,
 ) -> Result<Value, Failure> {
     let Some(team_id) = input.team_id.as_deref() else {
-        return Err(Failure::Missing {
-            function,
-            field: "team_id",
-        });
+        return Err(Failure::Missing(missing));
     };
     projection(
         &cast_default_team_params(team_id, input.team_name.as_deref(), Some(defaults))

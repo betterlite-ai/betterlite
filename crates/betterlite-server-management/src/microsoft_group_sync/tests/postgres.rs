@@ -34,7 +34,7 @@ use crate::member_row_write::fixtures::budgets::FakeBudget;
 use crate::microsoft_group_sync::adapter::TeamCreateSsoService;
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::proxy_request_contracts::budget::BudgetNewRequest;
-use crate::team_create::ports::{TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
+use crate::team_create::ports::{TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend as _};
 use crate::team_create::postgres::PostgresTeamCreate;
 use crate::team_create::service::{TeamCreatePorts, TeamCreateSettings};
 use crate::team_fields::validation::TeamMetadataValidatorRegistry;
@@ -338,7 +338,7 @@ async fn partial_team_writes_survive_a_later_membership_failure() {
         let groups = run_assigned_membership(&server.base, &service).await;
         assert!(groups.is_empty());
         assert_eq!(server.handle.seen.lock().unwrap().len(), 2);
-        assert_created_teams(&backend, &service).await;
-    }
+        assert_created_teams(&backend, &service).await
+    };
     database.close().await;
 }
