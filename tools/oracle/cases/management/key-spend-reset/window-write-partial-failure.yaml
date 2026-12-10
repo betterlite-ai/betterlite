@@ -1,0 +1,22 @@
+kind: helper
+name: key spend reset keeps the spend and counter writes when the window write fails
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: 1.25
+    caller:
+      user_id: admin-1
+      user_role: proxy_admin
+    record:
+      spend: 2.5
+      max_budget: 5.0
+      budget_limits:
+        - budget_duration: 1h
+          max_budget: 2.5
+    team: null
+    now: "2026-01-01T00:00:00.123456+00:00"
+    fail_windows: true
+env: {}
+compare:
+  ignore: []
