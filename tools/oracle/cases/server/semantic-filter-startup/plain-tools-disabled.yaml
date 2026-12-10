@@ -1,0 +1,73 @@
+name: semantic-filter-startup-plain-tools-disabled
+# betterlite has no litellm_settings.mcp_semantic_tool_filter section yet (B138 fills the port), so only LiteLLM's root carries the disabled block
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: plain-tools-model
+      litellm_params:
+        model: openai/plain-tools-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: plain-tools-model
+    messages:
+      - {role: user, content: What is the weather in Paris?}
+    tools:
+      - type: function
+        function:
+          name: get_weather
+          description: Get the current weather for a city.
+          parameters:
+            type: object
+            properties:
+              city: {type: string}
+            required: [city]
+    stream: false
+config_files:
+  litellm.yaml: |
+    general_settings:
+      master_key: oracle-master
+    model_list:
+      - model_name: plain-tools-model
+        litellm_params:
+          model: openai/plain-tools-upstream
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+    litellm_settings:
+      mcp_semantic_tool_filter:
+        enabled: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-plain-tools}
+    body:
+      id: chatcmpl-plain-tools
+      object: chat.completion
+      created: 1700000000
+      model: plain-tools-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: It is sunny in Paris., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 12
+        completion_tokens: 6
+        total_tokens: 18
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare:
+  # both sides must omit x-litellm-semantic-filter; a value on one side only fails the comparison
+  headers: [content-type, x-litellm-semantic-filter]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

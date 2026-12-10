@@ -1,0 +1,55 @@
+use std::io;
+
+use betterlite_auth::master_key_boot::enforce::BootError;
+use betterlite_config::sections::includes::LoadError;
+use betterlite_logging::metrics_cleanup::CleanupError;
+
+use super::StartupHookError;
+use super::config_source::ConfigSourceError;
+use super::ports::{ServeError, StepError};
+use crate::banner::BannerError;
+use crate::startup_checks::error::StartupCheckError;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LifespanError {
+    #[error(transparent)]
+    Banner(#[from] BannerError),
+    #[error(transparent)]
+    ConfigSource(#[from] ConfigSourceError),
+    #[error("the config file {path} could not be loaded: {source}")]
+    ConfigFile {
+        path: String,
+        #[source]
+        source: Box<LoadError>,
+    },
+    #[error("writing startup output failed: {source}")]
+    Output {
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    Environment(#[from] betterlite_env::EnvError),
+    #[error(transparent)]
+    MasterKey(#[from] BootError),
+    #[error(transparent)]
+    Step(#[from] StepError),
+    #[error(transparent)]
+    StartupHook(#[from] StartupHookError),
+    #[error(
+        "LITELLM_WORKER_STARTUP_HOOKS names a hook but no Python host is installed for startup hooks"
+    )]
+    StartupHooksNeedPython,
+    #[error("the Prometheus multiprocess directory could not be cleaned: {source}")]
+    PrometheusCleanup {
+        #[source]
+        source: CleanupError,
+    },
+    #[error(transparent)]
+    StartupCheck(#[from] StartupCheckError),
+    #[error("the auth cache memory tier could not be built")]
+    AuthCache,
+    #[error("{feature} is configured but no implementation is installed for it")]
+    NotBuilt { feature: &'static str },
+    #[error(transparent)]
+    Serve(#[from] ServeError),
+}

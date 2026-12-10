@@ -13,6 +13,7 @@ async-trait = "0.1.92"
 axum.workspace = true
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
@@ -25,7 +26,9 @@ betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
+betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
@@ -62,7 +65,6 @@ whoami = "2.1.3"
 workspace = true
 
 [dev-dependencies]
-betterlite-cache = { path = "../betterlite-cache" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-secrets = { path = "../betterlite-secrets" }
