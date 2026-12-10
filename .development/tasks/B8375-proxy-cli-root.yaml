@@ -51,6 +51,7 @@ description: >-
   num-workers-env records NUM_WORKERS. The worker writes them under tools/oracle/cases/helpers/proxy-cli-root/.
 scope:
   paths:
+    - "crates/betterlite/src/startup_hooks_py.rs"
     - crates/betterlite/Cargo.toml
     - crates/betterlite/src/main.rs
     - crates/betterlite/src/proxy_cli.rs
