@@ -24,6 +24,7 @@ use crate::model_team_assignment::types::{
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::model_write_fields::member::MemberRouterWrite;
 use crate::team_models::store::TeamModelStore;
+use rstest::rstest;
 
 use super::error::{
     BLOCKED_ADMIN_ONLY, CONFIG_MODEL, DB_NOT_CONNECTED, HttpDetail, HttpFailure, PatchFailure,
@@ -636,17 +637,18 @@ async fn storage_env_flag_reaches_gate() {
 // B8372 turns storage on from a stored general_settings row and debug-logs a failed read without failing the patch.
 #[tokio::test]
 async fn storage_db_enable_or_debug_failure() {
-    for row in [
-        r#"{"store_model_in_db":true}"#,
-        r#"{"store_model_in_db":"TRUE"}"#,
-    ] {
-        let world = stored_settings(Harness::with_row(), row);
-        let mut reload = FakeReload::live(&["m-1"]);
-        world
-            .patch("{}", &mut reload, None::<&TestRouter>)
-            .await
-            .expect("a stored true lets the patch through");
-    }
+    let stored_true = stored_settings(Harness::with_row(), r#"{"store_model_in_db":true}"#);
+    let mut true_reload = FakeReload::live(&["m-1"]);
+    stored_true
+        .patch("{}", &mut true_reload, None::<&TestRouter>)
+        .await
+        .expect("a stored true lets the patch through");
+    let text_true = stored_settings(Harness::with_row(), r#"{"store_model_in_db":"TRUE"}"#);
+    let mut text_reload = FakeReload::live(&["m-1"]);
+    text_true
+        .patch("{}", &mut text_reload, None::<&TestRouter>)
+        .await
+        .expect("the stored text true counts in any case");
     let failing = Harness {
         store_model_in_db: false,
         settings: Some(Err(ConfigError::Json(
@@ -658,15 +660,13 @@ async fn storage_db_enable_or_debug_failure() {
 }
 
 // Only a stored true or "true" enables storage: other strings, numbers and non-object rows keep it off.
+#[rstest]
+#[case::other_text(r#"{"store_model_in_db":"yes"}"#)]
+#[case::number(r#"{"store_model_in_db":1}"#)]
+#[case::list("[true]")]
 #[tokio::test]
-async fn storage_db_non_true_values_keep_storage_off() {
-    for row in [
-        r#"{"store_model_in_db":"yes"}"#,
-        r#"{"store_model_in_db":1}"#,
-        "[true]",
-    ] {
-        rejected_storage_disabled(&stored_settings(Harness::with_row(), row)).await;
-    }
+async fn storage_db_non_true_values_keep_storage_off(#[case] row: &str) {
+    rejected_storage_disabled(&stored_settings(Harness::with_row(), row)).await;
 }
 
 #[tokio::test]
