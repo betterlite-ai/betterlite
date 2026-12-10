@@ -1,0 +1,13 @@
+kind: helper
+name: jwt-provisioning-domain-denied
+call:
+  jwt_provisioning:
+    # the organization read runs first, then the email-domain denial stops the run before any user read
+    fields:
+      user_email_jwt_field: email
+      user_allowed_email_domain: example.com
+      org_id_jwt_field: org_id
+    claims: {email: a@other.test, org_id: org-1}
+    org: {organization_id: org-1, budget_id: budget-1, created_by: admin, updated_by: admin}
+env: {}
+compare: {ignore: []}
