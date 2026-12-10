@@ -38,7 +38,7 @@ async fn worker_config_json_object_runs_initialize() {
     let outcome = harness.run().await;
     assert!(called(
         &outcome,
-        r#"install_cli_model model=Some("gpt-cli") timeout=Some(600.0) drop=true prompt=true budget=Some(12.5)"#
+        r#"install_cli_model model=Some("gpt-cli") alias=Some("cli") timeout=Some(600.0) max_tokens=None temperature=None headers=None drop=true prompt=true budget=Some(12.5)"#
     ));
     assert!(called(
         &outcome,
@@ -75,9 +75,34 @@ async fn cli_model_config_applies_initialize_falsy_rules() {
     let outcome = harness.run().await;
     assert!(called(
         &outcome,
-        r#"install_cli_model model=Some("gpt-cli") timeout=None drop=false prompt=false budget=None"#
+        r#"install_cli_model model=Some("gpt-cli") alias=None timeout=None max_tokens=None temperature=None headers=None drop=false prompt=false budget=None"#
     ));
     outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn cli_headers_are_dropped_when_empty_and_kept_otherwise() {
+    let mut empty = base_harness();
+    empty
+        .environment
+        .insert("WORKER_CONFIG".to_owned(), r#"{"headers": {}}"#.to_owned());
+    let dropped = empty.run().await;
+    assert!(called(
+        &dropped,
+        r#"install_cli_model model=None alias=None timeout=Some(600.0) max_tokens=None temperature=None headers=None drop=true prompt=true budget=None"#
+    ));
+    dropped.result.unwrap();
+    let mut kept = base_harness();
+    kept.environment.insert(
+        "WORKER_CONFIG".to_owned(),
+        r#"{"headers": {"x-test": "1"}}"#.to_owned(),
+    );
+    let with_headers = kept.run().await;
+    assert!(called(
+        &with_headers,
+        r#"install_cli_model model=None alias=None timeout=Some(600.0) max_tokens=None temperature=None headers=Some({"x-test": "1"}) drop=true prompt=true budget=None"#
+    ));
+    with_headers.result.unwrap();
 }
 
 #[tokio::test]

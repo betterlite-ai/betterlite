@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -20,12 +21,13 @@ use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_source::CliValues;
 use crate::lifespan::error::LifespanError;
+use crate::lifespan::feedback;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
     StartupSteps, StepError, TracingSession,
 };
-use crate::lifespan::startup::filter;
+use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{
     LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
 };
@@ -346,12 +348,16 @@ impl StartupSteps for RecordingStartup {
         model: &'a CliModelConfig,
     ) -> BoxFuture<'a, Result<(), StepError>> {
         let model_name = &model.model;
+        let alias = &model.params.alias;
         let timeout = model.params.request_timeout;
+        let max_tokens = model.params.max_tokens;
+        let temperature = model.params.temperature;
+        let headers = &model.params.headers;
         let drop_params = model.general.drop_params;
         let function_prompt = model.general.add_function_to_prompt;
         let budget = model.general.max_budget;
         self.log.push(&format!(
-            "install_cli_model model={model_name:?} timeout={timeout:?} drop={drop_params} prompt={function_prompt} budget={budget:?}"
+            "install_cli_model model={model_name:?} alias={alias:?} timeout={timeout:?} max_tokens={max_tokens:?} temperature={temperature:?} headers={headers:?} drop={drop_params} prompt={function_prompt} budget={budget:?}"
         ));
         Box::pin(async { Ok(()) })
     }
@@ -811,5 +817,183 @@ async fn the_prometheus_directory_reaches_mark_worker_exit() {
     );
     let outcome = harness.run().await;
     assert!(logs.contents().contains("marked worker"));
+    outcome.result.unwrap();
+}
+
+#[test]
+fn feedback_box_prints_a_centered_litellm_message() {
+    const MESSAGES: [&str; 8] = [
+        "'The thing I wish you improved is...'",
+        "'A feature I really want is...'",
+        "'The worst thing about this product is...'",
+        "'This product would be better if...'",
+        "'I don't like how this works...'",
+        "'It would help me if you could add...'",
+        "'This feature doesn't meet my needs because...'",
+        "'I get frustrated when the product...'",
+    ];
+    let message_line = format!("# {}{}{} #", " ".repeat(28), "abc", " ".repeat(28));
+    assert!(feedback::box_text("abc").contains(&message_line));
+    let mut output = OutputBuffer::default();
+    feedback::write_box(&mut output).unwrap();
+    let text = output.text();
+    assert!(MESSAGES.iter().any(|message| text.contains(message)));
+}
+
+#[tokio::test]
+async fn worker_config_debug_flags_plan_the_verbose_levels() {
+    let mut harness = base_harness();
+    harness
+        .environment
+        .insert("WORKER_CONFIG".to_owned(), r#"{"debug": true}"#.to_owned());
+    let outcome = harness.run().await;
+    let entries = &outcome.entries;
+    assert_eq!(
+        entries.first().map(String::as_str),
+        Some("apply_verbose_levels Some(Info)")
+    );
+    assert_eq!(
+        entries.get(1).map(String::as_str),
+        Some("apply_verbose_levels Some(Info)")
+    );
+    outcome.result.unwrap();
+}
+
+#[test]
+fn the_auth_cache_accessors_share_one_cache() {
+    let settings = AuthCacheSettings::default();
+    let cache = GatewayAuthCache::build(&settings).unwrap();
+    assert!(std::ptr::eq(cache.auth_cache(), cache.auth_cache()));
+}
+
+#[tokio::test]
+async fn an_empty_prometheus_directory_is_ignored() {
+    let (logs, _guard) = capture_logs();
+    let mut harness = base_harness();
+    harness
+        .environment
+        .insert("PROMETHEUS_MULTIPROC_DIR".to_owned(), String::new());
+    let outcome = harness.run().await;
+    let contents = logs.contents();
+    assert!(!contents.contains("Failed to clean the Prometheus multiprocess folder"));
+    assert!(!contents.contains("marked worker"));
+    outcome.result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_grant_migration_waits_five_seconds_between_attempts() {
+    let log = Log::default();
+    let startup = RecordingStartup::new(&log);
+    startup.grants.lock().unwrap().extend([
+        GrantAnswer::Rows(AgentGrantMigration {
+            rewritten: 0,
+            missed: 1,
+        }),
+        GrantAnswer::Rows(AgentGrantMigration {
+            rewritten: 0,
+            missed: 1,
+        }),
+        GrantAnswer::Rows(AgentGrantMigration {
+            rewritten: 0,
+            missed: 1,
+        }),
+    ]);
+    let started = tokio::time::Instant::now();
+    migrations::run(&startup).await;
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn agent_grant_migration_stops_after_a_clean_first_attempt() {
+    let (logs, _guard) = capture_logs();
+    let mut harness = database_harness();
+    harness
+        .startup
+        .grants
+        .lock()
+        .unwrap()
+        .push_back(GrantAnswer::Rows(AgentGrantMigration {
+            rewritten: 0,
+            missed: 0,
+        }));
+    let outcome = harness.run().await;
+    let calls = outcome
+        .entries
+        .iter()
+        .filter(|entry| entry.as_str() == "agent_grant_migration")
+        .count();
+    assert_eq!(calls, 1);
+    assert!(!logs.contents().contains("Rewrote 0 object_permission rows"));
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_master_key_refuses_startup_with_the_fix_printed() {
+    let outcome = Harness::new("model_list: []\n").run().await;
+    assert!(outcome.output.contains("betterlite refused to start"));
+    assert!(
+        outcome
+            .output
+            .contains("Neither general_settings.master_key nor the LITELLM_MASTER_KEY")
+    );
+    assert!(!called(&outcome, "step Migrations"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::MasterKey(_)));
+}
+
+#[tokio::test]
+async fn the_master_key_can_come_from_the_environment() {
+    let mut harness = Harness::new("model_list: []\n");
+    harness
+        .environment
+        .insert("LITELLM_MASTER_KEY".to_owned(), "sk-env-key".to_owned());
+    let outcome = harness.run().await;
+    assert!(called(&outcome, "serve 127.0.0.1:4000 models=0 azure=None"));
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn a_boolean_master_key_environment_value_counts_as_unset() {
+    let mut harness = Harness::new("model_list: []\n");
+    harness
+        .environment
+        .insert("LITELLM_MASTER_KEY".to_owned(), "true".to_owned());
+    let outcome = harness.run().await;
+    assert!(outcome.output.contains(
+        "Neither general_settings.master_key nor the LITELLM_MASTER_KEY environment variable is set."
+    ));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::MasterKey(_)));
+}
+
+#[tokio::test]
+async fn the_override_environment_flag_allows_an_unset_master_key() {
+    let (logs, _guard) = capture_logs();
+    let mut harness = Harness::new("model_list: []\n");
+    harness.environment.insert(
+        "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY".to_owned(),
+        "true".to_owned(),
+    );
+    let outcome = harness.run().await;
+    assert!(
+        logs.contents()
+            .contains("Never run this outside local development")
+    );
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn the_override_setting_allows_an_unset_master_key() {
+    let (logs, _guard) = capture_logs();
+    let mut harness = Harness::new("model_list: []\n");
+    harness.config.document.general_settings.insert(
+        "dangerously_permit_weak_or_unset_master_key".to_owned(),
+        ConfigValue::Bool(true),
+    );
+    let outcome = harness.run().await;
+    assert!(
+        logs.contents()
+            .contains("Never run this outside local development")
+    );
     outcome.result.unwrap();
 }
