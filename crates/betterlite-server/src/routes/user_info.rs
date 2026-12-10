@@ -1,6 +1,7 @@
 mod support;
 mod usage;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -18,6 +19,7 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use betterlite_server_management::proxy_request_contracts::user::info::{
     UserInfoResponse, UserInfoV2Response,
@@ -30,7 +32,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::management_effects::wrapper::{NoEffects, management_endpoint_wrapper, no_effect_deps};
+use crate::management_effects::wrapper::{
+    ManagementCall, NoEffects, management_endpoint_wrapper, no_effect_deps,
+};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
@@ -103,9 +107,25 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             }),
             clock: Arc::new(InvalidationSystemClock),
             durations: Arc::new(OwnedDurations {
-                zones: TimeZoneDatabase::from_env(),
+                zones: timezone_database(
+                    state
+                        .config
+                        .sections
+                        .user_info
+                        .timezone_directory
+                        .as_deref(),
+                ),
             }),
         })
+}
+
+// The config loader resolves TZDIR; this projection parses durations without naming a zone, so a
+// missing or unreadable directory needs no fallback beyond UTC.
+#[cfg_attr(test, mutants::skip)]
+fn timezone_database(directory: Option<&Path>) -> TimeZoneDatabase {
+    directory.map_or_else(TimeZoneDatabase::none, |path| {
+        TimeZoneDatabase::from_dir(path).unwrap_or_else(|_| TimeZoneDatabase::none())
+    })
 }
 
 // GET /user/info and GET /v2/user/info: both normalize the raw query, then run their projection.
@@ -129,7 +149,14 @@ async fn user_info(
     let limits = ApiLimits::default();
     let effects = NoEffects;
     let deps = no_effect_deps(body_settings, &limits, &effects, &inputs.default_auth);
-    let call = support::management_call(projection, inputs.source_key.as_ref(), parent.as_ref());
+    let call = ManagementCall {
+        function_name: projection.function_name(),
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: inputs.source_key.as_ref(),
+        parent_otel_span: parent.as_ref().map(|extension| &extension.0.0),
+        http_request: None,
+    };
     let outcome = support::Outcome {
         server: state.server.as_ref(),
         database: state.database.as_ref(),

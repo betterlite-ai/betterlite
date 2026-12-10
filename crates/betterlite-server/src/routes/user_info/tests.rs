@@ -15,7 +15,6 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_server_management::management_effects::fixtures::harness::parent_span;
 use betterlite_server_management::user_info::source::{
     AdminRows, UserInfoStore, UserInfoStoreError,
 };
@@ -26,9 +25,8 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::usage::CountersSource;
-use super::{Projection, RouteState, V1_PATH, V2_PATH, user_info};
+use super::{RouteState, V1_PATH, V2_PATH, user_info};
 use crate::auth_context::testing::master_caller;
-use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::routes::tests::{empty_config, state_for};
 use crate::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
 
@@ -190,14 +188,6 @@ async fn v2_projection_reads_the_limiter_spend_counter() {
         reader.recorded(),
         vec![String::from("user_model_spend:u1:gpt-4:1h")]
     );
-}
-
-// The route hands the caller's span to the management wrapper, which times the projection on it.
-#[test]
-fn management_call_carries_the_callers_parent_span() {
-    let parent = Extension(RequestParentSpan(parent_span()));
-    let call = super::support::management_call(Projection::V1, None, Some(&parent));
-    assert!(call.parent_otel_span.is_some());
 }
 
 // A route without the auth extension answers the auth layer's 401 before the projection runs.

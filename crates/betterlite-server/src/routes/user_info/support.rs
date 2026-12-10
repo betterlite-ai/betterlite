@@ -15,7 +15,6 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::failure_facts;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_contracts::decode_user_info_query;
 use betterlite_server_management::user_info::UserInfoRequest;
 use betterlite_server_management::user_info::error::UserInfoError;
@@ -35,10 +34,7 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
-use crate::management_effects::wrapper::{
-    ManagementCall, ManagementFailure, default_management_auth,
-};
-use crate::mcp_toolsets_and_sessions::RequestParentSpan;
+use crate::management_effects::wrapper::{ManagementFailure, default_management_auth};
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::state::ServerState;
 
@@ -96,23 +92,6 @@ pub(super) fn route_inputs(
         auth,
         request,
     })
-}
-
-// The management call the wrapper times: the projection's function name, the caller's key and its parent span.
-#[cfg_attr(test, mutants::skip)]
-pub(super) fn management_call<'call>(
-    projection: Projection,
-    source_key: Option<&'call UserAPIKeyAuth>,
-    parent: Option<&'call Extension<RequestParentSpan>>,
-) -> ManagementCall<'call> {
-    ManagementCall {
-        function_name: projection.function_name(),
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_key,
-        parent_otel_span: parent.map(|extension| &extension.0.0),
-        http_request: None,
-    }
 }
 
 pub(super) struct Outcome<'route> {
