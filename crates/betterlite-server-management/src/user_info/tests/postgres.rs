@@ -72,6 +72,13 @@ async fn postgres_reads_the_user_info_sources() {
         [JsonData::String(name)] if name == "gpt-4"
     ));
     assert!(found.password.is_some());
+    // find_unique's include answers an empty relation as a list, never null
+    assert!(
+        found
+            .organization_memberships
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+    );
     assert!(
         table
             .user("missing")
