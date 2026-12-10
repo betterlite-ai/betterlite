@@ -25,6 +25,7 @@ use crate::model_write_fields::access::ModelWriteAccess;
 use crate::model_write_fields::member::MemberRouterWrite;
 use crate::team_models::store::TeamModelStore;
 use rstest::rstest;
+use uuid::Uuid;
 
 use super::error::{
     BLOCKED_ADMIN_ONLY, CONFIG_MODEL, DB_NOT_CONNECTED, HttpDetail, HttpFailure, PatchFailure,
@@ -357,6 +358,11 @@ async fn member_marker_restricts_fields() {
     assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(true)));
     assert_eq!(info.get("id"), Some(&text("m-1")), "the stored id is kept");
     assert_eq!(
+        info.get("db_model"),
+        Some(&Json::Bool(false)),
+        "the marker carries ModelInfo's db_model default"
+    );
+    assert_eq!(
         info.get("custom"),
         None,
         "patch model_info fields are dropped"
@@ -604,6 +610,87 @@ async fn patch_preflight() {
     http_exception_unchanged().await;
     proxy_exception_unchanged().await;
     unexpected_error_500().await;
+}
+
+// ModelInfo(id=None) makes a UUID, so a member write over a row with no stored id still writes one.
+#[tokio::test]
+async fn member_marker_generates_missing_id() {
+    let row = row_of(
+        "m-1",
+        "alias",
+        object(MODEL_PARAMS),
+        object(r#"{"team_id":"team-2"}"#),
+        false,
+    );
+    let world = Harness {
+        caller: plain_user(),
+        ..Harness::new(FakePatchStore::with_row(row))
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    world
+        .patch("{}", &mut reload, Some(&TestRouter { refusal: None }))
+        .await
+        .expect("the member write is stored");
+    let writes = world.store.writes();
+    let info: JsonObject =
+        serde_json::from_str(&writes[0].update.model_info).expect("the info decodes");
+    let Some(Json::Text(id)) = info.get("id") else {
+        panic!("the marker stores a text id");
+    };
+    let generated = Uuid::parse_str(id).expect("the generated id is a UUID");
+    assert_ne!(generated, Uuid::nil(), "a generated id is never nil");
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+}
+
+// A marker over a non-member write keeps the patch's own model_info and only overwrites member_auto_router.
+#[tokio::test]
+async fn standard_marker_keeps_patch_model_info() {
+    let world = Harness {
+        policy: FakePolicy {
+            credential: None,
+            strategy: false,
+            marker: MemberMarker::Set,
+        },
+        ..Harness::with_row()
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    world
+        .patch(
+            r#"{"model_info":{"custom":"kept"}}"#,
+            &mut reload,
+            None::<&TestRouter>,
+        )
+        .await
+        .expect("the admin write is stored");
+    let writes = world.store.writes();
+    let info: JsonObject =
+        serde_json::from_str(&writes[0].update.model_info).expect("the info decodes");
+    assert_eq!(info.get("custom"), Some(&text("kept")));
+    assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(true)));
+}
+
+// Without a patch model_info the marker starts from ModelInfo over the stored id, which carries its defaults.
+#[tokio::test]
+async fn standard_marker_falls_back_to_stored_info() {
+    let world = Harness {
+        policy: FakePolicy {
+            credential: None,
+            strategy: false,
+            marker: MemberMarker::Set,
+        },
+        ..Harness::with_row()
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    world
+        .patch("{}", &mut reload, None::<&TestRouter>)
+        .await
+        .expect("the admin write is stored");
+    let writes = world.store.writes();
+    let info: JsonObject =
+        serde_json::from_str(&writes[0].update.model_info).expect("the info decodes");
+    assert_eq!(info.get("id"), Some(&text("m-1")));
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+    assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(true)));
 }
 
 // STORE_MODEL_IN_DB is OR-ed into the config flag, and the resolved value reaches the PATCH gate.
