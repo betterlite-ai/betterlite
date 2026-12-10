@@ -62,6 +62,9 @@ const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption/check",
 ];
 
+// B2342's organization settings form patches through the v2 route; no route table carries the template
+const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
+
 // budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
 const BUDGET_ROUTES: [&str; 6] = [
     "/budget/new",
@@ -161,6 +164,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || MODEL_BLOCK_ROUTES.contains(&route)
         || MODEL_DEPRECATION_ROUTES.contains(&route)
         || [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
+        // LiteLLM's route tables carry the organization info and delete paths only in ORG_ADMIN_ONLY_ROUTES
+        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
+        || route_matches_pattern(&RouteValue::Text(route), ORGANIZATION_V2_PATCH_PATTERN)
         || route == CALLBACK_LOGS_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
