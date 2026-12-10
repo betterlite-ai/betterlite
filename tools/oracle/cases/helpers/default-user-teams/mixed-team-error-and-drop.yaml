@@ -1,0 +1,21 @@
+kind: helper
+name: mixed-team-error-and-drop
+call:
+  default_user_teams:
+    defaults:
+      teams:
+        - team-alpha
+        - team_id: team-beta
+calls:
+  - default_user_teams:
+      defaults:
+        teams:
+          - team_id: team-null
+          - 5
+  - default_user_teams:
+      defaults:
+        teams:
+          - 1
+          - true
+env: {}
+compare: {ignore: []}

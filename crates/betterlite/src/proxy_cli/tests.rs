@@ -16,7 +16,7 @@ use betterlite_server_management::python_hooks::slots::HookSlot;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 
 use crate::lifespan::{StartupHookError, StartupHooks};
-use crate::startup_hooks_py::PyStartupHooks;
+use crate::startup_hooks_py::adapter::PyStartupHooks;
 
 const STARTUP_MODULE: &str = "order = []\ndef first():\n    order.append('first')\nasync def second():\n    order.append('second')\ndef fail():\n    raise ValueError('startup failure')\ndef after():\n    order.append('after')\ndef recorded():\n    return order\n";
 

@@ -9,7 +9,7 @@ use super::Launch;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
 use crate::proxy_cli::error::RunError;
-use crate::startup_hooks_py::PyStartupHooks;
+use crate::startup_hooks_py::adapter::PyStartupHooks;
 
 type LifecycleParts = (
     Arc<dyn StartupSteps>,
