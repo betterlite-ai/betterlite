@@ -45,7 +45,7 @@ pub async fn validate_mcp_servers(
     let team_object = resolve_team(team, existing, deps).await?;
     let fields = to_object(requested)?;
     let grants = stored_permission(data, existing).map(stored_grants);
-    let team_fields = team_object.as_ref().map(|team| &team.team.fields);
+    let team_fields = team_object.as_ref().map(|found| &found.team.fields);
     let mut permission_json = JsonData::Object(fields);
     deps.grants
         .mcp_servers(
@@ -119,11 +119,11 @@ fn stored_grants(stored: &LiteLLMObjectPermissionTable) -> ObjectPermissionGrant
 }
 
 fn tool_permissions(tools: Option<&BTreeMap<String, Vec<String>>>) -> JsonData {
-    let Some(tools) = tools else {
+    let Some(granted_tools) = tools else {
         return JsonData::Null;
     };
     let mut fields = BTreeMap::new();
-    for (server, granted) in tools {
+    for (server, granted) in granted_tools {
         let listed: Vec<JsonData> = granted.iter().cloned().map(JsonData::String).collect();
         fields.insert(server.clone(), JsonData::Array(listed));
     }

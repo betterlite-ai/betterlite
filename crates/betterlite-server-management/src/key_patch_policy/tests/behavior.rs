@@ -1,7 +1,7 @@
 use betterlite_auth::user_roles::UserRole;
 
 use super::super::object_permission::with_validated_object_permission;
-use super::support::{Harness, body, http_status, org, team, token};
+use super::support::{EndUserBehavior, Harness, McpBehavior, body, http_status, org, team, token};
 use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::team_fields::rows::GeneralSettingsMap;
 
@@ -56,7 +56,7 @@ async fn validation_sequence_reads_in_source_order() {
 #[tokio::test]
 async fn mcp_grant_denied() {
     let mut harness = Harness::new(Some("owner"), None);
-    harness.script.mcp_denied = true;
+    harness.script.mcp = McpBehavior::Deny;
     let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
     let mut data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
     let failure = harness
@@ -74,7 +74,7 @@ async fn mcp_grant_denied() {
 #[tokio::test]
 async fn permission_normalization_replaces_the_stored_servers() {
     let mut harness = Harness::new(Some("owner"), None);
-    harness.script.normalize_mcp = true;
+    harness.script.mcp = McpBehavior::Normalize;
     let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
     let mut data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
     harness
@@ -144,7 +144,7 @@ async fn changed_team_drops_grandfathering() {
 #[tokio::test]
 async fn with_validated_object_permission_returns_the_normalized_request() {
     let mut harness = Harness::new(Some("owner"), None);
-    harness.script.normalize_mcp = true;
+    harness.script.mcp = McpBehavior::Normalize;
     let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
     let data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
     let deps = harness.deps();
@@ -538,7 +538,7 @@ async fn metadata_batch_limit_change_requires_a_proxy_admin() {
 #[tokio::test]
 async fn end_user_budget_change_is_denied() {
     let mut harness = Harness::new(Some("owner"), None);
-    harness.script.end_user_denied = true;
+    harness.script.end_user = EndUserBehavior::Deny;
     let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
     let mut data = body(r#"{"key":"hashed","end_user_budget_id":"budget-1"}"#);
     let failure = harness

@@ -4,7 +4,7 @@ use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::key_regenerate::error::http_error;
 
 #[must_use]
-pub fn http_text(status: u16, message: String) -> CaughtFailure {
+pub const fn http_text(status: u16, message: String) -> CaughtFailure {
     CaughtFailure::Http {
         status,
         detail: DetailValue::Text(message),

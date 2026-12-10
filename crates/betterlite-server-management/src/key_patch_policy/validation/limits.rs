@@ -28,20 +28,19 @@ pub(super) async fn check_limits(
     Ok(())
 }
 
-fn optional_str(value: &Option<Option<String>>) -> Option<&str> {
-    match value {
-        Some(Some(text)) => Some(text.as_str()),
-        Some(None) | None => None,
-    }
-}
-
 async fn check_team(
     data: &UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,
     deps: &PatchDeps<'_>,
     is_proxy_admin: bool,
 ) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
-    let request_team = optional_str(&data.base.base.team_id);
+    let request_team = data
+        .base
+        .base
+        .team_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str);
     let Some(team_id) = request_team.or(existing.team_id.as_deref()) else {
         return Ok(None);
     };
@@ -88,7 +87,11 @@ async fn check_project_limits(
 ) -> Result<(), CaughtFailure> {
     let supplied = data.update.project_id.is_some();
     let project = if supplied {
-        optional_str(&data.update.project_id)
+        data.update
+            .project_id
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(String::as_str)
     } else {
         existing.project_id.as_deref()
     };
@@ -115,7 +118,12 @@ async fn check_org_assignment(
     deps: &PatchDeps<'_>,
     is_proxy_admin: bool,
 ) -> Result<(), CaughtFailure> {
-    let request_org = optional_str(&data.update.organization_id);
+    let request_org = data
+        .update
+        .organization_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str);
     let existing_org_id: Option<&str> = None;
     if let Some(organization_id) = request_org
         && Some(organization_id) != existing_org_id
@@ -133,7 +141,13 @@ async fn check_org_limits(
     deps: &PatchDeps<'_>,
 ) -> Result<(), CaughtFailure> {
     let existing_org_id: Option<&str> = None;
-    let Some(organization_id) = optional_str(&data.update.organization_id).or(existing_org_id)
+    let Some(organization_id) = data
+        .update
+        .organization_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str)
+        .or(existing_org_id)
     else {
         return Ok(());
     };
@@ -154,7 +168,13 @@ async fn check_team_move(
     team_obj: Option<&LiteLLMTeamTableCachedObj>,
     team_caller: &TeamCaller,
 ) -> Result<(), CaughtFailure> {
-    let request_team = optional_str(&data.base.base.team_id);
+    let request_team = data
+        .base
+        .base
+        .team_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str);
     if !is_different_team(request_team, existing.team_id.as_deref()) {
         return Ok(());
     }

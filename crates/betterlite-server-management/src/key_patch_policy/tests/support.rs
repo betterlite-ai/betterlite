@@ -24,7 +24,6 @@ use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
-use serde_json::json;
 
 use super::super::deps::{PatchDeps, PatchPolicyChecks, PermissionGrants};
 use super::super::validation::validate_update_key_data;
@@ -45,29 +44,29 @@ pub(super) fn token(text: &str) -> LiteLLMVerificationToken {
 }
 
 pub(super) fn team(team_id: &str, admin: Option<&str>) -> LiteLLMTeamTableCachedObj {
-    let mut row = json!({"team_id": team_id});
-    if let Some(user) = admin {
-        row["members_with_roles"] = json!([{"user_id": user, "role": "admin"}]);
-    }
-    serde_json::from_value(row).expect("the team fixture is a row")
+    let text = match admin {
+        Some(user) => format!(
+            r#"{{"team_id":"{team_id}","members_with_roles":[{{"user_id":"{user}","role":"admin"}}]}}"#
+        ),
+        None => format!(r#"{{"team_id":"{team_id}"}}"#),
+    };
+    serde_json::from_str(&text).expect("the team fixture is a row")
 }
 
 pub(super) fn org(organization_id: &str) -> OrganizationTable {
-    serde_json::from_value(json!({
-        "organization_id": organization_id,
-        "budget_id": format!("budget-{organization_id}"),
-        "created_by": "admin",
-        "updated_by": "admin"
-    }))
-    .expect("the org fixture is a row")
+    let budget_id = format!("budget-{organization_id}");
+    let text = format!(
+        r#"{{"organization_id":"{organization_id}","budget_id":"{budget_id}","created_by":"admin","updated_by":"admin"}}"#
+    );
+    serde_json::from_str(&text).expect("the org fixture is a row")
 }
 
 fn auth(role: Option<UserRole>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
-    if let Some(role) = role {
+    if let Some(assigned_role) = role {
         fields.insert(
             String::from("user_role"),
-            JsonData::String(role.to_string()),
+            JsonData::String(assigned_role.to_string()),
         );
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the auth fixture constructs")
@@ -87,13 +86,25 @@ fn principal(auth: &UserAPIKeyAuth) -> Principal {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum McpBehavior {
+    Allow,
+    Normalize,
+    Deny,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EndUserBehavior {
+    Allow,
+    Deny,
+}
+
 pub(super) struct Script {
     pub teams: BTreeMap<String, LiteLLMTeamTableCachedObj>,
     pub orgs: BTreeMap<String, OrganizationTable>,
     pub events: Mutex<Vec<String>>,
-    pub mcp_denied: bool,
-    pub normalize_mcp: bool,
-    pub end_user_denied: bool,
+    pub mcp: McpBehavior,
+    pub end_user: EndUserBehavior,
 }
 
 impl Script {
@@ -102,9 +113,8 @@ impl Script {
             teams: BTreeMap::new(),
             orgs: BTreeMap::new(),
             events: Mutex::new(Vec::new()),
-            mcp_denied: false,
-            normalize_mcp: false,
-            end_user_denied: false,
+            mcp: McpBehavior::Allow,
+            end_user: EndUserBehavior::Allow,
         }
     }
 
@@ -128,7 +138,7 @@ impl Script {
 }
 
 fn access_groups_event(team: Option<&LiteLLMTeamTableCachedObj>, ids: Option<&[String]>) -> String {
-    let team_id = team.map_or("", |team| team.team.fields.base.team_id.as_str());
+    let team_id = team.map_or("", |found| found.team.fields.base.team_id.as_str());
     format!("access_groups:{team_id}:{}", ids.map_or(0, <[String]>::len))
 }
 
@@ -235,10 +245,12 @@ impl PatchPolicyChecks for Script {
         existing: Option<&str>,
         _caller: &TeamCaller,
     ) -> Result<(), CaughtFailure> {
-        let requested = requested.unwrap_or("");
-        let existing = existing.unwrap_or("");
-        self.record(format!("end_user_budget:{requested}:{existing}"));
-        if self.end_user_denied {
+        self.record(format!(
+            "end_user_budget:{}:{}",
+            requested.unwrap_or(""),
+            existing.unwrap_or("")
+        ));
+        if self.end_user == EndUserBehavior::Deny {
             return Err(http_error(
                 403,
                 String::from("end-user budget change denied"),
@@ -281,10 +293,10 @@ impl PermissionGrants for Script {
             "mcp_servers:{}",
             existing_key_permission.map_or(0, |grants| grants.mcp_servers.len())
         ));
-        if self.mcp_denied {
+        if self.mcp == McpBehavior::Deny {
             return Err(http_error(403, String::from("MCP access denied")));
         }
-        if self.normalize_mcp {
+        if self.mcp == McpBehavior::Normalize {
             let JsonData::Object(fields) = permission else {
                 return Err(http_error(500, String::from("permission is not an object")));
             };
@@ -318,7 +330,7 @@ impl PermissionGrants for Script {
     ) -> Result<(), CaughtFailure> {
         let mut names: Vec<&str> = Vec::new();
         if let Some(JsonData::Object(fields)) = permission {
-            for (name, _) in fields {
+            for name in fields.keys() {
                 names.push(name.as_str());
             }
         }
@@ -362,7 +374,9 @@ impl Harness {
             auth,
             principal,
             script: Script::new(),
-            settings: GeneralSettingsMap::from_value(&json!({})).expect("the empty settings map"),
+            settings: GeneralSettingsMap {
+                entries: BTreeMap::new(),
+            },
             reset: BudgetResetSettings::default(),
             timezones: TimeZoneDatabase::from_env(),
             writer: PostgresStore { pool: None },
