@@ -117,9 +117,10 @@ where
         } else {
             ClientKind::Sync
         };
-        match supplied.filter(|client| client.kind == expected) {
-            Some(client) => self.launch(call, prepared, target, client.transport),
-            None => self.launch(call, prepared, target, self.provider),
+        if let Some(client) = supplied.filter(|client| client.kind == expected) {
+            self.launch(call, prepared, target, client.transport)
+        } else {
+            self.launch(call, prepared, target, self.provider)
         }
     }
     fn launch<'run, T, R>(

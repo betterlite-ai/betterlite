@@ -49,79 +49,82 @@ pub(crate) struct ProductionCalls {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) state: Arc<ServerState>,
 }
-enum Routed<'executor> {
-    OpenAi(&'executor ChatDeployment, &'executor str),
-    Native(&'executor ChatDeployment),
-}
-
 #[async_trait]
 impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        match route(&self.executor, call.model, SPEECH_PROVIDERS)? {
-            Routed::Native(deployment) => {
-                speech::speech(self.state.as_ref(), call, deployment).await
-            }
-            Routed::OpenAi(deployment, model) => {
-                let request = SpeechRequest {
-                    model,
-                    input: call.input,
-                    voice: call.voice,
-                    options: call.options,
-                };
-                let response =
-                    run_speech(request, speech_connection(deployment), &self.executor).await?;
-                Ok(ServedSpeech {
-                    content_type: response.content_type,
-                    body: response.body,
-                    model_id: deployment.model_id.clone(),
-                    api_base: deployment.api_base.clone(),
-                })
-            }
+        let (deployment, model) = route(&self.executor, call.model, SPEECH_PROVIDERS)?;
+        if let Some(model) = model {
+            return openai_speech(&self.executor, deployment, model, call).await;
         }
+        speech::speech(self.state.as_ref(), call, deployment).await
     }
     async fn transcription(
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        match route(&self.executor, call.model, TRANSCRIPTION_PROVIDERS)? {
-            Routed::Native(deployment) => {
-                transcription::transcription(self.state.as_ref(), call, deployment).await
-            }
-            Routed::OpenAi(deployment, model) => {
-                let request = transcription_request(model, &call);
-                let exchange = TranscriptionCall {
-                    input: call.upload.filename.clone(),
-                    file: call.upload,
-                    connection: transcription_connection(deployment),
-                    boundary: Uuid::new_v4(),
-                };
-                let reply = run_transcription(&self.executor, &exchange, &request).await?;
-                Ok(ServedTranscription {
-                    response: reply.response,
-                    additional_headers: reply.provider_headers.additional_headers,
-                    model_id: deployment.model_id.clone(),
-                    api_base: deployment.api_base.clone(),
-                })
-            }
+        let (deployment, model) = route(&self.executor, call.model, TRANSCRIPTION_PROVIDERS)?;
+        match model {
+            None => transcription::transcription(self.state.as_ref(), call, deployment).await,
+            Some(model) => openai_transcription(&self.executor, deployment, model, call).await,
         }
     }
+}
+async fn openai_speech(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: SpeechCallInput<'_>,
+) -> Result<ServedSpeech, AudioFailure> {
+    let request = SpeechRequest {
+        model,
+        input: call.input,
+        voice: call.voice,
+        options: call.options,
+    };
+    let response = run_speech(request, speech_connection(deployment), executor).await?;
+    Ok(speech::served(response, deployment))
+}
+async fn openai_transcription(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: TranscriptionCallInput<'_>,
+) -> Result<ServedTranscription, AudioFailure> {
+    let request = transcription_request(model, &call);
+    let reply = run_transcription(
+        executor,
+        &TranscriptionCall {
+            input: call.upload.filename.clone(),
+            file: call.upload,
+            connection: transcription_connection(deployment),
+            boundary: Uuid::new_v4(),
+        },
+        &request,
+    )
+    .await?;
+    Ok(ServedTranscription {
+        response: reply.response,
+        additional_headers: reply.provider_headers.additional_headers,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
 }
 fn route<'executor>(
     executor: &'executor ChatExecutor,
     model: &str,
     providers: &[&str],
-) -> Result<Routed<'executor>, AudioFailure> {
+) -> Result<(&'executor ChatDeployment, Option<&'executor str>), AudioFailure> {
     let deployment = pick_deployment(executor, model).map_err(call_failure)?;
     if let Provider::OpenAi {
         model: provider_model,
     } = &deployment.provider
     {
-        return Ok(Routed::OpenAi(deployment, provider_model.as_str()));
+        return Ok((deployment, Some(provider_model.as_str())));
     }
     if !has_slug(&deployment.litellm_model, providers) {
         return Err(unsupported(deployment));
     }
-    Ok(Routed::Native(deployment))
+    Ok((deployment, None))
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,

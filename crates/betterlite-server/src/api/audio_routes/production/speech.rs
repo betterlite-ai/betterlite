@@ -97,7 +97,7 @@ fn request(call: &SpeechCallInput<'_>, deployment: &ChatDeployment) -> SpeechCal
     }
 }
 
-fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
+pub(super) fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
     ServedSpeech {
         content_type: content_type(&content.headers),
         body: stream::once(ready(Ok::<Vec<u8>, HttpError>(content.body))).boxed(),
