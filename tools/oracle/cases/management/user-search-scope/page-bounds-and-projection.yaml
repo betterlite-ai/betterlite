@@ -1,0 +1,36 @@
+# page defaults to 1 and page_size to 50, skip is (page-1)*page_size, the read takes created_at
+# descending without a tiebreaker, and each row carries exactly user_id and the nullable user_email.
+kind: helper
+name: user-search-scope-page-bounds-and-projection
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows:
+          - {user_id: u1, user_email: a@example.com}
+          - {user_id: u2, user_email: null}
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows: []
+        params: {page: 3, page_size: 7}
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows:
+          - {user_id: u3, user_email: null}
+        params: {page: 1, page_size: 100}
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows: []
+        params: {page: 2, page_size: 1}
+env: {}
+compare: {ignore: []}
