@@ -44,9 +44,12 @@ fn client(store: &PostgresStore) -> StoreTableClient<'_> {
     }
 }
 
-fn operations<'client, 'store: 'client>(
+fn operations<'client, 'store>(
     client: &'client StoreTableClient<'store>,
-) -> TableOps<'client, StoreTableClient<'store>> {
+) -> TableOps<'client, StoreTableClient<'store>>
+where
+    'store: 'client,
+{
     TableOps {
         database: Some(WriterPinnedClient::Writer(client)),
         ports: TablePorts {

@@ -180,8 +180,8 @@ impl UserInfoStore for FakeStore {
 
 pub struct FakeTeams {
     answer: Mutex<Option<TeamAnswer>>,
-    pub fail: bool,
-    pub calls: Mutex<Vec<Option<String>>>,
+    fail: bool,
+    calls: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeTeams {

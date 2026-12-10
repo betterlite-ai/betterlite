@@ -3,8 +3,7 @@ use chrono::Utc;
 use serde_json::json;
 
 use crate::user_info::admin::redacted_results_summary;
-use crate::user_info::error::UserInfoStoreError;
-use crate::user_info::source::{AdminRows, decode_admin_rows};
+use crate::user_info::source::{AdminRows, UserInfoStoreError, decode_admin_rows};
 use crate::user_info::v1;
 
 use super::support::{

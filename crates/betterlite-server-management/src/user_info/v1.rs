@@ -132,7 +132,7 @@ fn user_payload(
     row: &LiteLLMUserTable,
     usage: &BTreeMap<String, ModelBudgetUsage>,
 ) -> Result<Payload, UserInfoError> {
-    let mut payload = json_of(row)?;
+    let mut payload: Payload = json_of(row)?;
     let redacted = redact_scim_metadata(row.metadata.as_ref());
     payload
         .0

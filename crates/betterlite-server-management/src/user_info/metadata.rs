@@ -1,4 +1,3 @@
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use serde::Serialize;
 use serde::de::DeserializeOwned;

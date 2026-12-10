@@ -88,7 +88,7 @@ async fn postgres_reads_the_user_info_sources() {
     let tokens: Vec<&str> = keys
         .iter()
         .filter_map(|key| key.token.as_ref())
-        .map(|token| token.expose_secret().as_str())
+        .map(|token| token.expose_secret())
         .collect();
     assert_eq!(tokens.len(), 2);
     assert!(tokens.contains(&"hash-1"));
