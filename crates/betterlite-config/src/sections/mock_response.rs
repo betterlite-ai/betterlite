@@ -148,7 +148,7 @@ impl Section for Raw {
                 mock_response,
                 mock_timeout: flag,
             } = deployment.litellm_params;
-            mock_timeouts.push(mock_timeout(flag, index)?);
+            mock_timeouts.push(mock_timeout(flag.as_ref(), index)?);
             deployments.push(
                 mock_response
                     .map(|response| resolve(response, index, lookup))
@@ -184,10 +184,10 @@ where
 }
 
 // LiteLLM compares mock_timeout with `is True`, so only a YAML boolean turns the mock on
-fn mock_timeout(flag: Option<RawTimeout>, index: usize) -> Result<bool, ConfigError> {
+fn mock_timeout(flag: Option<&RawTimeout>, index: usize) -> Result<bool, ConfigError> {
     match flag {
         None => Ok(false),
-        Some(RawTimeout::Boolean(on)) => Ok(on),
+        Some(RawTimeout::Boolean(on)) => Ok(*on),
         Some(RawTimeout::Other(_ignored)) => Err(ConfigError::InvalidScalar {
             path: format!("model_list.{index}.litellm_params.mock_timeout"),
             value: false,
