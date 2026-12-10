@@ -19,9 +19,12 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    proxy_budget_rescheduler_min_time: Option<RawInteger>,
-    proxy_budget_rescheduler_max_time: Option<RawInteger>,
-    proxy_batch_write_at: Option<RawInteger>,
+    #[serde(rename = "proxy_budget_rescheduler_min_time")]
+    min_time: Option<RawInteger>,
+    #[serde(rename = "proxy_budget_rescheduler_max_time")]
+    max_time: Option<RawInteger>,
+    #[serde(rename = "proxy_batch_write_at")]
+    batch_write_at: Option<RawInteger>,
     disable_reset_budget: Option<RawFlag>,
 }
 
@@ -43,7 +46,9 @@ enum RawFlag {
 // the values the background jobs resolve at startup; absent or null leaves the env and default to startup
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    // ast-grep-ignore: no-long-names
     pub proxy_budget_rescheduler_min_time: Option<i64>,
+    // ast-grep-ignore: no-long-names
     pub proxy_budget_rescheduler_max_time: Option<i64>,
     pub proxy_batch_write_at: Option<i64>,
     pub disable_reset_budget: Option<bool>,
@@ -68,15 +73,11 @@ impl Section for Raw {
             }
         };
         Ok(Settings {
-            proxy_budget_rescheduler_min_time: integer(
-                general.proxy_budget_rescheduler_min_time,
-                MIN_TIME_PATH,
-            )?,
-            proxy_budget_rescheduler_max_time: integer(
-                general.proxy_budget_rescheduler_max_time,
-                MAX_TIME_PATH,
-            )?,
-            proxy_batch_write_at: integer(general.proxy_batch_write_at, BATCH_WRITE_PATH)?,
+            // ast-grep-ignore: no-long-names
+            proxy_budget_rescheduler_min_time: integer(general.min_time, MIN_TIME_PATH)?,
+            // ast-grep-ignore: no-long-names
+            proxy_budget_rescheduler_max_time: integer(general.max_time, MAX_TIME_PATH)?,
+            proxy_batch_write_at: integer(general.batch_write_at, BATCH_WRITE_PATH)?,
             disable_reset_budget,
         })
     }
