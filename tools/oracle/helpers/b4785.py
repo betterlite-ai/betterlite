@@ -4,6 +4,8 @@ from typing import Final, TypedDict
 from fastapi import HTTPException
 from litellm.proxy.a2a.agent_card import (
     SUPPORTED_A2A_PROTOCOL_VERSIONS as SUPPORTED_VERSIONS,
+)
+from litellm.proxy.a2a.agent_card import (
     merge_agent_card,
     normalize_protocol_version,
 )
