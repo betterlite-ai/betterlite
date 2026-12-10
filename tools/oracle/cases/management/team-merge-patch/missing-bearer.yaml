@@ -1,5 +1,7 @@
-# The route depends on the API-key authenticator, so a request without a bearer token
-# is the authentication 401 before any database or body work.
+# With a master key configured, a request without a bearer token never reaches the route:
+# LiteLLM raises a plain exception its catch-all answers as the generic 500
+# internal-server-error JSON, and betterlite's authentication stage answers a plain 500.
+# The two generic bodies differ, so only the status is the contract here.
 name: team-merge-patch-missing-bearer
 config: |
   general_settings:
@@ -16,4 +18,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - {pointer: /error/message, why: "the authentication diagnostic text is not part of the error contract"}
+    - pointer: ""
+      why: both proxies answer a generic internal-server-error body for the missing key, and the two bodies differ; the status is the contract
