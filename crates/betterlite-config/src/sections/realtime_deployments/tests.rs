@@ -68,9 +68,18 @@ model_list:
   - model_name: unset
     litellm_params:
       model: azure/probe
+  - model_name: bare
 ";
     let loaded = settings(source, &[]).unwrap();
-    assert_eq!(loaded.deployments, [None, None]);
+    assert_eq!(loaded.deployments, [None, None, None]);
+}
+
+#[rstest]
+#[case::absent("router_settings: {}\n")]
+#[case::empty("model_list: []\n")]
+fn a_config_without_deployments_has_an_empty_list(#[case] source: &str) {
+    let loaded = settings(source, &[]).unwrap();
+    assert!(loaded.deployments.is_empty());
 }
 
 #[test]
@@ -92,6 +101,26 @@ fn a_protocol_that_is_not_a_string_names_its_path(#[case] value: &str) {
     let error = settings(&source, &[]).unwrap_err();
     assert!(
         error.contains("model_list.0.litellm_params.realtime_protocol"),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_wrong_type_on_a_later_deployment_names_its_index() {
+    let source = "\
+model_list:
+  - model_name: first
+    litellm_params:
+      model: azure/first
+      realtime_protocol: GA
+  - model_name: second
+    litellm_params:
+      model: azure/second
+      realtime_protocol: 1
+";
+    let error = settings(source, &[]).unwrap_err();
+    assert!(
+        error.contains("model_list.1.litellm_params.realtime_protocol"),
         "got {error}"
     );
 }
