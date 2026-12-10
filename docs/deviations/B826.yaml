@@ -11,14 +11,6 @@ deviations:
       before the guard.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L111
   - what: >-
-      POST /organization/new answers 404 on the production router: betterlite's route admission does
-      not list the path, so the route-match gate refuses it before authentication. The handler itself is
-      mounted and is reached through the router's direct mount, which is how the native tests call it.
-    why: >-
-      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
-      that own route admission. Organization creation cannot be listed there from here.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L360-L365
-  - what: >-
       A body carrying the JSON literals NaN, Infinity or -Infinity is refused with a 422 body instead of
       reaching the max_budget and soft_budget range checks. Python's json.loads accepts those literals and
       the handler then answers 400 "must be a non-negative finite number. Received: nan".
