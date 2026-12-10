@@ -1,0 +1,224 @@
+use std::collections::BTreeMap;
+use std::iter::once;
+
+use betterlite::proxy_cli::args::Cli;
+use clap::Parser as _;
+use serde::Deserialize;
+
+use super::dockerfile::Dockerfile;
+use super::inputs::Stack;
+use super::repository::Repository;
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Compose {
+    pub(super) services: BTreeMap<String, Service>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Service {
+    pub(super) build: Option<Build>,
+    pub(super) image: Option<String>,
+    pub(super) command: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) environment: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) volumes: Vec<String>,
+    pub(super) healthcheck: Option<Healthcheck>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct Build {
+    pub(super) context: Option<String>,
+    pub(super) dockerfile: Option<String>,
+    pub(super) target: Option<String>,
+    #[serde(default)]
+    pub(super) args: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) additional_contexts: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct Healthcheck {
+    pub(super) test: Probe,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Probe {
+    List(Vec<String>),
+    Text(String),
+}
+
+#[derive(Deserialize)]
+pub(super) struct Prometheus {
+    pub(super) scrape_configs: Vec<Scrape>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Scrape {
+    pub(super) static_configs: Vec<Targets>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Targets {
+    pub(super) targets: Vec<String>,
+}
+
+impl Compose {
+    pub(super) fn read(repo: &Repository, stack: Stack) -> Self {
+        stack
+            .files()
+            .iter()
+            .fold(Self::default(), |mut base, file| {
+                base.merge(repo.yaml(file));
+                base
+            })
+    }
+
+    pub(super) fn merge(&mut self, overlay: Self) {
+        overlay.services.into_iter().for_each(|(name, service)| {
+            if let Some(base) = self.services.get_mut(&name) {
+                base.merge(service);
+            } else {
+                self.services.insert(name, service);
+            }
+        });
+    }
+}
+
+impl Service {
+    pub(super) fn assert_bind_mounts(&self, repo: &Repository) {
+        let missing = self
+            .bind_mounts()
+            .into_iter()
+            .map(|(source, _destination)| repo.packaging.join(source))
+            .filter(|path| !path.is_file())
+            .collect::<Vec<_>>();
+        assert!(missing.is_empty(), "missing bind mounts: {missing:?}");
+    }
+
+    pub(super) fn assert_liveliness(&self, repo: &Repository) {
+        if self.build.is_none() {
+            return;
+        }
+        let Some(healthcheck) = &self.healthcheck else {
+            return;
+        };
+        let test = healthcheck.test.text();
+        assert!(test.contains("/health/liveliness"), "healthcheck: {test}");
+        let port = self.port(repo).to_string();
+        assert!(
+            test.split(|character: char| !character.is_ascii_digit())
+                .any(|number| number == port),
+            "healthcheck does not name port {port}: {test}"
+        );
+        assert!(
+            !test.to_lowercase().contains("python"),
+            "native healthcheck invokes Python: {test}"
+        );
+    }
+
+    fn merge(&mut self, overlay: Self) {
+        if let Some(build) = overlay.build {
+            if let Some(base) = &mut self.build {
+                base.merge(build);
+            } else {
+                self.build = Some(build);
+            }
+        }
+        self.image = overlay.image.or(self.image.take());
+        self.command = overlay.command.or(self.command.take());
+        self.healthcheck = overlay.healthcheck.or(self.healthcheck.take());
+        self.environment.extend(overlay.environment);
+        let mut volumes = self
+            .volumes
+            .drain(..)
+            .map(|volume| {
+                let destination = volume
+                    .split(':')
+                    .nth(1)
+                    .expect("volume needs container path")
+                    .to_owned();
+                (destination, volume)
+            })
+            .collect::<BTreeMap<_, _>>();
+        volumes.extend(overlay.volumes.into_iter().map(|volume| {
+            let destination = volume
+                .split(':')
+                .nth(1)
+                .expect("volume needs container path")
+                .to_owned();
+            (destination, volume)
+        }));
+        self.volumes = volumes.into_values().collect();
+    }
+
+    pub(super) fn bind_mounts(&self) -> Vec<(&str, &str)> {
+        self.volumes
+            .iter()
+            .filter_map(|volume| {
+                let (source, rest) = volume.split_once(':').expect("volume needs container path");
+                let destination = rest.split(':').next().unwrap();
+                source.starts_with("./").then_some((source, destination))
+            })
+            .collect()
+    }
+
+    pub(super) fn config_mount(&self, path: &str) -> &str {
+        self.bind_mounts()
+            .into_iter()
+            .find(|(_source, destination)| *destination == path)
+            .map(|(source, _destination)| source)
+            .unwrap_or_else(|| panic!("--config {path} has no bind mount in this service"))
+    }
+
+    pub(super) fn port(&self, repo: &Repository) -> u16 {
+        let command = self.command.clone().unwrap_or_else(|| {
+            self.build
+                .as_ref()
+                .expect("service needs a command or a build")
+                .dockerfile(repo)
+                .array("CMD")
+        });
+        parse_command(&command)
+            .port
+            .expect("service must specify --port")
+    }
+}
+
+impl Build {
+    fn merge(&mut self, overlay: Self) {
+        self.context = overlay.context.or(self.context.take());
+        self.dockerfile = overlay.dockerfile.or(self.dockerfile.take());
+        self.target = overlay.target.or(self.target.take());
+        self.args.extend(overlay.args);
+        self.additional_contexts.extend(overlay.additional_contexts);
+    }
+
+    pub(super) fn dockerfile(&self, repo: &Repository) -> Dockerfile {
+        let context = repo.packaging.join(self.context.as_deref().unwrap_or("."));
+        Dockerfile::read(&context.join(self.dockerfile.as_deref().unwrap_or("Dockerfile")))
+    }
+}
+
+impl Probe {
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::List(words) => words.join(" "),
+            Self::Text(text) => text.clone(),
+        }
+    }
+}
+
+pub(super) fn parse_command(arguments: &[String]) -> Cli {
+    Cli::try_parse_from(once("betterlite").chain(arguments.iter().map(String::as_str)))
+        .unwrap_or_else(|error| panic!("command {arguments:?}: {error}"))
+}
+
+pub(super) fn image_repository(image: &str) -> &str {
+    let without_digest = image.split('@').next().unwrap();
+    match without_digest.rsplit_once(':') {
+        Some((repository, tag)) if !tag.contains('/') => repository,
+        Some(_) | None => without_digest,
+    }
+}
