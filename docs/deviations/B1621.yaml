@@ -23,8 +23,8 @@ deviations:
       the proxy starts with that key set to null.
     why: >-
       The shared config resolution (B002) refuses a reference it cannot resolve, so a typo cannot silently send a null
-      budget or model list; a deployment whose referenced variable is always set loads the same default_team_params as
-      LiteLLM.
+      budget or model list; a deployment whose referenced variable is always set creates the same team limits as
+      LiteLLM, since a reference to a declared numeric field is read through the shared parser as that field's type.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
 kept_bugs:
