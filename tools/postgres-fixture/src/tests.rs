@@ -347,7 +347,7 @@ fn seeds_without_metadata_parse_to_the_empty_default() {
 #[test]
 fn unknown_null_list_names_fail_to_parse() {
     let parsed: Result<DatabaseFixture, _> = serde_json::from_str(
-        r#"{"seed": {"teams": [{"team_id": "team", "null_lists": ["modles"]}]}}"#,
+        r#"{"seed": {"teams": [{"team_id": "team", "null_lists": ["owners"]}]}}"#,
     );
     let error = parsed.unwrap_err();
     assert!(error.is_data());

@@ -115,7 +115,7 @@ pub struct UserRow {
 
 // TeamRowWire in seed_sql reads the null_lists key the row itself has no field for
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "crate::seed_sql::TeamRowWire")]
+#[serde(try_from = "crate::seed_sql::TeamRowWire")]
 pub struct TeamRow {
     pub team_id: String,
     pub team_alias: Option<String>,

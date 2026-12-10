@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use secrecy::ExposeSecret as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
@@ -61,7 +61,7 @@ const ROLE_UPDATE: &str =
 
 const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
 
-// a team seed's null_lists rides on the row metadata until the insert, and seed_base_rows strips it before the metadata update
+// a team seed's null_lists rides on the row metadata until the insert, and seed_team strips it before the metadata update
 pub(crate) const NULL_LISTS_METADATA: &str = "$betterlite_null_lists";
 const TEAM_LIST_COLUMNS: [&str; 3] = ["admins", "members", "models"];
 
@@ -73,7 +73,7 @@ pub(crate) struct TeamRowWire {
     team_alias: Option<String>,
     #[serde(default)]
     models: Vec<String>,
-    #[serde(default, deserialize_with = "list_columns")]
+    #[serde(default)]
     null_lists: Vec<String>,
     #[serde(default)]
     access_group_ids: Vec<String>,
@@ -81,34 +81,30 @@ pub(crate) struct TeamRowWire {
     metadata: BTreeMap<String, JsonPayload>,
 }
 
-impl From<TeamRowWire> for TeamRow {
-    fn from(wire: TeamRowWire) -> Self {
+impl TryFrom<TeamRowWire> for TeamRow {
+    type Error = String;
+
+    fn try_from(wire: TeamRowWire) -> Result<Self, Self::Error> {
+        let unknown = wire
+            .null_lists
+            .iter()
+            .find(|name| !TEAM_LIST_COLUMNS.contains(&name.as_str()));
+        if let Some(name) = unknown {
+            return Err(format!("unknown team list column {name}"));
+        }
         let mut metadata = wire.metadata;
         if !wire.null_lists.is_empty() {
             let names = wire.null_lists.into_iter().map(JsonPayload::Text).collect();
             metadata.insert(NULL_LISTS_METADATA.to_owned(), JsonPayload::Array(names));
         }
-        Self {
+        Ok(Self {
             team_id: wire.team_id,
             team_alias: wire.team_alias,
             models: wire.models,
             access_group_ids: wire.access_group_ids,
             metadata,
-        }
+        })
     }
-}
-
-fn list_columns<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    let names = Vec::<String>::deserialize(deserializer)?;
-    let unknown = names
-        .iter()
-        .find(|name| !TEAM_LIST_COLUMNS.contains(&name.as_str()));
-    if let Some(name) = unknown {
-        return Err(serde::de::Error::custom(format!(
-            "unknown team list column {name}"
-        )));
-    }
-    Ok(names)
 }
 
 // one line per table, in the order the statements insert the rows
@@ -130,20 +126,24 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
 async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
-    // a row that names no NULL list keeps the legacy write: models from the seed, admins and members NULL
     for row in &seed.teams {
-        let mut metadata = row.metadata.clone();
-        let null_lists = take_null_lists(&mut metadata);
-        let opted_in = !null_lists.is_empty();
-        let no_lists: &[String] = &[];
-        let models = (!null_lists.contains("models")).then_some(row.models.as_slice());
-        let admins = (opted_in && !null_lists.contains("admins")).then_some(no_lists);
-        let members = (opted_in && !null_lists.contains("members")).then_some(no_lists);
-        let params: &[&(dyn ToSql + Sync)] = &[&row.team_id, &row.team_alias, &models, &admins, &members];
-        execute(client, TEAMS_INSERT, params).await?;
-        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &metadata).await?;
+        seed_team(client, row).await?;
     }
     Ok(())
+}
+
+// a team row that names no NULL list keeps the legacy write: models from the seed, admins and members NULL
+#[rustfmt::skip]
+async fn seed_team(client: &Client, row: &TeamRow) -> Result<(), FixtureError> {
+    let mut metadata = row.metadata.clone();
+    let null_lists = take_null_lists(&mut metadata);
+    let opted_in = !null_lists.is_empty();
+    let no_lists: &[String] = &[];
+    let models = (!null_lists.contains("models")).then_some(row.models.as_slice());
+    let admins = (opted_in && !null_lists.contains("admins")).then_some(no_lists);
+    let members = (opted_in && !null_lists.contains("members")).then_some(no_lists);
+    execute(client, TEAMS_INSERT, &[&row.team_id, &row.team_alias, &models, &admins, &members]).await?;
+    set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &metadata).await
 }
 
 // the marker is ours, so a value of another shape is dropped with it rather than failed
