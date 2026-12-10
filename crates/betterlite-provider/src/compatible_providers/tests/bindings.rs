@@ -252,3 +252,44 @@ async fn host_authorization_override_policy(#[case] slug: &str, #[case] expected
         expected
     );
 }
+
+#[tokio::test]
+async fn gdc_transform_strips_provider_prefix() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gdc/gemini","api_base":"https://mock.test/v1/projects/tenant/locations/region/chat/completions","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "gdc",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert_eq!(body.get("model"), Some(&Json::Text(String::from("gemini"))));
+}
+
+#[tokio::test]
+async fn heroku_transform_collapses_text_parts() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "heroku",
+        &selected,
+        r#"{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#,
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    let Json::List(messages) = body.get("messages").unwrap() else {
+        panic!("messages")
+    };
+    let Json::Object(message) = messages.first().unwrap() else {
+        panic!("message")
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&Json::Text(String::from("hi")))
+    );
+}

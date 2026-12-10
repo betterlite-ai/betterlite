@@ -91,8 +91,14 @@ async fn assert_policy(provider: &str, policy: &ResponsesProviderConfig<'_>) {
     }
 }
 
+#[rstest]
+#[case::openai("openai", "openai")]
+#[case::json("prism", "json_provider")]
 #[tokio::test]
-async fn responses_factory_keeps_names_and_endpoint_eligibility() {
+async fn responses_factory_keeps_names_and_endpoint_eligibility(
+    #[case] provider: &str,
+    #[case] name: &str,
+) {
     use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
     let environment =
         BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("openai-key"))]);
@@ -103,34 +109,36 @@ async fn responses_factory_keeps_names_and_endpoint_eligibility() {
         copilot_native: false,
         normalize: Ok,
     };
-    for (provider, name) in [("openai", "openai"), ("prism", "json_provider")] {
-        let request = ConfigRequest {
-            model: "fixture",
-            provider,
-            api_base: None,
-            model_info: &JsonValue::Null,
-        };
-        let policy = configs.create_config(&request).unwrap();
-        assert_eq!(policy.name(), name);
-        assert!(
-            configs
-                .responses_api_config("fixture", provider, None)
-                .is_some()
-        );
-        if provider == "openai" {
-            let headers = policy
-                .validate_environment(Headers::new(), "fixture", &CreateParams::default())
-                .await
-                .unwrap();
-            assert_eq!(
-                headers.get("Authorization").map(String::as_str),
-                Some("Bearer openai-key")
-            );
-        }
+    let request = ConfigRequest {
+        model: "fixture",
+        provider,
+        api_base: None,
+        model_info: &JsonValue::Null,
+    };
+    let policy = configs.create_config(&request).unwrap();
+    assert_eq!(policy.name(), name);
+    assert!(
+        configs
+            .responses_api_config("fixture", provider, None)
+            .is_some()
+    );
+    if provider == "openai" {
+        assert_openai_key(&policy).await;
     }
     assert!(
         configs
             .responses_api_config("fixture", "scx-ai", None)
             .is_none()
+    );
+}
+
+async fn assert_openai_key(policy: &ResponsesProviderConfig<'_>) {
+    let headers = policy
+        .validate_environment(Headers::new(), "fixture", &CreateParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer openai-key")
     );
 }

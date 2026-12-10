@@ -5,7 +5,7 @@ use crate::sections::Section;
 use crate::sections::{
     agent_host_settings, cometapi_embedding_credentials, compatible_embedding_settings,
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
-    openai_like_settings,
+    openai_like_settings, resource_sdk_settings,
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -111,15 +111,11 @@ impl Settings {
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
-        match identity {
+        let (base, own, environment) = match identity {
             CompatibleIdentity::Bytez => (
                 None,
-                first_secret([
-                    api_key,
-                    self.bytez_key.as_ref(),
-                    self.bytez_api_key_environment.as_ref(),
-                    self.api_key.as_ref(),
-                ]),
+                self.bytez_key.as_ref(),
+                self.bytez_api_key_environment.as_ref(),
             ),
             CompatibleIdentity::Gdc => (
                 first_text([
@@ -130,24 +126,26 @@ impl Settings {
                     self.gdc_api_base_environment.as_deref(),
                     self.api_base.as_deref(),
                 ]),
-                first_secret([
-                    api_key,
-                    self.gdc_key.as_ref(),
-                    self.gdc_api_key_environment.as_ref(),
-                    self.api_key.as_ref(),
-                ]),
+                self.gdc_key.as_ref(),
+                self.gdc_api_key_environment.as_ref(),
             ),
             CompatibleIdentity::Cometapi => (
                 Some(self.cometapi_base(api_base)),
-                first_secret([
-                    api_key,
-                    self.cometapi_key.as_ref(),
-                    self.cometapi_credentials.api_key.as_ref(),
-                    self.api_key.as_ref(),
-                ]),
+                self.cometapi_key.as_ref(),
+                self.cometapi_credentials.api_key.as_ref(),
             ),
-            CompatibleIdentity::Compactifai => self.compactifai_identity(api_base, api_key),
-        }
+            CompatibleIdentity::Compactifai => {
+                let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
+                return (
+                    Some(base),
+                    first_secret([Some(&host_key), self.api_key.as_ref(), None, None]),
+                );
+            }
+        };
+        (
+            base,
+            first_secret([api_key, own, environment, self.api_key.as_ref()]),
+        )
     }
 
     #[must_use]
@@ -156,28 +154,22 @@ impl Settings {
         provider: ProviderId,
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
+    ) -> JsonProviderCredentials {
         let configured = self.json_provider_credentials.get(&provider);
-        (
-            api_base
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .or_else(|| configured.and_then(|values| values.api_base.clone())),
-            api_key
-                .filter(|value| !value.expose_secret().is_empty())
-                .cloned()
-                .or_else(|| configured.and_then(|values| values.api_key.clone())),
-        )
-    }
-
-    fn compactifai_identity(
-        &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
-        let key = first_secret([Some(&host_key), self.api_key.as_ref(), None, None]);
-        (Some(base), key)
+        JsonProviderCredentials {
+            api_base: first_text([
+                api_base,
+                configured.and_then(|values| values.api_base.as_deref()),
+                None,
+                None,
+            ]),
+            api_key: first_secret([
+                api_key,
+                configured.and_then(|values| values.api_key.as_ref()),
+                None,
+                None,
+            ]),
+        }
     }
 
     fn cometapi_base(&self, api_base: Option<&str>) -> String {
@@ -214,8 +206,27 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let components =
-            settings_loader::convert_components(self.model_list, &self.litellm_settings, lookup)?;
-        settings_loader::build_settings(self.litellm_settings, components, lookup)
+        let raw = self.litellm_settings;
+        let resource = resource_sdk_settings::Raw {
+            settings: resource_sdk_settings::RawSettings {
+                api_base: raw.api_base.clone(),
+                api_version: raw.api_version.clone(),
+                api_key: raw.api_key.clone(),
+                openai_key: raw.openai_key.clone(),
+                azure_key: raw.azure_key.clone(),
+                organization: raw.organization.clone(),
+                vertex_project: raw.vertex_project.clone(),
+                vertex_location: raw.vertex_location.clone(),
+            },
+        }
+        .convert(lookup)?;
+        let (agent_hosts, hosted_chat) = settings_loader::host_components(&raw, lookup)?;
+        let (gdc, gdc_models) = settings_loader::gdc_components(self.model_list, &raw, lookup)?;
+        let mut settings = settings_loader::build_settings(raw, resource, lookup)?;
+        settings.agent_hosts = agent_hosts;
+        settings.hosted_chat = hosted_chat;
+        settings.gdc = gdc;
+        settings.gdc_models = gdc_models;
+        Ok(settings)
     }
 }

@@ -98,18 +98,23 @@ impl Parameters<'_> {
                 supports_reasoning: self.capabilities.supports_reasoning,
             })?;
         } else {
-            mapped = self.map_host(listed)?;
+            self.map_host(listed, &mut mapped)?;
         }
         mapped.extend(listed.provider_fields.clone());
         Ok(mapped)
     }
 
-    fn map_host(&self, listed: &StandardParameters) -> Result<Object, BindingError> {
+    fn map_host(
+        &self,
+        listed: &StandardParameters,
+        output: &mut Object,
+    ) -> Result<(), BindingError> {
         let input = convert(&listed.standard)?;
         if self.provider == ProviderId::GradientAi {
             let mut mapped = OpenAiObject::new();
             GradientAiConfig::map_params(&input, &mut mapped, listed.call_drop)?;
-            return Ok(convert(mapped)?);
+            *output = convert(mapped)?;
+            return Ok(());
         }
         let mut mapped = IndexMap::new();
         if self.provider == ProviderId::FeatherlessAi {
@@ -124,9 +129,11 @@ impl Parameters<'_> {
         } else if matches!(self.provider, ProviderId::Baseten | ProviderId::Cerebras) {
             map_renaming_token_limit(&input, &mut mapped, &self.supported());
         } else {
-            return self.map_parent(listed);
+            *output = self.map_parent(listed)?;
+            return Ok(());
         }
-        Ok(convert(mapped)?)
+        *output = convert(mapped)?;
+        Ok(())
     }
 
     fn map_parent(&self, listed: &StandardParameters) -> Result<Object, BindingError> {

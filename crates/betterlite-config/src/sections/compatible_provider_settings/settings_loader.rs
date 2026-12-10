@@ -14,47 +14,7 @@ use secrecy::SecretString;
 
 use super::{JsonProviderCredentials, RawDeployment, RawSettings, Settings};
 
-pub(super) struct Components {
-    resource: resource_sdk_settings::Settings,
-    agent_hosts: agent_host_settings::Settings,
-    gdc: gdc_settings::Settings,
-    gdc_models: BTreeMap<String, gdc_settings::CallSettings>,
-    hosted_chat: hosted_chat_settings::Settings,
-}
-
-pub(super) fn convert_components<L>(
-    model_list: Vec<RawDeployment>,
-    raw: &RawSettings,
-    lookup: &L,
-) -> Result<Components, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let resource = resource_sdk_settings::Raw {
-        settings: resource_sdk_settings::RawSettings {
-            api_base: raw.api_base.clone(),
-            api_version: raw.api_version.clone(),
-            api_key: raw.api_key.clone(),
-            openai_key: raw.openai_key.clone(),
-            azure_key: raw.azure_key.clone(),
-            organization: raw.organization.clone(),
-            vertex_project: raw.vertex_project.clone(),
-            vertex_location: raw.vertex_location.clone(),
-        },
-    }
-    .convert(lookup)?;
-    let (agent_hosts, hosted_chat) = host_components(raw, lookup)?;
-    let (gdc, gdc_models) = gdc_components(model_list, raw, lookup)?;
-    Ok(Components {
-        resource,
-        agent_hosts,
-        gdc,
-        gdc_models,
-        hosted_chat,
-    })
-}
-
-fn gdc_components<L: EnvironmentLookup>(
+pub(super) fn gdc_components<L: EnvironmentLookup>(
     model_list: Vec<RawDeployment>,
     raw: &RawSettings,
     lookup: &L,
@@ -92,7 +52,7 @@ fn gdc_components<L: EnvironmentLookup>(
     Ok((gdc, gdc_models))
 }
 
-fn host_components<L>(
+pub(super) fn host_components<L>(
     raw: &RawSettings,
     lookup: &L,
 ) -> Result<
@@ -145,15 +105,15 @@ where
 
 pub(super) fn build_settings<L>(
     raw: RawSettings,
-    components: Components,
+    resource: resource_sdk_settings::Settings,
     lookup: &L,
 ) -> Result<Settings, ConfigError>
 where
     L: EnvironmentLookup,
 {
     Ok(Settings {
-        api_base: components.resource.api_base,
-        api_key: components.resource.api_key,
+        api_base: resource.api_base,
+        api_key: resource.api_key,
         openai_like_key: resolve_secret(
             raw.openai_like_key,
             "litellm_settings.openai_like_key",
@@ -164,11 +124,7 @@ where
         gdc_api_base: raw.gdc_api_base,
         bytez_key: resolve_secret(raw.bytez_key, "litellm_settings.bytez_key", lookup)?,
         openai_like: openai_like_settings::Raw::default().convert(lookup)?,
-        agent_hosts: components.agent_hosts,
-        gdc: components.gdc,
-        gdc_models: components.gdc_models,
         host_identity: host_identity_settings::Raw::default().convert(lookup)?,
-        hosted_chat: components.hosted_chat,
         deepseek: deepseek_identity::Raw::default().convert(lookup)?,
         cometapi_credentials: cometapi_embedding_credentials::Raw::default().convert(lookup)?,
         compatible_embedding: compatible_embedding_settings::Raw::default().convert(lookup)?,
@@ -188,6 +144,7 @@ where
             .map(SecretString::from),
         provider_environment: provider_environment(lookup),
         json_provider_credentials: json_provider_credentials(lookup),
+        ..Settings::default()
     })
 }
 

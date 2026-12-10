@@ -21,7 +21,6 @@ use crate::embedding_rerank_providers::request::{http_headers, url};
 use crate::embedding_rerank_providers::{Call, Decode, EmbeddingRerankPrepared};
 
 mod config;
-#[cfg(test)]
 mod tests;
 mod voyage;
 

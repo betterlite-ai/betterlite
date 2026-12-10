@@ -46,8 +46,7 @@ pub struct CompatiblePrepared {
     inner: Box<PreparedRequest>,
 }
 
-// An inherent EXTENDED_SLUGS constant supplied by B039 takes precedence over this
-// trait default, so its module can extend registration without editing this file.
+// B039 can override this trait default with an inherent EXTENDED_SLUGS constant in its own module.
 pub trait AdditionalProviders {
     const EXTENDED_SLUGS: &'static [&'static str] = &[];
 }

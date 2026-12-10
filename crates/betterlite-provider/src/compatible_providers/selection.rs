@@ -61,6 +61,5 @@ pub(super) fn select(
     Ok(None)
 }
 
-#[cfg(test)]
 #[path = "tests/selection.rs"]
 mod tests;

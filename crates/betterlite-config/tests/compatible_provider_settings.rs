@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::compatible_provider_settings::{CompatibleIdentity, Settings};
+use betterlite_config::sections::compatible_provider_settings::{
+    CompatibleIdentity, JsonProviderCredentials, Settings,
+};
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -209,7 +211,10 @@ fn resolves_json_descriptor_environment_fields() {
             ("PUBLICAI_API_KEY", "environment-key"),
         ],
     );
-    let (base, key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
+    let JsonProviderCredentials {
+        api_base: base,
+        api_key: key,
+    } = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
     assert_eq!(base.as_deref(), Some("https://publicai.test/v1"));
     assert_eq!(
         key.as_ref().map(SecretString::expose_secret),
@@ -262,8 +267,10 @@ fn json_credentials_fall_through_empty_call_values(#[case] base: &str, #[case] k
         ],
     );
     let explicit = SecretString::from(key.to_owned());
-    let (resolved_base, resolved_key) =
-        loaded.resolve_json_provider(ProviderId::Publicai, Some(base), Some(&explicit));
+    let JsonProviderCredentials {
+        api_base: resolved_base,
+        api_key: resolved_key,
+    } = loaded.resolve_json_provider(ProviderId::Publicai, Some(base), Some(&explicit));
     assert_eq!(
         resolved_base.as_deref(),
         Some(if base.is_empty() {
@@ -288,7 +295,10 @@ fn empty_environment_values_do_not_override_descriptor_defaults() {
             ("CEREBRAS_API_KEY", ""),
         ],
     );
-    let (base, key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
+    let JsonProviderCredentials {
+        api_base: base,
+        api_key: key,
+    } = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
     assert!(base.as_deref().is_some_and(|value| !value.is_empty()));
     assert!(key.is_none());
     assert!(!loaded.provider_environment.contains_key("CEREBRAS_API_KEY"));

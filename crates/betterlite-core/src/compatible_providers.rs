@@ -53,41 +53,36 @@ pub fn api_binding(
     endpoint: ApiEndpoint,
     registry: &JSONProviderRegistry,
 ) -> Option<ApiBinding> {
-    let identity = ProviderIdentity::Enum(provider);
-    match endpoint {
-        ApiEndpoint::Embeddings => compatible_api_selection::embedding_api_policy(provider)
-            .map(ApiBinding::Native)
-            .or_else(|| json_binding(provider, endpoint, registry)),
-        ApiEndpoint::Images => compatible_api_selection::image_generation_api_policy(provider)
-            .map(ApiBinding::Native)
-            .or_else(|| json_binding(provider, endpoint, registry)),
-        ApiEndpoint::Messages => compatible_api_selection::messages_api_policy(provider, registry)
-            .map(ApiBinding::Messages),
-        ApiEndpoint::Rerank => compatible_api_selection::rerank_api_policy(provider)
-            .map(ApiBinding::Native)
-            .or_else(|| json_binding(provider, endpoint, registry)),
-        ApiEndpoint::Responses => {
-            compatible_api_selection::responses_api_policy(identity, |_| None, registry)
-                .map(ApiBinding::Responses)
+    let (native, path) = match endpoint {
+        ApiEndpoint::Embeddings => (
+            compatible_api_selection::embedding_api_policy(provider).map(ApiBinding::Native),
+            "/v1/embeddings",
+        ),
+        ApiEndpoint::Images => (
+            compatible_api_selection::image_generation_api_policy(provider).map(ApiBinding::Native),
+            "/v1/images/generations",
+        ),
+        ApiEndpoint::Rerank => (
+            compatible_api_selection::rerank_api_policy(provider).map(ApiBinding::Native),
+            "/v1/rerank",
+        ),
+        ApiEndpoint::Messages => {
+            return compatible_api_selection::messages_api_policy(provider, registry)
+                .map(ApiBinding::Messages);
         }
-    }
-}
-
-fn json_binding(
-    provider: ProviderId,
-    endpoint: ApiEndpoint,
-    registry: &JSONProviderRegistry,
-) -> Option<ApiBinding> {
-    let descriptor = registry.get(&provider.to_string())?;
-    let path = match endpoint {
-        ApiEndpoint::Embeddings => "/v1/embeddings",
-        ApiEndpoint::Images => "/v1/images/generations",
-        ApiEndpoint::Messages => "/v1/messages",
-        ApiEndpoint::Rerank => "/v1/rerank",
-        ApiEndpoint::Responses => "/v1/responses",
+        ApiEndpoint::Responses => {
+            return compatible_api_selection::responses_api_policy(
+                ProviderIdentity::Enum(provider),
+                |_| None,
+                registry,
+            )
+            .map(ApiBinding::Responses);
+        }
     };
-    api_supported(descriptor, path).then_some(ApiBinding::JsonProvider(provider))
+    native.or_else(|| {
+        let descriptor = registry.get(&provider.to_string())?;
+        api_supported(descriptor, path).then_some(ApiBinding::JsonProvider(provider))
+    })
 }
 
-#[cfg(test)]
 mod tests;

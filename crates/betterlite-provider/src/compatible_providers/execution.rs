@@ -31,6 +31,13 @@ use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use std::io::Error as IoError;
 
+const DISPATCHERS: [(ProviderId, CompatibleIdentity); 4] = [
+    (ProviderId::Cometapi, CompatibleIdentity::Cometapi),
+    (ProviderId::Compactifai, CompatibleIdentity::Compactifai),
+    (ProviderId::Gdc, CompatibleIdentity::Gdc),
+    (ProviderId::Bytez, CompatibleIdentity::Bytez),
+];
+
 pub(super) fn cometapi_embedding(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
@@ -75,7 +82,14 @@ pub(super) fn effective_deployment(
         .regional
         .as_deref()
         .map_or(&fallback, |runtime| &runtime.compatible);
-    let (api_base, api_key) = identity(compatible.provider, deployment, settings);
+    let request = OtherRequest {
+        provider: compatible.provider,
+        model: deployment.model.clone(),
+        api_base: (deployment.api_base != "https://api.openai.com/v1")
+            .then(|| deployment.api_base.clone()),
+        api_key: deployment.api_key.clone(),
+    };
+    let (api_base, api_key) = identity(request, settings);
     let mut effective = deployment.clone();
     if let Some(base) = api_base {
         effective.api_base = base;
@@ -98,21 +112,11 @@ pub(super) fn agent(provider: ProviderId) -> Option<AgentHost> {
     .find_map(|(id, host)| (id == provider).then_some(host))
 }
 
-fn identity(
-    provider: ProviderId,
-    deployment: &Deployment,
-    settings: &Settings,
-) -> (Option<String>, Option<SecretString>) {
-    let base = (deployment.api_base != "https://api.openai.com/v1")
-        .then_some(deployment.api_base.as_str());
-    let key = deployment.api_key.as_ref();
-    let dispatchers = [
-        (ProviderId::Cometapi, CompatibleIdentity::Cometapi),
-        (ProviderId::Compactifai, CompatibleIdentity::Compactifai),
-        (ProviderId::Gdc, CompatibleIdentity::Gdc),
-        (ProviderId::Bytez, CompatibleIdentity::Bytez),
-    ];
-    if let Some((_, identity)) = dispatchers.iter().find(|(id, _)| *id == provider) {
+fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Option<SecretString>) {
+    let provider = request.provider;
+    let base = request.api_base.as_deref();
+    let key = request.api_key.as_ref();
+    if let Some((_, identity)) = DISPATCHERS.iter().find(|(id, _)| *id == provider) {
         return settings.resolve_identity(*identity, base, key);
     }
     if let Some(host) = agent(provider) {
@@ -139,22 +143,23 @@ fn identity(
     }
     let registry = JSONProviderRegistry::load();
     if registry.exists(&provider.to_string()) {
-        return settings.resolve_json_provider(provider, base, key);
+        let resolved = settings.resolve_json_provider(provider, base, key);
+        return (resolved.api_base, resolved.api_key);
     }
-    native_identity(provider, deployment, settings)
+    native_identity(&request, settings)
+        .map(|(resolved_base, resolved_key)| (Some(resolved_base), resolved_key))
+        .unwrap_or_else(|| default_identity(request, settings))
 }
 
 fn native_identity(
-    provider: ProviderId,
-    deployment: &Deployment,
+    request: &OtherRequest,
     settings: &Settings,
-) -> (Option<String>, Option<SecretString>) {
-    let base = (deployment.api_base != "https://api.openai.com/v1")
-        .then_some(deployment.api_base.as_str());
-    let key = deployment.api_key.as_ref();
+) -> Option<(String, Option<SecretString>)> {
+    let provider = request.provider;
+    let base = request.api_base.as_deref();
+    let key = request.api_key.as_ref();
     if provider == ProviderId::Deepseek {
-        let (resolved, credential) = settings.deepseek.resolve(base, key);
-        return (Some(resolved), credential);
+        return Some(settings.deepseek.resolve(base, key));
     }
     if provider == ProviderId::Datarobot || provider == ProviderId::Clarifai {
         let (resolved, credential) = if provider == ProviderId::Datarobot {
@@ -162,7 +167,7 @@ fn native_identity(
         } else {
             settings.host_identity.resolve_clarifai(base, key)
         };
-        return (Some(resolved), Some(credential));
+        return Some((resolved, Some(credential)));
     }
     if provider == ProviderId::Aiml || provider == ProviderId::FeatherlessAi {
         let (resolved, credential) = if provider == ProviderId::Aiml {
@@ -170,70 +175,45 @@ fn native_identity(
         } else {
             featherless::chat_identity(&settings.hosted_chat, base, key)
         };
-        return (Some(resolved), credential);
+        return Some((resolved, credential));
     }
-    default_identity(provider, deployment, settings)
+    None
 }
 
 fn default_identity(
-    provider: ProviderId,
-    deployment: &Deployment,
+    request: OtherRequest,
     settings: &Settings,
 ) -> (Option<String>, Option<SecretString>) {
-    let base = (deployment.api_base != "https://api.openai.com/v1")
-        .then_some(deployment.api_base.as_str());
-    let key = deployment.api_key.as_ref();
-    if matches!(provider, ProviderId::Friendliai | ProviderId::Galadriel) {
-        let request = OtherRequest {
-            provider,
-            model: deployment.model.clone(),
-            api_base: base.map(str::to_owned),
-            api_key: key.cloned(),
-        };
-        if let Ok(resolved) = resolve_other(
-            request,
-            &GlobalCredentials::default(),
-            &Environment(settings),
-        ) {
-            return (
-                resolved.api_base,
-                resolved.api_key.or_else(|| settings.api_key.clone()),
-            );
-        }
+    if matches!(
+        request.provider,
+        ProviderId::Friendliai | ProviderId::Galadriel
+    ) && let Ok(resolved) = resolve_other(
+        request.clone(),
+        &GlobalCredentials::default(),
+        &Environment(settings),
+    ) {
+        return (
+            resolved.api_base,
+            resolved.api_key.or_else(|| settings.api_key.clone()),
+        );
     }
-    table_identity(provider, deployment, settings)
-}
-
-fn table_identity(
-    provider: ProviderId,
-    deployment: &Deployment,
-    settings: &Settings,
-) -> (Option<String>, Option<SecretString>) {
-    let base = (deployment.api_base != "https://api.openai.com/v1")
-        .then_some(deployment.api_base.as_str());
-    let key = deployment.api_key.as_ref();
-    let request = ProviderDefaultsRequest {
-        provider: DefaultsProvider::Known(provider),
-        model: deployment.model.clone(),
-        api_base: base.map(str::to_owned),
-        api_key: key.cloned(),
+    let defaults = ProviderDefaultsRequest {
+        provider: DefaultsProvider::Known(request.provider),
+        model: request.model,
+        api_base: request.api_base.clone(),
+        api_key: request.api_key.clone(),
     };
     let resolved = resolve_provider_defaults(
-        request,
+        defaults,
         &Environment(settings),
         &JSONProviderRegistry::load(),
         &ProviderPolicies::default(),
     )
     .ok();
+    let (base, key) = resolved.map_or((None, None), |value| (value.api_base, value.api_key));
     (
-        resolved
-            .as_ref()
-            .and_then(|identity| identity.api_base.clone())
-            .or_else(|| base.map(str::to_owned)),
-        resolved
-            .and_then(|identity| identity.api_key)
-            .or_else(|| key.cloned())
-            .or_else(|| settings.api_key.clone()),
+        base.or(request.api_base),
+        key.or(request.api_key).or_else(|| settings.api_key.clone()),
     )
 }
 

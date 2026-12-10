@@ -106,15 +106,23 @@ fn transform(
     deployment: &Deployment,
     optional: &Object,
 ) -> Result<Object, BindingError> {
+    let environment = BTreeMap::<String, String>::new();
+    let input = deepinfra::ChatTransform {
+        model: &chat.model,
+        messages: &chat.request.messages,
+        optional_params: optional,
+        environment: &environment,
+        downloads: &RefuseDownloads,
+    };
     if parameters.provider == ProviderId::Bytez {
-        let messages: Vec<RawMessage> = convert(&chat.request.messages)?;
+        let messages: Vec<RawMessage> = convert(input.messages)?;
         return Ok(convert(request_body(&messages, optional)?)?);
     }
     if parameters.provider == ProviderId::Deepseek {
         return Ok(deepseek_request(
             &RequestInput {
-                model: &chat.model,
-                messages: &chat.request.messages,
+                model: input.model,
+                messages: input.messages,
                 optional_params: optional,
                 supports_vision: parameters.supports_vision,
                 supports_reasoning: parameters.capabilities.supports_reasoning,
@@ -122,70 +130,60 @@ fn transform(
             Mode::Sync,
         )?);
     }
-    if parameters.provider == ProviderId::Heroku {
-        return Ok(HerokuChatConfig::transform_request(
-            &chat.model,
-            &chat.request.messages,
-            &convert(optional)?,
-            Mode::Sync,
-        )?);
+    if let Some(body) = transform_shared(parameters.provider, &input)? {
+        return Ok(body);
     }
-    transform_shared(parameters, chat, deployment, optional)
+    transform_openai(parameters, &input, &deployment.api_base)
 }
 
 fn transform_shared(
-    parameters: &Parameters<'_>,
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    optional: &Object,
-) -> Result<Object, BindingError> {
-    let environment = BTreeMap::<String, String>::new();
-    if parameters.provider == ProviderId::Deepinfra {
-        return Ok(deepinfra::transform_request(
-            &deepinfra::ChatTransform {
-                model: &chat.model,
-                messages: &chat.request.messages,
-                optional_params: optional,
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            },
+    provider: ProviderId,
+    input: &deepinfra::ChatTransform<'_>,
+) -> Result<Option<Object>, BindingError> {
+    let body = if provider == ProviderId::Deepinfra {
+        deepinfra::transform_request(input, Mode::Sync)?
+    } else if provider == ProviderId::Gdc {
+        gdc_policy::transform_request(
+            input.model,
+            input.messages,
+            input.optional_params,
+            input.environment,
+            input.downloads,
+        )?
+    } else if provider == ProviderId::Heroku {
+        HerokuChatConfig::transform_request(
+            input.model,
+            input.messages,
+            &convert(input.optional_params)?,
             Mode::Sync,
-        )?);
-    }
-    if parameters.provider == ProviderId::Gdc {
-        return Ok(gdc_policy::transform_request(
-            &chat.model,
-            &chat.request.messages,
-            optional,
-            &environment,
-            &RefuseDownloads,
-        )?);
-    }
-    transform_openai(parameters, chat, deployment, optional)
+        )?
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(body))
 }
 
 fn transform_openai(
     parameters: &Parameters<'_>,
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    optional: &Object,
+    input: &deepinfra::ChatTransform<'_>,
+    api_base: &str,
 ) -> Result<Object, BindingError> {
     let messages = parameters
         .json
-        .map(|policy| policy.transform_messages(&chat.request.messages))
+        .map(|policy| policy.transform_messages(input.messages))
         .transpose()?
-        .unwrap_or_else(|| chat.request.messages.clone());
+        .unwrap_or_else(|| input.messages.to_vec());
     let model = if parameters.provider == ProviderId::Clarifai {
-        clarifai_request_model(Some(&chat.model))?.unwrap_or_else(|| chat.model.clone())
+        clarifai_request_model(Some(input.model))?.unwrap_or_else(|| input.model.to_owned())
     } else {
-        chat.model.clone()
+        input.model.to_owned()
     };
     Ok(openai_body(
         &model,
         &messages,
-        optional,
+        input.optional_params,
         &parameters.provider.to_string(),
-        &deployment.api_base,
+        api_base,
     )?)
 }
 
@@ -215,6 +213,5 @@ fn capabilities(provider: ProviderId, deployment: &Deployment) -> (ChatCapabilit
     (chat, vision)
 }
 
-#[cfg(test)]
 #[path = "tests/capabilities.rs"]
 mod tests;
