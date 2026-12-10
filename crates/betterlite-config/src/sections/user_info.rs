@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -26,15 +28,17 @@ enum LiteralBoolean {
     Other(IgnoredAny),
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub disable_master_key_return: bool,
+    // jiff's own from_env reads TZDIR; the loader resolves it here so no route reads the environment
+    pub timezone_directory: Option<PathBuf>,
 }
 
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, _lookup: &L) -> Result<Self::Settings, ConfigError>
+    fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
@@ -43,6 +47,10 @@ impl Section for Raw {
                 self.general_settings.disable_master_key_return,
                 Some(LiteralBoolean::Boolean(true))
             ),
+            timezone_directory: lookup
+                .lookup("TZDIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
