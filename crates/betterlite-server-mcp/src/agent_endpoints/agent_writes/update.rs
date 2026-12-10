@@ -1,36 +1,26 @@
-use std::collections::BTreeMap;
-use std::future::Future;
-
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::agent_identity::legacy::reject_legacy_identity;
-use betterlite_core::agents::card::AgentCard;
-use betterlite_core::agents::json::AgentJson;
-use betterlite_core::agents::{AgentConfig, AgentResponse, PatchAgentRequest};
+use betterlite_core::agents::AgentResponse;
 use betterlite_server_management::key_management::flow::DATABASE_MESSAGE;
 use serde::de::DeserializeOwned;
 
+use self::body::ExistingWriteBody;
 use super::AgentWriteStore;
 use super::ProxyUrls;
-use super::card::build_merged_agent_card;
 use super::error::AgentWriteError;
 use super::error::write_failure;
-use super::identity_request::identity_request_from_config;
-use super::identity_request::identity_request_from_patch;
 use super::registry::AgentWriteRegistry;
 use super::response::redacted_answer;
 use super::state::AgentWriteState;
 use super::state::Prepared;
-use super::state::RequestFacts;
 use super::state::route_input;
 use crate::agent_endpoints::agent_reads::AgentReads;
 use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
 use crate::agent_endpoints::identity_admin::error::IdentityAdminError;
 use crate::agent_endpoints::identity_admin::issuers::IdentitySettings;
-use crate::agent_endpoints::identity_admin::validate::IdentityRequest;
 // ast-grep-ignore: no-long-names - B4781's request check keeps its published name
 use crate::agent_endpoints::identity_admin::validate::validate_managed_identity_request;
-use crate::agent_persistence::error::AgentPersistenceError;
 
 const UNKNOWN_UPDATER: &str = "unknown";
 const LOG_PREFIX: &str = "Error updating agent";
@@ -122,135 +112,6 @@ where
     redacted_answer(&result, state.jwt, state.masker.as_ref(), LOG_PREFIX)
 }
 
-// AgentConfig replaces (PUT) and PatchAgentRequest patches (PATCH); everything else comes from the record.
-pub(crate) trait ExistingWriteBody: Sized + Send {
-    fn identity_request(&self) -> Result<IdentityRequest, AgentWriteError>;
-
-    fn legacy_identity(&self) -> Option<&BTreeMap<String, AgentJson>>;
-
-    fn merge_card<Urls>(
-        self,
-        urls: &Urls,
-        facts: &RequestFacts,
-        agent_id: &str,
-    ) -> Result<Self, Box<Response>>
-    where
-        Urls: ProxyUrls;
-
-    fn store<Store>(
-        &self,
-        store: &Store,
-        agent_id: &str,
-        updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
-    where
-        Store: AgentWriteStore;
-}
-
-impl ExistingWriteBody for AgentConfig {
-    fn identity_request(&self) -> Result<IdentityRequest, AgentWriteError> {
-        identity_request_from_config(self)
-    }
-
-    fn legacy_identity(&self) -> Option<&BTreeMap<String, AgentJson>> {
-        self.litellm_params.as_ref()
-    }
-
-    fn merge_card<Urls>(
-        mut self,
-        urls: &Urls,
-        facts: &RequestFacts,
-        agent_id: &str,
-    ) -> Result<Self, Box<Response>>
-    where
-        Urls: ProxyUrls,
-    {
-        self.agent_card_params = merge_stored_card(
-            urls,
-            facts,
-            agent_id,
-            self.agent_card_params.as_ref(),
-            &self.agent_name,
-        )?;
-        Ok(self)
-    }
-
-    fn store<Store>(
-        &self,
-        store: &Store,
-        agent_id: &str,
-        updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
-    where
-        Store: AgentWriteStore,
-    {
-        store.update_agent(agent_id, self, updated_by)
-    }
-}
-
-impl ExistingWriteBody for PatchAgentRequest {
-    fn identity_request(&self) -> Result<IdentityRequest, AgentWriteError> {
-        identity_request_from_patch(self)
-    }
-
-    fn legacy_identity(&self) -> Option<&BTreeMap<String, AgentJson>> {
-        self.litellm_params.as_ref()
-    }
-
-    fn merge_card<Urls>(
-        mut self,
-        urls: &Urls,
-        facts: &RequestFacts,
-        agent_id: &str,
-    ) -> Result<Self, Box<Response>>
-    where
-        Urls: ProxyUrls,
-    {
-        let agent_name = self.agent_name.as_deref().unwrap_or("");
-        self.agent_card_params = merge_stored_card(
-            urls,
-            facts,
-            agent_id,
-            self.agent_card_params.as_ref(),
-            agent_name,
-        )?;
-        Ok(self)
-    }
-
-    fn store<Store>(
-        &self,
-        store: &Store,
-        agent_id: &str,
-        updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send
-    where
-        Store: AgentWriteStore,
-    {
-        store.patch_agent(agent_id, self, updated_by)
-    }
-}
-
-// A card on the request is merged and written back; without one the stored card stays as it is.
-fn merge_stored_card<Urls>(
-    urls: &Urls,
-    facts: &RequestFacts,
-    agent_id: &str,
-    upstream: Option<&AgentCard>,
-    agent_name: &str,
-) -> Result<Option<AgentCard>, Box<Response>>
-where
-    Urls: ProxyUrls,
-{
-    let Some(card) = upstream else {
-        return Ok(None);
-    };
-    let proxy_base = urls.custom_url(&facts.request_base_url, &facts.root_path);
-    match build_merged_agent_card(card, agent_id, &proxy_base, agent_name) {
-        Ok(merged) => Ok(Some(merged)),
-        Err(error) => Err(Box::new(write_failure(error, LOG_PREFIX))),
-    }
-}
-
 // The stored row, or the 404 both write routes answer before they check the identity request.
 async fn load_existing<Reads>(reads: &Reads, agent_id: &str) -> Result<AgentResponse, Box<Response>>
 where
@@ -317,4 +178,5 @@ where
     Ok(())
 }
 
+mod body;
 mod tests;

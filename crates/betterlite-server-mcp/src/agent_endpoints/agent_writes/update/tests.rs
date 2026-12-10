@@ -9,7 +9,7 @@ use betterlite_core::agents::{AgentConfig, PatchAgentRequest};
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use rstest::rstest;
 
-use super::ExistingWriteBody as _;
+use super::body::ExistingWriteBody as _;
 
 use crate::agent_endpoints::agent_writes::tests::support::FakeFeature;
 use crate::agent_endpoints::agent_writes::tests::support::FakeReads;
