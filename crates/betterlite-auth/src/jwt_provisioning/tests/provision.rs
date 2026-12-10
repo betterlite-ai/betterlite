@@ -6,10 +6,10 @@ use crate::jwt_claims::settings::JwtAuthSettings;
 use crate::jwt_provisioning::fixtures::rows::{
     claims, jwt_auth_settings, jwt_settings, team_row, user_row,
 };
-use crate::jwt_provisioning::fixtures::writes::{RecordingCache, RecordingWrites};
-use crate::jwt_provisioning::fixtures::{
+use crate::jwt_provisioning::fixtures::support::{
     IdentityWorld, RecordingEndUsers, RecordingOrgStore, log, org_lookup, recorded,
 };
+use crate::jwt_provisioning::fixtures::writes::{RecordingCache, RecordingWrites};
 use crate::jwt_provisioning::objects::ObjectReads;
 use crate::jwt_provisioning::{ProvisioningDeps, ProvisioningRequest, provision};
 

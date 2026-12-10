@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::fixtures::rows::{team_row, user_row};
+use crate::jwt_provisioning::fixtures::support::{log, recorded};
 use crate::jwt_provisioning::fixtures::writes::{RecordingWrites, proxy_error};
-use crate::jwt_provisioning::fixtures::{log, recorded};
 use crate::jwt_provisioning::team_mapping::map_user_to_teams;
 
 // Without both objects there is nothing to add.

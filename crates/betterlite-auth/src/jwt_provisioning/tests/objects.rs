@@ -6,7 +6,7 @@ use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::fixtures::rows::{
     end_user_row, jwt_auth_settings, membership_row, organization_row, user_row,
 };
-use crate::jwt_provisioning::fixtures::{
+use crate::jwt_provisioning::fixtures::support::{
     IdentityWorld, RecordingEndUsers, RecordingOrgStore, log, org_lookup, recorded,
 };
 use crate::jwt_provisioning::objects::{ObjectReads, ObjectRequest, get_objects};

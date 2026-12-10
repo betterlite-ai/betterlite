@@ -8,8 +8,8 @@ use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::fixtures::rows::{
     claims, jwt_auth_settings, jwt_settings, role_map, user_row,
 };
+use crate::jwt_provisioning::fixtures::support::{log, recorded};
 use crate::jwt_provisioning::fixtures::writes::{RecordingCache, RecordingWrites, proxy_error};
-use crate::jwt_provisioning::fixtures::{log, recorded};
 use crate::jwt_provisioning::sync::{SyncContext, sync_user_role_and_teams};
 
 // The setting off means no read, no write and no cache.

@@ -10,7 +10,7 @@ use crate::auth_user_lookup::cache::{UserCache, UserCacheError};
 use crate::resolved_key::auth::UserAPIKeyAuth;
 use crate::user_roles::UserRole;
 
-use super::{Log, record};
+use super::support::{Log, record};
 use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::ports::ProvisioningWrites;
 

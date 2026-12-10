@@ -8,8 +8,8 @@ use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
 use crate::jwt_provisioning::error::ProvisioningError;
+use crate::jwt_provisioning::fixtures::support::{Log, log};
 use crate::jwt_provisioning::fixtures::writes::proxy_exception;
-use crate::jwt_provisioning::fixtures::{Log, log};
 use crate::jwt_provisioning::ports::ProvisioningWrites;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 

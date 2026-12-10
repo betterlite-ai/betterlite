@@ -16,8 +16,8 @@ use crate::jwt_claims::settings::JwtAuthSettings;
 
 use self::postgres::{Pg, PgWrites, pinned_schema, pinned_seed};
 use super::fixtures::rows::{claims, jwt_auth_settings, jwt_settings, role_map, user_row};
+use super::fixtures::support::{log, recorded};
 use super::fixtures::writes::RecordingCache;
-use super::fixtures::{log, recorded};
 use super::sync::{SyncContext, sync_user_role_and_teams};
 
 // The two-stage provisioning run over rows a second initialization wrote: role first, then the roster.
