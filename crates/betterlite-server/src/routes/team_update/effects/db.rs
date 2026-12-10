@@ -27,7 +27,6 @@ use betterlite_server_management::team_fields::validation::{
     // ast-grep-ignore: no-long-names
     validate_team_metadata_if_configured,
 };
-use betterlite_server_management::team_limits::write::required_arrays_as_lists;
 use betterlite_server_management::team_update::effects::MetadataValidation;
 use betterlite_server_management::team_update::error::TeamUpdateError;
 
@@ -52,7 +51,7 @@ pub(super) async fn find_team(
         .find_unique(team_id)
         .await
         .map_err(TeamUpdateError::from)?;
-    decode_team_record(record.map(required_arrays_as_lists).as_ref())
+    decode_team_record(record.as_ref())
         .map_err(|source| TeamUpdateError::from(TeamQueryError::from(source)))
 }
 
