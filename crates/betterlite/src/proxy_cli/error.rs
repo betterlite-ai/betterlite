@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 
 use betterlite_config::sections::database_startup::job::{SetupFailure, classify};
 use betterlite_db::migration_recovery::RecoveryError;

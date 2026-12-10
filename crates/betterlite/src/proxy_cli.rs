@@ -29,18 +29,18 @@ pub async fn run_cli(
         Ok(cli) => cli,
         Err(status) => return ExitCode::from(status),
     };
-    let ports = Ports { io, parts };
+    let wiring = Ports { io, parts };
     let outcome = async {
         let resolved = options::resolve(&cli, environment)?;
-        if let Some(status) = diagnostics::run(&cli, &resolved, environment, &ports).await? {
+        if let Some(status) = diagnostics::run(&cli, &resolved, environment, &wiring).await? {
             return Ok(status);
         }
-        let setup = database::run(&cli, environment, &ports).await?;
+        let setup = database::run(&cli, environment, &wiring).await?;
         launch::Launch {
             cli: &cli,
             resolved: &resolved,
             environment,
-            ports: &ports,
+            ports: &wiring,
         }
         .run(setup)
         .await

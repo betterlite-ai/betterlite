@@ -213,7 +213,10 @@ fn notices(
     Ok(())
 }
 
-fn failure<Error: Display>(error: Error) -> RunError {
+fn failure<Error>(error: Error) -> RunError
+where
+    Error: Display,
+{
     RunError::Failure {
         message: error.to_string(),
     }

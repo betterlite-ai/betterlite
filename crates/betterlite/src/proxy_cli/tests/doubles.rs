@@ -6,12 +6,11 @@ use std::sync::{Arc, Mutex};
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
+use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
-use betterlite_server_ops::database_startup::serving::{
-    SchemaCheck, StartupDatabase, StartupFuture,
-};
+use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
 use rust_decimal::Decimal;
 
