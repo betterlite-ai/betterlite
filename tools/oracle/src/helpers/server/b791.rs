@@ -228,12 +228,13 @@ impl UserInfoStore for FakeStore {
         &self,
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UserInfoStoreError> {
-        Ok(self
-            .keys
-            .iter()
-            .filter(|key| key.user_id.as_deref() == Some(user_id))
-            .cloned()
-            .collect())
+        let mut owned = Vec::new();
+        for key in &self.keys {
+            if key.user_id.as_deref() == Some(user_id) {
+                owned.push(key.clone());
+            }
+        }
+        Ok(owned)
     }
 
     async fn teams(
