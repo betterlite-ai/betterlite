@@ -23,7 +23,7 @@ pub async fn patch_team(
     effects: &dyn TeamMergePatchEffects,
 ) -> Result<LiteLLMTeamTable, TeamMergePatchError> {
     ensure_database(effects)?;
-    ensure_body_team_id_matches_path(team_id, request.team_id.as_deref())?;
+    ensure_body_id_matches_path(team_id, request.team_id.as_deref())?;
     let supplied = request
         .supplied()
         .map_err(|error| TeamMergePatchError::failure(None, &error.to_string()))?;
@@ -49,7 +49,7 @@ fn ensure_database(effects: &dyn TeamMergePatchEffects) -> Result<(), TeamMergeP
 }
 
 // a body team_id must name the same team as the path; an absent or null one passes
-fn ensure_body_team_id_matches_path(
+fn ensure_body_id_matches_path(
     team_id: &str,
     body_team_id: Option<&str>,
 ) -> Result<(), TeamMergePatchError> {
