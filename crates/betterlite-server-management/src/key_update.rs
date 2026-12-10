@@ -61,8 +61,8 @@ async fn prepare<E: UpdateEffects>(
         .key
         .as_ref()
         .and_then(Option::as_ref)
-        .map(ExposeSecret::expose_secret);
-    let stored = existing.token.as_ref().map(ExposeSecret::expose_secret);
+        .map(|key| key.expose_secret());
+    let stored = existing.token.as_ref().map(|token| token.expose_secret());
     let key = SecretString::from(resolve_token_to_update(requested, stored)?);
     data.base.key_fields.key = Some(Some(key.clone()));
     effects.authorize(&mut data, &existing).await?;

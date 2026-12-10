@@ -1,0 +1,119 @@
+use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
+use betterlite_auth::auth_pubsub::publish::PublishTasks;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_server_base::key_fields::update::UpdateKeyRequest;
+use betterlite_server_management::access_group_sync::cache::AccessGroupCache;
+use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
+use betterlite_server_management::access_group_sync::key::{
+    KeyAccessGroupUpdate, sync_key_update_access_groups,
+};
+use betterlite_server_management::key_management::error::CaughtFailure;
+use betterlite_server_management::object_permissions::cache::invalidate_cached_object_permissions;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
+
+use super::ProductionEffects;
+use crate::routes::key_update::support::{NO_GROUPS_CACHE, failure};
+
+pub(super) async fn permissions_changed(
+    effects: &ProductionEffects<'_>,
+    old: Option<&str>,
+    new: Option<&str>,
+) -> Result<(), CaughtFailure> {
+    let Some(runtime) = effects.runtime else {
+        return Ok(());
+    };
+    invalidate_cached_object_permissions::<RedisAuthPubSub>(
+        &[old, new],
+        runtime.invalidation.as_ref(),
+        &PublishTasks::default(),
+        None,
+    )
+    .await;
+    Ok(())
+}
+
+pub(super) async fn evict(
+    effects: &ProductionEffects<'_>,
+    hash: &str,
+) -> Result<(), CaughtFailure> {
+    if let Some(runtime) = effects.runtime {
+        runtime.invalidation.delete_cache_key_object(hash).await;
+    }
+    Ok(())
+}
+
+pub(super) async fn groups(
+    effects: &ProductionEffects<'_>,
+    data: &UpdateKeyRequest,
+    existing: &LiteLLMVerificationToken,
+    hash: &str,
+) -> Result<(), CaughtFailure> {
+    let database = PostgresKeyMembership {
+        client: effects.prisma,
+    };
+    let update = match data.base.key_fields.access_group_ids.as_ref() {
+        None => KeyAccessGroupUpdate::Absent,
+        Some(None) => KeyAccessGroupUpdate::Cleared,
+        Some(Some(ids)) => KeyAccessGroupUpdate::Groups(ids.as_slice()),
+    };
+    let cache: &dyn AccessGroupCache = effects.runtime.map_or(&NO_GROUPS_CACHE, |runtime| {
+        runtime.invalidation.as_ref() as &dyn AccessGroupCache
+    });
+    sync_key_update_access_groups(
+        &database,
+        cache,
+        hash,
+        update,
+        existing.access_group_ids.as_deref(),
+    )
+    .await
+    .map_err(|error| failure(error.to_string()))
+}
+
+pub(super) fn memory(
+    effects: &ProductionEffects<'_>,
+    counter: &str,
+    value: Decimal,
+    ttl: u64,
+) -> Result<(), CaughtFailure> {
+    let Some(runtime) = effects.runtime else {
+        return Ok(());
+    };
+    let amount = value
+        .to_f64()
+        .ok_or_else(|| failure(String::from("the spend is not a float")))?;
+    let seconds = f64::from(u32::try_from(ttl).unwrap_or(u32::MAX));
+    runtime
+        .invalidation
+        .spend
+        .set_memory(counter, amount, seconds)
+        .map_err(|error| failure(error.to_string()))
+}
+
+pub(super) fn has_redis(effects: &ProductionEffects<'_>) -> bool {
+    effects
+        .runtime
+        .is_some_and(|runtime| runtime.invalidation.spend.redis_handle().is_some())
+}
+
+pub(super) async fn redis(
+    effects: &ProductionEffects<'_>,
+    counter: &str,
+    value: Decimal,
+    ttl: u64,
+) -> Result<(), CaughtFailure> {
+    let Some(runtime) = effects.runtime else {
+        return Ok(());
+    };
+    let amount = value
+        .to_f64()
+        .ok_or_else(|| failure(String::from("the spend is not a float")))?;
+    let seconds = f64::from(u32::try_from(ttl).unwrap_or(u32::MAX));
+    runtime
+        .invalidation
+        .spend
+        .set_redis(counter, amount, seconds)
+        .await
+        .map_err(|error| failure(error.to_string()))
+}
