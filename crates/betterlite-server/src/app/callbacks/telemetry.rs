@@ -1,1 +1,191 @@
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
 
+use async_trait::async_trait;
+use betterlite_config::sections::otel_settings::FeatureFlag;
+use betterlite_config::tls::Verification;
+use betterlite_config::types::Config;
+use betterlite_error::normalize::Normalizer;
+use betterlite_http::otlp_client::OtlpClient;
+use betterlite_http::proxy::ProxyPolicy;
+use betterlite_http::tls::websocket_client_config;
+use betterlite_logging::otel::config::{OtlpHttpTls, Signal, resolve_otlp_http_tls};
+use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
+    LegacyLifecycle, LegacyLifecycleOptions,
+};
+use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
+use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::service::management::{
+    ManagementPayload, async_management_failure_hook, async_management_success_hook,
+};
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use betterlite_logging::otel::v2_callback::span_error::ErrorInformationConfig;
+use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
+    InjectedProviders, LegacyOtelEnvironment, LegacyOtelInit, MetadataKeyOverrides,
+    init_legacy_otel,
+};
+use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
+use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
+use betterlite_logging::registry::catalog::otel::attributes;
+use futures_util::FutureExt as _;
+use opentelemetry_sdk::trace::InMemorySpanExporter;
+use thiserror::Error;
+
+use crate::management_payload::otel_span::ManagementSpanTransport;
+use crate::state::shared::Shared;
+
+#[derive(Debug, Error)]
+pub enum TelemetryError {
+    #[error("the management span telemetry could not be built: {0}")]
+    Build(String),
+}
+
+// B3858's legacy management hooks behind B865's transport port
+pub struct ManagementTelemetry {
+    lifecycle: Arc<LegacyLifecycle>,
+    error_info: ErrorInformationConfig,
+}
+
+// the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
+#[async_trait]
+trait ManagementHooks: Send + Sync {
+    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+
+    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+}
+
+#[async_trait]
+impl ManagementHooks for ManagementTelemetry {
+    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        async_management_success_hook(&self.lifecycle, payload, parent);
+    }
+
+    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
+    }
+}
+
+#[async_trait]
+impl ManagementSpanTransport for ManagementTelemetry {
+    type Error = Infallible;
+
+    async fn success_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.success(payload, parent_otel_span).map(Ok).await
+    }
+
+    async fn failure_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.failure(payload, parent_otel_span).map(Ok).await
+    }
+}
+
+// B3842's switch, resolved once from the environment the server was started with
+#[must_use]
+pub fn otel_v2_enabled(environment: &BTreeMap<String, String>) -> bool {
+    let mut flag = FeatureFlag::default();
+    flag.enabled(environment).unwrap_or_else(|error| {
+        tracing::warn!(%error, "LITELLM_OTEL_V2 is not a boolean; treating OTEL V2 as off");
+        false
+    })
+}
+
+// LiteLLM emits management spans only when its legacy otel logger exists, and never under V2
+pub fn management_transport(
+    config: &Config,
+    shared: &Shared,
+    otel_v2_enabled: bool,
+) -> Result<Option<Arc<ManagementTelemetry>>, TelemetryError> {
+    if otel_v2_enabled || !otel_listed(config) {
+        return Ok(None);
+    }
+    let error_info = ErrorInformationConfig {
+        normalizer: Normalizer::new().map_err(|error| TelemetryError::Build(error.to_string()))?,
+        redactor: None,
+        log_client_error_tracebacks: false,
+    };
+    let lifecycle = build_lifecycle(config, shared)?;
+    Ok(Some(Arc::new(ManagementTelemetry {
+        lifecycle: Arc::new(lifecycle),
+        error_info,
+    })))
+}
+
+fn otel_listed(config: &Config) -> bool {
+    let settings = &config.sections.callback_settings;
+    settings
+        .callbacks
+        .iter()
+        .chain(settings.success_callback.iter())
+        .chain(settings.failure_callback.iter())
+        .any(|name| name == "otel")
+}
+
+fn build_lifecycle(config: &Config, shared: &Shared) -> Result<LegacyLifecycle, TelemetryError> {
+    let environment = &shared.environment;
+    let mut otel_config = OpenTelemetryConfig::from_env(environment);
+    otel_config.normalize(environment);
+    otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
+    let globals = GlobalProviders::default();
+    let proxy = ProxyRegistry::default();
+    let otel_environment = LegacyOtelEnvironment {
+        env: environment,
+        clients: http_clients(config, environment, &shared.client.policy)?,
+        shared_exporter: InMemorySpanExporter::default(),
+        globals: &globals,
+        proxy: Some(&proxy),
+    };
+    let init = LegacyOtelInit {
+        config: Some(otel_config),
+        callback_name: None,
+        overrides: MetadataKeyOverrides::default(),
+        injected: InjectedProviders::default(),
+        max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
+    };
+    let otel = init_legacy_otel(init, &otel_environment)
+        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    Ok(LegacyLifecycle::from_otel(
+        otel,
+        LegacyLifecycleOptions::default(),
+    ))
+}
+
+fn http_clients(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    policy: &Arc<ProxyPolicy>,
+) -> Result<HttpClients, TelemetryError> {
+    Ok(HttpClients {
+        traces: exporter_client(config, environment, Signal::Traces, policy)?,
+        metrics: exporter_client(config, environment, Signal::Metrics, policy)?,
+        logs: exporter_client(config, environment, Signal::Logs, policy)?,
+    })
+}
+
+fn exporter_client(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    signal: Signal,
+    policy: &Arc<ProxyPolicy>,
+) -> Result<Arc<OtlpClient>, TelemetryError> {
+    let wire = resolve_otlp_http_tls(config, environment, signal)
+        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    let verification = match wire {
+        OtlpHttpTls::NoVerify => Verification::Disabled,
+        OtlpHttpTls::CertificateFile(path) => Verification::CaFile(path),
+        OtlpHttpTls::DefaultVerified => Verification::Enabled,
+    };
+    let tls = websocket_client_config(&verification)
+        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    OtlpClient::with_tls(tls, policy)
+        .map(Arc::new)
+        .map_err(|error| TelemetryError::Build(error.to_string()))
+}

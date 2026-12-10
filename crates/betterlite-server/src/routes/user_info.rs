@@ -1,9 +1,11 @@
 mod support;
 mod usage;
 
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Extension;
 use axum::Json;
 use axum::Router;
@@ -19,6 +21,8 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use betterlite_server_management::proxy_request_contracts::user::info::{
@@ -33,8 +37,9 @@ use tokio_util::task::TaskTracker;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::{
-    ManagementCall, NoEffects, management_endpoint_wrapper, no_effect_deps,
+    ManagementCall, ManagementDeps, NoEffects, SystemClock, management_endpoint_wrapper,
 };
+use crate::management_payload::otel_span::{ManagementSpanDeps, ManagementSpanTransport};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
@@ -74,6 +79,30 @@ enum RouteResponse {
     V2(Box<UserInfoV2Response>),
 }
 
+// the B865 span port, erased so a test can carry a recording transport
+struct SpanTransport(Arc<dyn ManagementSpanTransport<Error = Infallible> + Send + Sync>);
+
+#[async_trait]
+impl ManagementSpanTransport for SpanTransport {
+    type Error = Infallible;
+
+    async fn success_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.0.success_hook(payload, parent_otel_span).await
+    }
+
+    async fn failure_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.0.failure_hook(payload, parent_otel_span).await
+    }
+}
+
 #[derive(Clone)]
 struct RouteState {
     server: Arc<ServerState>,
@@ -81,6 +110,7 @@ struct RouteState {
     store: Option<Arc<dyn UserInfoStore>>,
     lookup: Option<Arc<UserLookup>>,
     counters: Arc<dyn CountersSource>,
+    management: Option<Arc<SpanTransport>>,
     clock: Arc<dyn InvalidationClock>,
     durations: Arc<dyn DurationParser + Send + Sync>,
 }
@@ -105,6 +135,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             counters: Arc::new(BudgetCounters {
                 budget: Arc::clone(&state.virtual_key_auth.central_ports.budget),
             }),
+            management: state
+                .callback_loggers
+                .management
+                .as_ref()
+                .map(|telemetry| Arc::new(SpanTransport(Arc::clone(telemetry)))),
             clock: Arc::new(InvalidationSystemClock),
             durations: Arc::new(OwnedDurations {
                 zones: timezone_database(
@@ -147,7 +182,18 @@ async fn user_info(
     let body_settings = &state.server.config.sections.request_body;
     let limits = ApiLimits::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(body_settings, &limits, &effects, &inputs.default_auth);
+    let deps = ManagementDeps {
+        alert: Option::<&NoEffects>::None,
+        span: ManagementSpanDeps {
+            transport: state.management.as_deref(),
+            otel_v2_enabled: state.server.callback_loggers.otel_v2_enabled,
+            body_settings,
+            limits: &limits,
+        },
+        cache: &effects,
+        default_auth: &inputs.default_auth,
+        clock: Arc::new(SystemClock),
+    };
     let call = ManagementCall {
         function_name: projection.function_name(),
         request_kwargs: JsonObject::new(),
