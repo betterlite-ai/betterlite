@@ -25,7 +25,7 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 
-use super::super::deps::{PatchDeps, PatchPolicyChecks, PermissionGrants};
+use super::super::deps::{Grant, PatchDeps, PatchPolicyChecks, PermissionGrants};
 use super::super::validation::validate_update_key_data;
 use crate::key_create_caller::CreateCaller;
 use crate::key_limit_policy::request::KeyLimitRequest;
@@ -310,33 +310,30 @@ impl PermissionGrants for Script {
         Ok(())
     }
 
-    async fn search_tools(
+    async fn validate_grant(
         &self,
+        grant: Grant,
         permission: Option<&JsonData>,
         team: Option<&TeamFields>,
         is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        let permission_present = permission.is_some();
-        let team_present = team.is_some();
-        self.record(format!(
-            "search_tools:{permission_present}:{team_present}:{is_proxy_admin}"
-        ));
-        Ok(())
-    }
-
-    async fn vector_stores(
-        &self,
-        permission: Option<&JsonData>,
-        _scope: Option<&TeamFields>,
-        _admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        let mut names: Vec<&str> = Vec::new();
-        if let Some(JsonData::Object(fields)) = permission {
-            for name in fields.keys() {
-                names.push(name.as_str());
+        let event = match grant {
+            Grant::SearchTools => {
+                let permission_present = permission.is_some();
+                let team_present = team.is_some();
+                format!("search_tools:{permission_present}:{team_present}:{is_proxy_admin}")
             }
-        }
-        self.record(format!("vector_stores:{}", names.len()));
+            Grant::VectorStores => {
+                let mut names: Vec<&str> = Vec::new();
+                if let Some(JsonData::Object(fields)) = permission {
+                    for name in fields.keys() {
+                        names.push(name.as_str());
+                    }
+                }
+                format!("vector_stores:{}", names.len())
+            }
+        };
+        self.record(event);
         Ok(())
     }
 }

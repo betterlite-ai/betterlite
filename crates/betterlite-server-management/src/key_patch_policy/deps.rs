@@ -112,6 +112,12 @@ pub trait PatchPolicyChecks: Send + Sync {
     ) -> Result<(), CaughtFailure>;
 }
 
+#[derive(Clone, Copy)]
+pub enum Grant {
+    SearchTools,
+    VectorStores,
+}
+
 #[async_trait]
 pub trait PermissionGrants: Send + Sync {
     async fn mcp_servers(
@@ -122,15 +128,9 @@ pub trait PermissionGrants: Send + Sync {
         existing_key_permission: Option<&ObjectPermissionGrants>,
     ) -> Result<(), CaughtFailure>;
 
-    async fn search_tools(
+    async fn validate_grant(
         &self,
-        permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure>;
-
-    async fn vector_stores(
-        &self,
+        grant: Grant,
         permission: Option<&JsonData>,
         team: Option<&TeamFields>,
         is_proxy_admin: bool,

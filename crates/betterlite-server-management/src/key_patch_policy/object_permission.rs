@@ -7,7 +7,7 @@ use betterlite_server_base::key_fields::decode::{decode_group, to_object};
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::key_fields::values::LiteLLMObjectPermissionBase;
 
-use super::deps::PatchDeps;
+use super::deps::{Grant, PatchDeps};
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::error::exception;
 use crate::resource_delegation::ObjectPermissionGrants;
@@ -55,11 +55,12 @@ pub async fn validate_mcp_servers(
             grants.as_ref(),
         )
         .await?;
+    let scope = Some(&permission_json);
     deps.grants
-        .search_tools(Some(&permission_json), team_fields, is_proxy_admin)
+        .validate_grant(Grant::SearchTools, scope, team_fields, is_proxy_admin)
         .await?;
     deps.grants
-        .vector_stores(Some(&permission_json), team_fields, is_proxy_admin)
+        .validate_grant(Grant::VectorStores, scope, team_fields, is_proxy_admin)
         .await?;
     let decoded = decode_permission(permission_json)?;
     Ok(Some(decoded))

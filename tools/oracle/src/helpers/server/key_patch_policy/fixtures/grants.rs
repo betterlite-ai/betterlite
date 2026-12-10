@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::TeamFields;
 use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::key_patch_policy::deps::PermissionGrants;
+use betterlite_server_management::key_patch_policy::deps::{Grant, PermissionGrants};
 use betterlite_server_management::key_regenerate::error::http_error;
 use betterlite_server_management::resource_delegation::ObjectPermissionGrants;
 
@@ -34,35 +34,19 @@ impl PermissionGrants for Script {
         Ok(())
     }
 
-    async fn search_tools(
+    async fn validate_grant(
         &self,
+        grant: Grant,
         _permission: Option<&JsonData>,
         team: Option<&TeamFields>,
         is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
+        let kind = match grant {
+            Grant::SearchTools => "search_tools",
+            Grant::VectorStores => "vector_stores",
+        };
         let team_id = team.map_or("", |fields| fields.base.team_id.as_str());
-        self.note(format!(
-            "search_tools:{team_id}:{}",
-            u8::from(is_proxy_admin)
-        ));
-        self.deny("search_tools", 403)
-    }
-
-    async fn vector_stores(
-        &self,
-        _permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        if let Some(fields) = team {
-            self.note(format!(
-                "vector_stores:{}:{}",
-                fields.base.team_id,
-                u8::from(is_proxy_admin)
-            ));
-        } else {
-            self.note(format!("vector_stores::{}", u8::from(is_proxy_admin)));
-        }
-        self.deny("vector_stores", 403)
+        self.note(format!("{kind}:{team_id}:{}", u8::from(is_proxy_admin)));
+        self.deny(kind, 403)
     }
 }
