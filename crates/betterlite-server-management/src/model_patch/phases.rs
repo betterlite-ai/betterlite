@@ -1,4 +1,7 @@
+use super::slot::SlotPatchStore;
+use crate::model_capability_slot::SlotGrant;
 use std::fmt::Display;
+use std::sync::Mutex;
 
 use betterlite_auth::user_roles::UserRole;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -87,7 +90,7 @@ pub(super) async fn authorize<H>(
     caller: &TeamCaller,
     model_write: &ModelWriteAccess<'_>,
     member_router: Option<&H>,
-) -> Result<bool, PatchFailure>
+) -> Result<ModelWriteGrant<H::Grant>, PatchFailure>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
@@ -96,11 +99,10 @@ where
         patch: &request.patch,
         existing: &existing.deployment,
     };
-    let grant = model_write
+    model_write
         .can_make_member_write(caller, team_id.as_deref(), member_router, write)
         .await
-        .map_err(member_failure)?;
-    Ok(matches!(grant, ModelWriteGrant::MemberRouter(_)))
+        .map_err(member_failure)
 }
 
 fn member_failure<Refusal>(error: MemberCallError<Refusal>) -> PatchFailure
@@ -160,29 +162,42 @@ where
 
 // _update_team_model_in_db over this pod's stamped row table: updated_by is the caller or the admin name, updated_at the clock at millisecond precision.
 pub(super) async fn write<H>(
-    effective: &UpdateDeployment,
-    existing: &StoredRow,
+    prepared: (&UpdateDeployment, &StoredRow),
+    grant: &ModelWriteGrant<H::Grant>,
     caller: &TeamCaller,
     dependencies: &Dependencies<'_, H>,
 ) -> Result<StoredRow, PatchFailure>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+    H::Grant: SlotGrant,
 {
+    let (effective, existing) = prepared;
+    let member = match grant {
+        ModelWriteGrant::Authorized => None,
+        ModelWriteGrant::MemberRouter(approved) => approved.slot(),
+    };
+    let slot = SlotPatchStore {
+        plain: dependencies.store,
+        member,
+        failure: Mutex::new(None),
+    };
     let (updated_by, updated_at) = write_stamp(caller, dependencies.now);
-    let writer = StampedTable::new(dependencies.store, updated_by, updated_at);
+    let writer = StampedTable::new(&slot, updated_by, updated_at);
     let context = TeamUpdateContext {
         writer: &writer,
         model_write: dependencies.model_write,
     };
-    update_team_model_in_db(
+    let result = update_team_model_in_db(
         &existing.deployment,
         effective,
         &dependencies.sources,
         &dependencies.teams,
         &context,
     )
-    .await
-    .map_err(|error| from_team_assignment(error, &existing.deployment.model_id))?;
+    .await;
+    slot.finish(
+        result.map_err(|error| from_team_assignment(error, &existing.deployment.model_id)),
+    )?;
     writer.into_row().ok_or_else(|| unexpected(&MISSING_ROW))
 }
 
