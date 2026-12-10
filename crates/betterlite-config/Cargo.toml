@@ -53,10 +53,12 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 deadpool-postgres.workspace = true
 insta = { version = "1.49.0", default-features = false, features = ["yaml"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 mutants = "0.0.4"
 rstest = "=0.27.0"
 tempfile = "3.27.0"
