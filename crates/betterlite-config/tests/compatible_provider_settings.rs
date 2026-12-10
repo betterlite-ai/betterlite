@@ -348,3 +348,21 @@ fn compatible_defaults_receive_loaded_environment() {
         "https://friendli.test"
     );
 }
+
+#[test]
+fn keeps_shared_leaf_settings_and_gdc_base() {
+    let loaded = settings(
+        "litellm_settings:\n  gdc_api_base: https://gdc.test\n",
+        &[("OPENAI_LIKE_API_KEY", "embedding-key")],
+    );
+    assert_eq!(loaded.gdc_api_base.as_deref(), Some("https://gdc.test"));
+    assert_eq!(
+        loaded
+            .compatible_embedding
+            .openai_like
+            .api_key
+            .as_ref()
+            .map(SecretString::expose_secret),
+        Some("embedding-key")
+    );
+}
