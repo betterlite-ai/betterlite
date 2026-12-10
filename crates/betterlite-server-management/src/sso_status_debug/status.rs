@@ -4,6 +4,7 @@ use crate::sso_login_entry::response::oauth_shape;
 use axum::Json;
 use axum::extract::{Request, State as AxumState};
 use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoConfiguration, has_user_setup_sso};
 use betterlite_auth::oauth_client::error::OAuthErrorResponse;
@@ -25,11 +26,11 @@ struct UiSettings<'settings> {
 }
 
 // The shared authentication middleware installs AuthContext; these handlers also fail closed in isolation.
-fn require_auth(request: &Request) -> Option<Response> {
+pub(super) async fn require_auth(request: Request, next: Next) -> Response {
     if request.extensions().get::<AuthContext>().is_some() {
-        return None;
+        return next.run(request).await;
     }
-    Some(oauth_shape(
+    oauth_shape(
         OAuthErrorResponse {
             status: 401,
             error_type: ProxyErrorTypes::AuthError,
@@ -37,13 +38,10 @@ fn require_auth(request: &Request) -> Option<Response> {
             code: "401",
         },
         "Authentication required",
-    ))
+    )
 }
 
-pub(super) async fn ui_settings(AxumState(state): AxumState<State>, request: Request) -> Response {
-    if let Some(response) = require_auth(&request) {
-        return response;
-    }
+pub(super) async fn ui_settings(AxumState(state): AxumState<State>) -> Response {
     let settings = &state.config.sections.sso_status_debug;
     let sso = SsoConfiguration::from(&state.config.sections.auth_context_sources);
     let count = (state.row_count)();
@@ -88,10 +86,7 @@ pub(super) const fn provider(config: &Config) -> Option<LoginProvider> {
     }
 }
 
-pub(super) async fn readiness(AxumState(state): AxumState<State>, request: Request) -> Response {
-    if let Some(response) = require_auth(&request) {
-        return response;
-    }
+pub(super) async fn readiness(AxumState(state): AxumState<State>) -> Response {
     let Some(selected) = provider(&state.config) else {
         return Json(Readiness {
             status: "healthy",

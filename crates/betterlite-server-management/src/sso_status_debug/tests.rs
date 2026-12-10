@@ -438,7 +438,7 @@ async fn callback_error_preserves_contract() {
 #[rstest]
 #[case::login("/sso/debug/login", "false")]
 #[case::callback("/sso/debug/callback", "false")]
-#[case::no_truthy_opt_in("/sso/debug/login", "yes")]
+#[case::false_alias("/sso/debug/login", "off")]
 #[tokio::test]
 async fn auth_does_not_bypass_opt_in(#[case] path: &str, #[case] flag: &str) {
     let fake = Arc::new(Fake::default());

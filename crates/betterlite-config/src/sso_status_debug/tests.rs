@@ -10,10 +10,9 @@ use std::path::PathBuf;
 #[case::absent("{}", "", "", (false, false))]
 #[case::null("general_settings: {default_team_disabled: null}", "", "", (false, false))]
 #[case::configured("general_settings: {default_team_disabled: true}", "false", "false", (true, false))]
-#[case::forced("general_settings: {default_team_disabled: false}", "TrUe", "true", (true, true))]
-#[case::unrelated("{}", "yes", "false", (false, false))]
-#[case::unrecognized("{}", "", "maybe", (false, false))]
-#[case::truthy_is_not_opt_in("{}", "", "yes", (false, false))]
+#[case::forced("general_settings: {default_team_disabled: false}", "TRUE", "true", (true, true))]
+#[case::alias("{}", "yes", "false", (true, false))]
+#[case::debug_alias("{}", "", "yes", (false, true))]
 #[case::trimmed("{}", "", " TRUE ", (false, true))]
 fn loads_status_debug_settings(
     #[case] yaml: &str,
@@ -64,6 +63,7 @@ fn loads_status_debug_settings_urls_and_threshold() {
 #[rstest]
 #[case::wrong_team("general_settings: {default_team_disabled: nope}", "", "")]
 #[case::wrong_threshold("{}", "bad", "")]
+#[case::wrong_debug("{}", "", "maybe")]
 fn loads_status_debug_settings_rejects_bad_types(
     #[case] yaml: &str,
     #[case] count: &str,

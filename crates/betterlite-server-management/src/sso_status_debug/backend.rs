@@ -104,29 +104,29 @@ where
     User: VerifierCache,
 {
     async fn google(&self, callback: CallbackRequest<'_>, redirect: &str) -> Result<Claims, Error> {
-        let settings = &self.login.settings;
-        let config = GoogleSsoConfig {
-            client_id: settings
-                .providers
-                .google_client_id
-                .clone()
-                .unwrap_or_default(),
-            redirect_url: redirect.to_owned(),
-            client_secret: self.login.settings.google.client_secret.clone(),
-            discovery_url: self.login.google.discovery_url.clone(),
-            allow_insecure_http: self.login.google.allow_insecure_http,
-        };
-        let result = get_google_callback_response(
+        match get_google_callback_response(
             &self.login.transport,
-            &config,
+            &GoogleSsoConfig {
+                client_id: self
+                    .login
+                    .settings
+                    .providers
+                    .google_client_id
+                    .clone()
+                    .unwrap_or_default(),
+                redirect_url: redirect.to_owned(),
+                client_secret: self.login.settings.google.client_secret.clone(),
+                discovery_url: self.login.google.discovery_url.clone(),
+                allow_insecure_http: self.login.google.allow_insecure_http,
+            },
             &GoogleCallback {
                 url: callback.url,
                 sso_state_cookie: callback.sso_state_cookie,
             },
             true,
         )
-        .await?;
-        match result {
+        .await?
+        {
             GoogleSsoResponse::Raw(raw) => raw_claims(&raw),
             GoogleSsoResponse::Converted(identity) => raw_claims(&identity),
         }
@@ -193,21 +193,22 @@ where
             jwt_handler: &self.jwt,
             sso_jwt_handler: handler.as_ref(),
         };
-        let result = get_generic_sso_response(
-            &self.login.transport,
-            &GenericSsoCallback {
-                url: callback.url,
-                sso_state_cookie: callback.sso_state_cookie,
-            },
-            &config,
-            &self.rows,
-            &PkceCaches {
-                redis: self.redis.as_ref(),
-                user: &self.user,
-            },
+        generic_claims(
+            get_generic_sso_response(
+                &self.login.transport,
+                &GenericSsoCallback {
+                    url: callback.url,
+                    sso_state_cookie: callback.sso_state_cookie,
+                },
+                &config,
+                &self.rows,
+                &PkceCaches {
+                    redis: self.redis.as_ref(),
+                    user: &self.user,
+                },
+            )
+            .await?,
         )
-        .await?;
-        generic_claims(result)
     }
 }
 

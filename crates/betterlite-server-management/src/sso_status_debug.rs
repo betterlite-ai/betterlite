@@ -14,9 +14,10 @@ use crate::sso_return_targets::callback::get_redirect_url_for_sso;
 use async_trait::async_trait;
 use axum::extract::{Request, State as AxumState};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use betterlite_config::types::Config;
 use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
 use betterlite_server_base::request_host::RequestHost;
@@ -50,49 +51,77 @@ pub trait DebugFlow: Send + Sync {
     ) -> Result<Option<Claims>, Error>;
 }
 
+#[derive(Clone, Copy)]
+enum DebugRoute {
+    Login,
+    Callback,
+}
+
 pub fn routes(state: State) -> Router {
-    Router::new()
+    let authenticated = Router::new()
         .route("/sso/get/ui_settings", get(status::ui_settings))
         .route("/sso/readiness", get(status::readiness))
-        .route("/sso/debug/login", get(login))
-        .route("/sso/debug/callback", get(callback))
+        .route_layer(middleware::from_fn(status::require_auth));
+    authenticated
+        .route(
+            "/sso/debug/login",
+            get(debug).layer(Extension(DebugRoute::Login)),
+        )
+        .route(
+            "/sso/debug/callback",
+            get(debug).layer(Extension(DebugRoute::Callback)),
+        )
         .with_state(state)
 }
 
-async fn login(AxumState(state): AxumState<State>, request: Request) -> Response {
-    let settings = &state.config.sections.sso_status_debug;
-    if !settings.debug_enabled {
+async fn debug(
+    AxumState(state): AxumState<State>,
+    Extension(mode): Extension<DebugRoute>,
+    request: Request,
+) -> Response {
+    if !state.config.sections.sso_status_debug.debug_enabled {
         return detail(StatusCode::NOT_FOUND, "Not Found");
     }
     let Some(provider) = status::provider(&state.config) else {
-        return Json(()).into_response();
+        return match mode {
+            DebugRoute::Login => Json(()).into_response(),
+            DebugRoute::Callback => (StatusCode::BAD_REQUEST, Html(NO_DATA)).into_response(),
+        };
     };
-    let root = get_request_root_path(request.extensions(), "");
-    let base = RequestHost::read(request.uri(), request.headers()).base_url(&root);
-    let redirect = get_redirect_url_for_sso(
-        settings.proxy_base_url.as_deref(),
-        &base,
-        &root,
-        "sso/debug/callback",
-        None,
-    );
-    state.flow.authorize(request, provider, &redirect).await
+    let redirect = redirect_url(&state, &request, mode);
+    match mode {
+        DebugRoute::Login => state.flow.authorize(request, provider, &redirect).await,
+        DebugRoute::Callback => complete(&state, request, provider, &redirect).await,
+    }
 }
 
-async fn callback(AxumState(state): AxumState<State>, request: Request) -> Response {
+fn redirect_url(state: &State, request: &Request, mode: DebugRoute) -> String {
     let settings = &state.config.sections.sso_status_debug;
-    if !settings.debug_enabled {
-        return detail(StatusCode::NOT_FOUND, "Not Found");
-    }
-    let Some(provider) = status::provider(&state.config) else {
-        return (StatusCode::BAD_REQUEST, Html(NO_DATA)).into_response();
-    };
     let root = get_request_root_path(request.extensions(), "");
     let base = RequestHost::read(request.uri(), request.headers()).base_url(&root);
-    let configured = settings.proxy_base_url.as_deref().unwrap_or(&base);
-    let separator = if configured.ends_with('/') { "" } else { "/" };
-    let redirect = format!("{configured}{separator}sso/debug/callback");
-    match state.flow.callback(request, provider, &redirect).await {
+    match mode {
+        DebugRoute::Login => get_redirect_url_for_sso(
+            settings.proxy_base_url.as_deref(),
+            &base,
+            &root,
+            "sso/debug/callback",
+            None,
+        ),
+        DebugRoute::Callback => {
+            let configured = settings.proxy_base_url.as_deref().unwrap_or(&base);
+            let separator = if configured.ends_with('/') { "" } else { "/" };
+            format!("{configured}{separator}sso/debug/callback")
+        }
+    }
+}
+
+async fn complete(
+    state: &State,
+    request: Request,
+    provider: LoginProvider,
+    redirect: &str,
+) -> Response {
+    match state.flow.callback(request, provider, redirect).await {
         Ok(Some(claims)) => {
             state.diagnostic.check().await;
             match projection::render(claims) {

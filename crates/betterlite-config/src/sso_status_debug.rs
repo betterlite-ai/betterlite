@@ -46,16 +46,22 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         Ok(Settings {
-            debug_enabled: lookup
-                .lookup("ENABLE_SSO_DEBUG")
-                .is_some_and(|text| text.trim().eq_ignore_ascii_case("true")),
+            debug_enabled: betterlite_env::flag(
+                "ENABLE_SSO_DEBUG",
+                &lookup.lookup("ENABLE_SSO_DEBUG").unwrap_or_default(),
+            )?
+            .unwrap_or(false),
             proxy_base_url: lookup.lookup("PROXY_BASE_URL"),
             logout_url: lookup.lookup("PROXY_LOGOUT_URL"),
             api_doc_base_url: lookup.lookup("LITELLM_UI_API_DOC_BASE_URL"),
             default_team_disabled: self.general_settings.default_team_disabled.unwrap_or(false)
-                || lookup
-                    .lookup("PROXY_DEFAULT_TEAM_DISABLED")
-                    .is_some_and(|text| text.eq_ignore_ascii_case("true")),
+                || betterlite_env::flag(
+                    "PROXY_DEFAULT_TEAM_DISABLED",
+                    &lookup
+                        .lookup("PROXY_DEFAULT_TEAM_DISABLED")
+                        .unwrap_or_default(),
+                )?
+                .unwrap_or(false),
             max_spendlog_rows: betterlite_env::number(
                 "MAX_SPENDLOG_ROWS_TO_QUERY",
                 &lookup
