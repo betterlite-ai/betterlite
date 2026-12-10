@@ -240,8 +240,8 @@ async fn replacement_and_exact_success(
     .unwrap();
     let fake = Arc::new(Fixture {
         config,
-        teams: ["a".to_owned()].into_iter().collect(),
-        organizations: ["org".to_owned()].into_iter().collect(),
+        teams: BTreeSet::from(["a".to_owned()]),
+        organizations: BTreeSet::from(["org".to_owned()]),
         failed_team: None,
         failure: None,
         fail_save: false,

@@ -55,7 +55,7 @@ async fn postgres_reference_membership() {
             .team_ids(&["a".to_owned(), "absent".to_owned()])
             .await
             .unwrap(),
-        ["a".to_owned()].into_iter().collect()
+        BTreeSet::from(["a".to_owned()])
     );
     pool.close();
     fixture.close_async().await.unwrap();

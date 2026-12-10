@@ -18,10 +18,10 @@ impl SettingsRecord for Record {
     fn values(&self) -> BTreeMap<String, JsonValue> {
         self.values.clone()
     }
-    fn field_default(&self, name: &str) -> Option<JsonValue> {
+    fn field_default(&self, field_name: &str) -> Option<JsonValue> {
         self.schema
             .properties
-            .get(name)
+            .get(field_name)
             .and_then(|field| field.passthrough.get("default"))
             .cloned()
     }

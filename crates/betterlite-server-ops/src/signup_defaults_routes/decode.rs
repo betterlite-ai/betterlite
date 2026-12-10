@@ -40,18 +40,16 @@ pub fn decode_signup_defaults(
     bytes: &[u8],
     kind: SignupKind,
 ) -> Result<SignupDefaults, DecodeError> {
-    if bytes.len() > 1_048_576 {
+    if bytes.len() > 0x0010_0000 {
         return Err(DecodeError::TooLarge);
     }
     match kind {
         SignupKind::User => decode(bytes).map(SignupDefaults::User),
         SignupKind::Team => {
             let raw: TeamInput = decode(bytes)?;
-            if let Some(permissions) = &raw.team_member_permissions {
-                for permission in permissions {
-                    if !KEY_ENUM.iter().any(|route| route.value() == permission) {
-                        return Err(DecodeError::Permission(permission.clone()));
-                    }
+            for permission in raw.team_member_permissions.iter().flatten() {
+                if !KEY_ENUM.iter().any(|route| route.value() == permission) {
+                    return Err(DecodeError::Permission(permission.clone()));
                 }
             }
             Ok(SignupDefaults::Team(DefaultTeamSsoParams {
@@ -81,7 +79,10 @@ struct TeamInput {
     organization_id: Option<String>,
 }
 
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeError> {
+fn decode<T>(bytes: &[u8]) -> Result<T, DecodeError>
+where
+    T: DeserializeOwned,
+{
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let decoded =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| DecodeError::Json {

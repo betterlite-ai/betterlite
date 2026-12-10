@@ -58,13 +58,15 @@ impl ConfigOverlayPort for Fixture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("reload".to_owned());
-        match self.failure {
-            Some(error) => Err(error),
-            None => Ok(ConfigWithBaseline::with_baseline(
-                self.config.clone(),
-                self.config.clone(),
-            )),
-        }
+        self.failure.map_or_else(
+            || {
+                Ok(ConfigWithBaseline::with_baseline(
+                    self.config.clone(),
+                    self.config.clone(),
+                ))
+            },
+            Err,
+        )
     }
     async fn serve_pass_through_endpoints(
         &self,

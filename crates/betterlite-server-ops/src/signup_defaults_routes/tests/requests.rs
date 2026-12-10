@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::PathBuf;
 
 use betterlite_server_management::proxy_request_contracts::user::NewUserTeams;
 use rstest::rstest;
@@ -57,7 +58,7 @@ fn team_union(#[case] body: &str, #[case] records: bool) {
 #[case::overflow(r#"{"max_budget":1e100}"#)]
 #[case::unknown(r#"{"unrecognized":true}"#)]
 fn invalid_user(#[case] body: &str) {
-    assert!(decode_signup_defaults(body.as_bytes(), SignupKind::User).is_err());
+    decode_signup_defaults(body.as_bytes(), SignupKind::User).unwrap_err();
 }
 
 #[rstest]
@@ -71,24 +72,21 @@ fn accepted_roles(#[case] role: &str) {
     assert!(serde_json::to_string(&decoded).unwrap().contains(role));
 }
 
-#[test]
-fn replays_the_signup_defaults_corpus() {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/signup_defaults");
-    fs::read_dir(directory).unwrap().for_each(|entry| {
-        let bytes = fs::read(entry.unwrap().path()).unwrap();
-        drop(decode_signup_defaults(&bytes, SignupKind::User));
-        drop(decode_signup_defaults(&bytes, SignupKind::Team));
-    });
+#[rstest]
+fn replays_the_signup_defaults_corpus(#[files("fuzz/corpus/signup_defaults/*")] path: PathBuf) {
+    let bytes = fs::read(path).unwrap();
+    drop(decode_signup_defaults(&bytes, SignupKind::User));
+    drop(decode_signup_defaults(&bytes, SignupKind::Team));
 }
 
 #[test]
 fn parser_size_boundary_and_complete_document() {
     let mut bytes = b"{}".to_vec();
-    bytes.resize(1_048_576, b' ');
+    bytes.resize(0x0010_0000, b' ');
     decode_signup_defaults(&bytes, SignupKind::User).unwrap();
     bytes.push(b' ');
-    assert!(decode_signup_defaults(&bytes, SignupKind::User).is_err());
-    assert!(decode_signup_defaults(b"{}{}", SignupKind::Team).is_err());
+    decode_signup_defaults(&bytes, SignupKind::User).unwrap_err();
+    decode_signup_defaults(b"{}{}", SignupKind::Team).unwrap_err();
 }
 
 #[test]
@@ -118,11 +116,9 @@ fn field_defaults_and_permissions() {
     };
     assert_eq!(params.max_budget.unwrap().to_string(), "0.125");
     assert_eq!(params.team_member_permissions.unwrap(), ["/key/generate"]);
-    assert!(
-        decode_signup_defaults(
-            br#"{"team_member_permissions":["unknown"]}"#,
-            SignupKind::Team
-        )
-        .is_err()
-    );
+    decode_signup_defaults(
+        br#"{"team_member_permissions":["unknown"]}"#,
+        SignupKind::Team,
+    )
+    .unwrap_err();
 }

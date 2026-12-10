@@ -96,7 +96,7 @@ async fn send(
         .await
         .or_config_error()?;
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 1_048_576)
+    let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .or_config_error()?;
     let body = if status < 400 {

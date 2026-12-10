@@ -24,22 +24,26 @@ struct RouteState {
 
 pub fn router(state: SignupState, overlay: Arc<dyn ConfigOverlayPort>) -> Router {
     let mut routes = Router::new();
-    for (kind, read, write) in [
+    for (kind, read, write, route_state, route_overlay) in [
         (
             SignupKind::User,
             "/get/internal_user_settings",
             "/update/internal_user_settings",
+            state.clone(),
+            Arc::clone(&overlay),
         ),
         (
             SignupKind::Team,
             "/get/default_team_settings",
             "/update/default_team_settings",
+            state,
+            overlay,
         ),
     ] {
         let route = RouteState {
             kind,
-            state: state.clone(),
-            overlay: Arc::clone(&overlay),
+            state: route_state,
+            overlay: route_overlay,
         };
         routes = routes.merge(
             Router::new()
@@ -48,7 +52,7 @@ pub fn router(state: SignupState, overlay: Arc<dyn ConfigOverlayPort>) -> Router
                 .with_state(route),
         );
     }
-    routes.layer(DefaultBodyLimit::max(1_048_576))
+    routes.layer(DefaultBodyLimit::max(0x0010_0000))
 }
 
 async fn read_defaults(
