@@ -21,7 +21,7 @@ pub enum PluginResolveError {
         label: String,
         config_path: Option<PathBuf>,
         #[source]
-        source: HooksError,
+        source: Box<HooksError>,
     },
     #[error(
         "{label} entry '{path}' resolved to {repr}, which does not implement the RoutingPlugin interface (an async `run(context)` method). Fix the referenced module before starting the proxy."
@@ -43,7 +43,7 @@ pub enum PluginResolveError {
     Inspect {
         path: String,
         #[source]
-        source: CallError,
+        source: Box<CallError>,
     },
 }
 

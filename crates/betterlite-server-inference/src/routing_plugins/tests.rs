@@ -120,7 +120,7 @@ async fn classifier_requires_async(#[case] attr: &str, #[case] repr: &str) {
 #[tokio::test]
 async fn missing_host_names_key() {
     let Err(routing) =
-        resolve_routing_plugins(None, &["".to_owned()], None, "router_settings.plugins").await
+        resolve_routing_plugins(None, &[String::new()], None, "router_settings.plugins").await
     else {
         panic!("path accepted without host")
     };
@@ -219,8 +219,9 @@ async fn load_failure_keeps_source() {
     let source = error
         .source()
         .unwrap()
-        .downcast_ref::<HooksError>()
-        .unwrap();
+        .downcast_ref::<Box<HooksError>>()
+        .unwrap()
+        .as_ref();
     assert!(
         matches!(source, HooksError::Load { slot: "classifier_plugin", value, .. } if value == "b8587_missing.plugin")
     );
@@ -251,8 +252,9 @@ async fn loads_all_before_validation() {
     let source = error
         .source()
         .unwrap()
-        .downcast_ref::<HooksError>()
-        .unwrap();
+        .downcast_ref::<Box<HooksError>>()
+        .unwrap()
+        .as_ref();
     assert!(matches!(
         source,
         HooksError::Load {
@@ -326,10 +328,15 @@ async fn inspection_worker_keeps_cause() {
     hooks.shutdown().await;
     let error = invalid_repr(&loaded, "classify").await.unwrap_err();
     assert!(
-        matches!(&error, PluginResolveError::Inspect { path, source: CallError::Work(WorkError::ShuttingDown) } if path == "b8587_stopped.classifier")
+        matches!(&error, PluginResolveError::Inspect { path, .. } if path == "b8587_stopped.classifier")
     );
     assert!(matches!(
-        error.source().unwrap().downcast_ref::<CallError>().unwrap(),
+        error
+            .source()
+            .unwrap()
+            .downcast_ref::<Box<CallError>>()
+            .unwrap()
+            .as_ref(),
         CallError::Work(WorkError::ShuttingDown)
     ));
 }

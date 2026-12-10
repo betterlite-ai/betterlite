@@ -24,11 +24,11 @@ pub(super) async fn invalid_repr(
         Ok(Ok(repr)) => Ok(repr),
         Ok(Err(source)) => Err(PluginResolveError::Inspect {
             path: hook.value.clone(),
-            source: CallError::Python(source),
+            source: Box::new(CallError::Python(source)),
         }),
         Err(source) => Err(PluginResolveError::Inspect {
             path: hook.value.clone(),
-            source: CallError::Work(source),
+            source: Box::new(CallError::Work(source)),
         }),
     }
 }

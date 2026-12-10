@@ -20,6 +20,6 @@ pub(super) async fn load_plugin(
         .map_err(|source| PluginResolveError::Load {
             label: label.to_owned(),
             config_path: config_path.map(Path::to_path_buf),
-            source,
+            source: Box::new(source),
         })
 }
