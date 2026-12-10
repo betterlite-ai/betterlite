@@ -113,6 +113,7 @@ description: >-
   B779 mounts the one /key/{*tail} dispatcher in crates/betterlite-server/src/routes/key_regenerate.rs, so install the reset_spend handler into its typed slot there and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/team_member_resets/error.rs"
     - crates/betterlite-server-spend/src/key_spend_reset.rs
     - crates/betterlite-server-spend/src/key_spend_reset/**
     - crates/betterlite-server/Cargo.toml

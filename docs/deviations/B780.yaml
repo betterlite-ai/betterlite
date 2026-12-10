@@ -1,0 +1,12 @@
+task: B780
+deviations:
+  - what: A missing-key 404 does not echo the supplied raw credential in its message.
+    why: Secrets-stay-secret; reset_key_absent checks the response and the lookup event while the status and the {"detail":{"error":...}} envelope stay as LiteLLM sends them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6213-L6217
+  - what: A reset_to that parses to a non-finite float (1e999, NaN, Infinity) is a 422 request-validation failure instead of reaching the update.
+    why: LiteLLM's float field and _validate_reset_spend_value accept non-finite values, whose comparisons are all false, so the handler writes a non-finite spend into the Double column and every later budget check passes; betterlite reads the declared type with README's Decimal and rejects the value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1498-L1509
+kept_bugs:
+  - what: A failure after the spend update (the lifetime counter, the window persistence or a window counter) leaves the spend, and the counters written so far, already reset, and the cached key object is not evicted.
+    why: The writes are separate so a reset that fails halfway converges on a retry, and the oracle's window-write-partial-failure case pins the partial writes; a transaction would change the counter writes a working setup sees in order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6229-L6262
