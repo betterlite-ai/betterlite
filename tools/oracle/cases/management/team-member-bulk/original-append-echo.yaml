@@ -1,0 +1,33 @@
+name: team-member-bulk-original-append-echo
+config: |
+  general_settings:
+    master_key: oracle-master-append-echo
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams:
+      - team_id: team-append
+        team_alias: Team Append
+    scim:
+      teams:
+        - team_id: team-append
+          members_with_roles: []
+steps:
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-append-echo
+      body:
+        permissions: ["/key/health", "/key/generate", "/key/health"]
+        team_ids: ["team-append"]
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-append
+      headers: {authorization: Bearer oracle-master-append-echo}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

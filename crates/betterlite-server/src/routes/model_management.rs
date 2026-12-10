@@ -2,6 +2,7 @@ mod access;
 mod error;
 mod ports;
 mod state;
+mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +16,9 @@ use axum::routing::get;
 use betterlite_server_management::model_management::deprecation::deprecations;
 use betterlite_server_management::model_management::group_info::{
     GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
+};
+use betterlite_server_mcp::agent_endpoints::agent_models::{
+    AgentModelRows, group_for, group_row, model_rows,
 };
 use serde::Serialize;
 
@@ -59,6 +63,7 @@ async fn handler_deprecations(
 async fn handler_group_info(
     State(state): State<Arc<RouteState>>,
     caller: Option<Extension<AuthContext>>,
+    agent_sources: Option<Extension<AgentModelRows>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let Some(extension) = caller else {
@@ -86,7 +91,17 @@ async fn handler_group_info(
         user_model: None,
         infer_model_from_keys: state.infer_model_from_keys,
     };
-    match group_info_rows(Some(&ports), &auth, &request).await {
+    // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
+    let agent_rows: Vec<ModelGroupInfoProxy> = match agent_sources {
+        Some(Extension(agents)) => {
+            let access = agents.access.as_ref();
+            let registry = agents.registry.as_ref();
+            let rows = model_rows(access, registry, &auth, "model_group/info", group_for).await;
+            rows.into_iter().map(group_row).collect()
+        }
+        None => Vec::new(),
+    };
+    match group_info_rows(Some(&ports), &auth, &request, &agent_rows).await {
         Ok(rows) => Json(DataBody { data: rows }).into_response(),
         Err(error) => RouteError::Dependency(error).into_response(),
     }
