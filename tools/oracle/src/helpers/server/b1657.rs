@@ -10,6 +10,7 @@ use betterlite_oracle_helper_api::{
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::signup_defaults_routes::{
+    references::References,
     routes::router,
     state::SignupState,
     testing::{Fixture, Observations},
@@ -66,11 +67,9 @@ async fn observe(input: &Input) -> HelperResult {
             PathBuf::from("unused"),
             input.enabled,
         )),
-        references: if input.connected {
-            Some(Arc::<Fixture>::clone(&fake))
-        } else {
-            None
-        },
+        references: input
+            .connected
+            .then(|| -> Arc<dyn References> { Arc::<Fixture>::clone(&fake) }),
         budgets: Arc::<Fixture>::clone(&fake),
         database: Some(Arc::<Fixture>::clone(&fake)),
         runtime: Arc::<Fixture>::clone(&fake),
