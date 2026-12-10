@@ -150,6 +150,19 @@ fn an_empty_tzdir_uses_the_bundled_database() {
 }
 
 #[test]
+fn a_configured_tzdir_is_used() {
+    let root = std::env::temp_dir().join(format!("betterlite-b1222-{}", std::process::id()));
+    let zoneinfo = root.join("zoneinfo");
+    std::fs::create_dir_all(&zoneinfo).unwrap();
+    std::fs::write(zoneinfo.join("Fake"), b"TZif").unwrap();
+    let environment = BTreeMap::from([("TZDIR".to_owned(), zoneinfo.display().to_string())]);
+    let dependencies = Dependencies::from_environment(&environment);
+    let database = dependencies.timezone.as_ref().unwrap();
+    database.get("America/New_York").unwrap_err();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn an_unreadable_tzdir_is_reported() {
     let environment = BTreeMap::from([("TZDIR".to_owned(), "/nonexistent/zoneinfo".to_owned())]);
     let dependencies = Dependencies::from_environment(&environment);
@@ -163,6 +176,10 @@ fn an_unreadable_tzdir_is_reported() {
         "the TZDIR directory /nonexistent/zoneinfo could not be loaded"
     );
     assert!(failure.source().is_some());
+    assert_eq!(
+        dependencies.timezone_database().unwrap_err().directory,
+        "/nonexistent/zoneinfo"
+    );
 }
 
 #[test]
