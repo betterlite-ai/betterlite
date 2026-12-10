@@ -33,10 +33,11 @@ use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::state::ServerState;
 
 const REGENERATE_PATH: &str = "/key/regenerate";
-// the trailing dispatcher B1100 reserved: every /key/... tail ends here and only /regenerate maps to a key
+// the trailing dispatcher B1100 reserved: every /key/... tail ends here, and only /regenerate and /reset_spend are stripped to a key target
 const TAIL_PATH: &str = "/key/{*tail}";
 const FUNCTION_NAME: &str = "regenerate_key_fn";
-const CHANGED_BY_HEADER: &str = "litellm-changed-by";
+const RESET_SUFFIX: &str = "/reset_spend";
+pub(super) const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn mount(state: Arc<Collaborators>) -> Router {
@@ -85,7 +86,7 @@ async fn regenerate(
     .await
 }
 
-// POST /key/{key:path}/regenerate: the tail minus its /regenerate suffix is the path target.
+// POST /key/{key:path}/regenerate and /key/{key:path}/reset_spend: the tail minus its final suffix is the path target.
 #[cfg_attr(test, mutants::skip)]
 async fn regenerate_at_key(
     State(state): State<Arc<Collaborators>>,
@@ -97,6 +98,19 @@ async fn regenerate_at_key(
     ),
     body: Bytes,
 ) -> Response {
+    if let Some(key) = tail.strip_suffix(RESET_SUFFIX) {
+        return Box::pin(super::reset::respond(
+            &state,
+            context,
+            &super::reset::Call {
+                tasks: &tasks,
+                key,
+                headers: &headers,
+                body: &body,
+            },
+        ))
+        .await;
+    }
     let Some(key) = tail.strip_suffix("/regenerate") else {
         return ModelError::Detail(StatusCode::NOT_FOUND, "Not Found".to_owned()).into_response();
     };
@@ -151,7 +165,7 @@ async fn respond(
         NoEffects,
         NoEffects,
         KeyCache,
-    >(management_call(&auth), deps, handler))
+    >(management_call(FUNCTION_NAME, &auth), deps, handler))
     .await
     {
         Ok(json) => Json(json).into_response(),
@@ -160,16 +174,21 @@ async fn respond(
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn authenticate(context: Option<Extension<AuthContext>>) -> Option<(UserAPIKeyAuth, Principal)> {
+pub(super) fn authenticate(
+    context: Option<Extension<AuthContext>>,
+) -> Option<(UserAPIKeyAuth, Principal)> {
     let principal = context?.0.principal;
     let auth = default_management_auth(principal.source_key.0.as_ref()).ok()?;
     Some((auth, principal))
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
+pub(super) fn management_call<'call>(
+    function_name: &'call str,
+    auth: &'call UserAPIKeyAuth,
+) -> ManagementCall<'call> {
     ManagementCall {
-        function_name: FUNCTION_NAME,
+        function_name,
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: Some(auth),
@@ -179,7 +198,7 @@ fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn management_deps<'state>(
+pub(super) fn management_deps<'state>(
     state: &'state Collaborators,
     auth: &'state UserAPIKeyAuth,
     body_settings: &'state RequestBodySettings,
@@ -210,7 +229,7 @@ async fn regenerate_handler(
         .map_err(|failure| {
             Box::new(ManagementFailure {
                 exception: ExceptionFacts::default(),
-                error: errors::failure_response(server, &failure),
+                error: errors::failure_response(server, "Error regenerating key", &failure),
             })
         })
         .and_then(|response| {
@@ -220,7 +239,11 @@ async fn regenerate_handler(
                 .map_err(|error| {
                     Box::new(ManagementFailure {
                         exception: ExceptionFacts::default(),
-                        error: errors::failure_response(server, &CaughtFailure::from(error)),
+                        error: errors::failure_response(
+                            server,
+                            "Error regenerating key",
+                            &CaughtFailure::from(error),
+                        ),
                     })
                 })
         })

@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "B4785 and B4786 call the management check")
-)]
-
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 use super::error::{Detail, IdentityAdminError};

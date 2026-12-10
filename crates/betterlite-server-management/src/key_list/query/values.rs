@@ -7,11 +7,11 @@ pub(super) const INT_PARSING: &str =
 pub(super) const BOOL_PARSING: &str = "Input should be a valid boolean, unable to interpret input";
 
 #[derive(Clone, Copy)]
-pub(super) struct IntegerBounds {
-    name: &'static str,
-    default: i64,
-    minimum: i64,
-    maximum: i64,
+pub struct IntegerBounds {
+    pub name: &'static str,
+    pub default: i64,
+    pub minimum: i64,
+    pub maximum: i64,
 }
 
 pub(super) const PAGE_BOUNDS: IntegerBounds = IntegerBounds {
@@ -36,7 +36,8 @@ pub(super) const ALIASES_SIZE_BOUNDS: IntegerBounds = IntegerBounds {
 };
 
 // the declared int type rejects a string that is not an integer, where pydantic's coercion would not
-pub(super) fn integer_param(
+#[must_use]
+pub fn integer_param(
     raw: Option<&str>,
     bounds: IntegerBounds,
     issues: &mut Vec<QueryIssue>,

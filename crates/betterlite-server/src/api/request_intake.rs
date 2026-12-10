@@ -1,5 +1,5 @@
 mod replay;
-mod request;
+pub(crate) mod request;
 mod tests;
 
 pub(crate) use replay::{apply_edge_overrides, replay};

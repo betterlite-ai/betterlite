@@ -1,0 +1,21 @@
+task: B4785
+deviations:
+  - what: "The four routes take the registry, the stores, the proxy URL port and the settings as constructor values and answer typed errors that carry a status and a string detail. LiteLLM imports the proxy_server globals and raises HTTPException."
+    why: "betterlite has no global prisma_client or registry and no exceptions. The statuses, the detail texts and the hint-based registry writes are the same."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L584-L703
+  - what: "The card merge goes through serde_json between betterlite-core's AgentCard and the betterlite-a2a card, which are two records with the same wire shape."
+    why: "The two crates define separate records and neither depends on the other's type."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L114-L134
+  - what: "A persistence failure that is not a conflict or an identity failure answers 500 with betterlite's own error text, not Python's exception text."
+    why: "The wording of a Python exception cannot be matched. The status is the same."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L699-L703
+  - what: "The stored agent_card_params of an agent created or updated with a card lack supportedInterfaces: betterlite's core card record has no field for it, so the merged card drops it on the way back. LiteLLM stores the whole merged dict, supportedInterfaces included, and serves it from GET /v1/agents/{agent_id}."
+    why: "The core agent card is the record betterlite stores and no betterlite route serves supportedInterfaces yet."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/a2a/agent_card.py#L202-L208
+kept_bugs:
+  - what: "POST answers 200 with the stored agent when registering it in memory raises, logging only a warning; PUT and PATCH turn the same failure into a 500. betterlite copies the POST warning and answer."
+    why: "A working setup may rely on a create that succeeded in the database not failing on the in-memory registration; the warning text is LiteLLM's."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L686-L693
+  - what: "The name conflict is checked against the in-memory registry only, so a name held by a database row that is not registered yet answers the store's 409 instead of the 400 Agent with name already exists."
+    why: "A working setup sees the registry check; the database layer still refuses the duplicate name."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L648-L654
