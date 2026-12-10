@@ -17,7 +17,6 @@ use super::support::{
 
 pub(super) async fn run() {
     speech_errors_before_provider().await;
-    malformed_speech_json().await;
     unreadable_form().await;
     http_exceptions().await;
     error_bodies().await;
@@ -26,14 +25,69 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
-// non-object, empty and invalid UTF-8 speech bodies and a missing model all fail before any provider call with type and param None
+struct SpeechBodyCase {
+    raw: &'static [u8],
+    status: StatusCode,
+    message: Option<&'static str>,
+    error_type: &'static str,
+    param: &'static str,
+    code: &'static str,
+}
+
+const SPEECH_BODY_CASES: [SpeechBodyCase; 6] = [
+    SpeechBodyCase {
+        raw: b"\"not-an-object\"",
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: None,
+        error_type: "None",
+        param: "None",
+        code: "500",
+    },
+    SpeechBodyCase {
+        raw: br#"{"input":"hello","voice":"alloy"}"#,
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: None,
+        error_type: "None",
+        param: "None",
+        code: "500",
+    },
+    SpeechBodyCase {
+        raw: b"",
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: None,
+        error_type: "None",
+        param: "None",
+        code: "500",
+    },
+    SpeechBodyCase {
+        raw: b"{\"model\": \"\xff\"}",
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: None,
+        error_type: "None",
+        param: "None",
+        code: "500",
+    },
+    SpeechBodyCase {
+        raw: b"{\"model\":",
+        status: StatusCode::BAD_REQUEST,
+        message: Some("the request body is not valid JSON"),
+        error_type: "invalid_request_error",
+        param: "request_body",
+        code: "400",
+    },
+    SpeechBodyCase {
+        raw: b"not json at all",
+        status: StatusCode::BAD_REQUEST,
+        message: Some("the request body is not valid JSON"),
+        error_type: "invalid_request_error",
+        param: "request_body",
+        code: "400",
+    },
+];
+
+// decoded JSON failures answer the shared request-body 400, while empty, non-UTF-8 and non-object bodies keep the generic 500
 async fn speech_errors_before_provider() {
-    for raw in [
-        b"\"not-an-object\"".as_slice(),
-        br#"{"input":"hello","voice":"alloy"}"#.as_slice(),
-        b"".as_slice(),
-        b"{\"model\": \"\xff\"}".as_slice(),
-    ] {
+    for case in &SPEECH_BODY_CASES {
         let calls = FakeCalls::new();
         let config = config_with(SPEECH_CONFIG, &[]);
         let response = post(
@@ -41,47 +95,31 @@ async fn speech_errors_before_provider() {
             "/v1/audio/speech",
             &[("content-type", "application/json")],
             None,
-            Body::from(raw),
+            Body::from(case.raw),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), case.status);
         assert_eq!(calls.speech_count(), 0);
         let body = body_json(response).await;
+        if let Some(message) = case.message {
+            assert_eq!(
+                body.pointer("/error/message").and_then(JsonValue::as_str),
+                Some(message)
+            );
+        }
         assert_eq!(
             body.pointer("/error/type").and_then(JsonValue::as_str),
-            Some("None")
+            Some(case.error_type)
         );
         assert_eq!(
             body.pointer("/error/param").and_then(JsonValue::as_str),
-            Some("None")
+            Some(case.param)
         );
         assert_eq!(
             body.pointer("/error/code").and_then(JsonValue::as_str),
-            Some("500")
+            Some(case.code)
         );
     }
-}
-
-// a speech body the JSON grammar refuses answers the shared request-body 400 before any provider call
-async fn malformed_speech_json() {
-    let calls = FakeCalls::new();
-    let config = config_with(SPEECH_CONFIG, &[]);
-    let response = post(
-        audio_state(&config, None, &calls, None),
-        "/v1/audio/speech",
-        &[("content-type", "application/json")],
-        None,
-        Body::from(r#"{"model":"#),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(calls.speech_count(), 0);
-    let body = body_json(response).await;
-    let expected: JsonValue = serde_json::from_str(
-        r#"{"error":{"message":"the request body is not valid JSON","type":"invalid_request_error","param":"request_body","code":"400"}}"#,
-    )
-    .expect("the expected body");
-    assert_eq!(body, expected);
 }
 
 // a multipart form too broken to parse is a 400 from the form decoder, never a provider call
