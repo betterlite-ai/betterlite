@@ -1,17 +1,26 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_auth::agent_access::error::AgentAccessError;
+use betterlite_auth::agent_access_groups::access::AgentAccess;
+use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
+use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
+    AgentAccessPolicy, AgentRegistryAccess,
+};
 use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
@@ -123,6 +132,15 @@ async fn call(
     caller: Option<&AuthContext>,
     uri: &str,
 ) -> (StatusCode, Json) {
+    call_with_agents(state, caller, uri, None).await
+}
+
+async fn call_with_agents(
+    state: &Arc<ServerState>,
+    caller: Option<&AuthContext>,
+    uri: &str,
+    agents: Option<AgentModelRows>,
+) -> (StatusCode, Json) {
     let mut request = Request::builder()
         .uri(uri)
         .body(Body::empty())
@@ -132,12 +150,74 @@ async fn call(
     if let Some(context) = caller {
         request.extensions_mut().insert(context.clone());
     }
+    if let Some(sources) = agents {
+        request.extensions_mut().insert(sources);
+    }
     let response = routes(state).oneshot(request).await.expect("response");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
     (status, serde_json::from_slice(&bytes).expect("json body"))
+}
+
+struct FakeAgentAccess {
+    resolver_fails: bool,
+}
+
+#[async_trait]
+impl AgentAccessPolicy for FakeAgentAccess {
+    async fn accessible(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<PolicyAgent>, AgentAccessError> {
+        Ok(Vec::new())
+    }
+
+    async fn allowed(
+        &self,
+        _agent_id: &str,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<bool, AgentAccessError> {
+        Ok(false)
+    }
+
+    async fn resolved(&self, _auth: &UserAPIKeyAuth) -> Result<AgentAccess, AgentAccessError> {
+        if self.resolver_fails {
+            return Err(AgentAccessError::Rejected {
+                status: 500,
+                detail: String::from("the resolver failed"),
+            });
+        }
+        Ok(AgentAccess::Restricted(BTreeSet::from([String::from(
+            "agent-1",
+        )])))
+    }
+}
+
+struct FakeAgentRegistry;
+
+impl AgentRegistryAccess for FakeAgentRegistry {
+    fn ids_for_agent(&self, agent_id: &str) -> BTreeSet<String> {
+        BTreeSet::from([String::from(agent_id)])
+    }
+
+    fn get_agent_by_id(&self, agent_id: &str) -> Option<PolicyAgent> {
+        if agent_id != "agent-1" {
+            return None;
+        }
+        serde_json::from_str(
+            r#"{"agent_id":"agent-1","agent_name":"planner","agent_card_params":{}}"#,
+        )
+        .ok()
+    }
+}
+
+fn agent_sources(resolver_fails: bool) -> AgentModelRows {
+    AgentModelRows {
+        access: Arc::new(FakeAgentAccess { resolver_fails }),
+        registry: Arc::new(FakeAgentRegistry),
+    }
 }
 
 #[tokio::test]
@@ -462,6 +542,40 @@ model_list:
     assert_eq!(names(fields_of(&body)), vec!["public-model"]);
 }
 
+#[tokio::test]
+async fn v2_agent_rows_append_after_the_sort() {
+    let state = state_of(CONFIG);
+    let master = master_caller();
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master),
+        "/v2/model/info?sortBy=model_name&sortOrder=asc",
+        Some(agent_sources(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fields = fields_of(&body);
+    assert_eq!(names(fields), vec!["first", "second", "a2a/planner"]);
+    assert_eq!(number(fields, "total_count"), 3);
+}
+
+#[tokio::test]
+async fn v2_agent_rows_failure_keeps_the_models() {
+    let state = state_of(CONFIG);
+    let master = master_caller();
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master),
+        "/v2/model/info",
+        Some(agent_sources(true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fields = fields_of(&body);
+    assert_eq!(names(fields), vec!["first", "second"]);
+    assert_eq!(number(fields, "total_count"), 2);
+}
+
 // B845's discovery read through the route's router source: a stored record answers limits only while the catalog holds its index.
 #[test]
 fn router_source_reads_the_router_discovery_cache() {
@@ -485,6 +599,7 @@ fn router_source_reads_the_router_discovery_cache() {
     let view = RequestWorld {
         world: Arc::clone(&world),
         tasks: TaskTracker::new(),
+        agents: None,
     };
     assert_eq!(
         view.discovered_model_info(Some("id-first"))

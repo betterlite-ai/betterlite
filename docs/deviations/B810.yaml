@@ -1,0 +1,58 @@
+task: B810
+deviations:
+  - what: >-
+      GET /team/permissions_list without a team_id answers 422 with FastAPI's
+      missing-query issue for ["query","team_id"], while LiteLLM declares
+      team_id with default None and passes None into get_team_object, whose
+      fallback answers 404 "Team doesn't exist in db. Team=None. Create team
+      via `/team/new` call."
+    why: >-
+      The team id is required in practice and a missing one is a client error
+      about the query string; no working setup relies on a 404 whose message
+      names Team=None.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6257
+  - what: >-
+      When the delegated team_member_add fails, every results[] entry in the
+      200 body carries the message the inner route raised (for example "Team
+      doesn't exist in db. Team=team-absent. Create team via `/team/new`
+      call."), where LiteLLM stores str(exception), which for its HTTPException
+      is the status and Python's repr of the detail dict.
+    why: >-
+      The exception reaches betterlite as an in-process HTTP envelope, and the
+      inner detail.error is the message a caller can act on; Python's repr of
+      the detail dict is not a stable contract.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4290
+  - what: >-
+      A permissions_bulk_update body whose permissions list holds a route the
+      key-management enum does not know answers 422 with betterlite's decode
+      message in detail rather than FastAPI's list of validation issues. The
+      status matches.
+    why: >-
+      B1231's shared decoder supplies the message, and the status is the part
+      of the contract both sides share.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/team_endpoints.py#L58
+kept_bugs:
+  - what: >-
+      The 403 detail of GET /team/permissions_list names route=/team/member_add
+      even though the request read permissions; betterlite copies that text.
+    why: >-
+      LiteLLM hardcodes the member_add diagnostic for the permissions read
+      check, and a client that matches the message text would break if
+      betterlite renamed the route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6299-L6303
+  - what: >-
+      A failure inside the delegated team_member_add leaves whatever rows it
+      wrote in place; the 200 all-failed response reports every member failed
+      and does not undo the earlier writes.
+    why: >-
+      LiteLLM has no rollback around the delegated call, and a working setup may
+      read back the memberships the failed call created.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4287-L4308
+  - what: >-
+      All-team permission merging commits one page at a time, so a later page's
+      failure keeps the earlier pages updated, and a concurrent write to a page
+      already read is overwritten by that page's merge.
+    why: >-
+      LiteLLM's loop commits per page with no transaction across pages, and the
+      task requires the per-page commits and their survival.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6482-L6509
