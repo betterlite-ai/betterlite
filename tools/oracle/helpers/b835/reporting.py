@@ -6,10 +6,10 @@ from pydantic import BaseModel
 
 from .fakes import FakeRow
 from .wire import (
-    CredentialReport,
-    ErrorReport,
     JSON_OBJECT,
     OPTIONAL_TEXT,
+    CredentialReport,
+    ErrorReport,
     RowReport,
     StoredInput,
 )
@@ -58,16 +58,21 @@ def http_error_report(raised: HTTPException) -> ErrorReport:
     view = RaisedHttp.model_validate(raised, from_attributes=True)
     match view.detail:
         case str():
-            message = view.detail
+            return ErrorReport(
+                kind="http",
+                status=view.status_code,
+                type=None,
+                param=None,
+                message=view.detail,
+            )
         case dict():
-            message = view.detail["error"]
-    return ErrorReport(
-        kind="http",
-        status=view.status_code,
-        type=None,
-        param=None,
-        message=message,
-    )
+            return ErrorReport(
+                kind="http",
+                status=view.status_code,
+                type=None,
+                param=None,
+                message=view.detail["error"],
+            )
 
 
 def proxy_error_report(raised: ProxyException) -> ErrorReport:

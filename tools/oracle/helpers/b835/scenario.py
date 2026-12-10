@@ -26,7 +26,7 @@ from .fakes import (
     Recorder,
 )
 from .reporting import http_error_report, model_name_of, proxy_error_report, row_report
-from .wire import AuditReport, Input, OPTIONAL_TEXT, PATCH_ADAPTER, Report, TEXT
+from .wire import OPTIONAL_TEXT, PATCH_ADAPTER, TEXT, AuditReport, ErrorReport, Input, Report
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 HELPER_LOGGER: Final = logging.getLogger("betterlite.oracle.b835")

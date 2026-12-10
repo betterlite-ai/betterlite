@@ -7,7 +7,7 @@ from typing import Final
 from litellm.proxy.management_helpers.auto_router_permissions import MemberAutoRouterWrite
 from pydantic import JsonValue
 
-from .wire import AuditReport, FLAG, Input, JSON_OBJECT, StoredInput, TEXT
+from .wire import FLAG, JSON_OBJECT, TEXT, AuditReport, Input, StoredInput
 
 ADMIN_NAME: Final = "default_user_id"
 READ_FAILURE: Final = "the row read failed"
