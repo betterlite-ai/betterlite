@@ -558,6 +558,30 @@ async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream(
     connected.unwrap_err();
 }
 
+// LiteLLM checks mock_timeout before mock_completion, so a deployment carrying both answers the timeout
+#[tokio::test(start_paused = true)]
+async fn a_mock_timeout_deployment_answers_the_timeout_before_its_mock_response() {
+    let (_listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(
+        &entries,
+        1,
+        Some(MockResponse::Text(String::from("hello"))),
+        MockPermission::default(),
+    );
+    let deployment = chat.deployments.first().unwrap();
+    chat.mock.mock_timeouts.insert(deployment.model_id.clone());
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the timeout answers over the mock response");
+    assert!(matches!(error, ChatError::Timeout));
+}
+
 // the flag names one deployment's model id, so its neighbour in the same model group still calls the provider
 #[tokio::test]
 async fn a_deployment_without_the_mock_timeout_flag_still_reaches_the_provider() {
