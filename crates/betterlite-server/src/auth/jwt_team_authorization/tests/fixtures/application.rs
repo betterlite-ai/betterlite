@@ -20,6 +20,8 @@ use betterlite_auth::membership_load::MembershipLookup;
 use betterlite_config::loader::ConfigLoader;
 use deadpool_postgres::Pool;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tower::ServiceExt as _;
@@ -41,39 +43,44 @@ async fn downstream(Extension(seen): Extension<Arc<AtomicBool>>) -> &'static str
     "reached"
 }
 
-pub(crate) async fn serve(mut scene: Scenario, seen: &Arc<AtomicBool>) -> Response {
-    let (fixture, pool) = postgres::database().await;
-    scene.world.pool = Some(pool.clone());
-    let (application, membership_lookup) = application(&scene, seen);
-    let mut request = Request::builder()
-        .method("POST")
-        .uri(&scene.request.route)
-        .header("authorization", format!("Bearer {MASTER_TEXT}"));
-    for (name, value) in &scene.request.headers {
-        request = request.header(name, value);
-    }
-    let body = scene
-        .request
-        .requested_model
-        .as_ref()
-        .map_or_else(String::new, |model| {
-            serde_json::to_string(&BTreeMap::from([("model", model)])).unwrap()
-        });
-    let response = application
-        .oneshot(
-            request
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_effects(&scene, &pool).await;
-    membership_lookup.tasks.close();
-    membership_lookup.tasks.wait().await;
-    pool.close();
-    fixture.close_async().await.unwrap();
-    response
+pub(crate) fn serve(
+    mut scene: Scenario,
+    seen: &Arc<AtomicBool>,
+) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
+    Box::pin(async move {
+        let (fixture, pool) = postgres::database().await;
+        scene.world.pool = Some(pool.clone());
+        let (application, membership_lookup) = application(&scene, seen);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(&scene.request.route)
+            .header("authorization", format!("Bearer {MASTER_TEXT}"));
+        for (name, value) in &scene.request.headers {
+            request = request.header(name, value);
+        }
+        let body = scene
+            .request
+            .requested_model
+            .as_ref()
+            .map_or_else(String::new, |model| {
+                serde_json::to_string(&BTreeMap::from([("model", model)])).unwrap()
+            });
+        let response = application
+            .oneshot(
+                request
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_effects(&scene, &pool).await;
+        membership_lookup.tasks.close();
+        membership_lookup.tasks.wait().await;
+        pool.close();
+        fixture.close_async().await.unwrap();
+        response
+    })
 }
 
 fn application(scene: &Scenario, seen: &Arc<AtomicBool>) -> (Router, Arc<MembershipLookup>) {

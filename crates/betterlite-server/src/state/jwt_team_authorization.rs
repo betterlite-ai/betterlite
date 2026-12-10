@@ -20,8 +20,8 @@ pub struct Services {
     pub managed: Arc<dyn ManagedAgentTeam>,
 }
 impl fmt::Debug for Services {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JWT authorization services")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JWT authorization services")
     }
 }
 pub struct Slot {

@@ -410,7 +410,7 @@ async fn late_denial_preserves_prior_writes() {
     scene.world.pool = Some(pool.clone());
     scene.settings.routing.fallback_to_db_teams = true;
     scene.settings.sync.sync_user_role_and_teams = true;
-    scene.settings.claims.user_roles_jwt_field = Some(String::from("roles"));
+    scene.settings.rbac.roles_jwt_field = Some(String::from("roles"));
     scene.settings.sync.jwt_litellm_role_map = Some(vec![RoleMap {
         jwt_role: String::from("admin"),
         litellm_role: UserRole::ProxyAdmin,
@@ -431,7 +431,7 @@ async fn late_denial_preserves_prior_writes() {
 
 async fn assert_prior_writes(pool: &deadpool_postgres::Pool) {
     let client = pool.get().await.unwrap();
-    let role: String = client
+    let role: Option<String> = client
         .query_one(
             r#"SELECT user_role FROM "LiteLLM_UserTable" WHERE user_id='canonical'"#,
             &[],
@@ -447,7 +447,7 @@ async fn assert_prior_writes(pool: &deadpool_postgres::Pool) {
         .await
         .unwrap()
         .get(0);
-    assert_eq!((role.as_str(), count), ("proxy_admin", 1));
+    assert_eq!((role.as_deref(), count), (Some("proxy_admin"), 1));
 }
 
 #[tokio::test]
