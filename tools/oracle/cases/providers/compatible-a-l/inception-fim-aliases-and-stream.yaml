@@ -1,0 +1,86 @@
+kind: http_scenario
+name: inception-fim-aliases-and-stream
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: fim
+      litellm_params:
+        model: text-completion-inception/mercury-edit-2
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-inception-key
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: v1
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {"model": "fim", "prompt": "def answer():\n    ", "suffix": "\n", "max_tokens": 8}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id": "cmpl-fim", "object": "text_completion", "created": 1700000000, "model": "mercury-edit-2", "choices": [{"text": "return 1", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - name: plain
+    request:
+      method: POST
+      path: /completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {"model": "fim", "prompt": "def answer():\n    ", "suffix": "\n", "max_tokens": 8}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id": "cmpl-fim", "object": "text_completion", "created": 1700000000, "model": "mercury-edit-2", "choices": [{"text": "return 1", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - name: engines
+    request:
+      method: POST
+      path: /engines/fim/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {"model": "fim", "prompt": "def answer():\n    ", "suffix": "\n", "max_tokens": 8}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id": "cmpl-fim", "object": "text_completion", "created": 1700000000, "model": "mercury-edit-2", "choices": [{"text": "return 1", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - name: deployments
+    request:
+      method: POST
+      path: /openai/deployments/fim/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {"model": "fim", "prompt": "def answer():\n    ", "suffix": "\n", "max_tokens": 8}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id": "cmpl-fim", "object": "text_completion", "created": 1700000000, "model": "mercury-edit-2", "choices": [{"text": "return 1", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - name: stream
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {"model": "fim", "prompt": "def answer():\n    ", "suffix": "\n", "max_tokens": 8, "stream": true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"id\": \"cmpl-fim\", \"object\": \"text_completion\", \"created\": 1700000000, \"model\": \"mercury-edit-2\", \"choices\": [{\"text\": \"return 1\", \"index\": 0, \"logprobs\": null, \"finish_reason\": null}]}"
+          - "{\"id\": \"cmpl-fim\", \"object\": \"text_completion\", \"created\": 1700000000, \"model\": \"mercury-edit-2\", \"choices\": [{\"text\": \"\", \"index\": 0, \"logprobs\": null, \"finish_reason\": \"stop\"}]}"
+          - "[DONE]"
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
