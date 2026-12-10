@@ -93,81 +93,59 @@ impl Settings {
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
         match identity {
-            CompatibleIdentity::Bytez => self.bytez_identity(api_key),
-            CompatibleIdentity::Gdc => self.gdc_identity(api_base, api_key),
-            CompatibleIdentity::Cometapi => self.cometapi_identity(api_base, api_key),
-            CompatibleIdentity::Compactifai => self.compactifai_identity(api_base, api_key),
+            CompatibleIdentity::Bytez => (None, self.bytez_key(api_key)),
+            CompatibleIdentity::Gdc => (
+                first_text([
+                    api_base,
+                    self.gdc_api_base
+                        .as_deref()
+                        .or(self.gdc.global.gdc_api_base.as_deref()),
+                    self.gdc_api_base_environment.as_deref(),
+                    self.api_base.as_deref(),
+                ]),
+                first_secret([
+                    api_key,
+                    self.gdc_key.as_ref(),
+                    self.gdc_api_key_environment.as_ref(),
+                    self.api_key.as_ref(),
+                ]),
+            ),
+            CompatibleIdentity::Cometapi => (
+                Some(self.cometapi_base(api_base)),
+                first_secret([
+                    api_key,
+                    self.cometapi_key.as_ref(),
+                    self.cometapi_credentials.api_key.as_ref(),
+                    self.api_key.as_ref(),
+                ]),
+            ),
+            CompatibleIdentity::Compactifai => {
+                let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
+                (
+                    Some(base),
+                    first_secret([Some(&host_key), self.api_key.as_ref(), None, None]),
+                )
+            }
         }
     }
 
-    fn bytez_identity(
-        &self,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        (
-            None,
-            first_secret([
-                api_key,
-                self.bytez_key.as_ref(),
-                self.bytez_api_key_environment.as_ref(),
-                self.api_key.as_ref(),
-            ]),
-        )
-    }
-
-    fn gdc_identity(
-        &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        let configured_base =
-            self.gdc_api_base
-                .as_deref()
-                .or(self.gdc.global.gdc_api_base.as_deref());
-        let base = first_text([
-            api_base,
-            configured_base,
-            self.gdc_api_base_environment.as_deref(),
-            self.api_base.as_deref(),
-        ]);
-        let key = first_secret([
+    fn bytez_key(&self, api_key: Option<&SecretString>) -> Option<SecretString> {
+        first_secret([
             api_key,
-            self.gdc_key.as_ref(),
-            self.gdc_api_key_environment.as_ref(),
+            self.bytez_key.as_ref(),
+            self.bytez_api_key_environment.as_ref(),
             self.api_key.as_ref(),
-        ]);
-        (base, key)
+        ])
     }
 
-    fn cometapi_identity(
-        &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        let base = first_text([
+    fn cometapi_base(&self, api_base: Option<&str>) -> String {
+        first_text([
             api_base,
             self.api_base.as_deref(),
             self.cometapi_api_base.as_deref(),
             None,
         ])
-        .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned());
-        let key = first_secret([
-            api_key,
-            self.cometapi_key.as_ref(),
-            self.cometapi_credentials.api_key.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (Some(base), key)
-    }
-
-    fn compactifai_identity(
-        &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
-        let key = first_secret([Some(&host_key), self.api_key.as_ref(), None, None]);
-        (Some(base), key)
+        .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned())
     }
 }
 
