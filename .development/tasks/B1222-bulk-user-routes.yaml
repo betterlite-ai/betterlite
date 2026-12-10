@@ -65,6 +65,7 @@ description: >-
   B1100 registers routes/bulk_user.rs as a stub, so fill only crates/betterlite-server/src/routes/bulk_user.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/user_bulk_delete/audit.rs"
     - "crates/betterlite-server/src/state/auth_key_lookup.rs"
     - "crates/betterlite-server/src/state/auth_key_lookup/compose.rs"
     - crates/betterlite-server-management/src/bulk_user_routes.rs
