@@ -22,6 +22,26 @@ const V2_PARAMS: &str = "query documents top_n max_tokens_per_doc rank_fields re
 const JINA_PARAMS: &str = "query top_n documents return_documents";
 const VOYAGE_PARAMS: &str = "query documents top_n return_documents";
 
+fn map_family_params(config: RerankConfig, request: &MapCohereRerankParams<'_>) -> Params {
+    let options: &Params = request.non_default_params;
+    match config {
+        RerankConfig::Cohere => {
+            cohere_rerank::map_rerank_params(RerankVersion::V1, options, options)
+        }
+        RerankConfig::CohereV2 => {
+            cohere_rerank::map_rerank_params(RerankVersion::V2, options, options)
+        }
+        RerankConfig::Infinity => host_rerank::map_params(HostProvider::Infinity, options, options),
+        RerankConfig::JinaAi => host_rerank::map_params(HostProvider::Jina, options, options),
+        RerankConfig::Deepinfra => rerank::map_cohere_rerank_params(&rerank::MapRequest {
+            non_default_params: request.non_default_params,
+            query: request.query,
+            documents: request.documents,
+        }),
+        RerankConfig::Voyage => voyage_params(request),
+    }
+}
+
 impl BaseRerankConfig for FamilyRerankConfig<'_> {
     type Error = FamilyError;
 
@@ -142,25 +162,8 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
         &self,
         request: MapCohereRerankParams<'_>,
     ) -> Result<Params, Self::Error> {
-        let options: &Params = request.non_default_params;
-        Ok(match self.config {
-            RerankConfig::Cohere => {
-                cohere_rerank::map_rerank_params(RerankVersion::V1, options, options)
-            }
-            RerankConfig::CohereV2 => {
-                cohere_rerank::map_rerank_params(RerankVersion::V2, options, options)
-            }
-            RerankConfig::Infinity => {
-                host_rerank::map_params(HostProvider::Infinity, options, options)
-            }
-            RerankConfig::JinaAi => host_rerank::map_params(HostProvider::Jina, options, options),
-            RerankConfig::Deepinfra => rerank::map_cohere_rerank_params(&rerank::MapRequest {
-                non_default_params: request.non_default_params,
-                query: request.query,
-                documents: request.documents,
-            }),
-            RerankConfig::Voyage => voyage_params(&request),
-        })
+        let params = map_family_params(self.config, &request);
+        Ok(params)
     }
 
     // DeepInfra's error may carry {"detail": {"error": ...}}, which LiteLLM unwraps before raising the error class.

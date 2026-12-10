@@ -49,6 +49,20 @@ impl RerankLogging for NoRerankLogging {
 }
 
 impl FamilyRerankConfig<'_> {
+    // The model-free URL is useful to callers that only need the family's route.
+    pub fn url(&self, api_base: Option<&str>) -> Result<String, FamilyError> {
+        match self.config {
+            RerankConfig::Cohere => Ok(cohere_rerank::complete_url(RerankVersion::V1, api_base)),
+            RerankConfig::CohereV2 => Ok(cohere_rerank::complete_url(RerankVersion::V2, api_base)),
+            RerankConfig::Infinity => Ok(host_rerank::infinity_complete_url(api_base)?),
+            RerankConfig::JinaAi => Ok(host_rerank::jina_complete_url(api_base)?),
+            RerankConfig::Deepinfra => {
+                deepinfra_rerank::complete_url(api_base, "").map_err(deepinfra_failure)
+            }
+            RerankConfig::Voyage => Ok(voyage_rerank::endpoint(api_base)),
+        }
+    }
+
     // DeepInfra names the model in its endpoint, and the HTTP driver always has the model the caller asked for
     pub(super) fn endpoint(
         &self,
@@ -56,14 +70,14 @@ impl FamilyRerankConfig<'_> {
         model: &str,
     ) -> Result<String, FamilyError> {
         match self.config {
-            RerankConfig::Cohere => Ok(cohere_rerank::complete_url(RerankVersion::V1, api_base)),
-            RerankConfig::CohereV2 => Ok(cohere_rerank::complete_url(RerankVersion::V2, api_base)),
-            RerankConfig::Infinity => Ok(host_rerank::infinity_complete_url(api_base)?),
-            RerankConfig::JinaAi => Ok(host_rerank::jina_complete_url(api_base)?),
             RerankConfig::Deepinfra => {
                 deepinfra_rerank::complete_url(api_base, model).map_err(deepinfra_failure)
             }
-            RerankConfig::Voyage => Ok(voyage_rerank::endpoint(api_base)),
+            RerankConfig::Cohere
+            | RerankConfig::CohereV2
+            | RerankConfig::Infinity
+            | RerankConfig::JinaAi
+            | RerankConfig::Voyage => self.url(api_base),
         }
     }
 }
