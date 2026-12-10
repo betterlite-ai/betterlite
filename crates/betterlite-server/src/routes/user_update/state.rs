@@ -2,13 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, AuthCacheError, gateway_cache};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::{
-    AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
-};
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
@@ -82,10 +78,9 @@ impl ManagementCacheEviction for RouteCache {
     type Error = AuthCacheError;
 
     fn delete_cache(&self, key: &str) -> Result<(), AuthCacheError> {
-        match &self.0 {
-            Some(cache) => cache.delete_cache(key),
-            None => Ok(()),
-        }
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |cache| cache.delete_cache(key))
     }
 }
 
@@ -189,13 +184,10 @@ fn local_cache(state: &Arc<ServerState>) -> LocalCache {
     let Some((cache, counters)) = build_cache(state) else {
         return (RouteCache(None), None, None);
     };
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::clone(&cache);
-    let usage: Arc<dyn UsageInvalidationCache> = Arc::clone(&counters);
-    let spend: Arc<dyn SpendCounterCache> = Arc::clone(&counters);
     let invalidation = AuthInvalidation {
-        auth,
-        usage: Some(usage),
-        spend,
+        auth: Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(&cache),
+        usage: Some(Arc::<DualCache<LocalMemoryOps>>::clone(&counters)),
+        spend: Arc::<DualCache<LocalMemoryOps>>::clone(&counters),
         transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
             tasks: PublishTasks::default(),
             endpoint: None,

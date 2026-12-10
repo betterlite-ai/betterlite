@@ -97,6 +97,7 @@ async fn respond(
     let limits = ApiLimits::default();
     let deps = management_deps(state, &auth, &limits);
     let future = update_future(request, &update_caller, &settings, &effects);
+    let handler = async move { future.await.map_err(|failure| *failure) };
     finish(Box::pin(management_endpoint_wrapper::<
         JsonData,
         UserUpdateError,
@@ -104,7 +105,7 @@ async fn respond(
         NoEffects,
         NoEffects,
         RouteCache,
-    >(call, deps, future)))
+    >(call, deps, handler)))
     .await
 }
 
@@ -164,12 +165,14 @@ async fn update_future(
     caller: &UpdateCaller<'_>,
     settings: &UpdateSettings<'_>,
     effects: &dyn UserUpdateEffects,
-) -> Result<JsonData, ManagementFailure<UserUpdateError>> {
+) -> Result<JsonData, Box<ManagementFailure<UserUpdateError>>> {
     update_single_user(request, caller, settings, effects)
         .await
-        .map_err(|error| ManagementFailure {
-            exception: error::facts(&error),
-            error,
+        .map_err(|error| {
+            Box::new(ManagementFailure {
+                exception: error::facts(&error),
+                error,
+            })
         })
 }
 
