@@ -25,12 +25,12 @@ pub(crate) fn run(args: &[&str], env: &[(&str, &str)], parts: &CliParts) -> Outc
     environment
         .entry("NO_COLOR".to_owned())
         .or_insert_with(|| "1".to_owned());
-    let args: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
+    let argv: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let code = runtime.block_on(run_cli(&args, &mut environment, &io, parts));
+    let code = runtime.block_on(run_cli(&argv, &mut environment, &io, parts));
     Outcome {
         code,
         output: output.text(),
