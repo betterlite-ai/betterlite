@@ -2,7 +2,7 @@ use super::ports::{Recording, TeamMove};
 use crate::key_limit_policy::reads::{KeyLimitReadError, KeyLimitReads, KeyOwner};
 use crate::key_limit_policy::request::KeyLimitRequest;
 use crate::key_update_write::error::UpdateError;
-use crate::key_update_write::teams::TeamChecks;
+use crate::key_update_write::teams::{TeamChange, TeamChecks};
 use async_trait::async_trait;
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
@@ -113,17 +113,15 @@ impl TeamChecks for ObservedTeams<'_> {
             .push(String::from("team-limits:"));
         self.native.limits(team, request).await
     }
-    async fn change(
-        &self,
-        key: &LiteLLMVerificationToken,
-        team: &LiteLLMTeamTableCachedObj,
-        caller: &TeamCaller,
-    ) -> Result<(), UpdateError> {
-        let result = self.native.change(key, team, caller).await;
+    async fn change(&self, request: TeamChange<'_>) -> Result<(), UpdateError> {
+        let key = to_object(request.existing).unwrap();
+        let destination = request.destination.team.fields.base.team_id.clone();
+        let caller = request.caller.user_id.clone();
+        let result = self.native.change(request).await;
         let checked = TeamMove {
-            key: to_object(key).unwrap(),
-            destination: team.team.fields.base.team_id.clone(),
-            caller: caller.user_id.clone(),
+            key,
+            destination,
+            caller,
             allowed: result.is_ok(),
         };
         self.recording.team_moves.lock().unwrap().push(checked);

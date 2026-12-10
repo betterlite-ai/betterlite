@@ -12,6 +12,12 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::key_team::can_execute_key_route;
 
+pub struct TeamChange<'request> {
+    pub existing: &'request LiteLLMVerificationToken,
+    pub destination: &'request LiteLLMTeamTableCachedObj,
+    pub caller: TeamCaller,
+}
+
 #[async_trait]
 pub trait TeamChecks: Send + Sync {
     async fn lookup(&self, team_id: &str)
@@ -26,12 +32,7 @@ pub trait TeamChecks: Send + Sync {
         team: &LiteLLMTeamTableCachedObj,
         request: &KeyLimitRequest,
     ) -> Result<(), UpdateError>;
-    async fn change(
-        &self,
-        existing: &LiteLLMVerificationToken,
-        team: &LiteLLMTeamTableCachedObj,
-        caller: &TeamCaller,
-    ) -> Result<(), UpdateError>;
+    async fn change(&self, request: TeamChange<'_>) -> Result<(), UpdateError>;
 }
 
 pub struct TeamServices<'deps> {
@@ -75,13 +76,14 @@ impl TeamChecks for TeamServices<'_> {
         check_team_key_limits(team, request, self.reads).await?;
         Ok(())
     }
-    async fn change(
-        &self,
-        existing: &LiteLLMVerificationToken,
-        team: &LiteLLMTeamTableCachedObj,
-        caller: &TeamCaller,
-    ) -> Result<(), UpdateError> {
-        validate_key_team_change(existing, &team.team, caller, &self.change).await?;
+    async fn change(&self, request: TeamChange<'_>) -> Result<(), UpdateError> {
+        validate_key_team_change(
+            request.existing,
+            &request.destination.team,
+            &request.caller,
+            &self.change,
+        )
+        .await?;
         Ok(())
     }
 }

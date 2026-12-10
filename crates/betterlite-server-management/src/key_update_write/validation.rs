@@ -1,4 +1,4 @@
-use super::{UpdateContext, error::UpdateError};
+use super::{UpdateContext, error::UpdateError, teams::TeamChange};
 use crate::key_delegation::permissions::check_permissions_access;
 use crate::key_delegation::request::KeyDelegationRequest;
 use crate::key_limit_policy::request::KeyLimitRequest;
@@ -122,7 +122,11 @@ pub(super) async fn team(
         })?;
         context
             .teams
-            .change(row, destination, &context.deps.caller.team_caller())
+            .change(TeamChange {
+                existing: row,
+                destination,
+                caller: context.deps.caller.team_caller(),
+            })
             .await?;
     }
     Ok(found)
