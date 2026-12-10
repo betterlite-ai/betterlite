@@ -63,10 +63,10 @@ pub(super) fn user_info_request(
 
 // the management call each route hands the wrapper; user info reads nothing from the request body
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn management_call(
-    function_name: &'static str,
-    source_key: Option<&UserAPIKeyAuth>,
-) -> ManagementCall<'_> {
+pub(super) fn management_call<'call>(
+    function_name: &'call str,
+    source_key: Option<&'call UserAPIKeyAuth>,
+) -> ManagementCall<'call> {
     ManagementCall {
         function_name,
         request_kwargs: JsonObject::new(),
