@@ -87,8 +87,8 @@ fn pydantic_integer_forms_are_accepted() {
 fn overflowing_page_saturates_and_both_fields_report_together() {
     assert_eq!(params(Some("page=999999999999999999999999")).page, i64::MAX);
     assert_eq!(
-        params(Some("page=-999999999999999999999999")).page,
-        i64::MIN
+        body("page=-999999999999999999999999"),
+        r#"{"detail":[{"type":"greater_than_equal","loc":["query","page"],"msg":"Input should be greater than or equal to 1"}]}"#
     );
     assert_eq!(
         body("page=0&page_size=101"),
