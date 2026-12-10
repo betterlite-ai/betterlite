@@ -23,9 +23,9 @@ use crate::user_update::error::UserUpdateError;
 
 // Prisma row: unloaded relations as null; the password only for the bare-model insert.
 #[derive(serde::Serialize)]
-struct PrismaUserRow<'a> {
+struct PrismaUserRow<'row> {
     #[serde(flatten)]
-    user: &'a LiteLLMUserTable,
+    user: &'row LiteLLMUserTable,
     invitations_created: Option<JsonData>,
     invitations_updated: Option<JsonData>,
     invitations_user: Option<JsonData>,
