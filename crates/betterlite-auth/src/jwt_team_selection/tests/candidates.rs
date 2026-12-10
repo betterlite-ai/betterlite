@@ -121,15 +121,13 @@ async fn candidate_models_null() {
         .await
         .unwrap()
         .unwrap();
-    // the shared team decoder reads a NULL models column as [], and an empty allowlist grants every model
-    assert_eq!(team_id, "team-a-null");
-    assert_eq!(row.fields.base.team_id, "team-a-null");
-    assert!(row.fields.base.models.is_empty());
+    assert_eq!(team_id, "team-b");
+    assert_eq!(row.fields.base.team_id, "team-b");
 }
 
-// the decoded NULL row is a resolved team with an empty allowlist, so the scan never defers to the claim fallback
+// the deviation: a NULL models row does not decode, so the scan leaves it unresolved and the claim fallback applies
 #[tokio::test]
-async fn candidate_models_null_resolves_under_fallback() {
+async fn candidate_models_null_defers_under_fallback() {
     let script = Arc::new(Script::new().with_raw("team-a-null", NULL_MODELS));
     let lookup = lookup(&script, true);
     let aliases = BTreeMap::new();
@@ -142,12 +140,12 @@ async fn candidate_models_null_resolves_under_fallback() {
     let settings = selection(|fields| fields.routing.team_claim_fallback = true);
     let team_ids = ids(&["team-a-null"]);
     let call = request(&team_ids, Some("model-b"), ALLOWED_ROUTE);
-    let (team_id, row) = find_team_with_model_access(&call, &deps, &settings)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(team_id, "team-a-null");
-    assert!(row.fields.base.models.is_empty());
+    assert_eq!(
+        find_team_with_model_access(&call, &deps, &settings)
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(script.events(), vec!["team team-a-null"]);
 }
 
