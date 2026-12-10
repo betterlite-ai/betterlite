@@ -152,7 +152,7 @@ fn already_in_team(error: &MemberWriteError) -> bool {
 }
 
 // UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN): no user, team or key of its own.
-fn proxy_admin() -> Result<UserAPIKeyAuth, AuthError> {
+pub(crate) fn proxy_admin() -> Result<UserAPIKeyAuth, AuthError> {
     let mut fields = BTreeMap::new();
     fields.insert(
         String::from("user_role"),
