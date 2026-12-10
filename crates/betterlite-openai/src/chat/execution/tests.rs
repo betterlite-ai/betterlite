@@ -558,6 +558,28 @@ async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream(
     connected.unwrap_err();
 }
 
+// LiteLLM's router lets a request's own timeout override the deployment's; the executor sleeps the deployment timeout (deviation)
+#[tokio::test(start_paused = true)]
+async fn a_request_timeout_does_not_shorten_the_mock_timeout_sleep() {
+    let (_listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(&entries, 1, None, MockPermission::default());
+    let deployment = chat.deployments.first().unwrap();
+    let wait = deployment.timeout;
+    chat.mock.mock_timeouts.insert(deployment.model_id.clone());
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[],"timeout":5}"#).unwrap();
+    let started = Instant::now();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the mock timeout fails the call");
+    assert_eq!(started.elapsed(), wait);
+    assert!(matches!(error, ChatError::Timeout));
+}
+
 // LiteLLM checks mock_timeout before mock_completion, so a deployment carrying both answers the timeout
 #[tokio::test(start_paused = true)]
 async fn a_mock_timeout_deployment_answers_the_timeout_before_its_mock_response() {
