@@ -85,7 +85,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(route_state)
 }
 
-struct DenyAllOrgRoles;
+pub(super) struct DenyAllOrgRoles;
 
 #[async_trait]
 impl OrgRoles for DenyAllOrgRoles {
@@ -115,7 +115,7 @@ impl ModelWriteChecks for RouteChecks {
 }
 
 // The auth cache object the team grant refreshes; the shared cache is not installed in ServerState yet.
-struct UnwiredModelCache;
+pub(super) struct UnwiredModelCache;
 
 #[async_trait]
 impl TeamObjectCache for UnwiredModelCache {
@@ -171,7 +171,7 @@ async fn run(
 
 // default_management_auth and TeamCaller::try_from both answer LiteLLM's 400 Authentication Error, before any storage is touched.
 #[cfg_attr(test, mutants::skip)]
-fn caller_of(context: &AuthContext) -> Result<TeamCaller, Box<Response>> {
+pub(super) fn caller_of(context: &AuthContext) -> Result<TeamCaller, Box<Response>> {
     let source_auth = context.principal.source_key.0.clone();
     let management = match default_management_auth(source_auth.as_ref()) {
         Ok(auth) => auth,
@@ -193,7 +193,7 @@ fn caller_of(context: &AuthContext) -> Result<TeamCaller, Box<Response>> {
 
 // ModelRepository::new takes the cipher by value while cache_settings_read::stored_cipher hands out an Arc
 #[cfg_attr(test, mutants::skip)]
-fn codec(settings: &CipherSettings) -> DbCipher {
+pub(super) fn codec(settings: &CipherSettings) -> DbCipher {
     DbCipher {
         settings: settings.clone(),
         nonces: OsNonces,
