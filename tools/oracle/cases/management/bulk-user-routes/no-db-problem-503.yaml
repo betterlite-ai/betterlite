@@ -3,7 +3,7 @@ config: |
   model_list: []
   general_settings:
     master_key: sk-test
-env: {}
+env: {ORACLE_CASE_GROUP: bulk-user-routes-no-db-problem-503}
 upstream: []
 steps:
 - request:
