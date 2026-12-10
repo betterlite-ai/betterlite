@@ -1,0 +1,108 @@
+# The log snippet reads messages first, then the proxy server request's messages, then its body's messages, then parses a stored string, cuts on characters rather than bytes, and stays null when there is nothing to read.
+name: tool-reports-snippet-fallback-unicode
+config: |
+  general_settings:
+    master_key: oracle-b1607-snippet
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1}
+    keys:
+      - {token: sk-b1607-snippet, user_id: owner1}
+    dashboard:
+      logs:
+        - request_id: snip-1
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:06"
+          end_time: "2026-06-01T10:00:07"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 10
+          messages:
+            - {role: user, content: "hello world"}
+        - request_id: snip-2
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:05"
+          end_time: "2026-06-01T10:00:06"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 20
+          proxy_server_request:
+            messages:
+              - {role: user, content: "from the proxy server request"}
+        - request_id: snip-3
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:04"
+          end_time: "2026-06-01T10:00:05"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 30
+          proxy_server_request:
+            body:
+              messages:
+                - {role: user, content: "from the request body"}
+        - request_id: snip-4
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:03"
+          end_time: "2026-06-01T10:00:04"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 40
+          proxy_server_request: '{"messages": [{"role": "user", "content": "parsed from the stored string"}]}'
+        - request_id: snip-5
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:02"
+          end_time: "2026-06-01T10:00:03"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 50
+          messages:
+            - role: user
+              content: "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        - request_id: snip-6
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:01"
+          end_time: "2026-06-01T10:00:02"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 60
+          messages: {}
+          proxy_server_request:
+            messages:
+              - {role: user, content: "after an empty messages object"}
+        - request_id: snip-7
+          call_type: acompletion
+          start_time: "2026-06-01T10:00:00"
+          end_time: "2026-06-01T10:00:01"
+          key_index: 0
+          model: ""
+          spend: 0.5
+          total_tokens: 70
+    dashboard_governance:
+      tool_index:
+        - {request_id: snip-1, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:06"}
+        - {request_id: snip-2, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:05"}
+        - {request_id: snip-3, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:04"}
+        - {request_id: snip-4, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:03"}
+        - {request_id: snip-5, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:02"}
+        - {request_id: snip-6, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:01"}
+        - {request_id: snip-7, tool_name: "mcp__github/search", start_time: "2026-06-01T10:00:00"}
+steps:
+  - request:
+      method: GET
+      path: /v1/tool/mcp__github/search/logs
+      headers: {authorization: Bearer oracle-b1607-snippet}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

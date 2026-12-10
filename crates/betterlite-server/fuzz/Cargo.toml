@@ -344,6 +344,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rerank_route"
+path = "fuzz_targets/rerank_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "image_routes"
 path = "fuzz_targets/image_routes.rs"
 test = false
