@@ -1,0 +1,28 @@
+task: B791
+deviations:
+  - what: >-
+      The proxy-admin projection's debug log records only how many team and key rows the aggregate
+      query returned, never the rows themselves; LiteLLM logs the whole row list, which carries
+      every key's token hash and each team and key record field.
+    why: >-
+      A debug line that writes every stored token hash into the log is a credential leak that no
+      working setup can rely on; the counts report the same event without the secrets.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1203-L1205
+  - what: >-
+      Key rows are projected for the response through one serialization path, the stored row's
+      typed JSON form; LiteLLM first tries pydantic v2's model_dump() and falls back to v1's dict()
+      when that call raises.
+    why: >-
+      betterlite has a single typed key row, so a dictionary is not a fallback path here; both
+      LiteLLM branches produce the same dictionary of declared fields, which is what betterlite
+      emits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1263-L1267
+kept_bugs:
+  - what: >-
+      disable_master_key_return only hides the master key when the setting is the literal boolean
+      true; a string "true", a 1 or any other truthy value keeps it in the response.
+    why: >-
+      LiteLLM tests the setting with `is True`, and a setup whose general_settings carry the value
+      as a string therefore keeps receiving the master key; betterlite's config section matches the
+      exact value so those setups behave the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1256-L1260

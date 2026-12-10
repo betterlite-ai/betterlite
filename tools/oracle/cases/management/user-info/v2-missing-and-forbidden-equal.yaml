@@ -1,0 +1,38 @@
+kind: helper
+name: v2-missing-and-forbidden-equal
+call:
+  b791:
+    calls:
+      - endpoint: v2
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=erin"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com, teams: [team-a]}
+          - {user_id: bob, user_email: bob@example.com, teams: []}
+        keys: []
+        teams:
+          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v2
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=bob"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com, teams: [team-a]}
+          - {user_id: bob, user_email: bob@example.com, teams: []}
+        keys: []
+        teams:
+          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

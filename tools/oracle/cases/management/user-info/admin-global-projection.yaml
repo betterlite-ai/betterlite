@@ -1,0 +1,28 @@
+kind: helper
+name: admin-global-projection
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: admin, user_role: proxy_admin}
+        query: null
+        database: true
+        users:
+          - {user_id: admin, user_email: admin@example.com, user_role: proxy_admin, spend: 2.0, password: admin-pw, metadata: {department: ops}}
+        keys: []
+        teams: []
+        admin_rows:
+          teams:
+            - {team_id: team-a, team_alias: Alpha, models: []}
+            - {team_id: team-b, models: []}
+          keys:
+            - {token: hash-1, key_alias: one, user_id: alice, team_id: team-a}
+            - {token: hash-2, key_alias: two, user_id: alice, models: null}
+            - {token: hash-3, key_alias: three, user_id: alice, team_id: team-z}
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []
