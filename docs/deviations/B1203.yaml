@@ -1,0 +1,22 @@
+task: B1203
+deviations:
+  - what: >-
+      The 500 that ui_view_users raises for a failure inside its try block carries betterlite's own
+      error text after the "Error searching users: " prefix, where LiteLLM interpolates Python's
+      str(exception). The status, the prefix and the warning line match, and the oracle cases avoid
+      comparing that suffix.
+    why: >-
+      The exception is a betterlite error type rendered by Rust's Display, and a Python exception's
+      str has no equivalent in this process. Database unavailability still answers B1217's shared 503
+      ProxyException unchanged, and the unit test outage_chain_503 pins that projection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2859-L2860
+kept_bugs:
+  - what: >-
+      The contains filters over user_id and user_email reach SQL as unescaped ILIKE patterns, so a
+      percent or underscore in a filter acts as a wildcard and a backslash escapes the next
+      character.
+    why: >-
+      ui_view_users builds {"contains": value, "mode": "insensitive"} for both columns and B10149
+      renders that without escaping, which B10149 records as a kept bug; this route calls the same
+      predicate, so a search for "a_b" matches any single character between a and b.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2205-L2215
