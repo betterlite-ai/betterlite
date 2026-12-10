@@ -3,7 +3,7 @@ name: riva-transcription-aliases
 config: |-
   model_list:
     - model_name: transcript
-      litellm_params: {model: nvidia_nim/riva-asr, api_base: "{{upstream}}", api_key: riva-key}
+      litellm_params: {model: nvidia_riva/stt, api_base: "{{upstream}}", api_key: riva-key}
   general_settings: {master_key: sk-test}
   litellm_settings: {callbacks: [riva_sdk.proxy_handler_instance]}
 env: {NVIDIA_RIVA_API_BASE: "{{upstream}}", NVIDIA_RIVA_API_KEY: riva-key, PYTHONPATH: tools/oracle/fixtures/speech}

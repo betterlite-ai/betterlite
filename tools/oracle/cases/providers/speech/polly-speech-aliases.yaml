@@ -3,7 +3,7 @@ name: polly-speech-aliases
 config: |-
   model_list:
     - model_name: voice
-      litellm_params: {model: aws/polly, aws_access_key_id: access, aws_secret_access_key: secret, aws_region_name: us-east-1}
+      litellm_params: {model: aws_polly/polly, aws_access_key_id: access, aws_secret_access_key: secret, aws_region_name: us-east-1}
   general_settings: {master_key: sk-test}
 env: {AWS_ACCESS_KEY_ID: access, AWS_SECRET_ACCESS_KEY: secret, AWS_REGION_NAME: us-east-1}
 steps:

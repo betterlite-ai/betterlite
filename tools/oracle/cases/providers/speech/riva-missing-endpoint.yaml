@@ -3,7 +3,7 @@ name: riva-missing-endpoint
 config: |-
   model_list:
     - model_name: transcript
-      litellm_params: {model: nvidia_nim/riva-asr, api_key: riva-key}
+      litellm_params: {model: nvidia_riva/stt, api_key: riva-key}
   general_settings: {master_key: sk-test}
   litellm_settings: {callbacks: [riva_sdk.proxy_handler_instance]}
 env: {NVIDIA_RIVA_API_KEY: riva-key, NVIDIA_NIM_API_KEY: nim-key, PYTHONPATH: tools/oracle/fixtures/speech}
