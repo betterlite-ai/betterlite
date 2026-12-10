@@ -1,5 +1,12 @@
 #![cfg(test)]
 
+mod doubles;
+mod flags;
+mod hooks;
+mod launch;
+mod order;
+mod support;
+
 use std::error::Error as _;
 use std::fs;
 use std::sync::Arc;
@@ -10,6 +17,8 @@ use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 
 use crate::lifespan::{StartupHookError, StartupHooks};
 use crate::startup_hooks_py::PyStartupHooks;
+
+const STARTUP_MODULE: &str = "order = []\ndef first():\n    order.append('first')\nasync def second():\n    order.append('second')\ndef fail():\n    raise ValueError('startup failure')\ndef after():\n    order.append('after')\ndef recorded():\n    return order\n";
 
 #[tokio::test]
 async fn startup_adapter_preserves_specs_and_error_source() {
@@ -36,11 +45,7 @@ async fn startup_adapter_preserves_specs_and_error_source() {
 #[tokio::test]
 async fn startup_adapter_uses_shared_interpreter_and_stops_on_failure() {
     let directory = tempfile::tempdir().unwrap();
-    fs::write(
-        directory.path().join("b8375_startup.py"),
-        "order = []\ndef first():\n    order.append('first')\nasync def second():\n    order.append('second')\ndef fail():\n    raise ValueError('startup failure')\ndef after():\n    order.append('after')\ndef recorded():\n    return order\n",
-    )
-    .unwrap();
+    fs::write(directory.path().join("b8375_startup.py"), STARTUP_MODULE).unwrap();
     let hooks = Arc::new(PythonHooks::new(Some(directory.path().join("config.yaml"))));
     let recorded = hooks
         .load_hook(HookSlot::CustomAuth, "b8375_startup.recorded")
