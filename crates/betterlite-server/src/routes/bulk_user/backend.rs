@@ -47,15 +47,10 @@ pub(super) struct Dependencies {
     pub(super) nonces: SharedNonces,
     pub(super) timezone: Result<TimeZoneDatabase, TimezoneFailure>,
     pub(super) write_clock: Arc<dyn WriteClock>,
-    pub(super) jitter: fn() -> Result<Arc<dyn JitterSource>, LockError>,
+    pub(super) jitter: Arc<dyn JitterFactory>,
 }
 
 impl Dependencies {
-    // TZDIR is read once at mount, so the load failure is reported at the first route that needs the database.
-    pub(super) fn timezone_database(&self) -> Result<&TimeZoneDatabase, TimezoneFailure> {
-        self.timezone.as_ref().map_err(Clone::clone)
-    }
-
     pub(super) fn from_environment(environment: &BTreeMap<String, String>) -> Self {
         Self {
             now: Utc::now,
@@ -63,7 +58,7 @@ impl Dependencies {
             nonces: SharedNonces(Arc::new(OsNonces)),
             timezone: timezone(environment),
             write_clock: Arc::new(SystemWriteClock),
-            jitter: seeded_jitter,
+            jitter: Arc::new(SystemJitterFactory),
         }
     }
 }
@@ -81,9 +76,16 @@ fn timezone(environment: &BTreeMap<String, String>) -> Result<TimeZoneDatabase, 
 }
 
 // Key generation seeds its retry jitter per key, so the OS failure stays a LockError for the caller to report.
-fn seeded_jitter() -> Result<Arc<dyn JitterSource>, LockError> {
-    let jitter: Arc<dyn JitterSource> = Arc::new(SystemJitter::try_new()?);
-    Ok(jitter)
+pub(super) trait JitterFactory: Send + Sync {
+    fn create(&self) -> Result<Arc<dyn JitterSource>, LockError>;
+}
+
+pub(super) struct SystemJitterFactory;
+
+impl JitterFactory for SystemJitterFactory {
+    fn create(&self) -> Result<Arc<dyn JitterSource>, LockError> {
+        Ok(Arc::new(SystemJitter::try_new()?))
+    }
 }
 
 // StoredCipher takes its nonce source by value, so one shared source is wrapped instead of cloned.
@@ -135,9 +137,8 @@ impl BulkUsers for Backend {
             backend: self,
             invalidation: &invalidation,
         };
-        let database = self
-            .dependencies
-            .timezone_database()
+        let configured = self.dependencies.timezone.as_ref().map_err(Clone::clone);
+        let database = configured
             .map_err(BackendError::Timezone)
             .map_err(Failure::Exception)?;
         let clock = KeyClock {

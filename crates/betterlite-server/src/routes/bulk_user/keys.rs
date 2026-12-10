@@ -26,7 +26,7 @@ pub(super) async fn generate(
     context: &Creation<'_>,
     input: &KeyInput<'_>,
 ) -> Result<KeyResponse, CollaboratorError> {
-    let jitter = (context.backend.dependencies.jitter)()?;
+    let jitter = context.backend.dependencies.jitter.create()?;
     let availability = Availability::default();
     let prisma = PrismaClient {
         writer: context.backend.store.as_ref(),
@@ -44,7 +44,8 @@ async fn persist(
 ) -> Result<KeyResponse, CollaboratorError> {
     let config = &context.backend.server.config;
     let settings = KeyPersistenceSettings::from_config(config);
-    let database = context.backend.dependencies.timezone_database()?;
+    let configured = context.backend.dependencies.timezone.as_ref();
+    let database = configured.map_err(Clone::clone)?;
     let membership = PostgresKeyMembership {
         client: Some(prisma),
     };

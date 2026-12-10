@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use super::{application, database};
 use crate::app::spend::cli_writer_store;
 use crate::routes::bulk_user::Backend;
-use crate::routes::bulk_user::backend::{Dependencies, SharedNonces};
+use crate::routes::bulk_user::backend::{Dependencies, JitterFactory, SharedNonces};
 use crate::routes::bulk_user::collaborators::Creation;
 use crate::routes::bulk_user::error::CollaboratorError;
 use crate::state::auth_key_lookup::Slot;
@@ -189,12 +189,12 @@ fn an_unreadable_tzdir_is_reported() {
 fn injected_clock_and_retry_randomness_are_used() {
     let mut dependencies = Dependencies::from_environment(&BTreeMap::new());
     dependencies.write_clock = Arc::new(FixedClock);
-    dependencies.jitter = fixed_jitter;
+    dependencies.jitter = Arc::new(FixedJitterFactory);
     assert_eq!(
         dependencies.write_clock.now(),
         DateTime::from_timestamp(1_000, 0).unwrap()
     );
-    let jitter = (dependencies.jitter)().unwrap();
+    let jitter = dependencies.jitter.create().unwrap();
     assert_eq!(jitter.uniform_nanos(9), 3);
 }
 
@@ -228,8 +228,12 @@ impl JitterSource for FixedJitter {
     }
 }
 
-fn fixed_jitter() -> Result<Arc<dyn JitterSource>, LockError> {
-    Ok(Arc::new(FixedJitter))
+struct FixedJitterFactory;
+
+impl JitterFactory for FixedJitterFactory {
+    fn create(&self) -> Result<Arc<dyn JitterSource>, LockError> {
+        Ok(Arc::new(FixedJitter))
+    }
 }
 
 #[test]
