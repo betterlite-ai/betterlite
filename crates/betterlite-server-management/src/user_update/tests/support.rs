@@ -195,19 +195,19 @@ impl AuditTaskSpawner for NoSpawner {
 
 // The server's user-write mapping, rebuilt here because the binary crate is not a test dependency.
 fn test_write(row: &Row) -> Result<UserWrite, WriteFieldsError> {
-    project_user_write(row).map_err(|error| WriteFieldsError::Mapping {
-        source: Box::from(error),
-    })
-}
-
-fn project_user_write(row: &Row) -> Result<UserWrite, String> {
     let mut fields = BTreeMap::new();
     for (name, value) in row {
-        let column = user_column(name).ok_or_else(|| format!("unknown user field {name}"))?;
+        let column = user_column(name).ok_or_else(|| WriteFieldsError::Mapping {
+            source: Box::from(format!("unknown user field {name}")),
+        })?;
         let definition = column.definition();
         fields.insert(
             column,
-            write_value(definition.name, definition.sql_type, value)?,
+            write_value(definition.name, definition.sql_type, value).map_err(|error| {
+                WriteFieldsError::Mapping {
+                    source: Box::from(error),
+                }
+            })?,
         );
     }
     Ok(UserWrite(fields))
