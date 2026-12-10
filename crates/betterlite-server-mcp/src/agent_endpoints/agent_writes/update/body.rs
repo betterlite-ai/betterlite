@@ -16,18 +16,17 @@ use crate::agent_endpoints::agent_writes::identity_request::identity_request_fro
 use crate::agent_endpoints::agent_writes::state::RequestFacts;
 use crate::agent_endpoints::identity_admin::validate::IdentityRequest;
 
-// AgentConfig replaces (PUT) and PatchAgentRequest patches (PATCH); everything else comes from the record.
+// The two write bodies: AgentConfig for PUT, PatchAgentRequest for PATCH.
 pub(crate) trait ExistingWriteBody: Sized + Send {
     fn identity_request(&self) -> Result<IdentityRequest, AgentWriteError>;
 
     fn legacy_identity(&self) -> Option<&BTreeMap<String, AgentJson>>;
 
-    // The request's card and the name it is merged under, both read by the merge below.
-    fn stored_card(&self) -> Option<&AgentCard>;
+    fn request_card(&self) -> Option<&AgentCard>;
 
-    fn stored_name(&self) -> &str;
+    fn request_name(&self) -> &str;
 
-    fn set_stored_card(&mut self, card: Option<AgentCard>);
+    fn set_request_card(&mut self, card: Option<AgentCard>);
 
     // The store call this body makes, so both calls sit together in the route.
     fn persist(&self) -> Persist<'_>;
@@ -41,14 +40,14 @@ pub(crate) trait ExistingWriteBody: Sized + Send {
     where
         Urls: ProxyUrls,
     {
-        let merged = merge_stored_card(
+        let merged = merge_request_card(
             urls,
             facts,
             agent_id,
-            self.stored_card(),
-            self.stored_name(),
+            self.request_card(),
+            self.request_name(),
         )?;
-        self.set_stored_card(merged);
+        self.set_request_card(merged);
         Ok(self)
     }
 }
@@ -68,15 +67,15 @@ impl ExistingWriteBody for AgentConfig {
         self.litellm_params.as_ref()
     }
 
-    fn stored_card(&self) -> Option<&AgentCard> {
+    fn request_card(&self) -> Option<&AgentCard> {
         self.agent_card_params.as_ref()
     }
 
-    fn stored_name(&self) -> &str {
+    fn request_name(&self) -> &str {
         &self.agent_name
     }
 
-    fn set_stored_card(&mut self, card: Option<AgentCard>) {
+    fn set_request_card(&mut self, card: Option<AgentCard>) {
         self.agent_card_params = card;
     }
 
@@ -94,15 +93,15 @@ impl ExistingWriteBody for PatchAgentRequest {
         self.litellm_params.as_ref()
     }
 
-    fn stored_card(&self) -> Option<&AgentCard> {
+    fn request_card(&self) -> Option<&AgentCard> {
         self.agent_card_params.as_ref()
     }
 
-    fn stored_name(&self) -> &str {
+    fn request_name(&self) -> &str {
         self.agent_name.as_deref().unwrap_or("")
     }
 
-    fn set_stored_card(&mut self, card: Option<AgentCard>) {
+    fn set_request_card(&mut self, card: Option<AgentCard>) {
         self.agent_card_params = card;
     }
 
@@ -111,8 +110,8 @@ impl ExistingWriteBody for PatchAgentRequest {
     }
 }
 
-// A card on the request is merged and written back; without one the stored card stays as it is.
-fn merge_stored_card<Urls>(
+// A card on the request is merged and written back; without one nothing is merged.
+fn merge_request_card<Urls>(
     urls: &Urls,
     facts: &RequestFacts,
     agent_id: &str,

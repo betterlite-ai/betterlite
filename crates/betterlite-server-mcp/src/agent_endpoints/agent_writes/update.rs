@@ -25,7 +25,7 @@ use crate::agent_endpoints::identity_admin::validate::validate_managed_identity_
 const UNKNOWN_UPDATER: &str = "unknown";
 const LOG_PREFIX: &str = "Error updating agent";
 
-// LiteLLM's update_agent and patch_agent run these steps; the body type picks the record and the store call.
+// LiteLLM's update_agent and patch_agent run these steps; the body type picks the store call.
 pub(crate) async fn update_agent<Body, Store, Reads, Urls, Registry, Features>(
     State(state): State<AgentWriteState<Store, Reads, Urls, Registry, Features>>,
     Path(agent_id): Path<String>,
