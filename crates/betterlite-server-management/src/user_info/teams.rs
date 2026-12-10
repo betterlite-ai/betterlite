@@ -108,7 +108,7 @@ where
     let answer = service.list_team(user_id).await?;
     let (mut entries, mut alias_teams) = match answer {
         TeamAnswer::List(list) => {
-            let rows = list.iter().map(|entry| entry.team.clone()).collect();
+            let rows: Vec<LiteLLMTeamTable> = list.iter().map(|entry| entry.team.clone()).collect();
             (
                 list.into_iter().map(TeamEntry::Listed).collect(),
                 Some(rows),
