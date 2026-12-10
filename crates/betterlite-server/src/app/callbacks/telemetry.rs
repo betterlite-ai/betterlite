@@ -3,12 +3,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_error::normalize::Normalizer;
 use betterlite_http::otlp_client::OtlpClient;
-use betterlite_http::proxy::ProxyPolicy;
 use betterlite_http::tls::websocket_client_config;
 use betterlite_logging::otel::config::{OtlpHttpTls, Signal, resolve_otlp_http_tls};
 use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;

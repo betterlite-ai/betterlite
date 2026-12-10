@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -21,13 +22,12 @@ use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_server_management::management_effects::fixtures::harness::parent_span;
 use betterlite_server_management::management_effects::fixtures::journal::Journal as FixtureJournal;
 use betterlite_server_management::management_effects::fixtures::transports::{
-    RecordingSpanTransport, SpanHook,
+    FakeTransportError, RecordingSpanTransport, SpanHook,
 };
 use betterlite_server_management::user_info::source::{
     AdminRows, UserInfoStore, UserInfoStoreError,
 };
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
 use opentelemetry::trace::SpanContext;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -147,6 +147,13 @@ struct ModelUsage {
 // the shared fixture records each hook; the route's span port cannot fail, so its error is dropped
 struct RecordingTelemetry(Arc<RecordingSpanTransport>);
 
+async fn recorded(
+    hook: impl Future<Output = Result<(), FakeTransportError>>,
+) -> Result<(), Infallible> {
+    let _outcome = hook.await;
+    Ok(())
+}
+
 #[async_trait]
 impl ManagementSpanTransport for RecordingTelemetry {
     type Error = Infallible;
@@ -156,7 +163,7 @@ impl ManagementSpanTransport for RecordingTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.0.success_hook(payload, parent_otel_span).map(Ok).await
+        recorded(self.0.success_hook(payload, parent_otel_span)).await
     }
 
     async fn failure_hook(
@@ -164,7 +171,7 @@ impl ManagementSpanTransport for RecordingTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.0.failure_hook(payload, parent_otel_span).map(Ok).await
+        recorded(self.0.failure_hook(payload, parent_otel_span)).await
     }
 }
 

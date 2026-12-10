@@ -314,10 +314,12 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
     let counters = services
         .spend_counters()
         .expect("the limiter cache reader is present without settlement");
-    seed_spend(&cache, COUNTER, 5.0_f64);
+    // the reader answers from the limiter's own cache, on a key of its own so the refused writes stay visible below
+    let seeded = "spend:user:seeded";
+    seed_spend(&cache, seeded, 5.0_f64);
     let spend = counters
         .reader
-        .read_spend(COUNTER, Decimal::ZERO, Decimal::MAX)
+        .read_spend(seeded, Decimal::ZERO, Decimal::MAX)
         .await
         .unwrap();
     assert_eq!(spend, Decimal::from(5_i32));
