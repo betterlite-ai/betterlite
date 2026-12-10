@@ -129,6 +129,54 @@ async fn get_reads_overlay_and_schema(
 }
 
 #[rstest]
+#[case::user_role(
+    "/get/internal_user_settings",
+    "default_internal_user_params",
+    r#"{"user_role":"org_admin"}"#
+)]
+#[case::user_teams(
+    "/get/internal_user_settings",
+    "default_internal_user_params",
+    r#"{"teams":[{"max_budget_in_team":1}]}"#
+)]
+#[case::team_permissions(
+    "/get/default_team_settings",
+    "default_team_params",
+    r#"{"team_member_permissions":["/bogus"]}"#
+)]
+#[tokio::test]
+async fn get_invalid_stored_settings_is_500(
+    #[case] path: &str,
+    #[case] setting: &str,
+    #[case] stored: &str,
+) {
+    let config = serde_json::from_str(&format!(
+        r#"{{"litellm_settings":{{"{setting}":{stored}}}}}"#
+    ))
+    .unwrap();
+    let fake = Arc::new(Fixture {
+        config,
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
+    });
+    let (status, body) = send(&fake, state(&fake, false), path, None).await;
+    assert_eq!(status, 500);
+    assert_eq!(
+        body,
+        serde_json::from_str::<JsonValue>(
+            r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+        )
+        .unwrap()
+    );
+    assert_eq!(*fake.observed.events.lock().unwrap(), ["reload"]);
+}
+
+#[rstest]
 #[case::duplicate(r#"{"teams":["z","a","a","z"]}"#, "Duplicate default team id(s): z, a. List each default team only once.", Vec::<String>::new())]
 #[case::missing(r#"{"teams":["z","a"," b "]}"#, "Team(s) not found: z, a,  b . A team must exist before it can be set as a default team for new users.", vec!["teams:z,a, b ".to_owned()])]
 #[tokio::test]

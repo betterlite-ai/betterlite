@@ -28,7 +28,8 @@ pub async fn get_defaults(
         .map_err(SettingsUpdateError::from)?;
     let values = settings_block(&config.values, kind.setting().as_str())
         .map_err(SettingsUpdateError::from)?;
-    let defaults = decode_signup_defaults(&serde_json::to_vec(&values)?, kind)?;
+    let defaults =
+        decode_signup_defaults(&serde_json::to_vec(&values)?, kind).map_err(SignupError::Stored)?;
     Ok(settings_with_schema(&record(&defaults)?))
 }
 

@@ -21,6 +21,9 @@ pub enum SignupError {
     NoDatabase,
     #[error(transparent)]
     Decode(#[from] DecodeError),
+    // LiteLLM builds the model from the stored block, so a bad one raises and its handler answers 500
+    #[error(transparent)]
+    Stored(DecodeError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -81,6 +84,7 @@ impl IntoResponse for SignupError {
             }
             Self::Json(_)
             | Self::Schema(_)
+            | Self::Stored(_)
             | Self::Database(_)
             | Self::Organization(_)
             | Self::Team(_) => {
