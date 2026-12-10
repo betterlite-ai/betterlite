@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -130,7 +131,7 @@ where
             .await
             .map_err(|error| match error {
                 Failure::Problem(problem) => problem,
-                Failure::Exception(_) => internal(action),
+                Failure::Exception(source) => internal(action, &source),
             })
     })
     .await
@@ -145,7 +146,7 @@ fn prepare<T>(
         return Err(Box::new(unauthenticated()));
     };
     let auth = default_management_auth(context.principal.source_key.0.as_ref())
-        .map_err(|_| Box::new(internal("authenticate").into_response()))?;
+        .map_err(|error| Box::new(internal("authenticate", &error).into_response()))?;
     let request = decode_bulk_user_request(body, decode).map_err(|error| {
         Box::new(
             ManagementProblem(ProblemDetail {
@@ -173,7 +174,7 @@ fn connected<B>(backend: Option<&B>) -> Result<&B, ManagementProblem> {
     })
 }
 
-fn internal(action: &str) -> ManagementProblem {
+fn internal(action: &str, _source: &dyn Error) -> ManagementProblem {
     // Driver errors can contain row values, so the route logs its operation without the raw cause.
     tracing::error!(operation = action, "bulk user management failed");
     ManagementProblem(ProblemDetail {

@@ -45,8 +45,8 @@ struct Captured {
 enum BackendError {
     #[error(transparent)]
     Driver(#[from] io::Error),
-    #[error("HTTP {status}: private inner detail")]
-    Http { status: u16 },
+    #[error("HTTP {status}: {detail}")]
+    Http { status: u16, detail: &'static str },
 }
 
 struct Backend {
@@ -65,7 +65,10 @@ impl Backend {
                 detail: "scoped rejection".to_owned(),
                 allowed: Some(vec!["kept".to_owned()]),
             }))),
-            Some(400) => Err(Failure::Exception(BackendError::Http { status: 400 })),
+            Some(400) => Err(Failure::Exception(BackendError::Http {
+                status: 400,
+                detail: "private inner detail",
+            })),
             Some(_) => Err(Failure::Exception(BackendError::Driver(io::Error::other(
                 "private driver detail",
             )))),
@@ -92,6 +95,7 @@ impl BulkUsers for Backend {
             .map(|user| user.request.auto_create_key)
             .collect();
         captured.role = key_identity(call.auth).user_role;
+        drop(captured);
         self.outcome()?;
         Ok(serde_json::from_str(CREATED).unwrap())
     }
@@ -106,6 +110,7 @@ impl BulkUsers for Backend {
         captured.ids = data.user_ids.iter().cloned().map(Some).collect();
         captured.changed_by = changed_by.map(str::to_owned);
         captured.role = key_identity(call.auth).user_role;
+        drop(captured);
         self.outcome()?;
         Ok(serde_json::from_str(DELETED).unwrap())
     }
