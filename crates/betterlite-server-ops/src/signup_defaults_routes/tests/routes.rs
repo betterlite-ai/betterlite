@@ -148,6 +148,11 @@ async fn get_reads_overlay_and_schema(
     "default_team_params",
     r#"{"team_member_permissions":["/bogus"]}"#
 )]
+#[case::unknown_key(
+    "/get/internal_user_settings",
+    "default_internal_user_params",
+    r#"{"unrecognized":true}"#
+)]
 #[tokio::test]
 async fn get_invalid_stored_settings_is_500(
     #[case] path: &str,
