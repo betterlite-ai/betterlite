@@ -133,11 +133,11 @@ pub(super) async fn projection_outcome(
             .await
             .map_err(|error| failure(outcome.server, &error))?,
         ),
-        Projection::V2 => RouteResponse::V2(
+        Projection::V2 => RouteResponse::V2(Box::new(
             v2::user_info_v2(store.as_ref(), spend.as_ref(), runtime, outcome.request)
                 .await
                 .map_err(|error| failure(outcome.server, &error))?,
-        ),
+        )),
     };
     Ok(response)
 }

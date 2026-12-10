@@ -57,7 +57,8 @@ impl Projection {
 #[serde(untagged)]
 enum RouteResponse {
     V1(UserInfoResponse),
-    V2(UserInfoV2Response),
+    // boxed because the V2 body carries the object-permission row and is far larger than V1
+    V2(Box<UserInfoV2Response>),
 }
 
 #[derive(Clone)]
