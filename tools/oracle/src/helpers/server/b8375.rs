@@ -1,11 +1,98 @@
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use betterlite::proxy_cli::deps::{CliIo, CliParts};
+use betterlite::proxy_cli::run_cli;
+use betterlite::startup_input::PortProber;
+use serde::Deserialize;
+use serde_json::json;
+
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
 
 pub(crate) struct Op;
 
-impl Helper for Op {
-    type Input = serde_json::Value;
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    SkipServerStartup,
+    MetricsPortEqualToPort,
+    UnknownFlag,
+    NumWorkersEnv,
+}
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("b8375")
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Input {
+    operation: Operation,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+struct FreePort;
+
+impl PortProber for FreePort {
+    fn in_use(&self, _port: u16) -> bool {
+        false
     }
+}
+
+impl Helper for Op {
+    type Input = Input;
+
+    fn run(input: &Self::Input) -> HelperResult {
+        let (io, output, stderr) = CliIo::buffered();
+        let mut environment = input.env.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let mut parts = CliParts::default();
+        parts.prober = Some(Arc::new(FreePort));
+        let code = runtime.block_on(run_cli(&input.args, &mut environment, &io, &parts));
+        let exit_code = exit_number(code);
+        match input.operation {
+            Operation::SkipServerStartup => Ok(json!({
+                "exit_code": exit_code,
+                "skipped": output.text().contains(SKIP_MESSAGE),
+            })),
+            Operation::MetricsPortEqualToPort => Ok(json!({
+                "exit_code": exit_code,
+                "message": usage_message(&stderr.text()),
+            })),
+            Operation::UnknownFlag => {
+                let flag = input.args.first().cloned().unwrap_or_default();
+                Ok(json!({
+                    "exit_code": exit_code,
+                    "names_flag": stderr.text().contains(&flag),
+                }))
+            }
+            Operation::NumWorkersEnv => Ok(json!({
+                "exit_code": exit_code,
+                "num_workers": environment.get("NUM_WORKERS").cloned().unwrap_or_default(),
+            })),
+        }
+    }
+}
+
+fn exit_number(code: ExitCode) -> u8 {
+    if code == ExitCode::from(0_u8) {
+        return 0;
+    }
+    if code == ExitCode::from(1_u8) {
+        return 1;
+    }
+    if code == ExitCode::from(2_u8) {
+        return 2;
+    }
+    255
+}
+
+fn usage_message(stderr: &str) -> String {
+    let mut lines = stderr.lines().filter(|line| !line.trim().is_empty());
+    let Some(line) = lines.next_back() else {
+        return String::new();
+    };
+    line.strip_prefix("Error: ").unwrap_or(line).to_owned()
 }
