@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::budget_primitives::window_start::DurationParser;
@@ -43,14 +44,17 @@ pub(super) enum UsageSpend {
 impl SpendCache for UsageSpend {
     type Error = Infallible;
 
-    async fn redis_batch_get(
+    fn redis_batch_get(
         &self,
         keys: &[String],
-    ) -> Result<Option<BTreeMap<String, CachedSpend>>, Infallible> {
-        match self {
-            Self::Database(spend) => SpendCache::redis_batch_get(spend, keys).await,
-            // the counters sit behind the reader, and this route can see no Redis tier of its own
-            Self::Limiter(_) => Ok(None),
+    ) -> impl Future<Output = Result<Option<BTreeMap<String, CachedSpend>>, Infallible>> + Send
+    {
+        async move {
+            match self {
+                Self::Database(spend) => SpendCache::redis_batch_get(spend, keys).await,
+                // the counters sit behind the reader, and this route can see no Redis tier of its own
+                Self::Limiter(_) => Ok(None),
+            }
         }
     }
 
