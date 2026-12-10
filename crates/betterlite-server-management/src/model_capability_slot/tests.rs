@@ -58,6 +58,7 @@ use super::member::MemberWrite;
 use super::postgres::PostgresSlot;
 use super::{LOCK_KEY, Mutation, SlotBackend as _, SlotError};
 use betterlite_db::model_secrets::PreparedModel;
+use betterlite_db::resource_rows::model::ProxyModelTable;
 use rstest::rstest;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -346,4 +347,58 @@ fn refusal_messages() {
     };
     assert_eq!(refused.to_string(), "policy detail");
     assert_eq!(refused.status(), 403);
+}
+
+#[rstest]
+#[case::object(r#"{"router":"target"}"#, true)]
+#[case::encoded(r#""{\"router\":\"target\"}""#, true)]
+#[case::other(r#"{"different":"target"}"#, false)]
+#[case::null("null", false)]
+#[tokio::test]
+async fn postgres_team_aliases(#[case] aliases: &str, #[case] conflict: bool) {
+    let db = Database::new().await;
+    db.store.session().await.unwrap().execute(
+        "INSERT INTO \"LiteLLM_ModelTable\" (id, aliases, created_by, updated_by) VALUES (1, $1::text::jsonb, 'actor', 'actor')",
+        &[&aliases],
+    ).await.unwrap();
+    db.execute("UPDATE \"LiteLLM_TeamTable\" SET model_id = 1 WHERE team_id = 'team'")
+        .await;
+    let outcome = alias_write(&db).await;
+    if conflict {
+        let error = outcome.unwrap_err();
+        assert_eq!(error.status(), 409);
+        assert!(matches!(error, SlotError::NameConflict));
+    } else {
+        assert_eq!(outcome.unwrap().fields.model_name, "router");
+    }
+    assert_eq!(db.count().await, i64::from(!conflict));
+    assert_eq!(db.publishes.load(Ordering::SeqCst), usize::from(!conflict));
+}
+
+async fn alias_write(db: &Database) -> Result<ProxyModelTable, SlotError> {
+    let backend = PostgresSlot {
+        store: &db.store,
+        publisher: db,
+    };
+    let member = MemberWrite {
+        backend: &backend,
+        policy: db,
+        catalog: Some(&db.catalog),
+        team_id: "team",
+        actor_id: Some("actor"),
+        model_id: None,
+        updated_at: None,
+        public_name: "router",
+    };
+    let prepared = PreparedModel {
+        model_id: "router-1".to_owned(),
+        model_name: "router".to_owned(),
+        litellm_params: "{\"model\":\"auto_router\"}".to_owned(),
+        model_info: "{\"id\":\"router-1\",\"team_id\":\"team\"}".to_owned(),
+        created_by: "actor".to_owned(),
+        updated_by: "actor".to_owned(),
+    };
+    backend
+        .transact(&member, &Mutation::Create(&prepared))
+        .await
 }

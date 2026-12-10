@@ -79,7 +79,7 @@ impl SlotTransaction for Pinned<'_, '_> {
     }
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, SlotError> {
         let row = self.transaction.query_opt(
-            "SELECT (to_jsonb(t) || jsonb_build_object('litellm_model_table', to_jsonb(m)))::text FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON m.id = t.model_id WHERE t.team_id = $1",
+            "SELECT (to_jsonb(t) || jsonb_build_object('litellm_model_table', (to_jsonb(m) - 'aliases') || jsonb_build_object('model_aliases', m.aliases)))::text FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON m.id = t.model_id WHERE t.team_id = $1",
             &[&team_id],
         ).await.map_err(backend)?;
         row.as_ref().map(decode_row).transpose()
