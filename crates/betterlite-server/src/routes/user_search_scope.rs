@@ -86,7 +86,7 @@ async fn search_route(
         Ok(params) => params,
         Err(body) => return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response(),
     };
-    let tracker = tasks.map_or_else(TaskTracker::new, |Extension(tasks)| tasks);
+    let tracker = tasks.map_or_else(TaskTracker::new, |Extension(pending)| pending);
     let response = search(&state, &context.principal, &params, tracker).await;
     render(response)
 }
