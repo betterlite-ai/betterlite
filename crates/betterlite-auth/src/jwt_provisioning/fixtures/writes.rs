@@ -54,15 +54,11 @@ impl RecordingWrites {
 impl ProvisioningWrites for RecordingWrites {
     async fn update_user_role(&self, user_id: &str, role: &str) -> Result<(), ProvisioningError> {
         record(&self.log, format!("role:{user_id}:{role}"));
-        match self
-            .role_error
+        self.role_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-        {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), Err)
     }
 
     async fn add_team_member(
@@ -79,15 +75,11 @@ impl ProvisioningWrites for RecordingWrites {
                 principal_role(principal),
             ),
         );
-        match self
-            .add_error
+        self.add_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-        {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), Err)
     }
 
     async fn patch_team_membership(

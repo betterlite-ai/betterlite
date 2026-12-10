@@ -17,21 +17,21 @@ pub async fn map_user_to_teams(
     team: Option<&LiteLLMTeamTable>,
     writes: &dyn ProvisioningWrites,
 ) -> Result<(), ProvisioningError> {
-    let (Some(user), Some(team)) = (user, team) else {
+    let (Some(user_object), Some(team_object)) = (user, team) else {
         return Ok(());
     };
-    if already_a_member(team, &user.user_id) {
+    if already_a_member(team_object, &user_object.user_id) {
         return Ok(());
     }
     let principal = proxy_admin_principal()?;
     match writes
-        .add_team_member(&user.user_id, team, &principal)
+        .add_team_member(&user_object.user_id, team_object, &principal)
         .await
     {
         Ok(()) => {
             tracing::debug!(
-                user_id = %user.user_id,
-                team_id = %team.fields.base.team_id,
+                user_id = %user_object.user_id,
+                team_id = %team_object.fields.base.team_id,
                 "Successfully added user to team"
             );
             Ok(())
@@ -41,8 +41,8 @@ pub async fn map_user_to_teams(
             if exception.error_type == ProxyErrorTypes::TeamMemberAlreadyInTeam.to_string() =>
         {
             tracing::debug!(
-                user_id = %user.user_id,
-                team_id = %team.fields.base.team_id,
+                user_id = %user_object.user_id,
+                team_id = %team_object.fields.base.team_id,
                 "User is already a member of team"
             );
             Ok(())

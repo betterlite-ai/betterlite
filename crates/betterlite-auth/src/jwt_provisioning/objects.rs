@@ -62,10 +62,10 @@ impl OrgReader for OrgLookup {
     }
 }
 
-// B2318's resolve_identity behind a trait object, so the server installs the resolver it built over its loaders.
+// B2318's identity read behind a trait object, so the server installs the resolver it built over its loaders.
 #[async_trait]
 pub trait IdentityReader: Send + Sync {
-    async fn resolve_identity(
+    async fn read_identity(
         &self,
         query: &UserQuery,
         team_id: Option<&str>,
@@ -79,7 +79,7 @@ where
     Teams: TeamLoader,
     Members: MembershipLoader,
 {
-    async fn resolve_identity(
+    async fn read_identity(
         &self,
         query: &UserQuery,
         team_id: Option<&str>,
@@ -118,34 +118,8 @@ pub async fn get_objects(
             settings.user_allowed_email_domain.as_deref(),
         ))));
     }
-    let upsert = request
-        .user_id_upsert
-        .unwrap_or_else(|| is_upsert_user_id(settings, request.valid_user_email));
-    let identity = reads
-        .identity
-        .resolve_identity(
-            &UserQuery {
-                user_id: request.user_id.clone(),
-                user_email: request.user_email.clone(),
-                sso_user_id: request.user_id.clone(),
-                upsert,
-            },
-            request.team_id.as_deref(),
-        )
-        .await?;
-    let end_user = match request.end_user_id.as_deref() {
-        Some(end_user_id) if !end_user_id.is_empty() => {
-            reads
-                .end_users
-                .get_end_user_object(&EndUserRequest {
-                    end_user_id: Some(end_user_id),
-                    key_end_user_budget_id: None,
-                    token_end_user_max_budget: None,
-                })
-                .await?
-        }
-        Some(_) | None => None,
-    };
+    let identity = read_identity(request, reads, settings).await?;
+    let end_user = read_end_user(request, reads.end_users).await?;
     Ok(Objects {
         user: identity.user,
         organization,
@@ -155,13 +129,59 @@ pub async fn get_objects(
     })
 }
 
+// The identity read with the upsert decision an explicit argument or the setting decides.
+async fn read_identity(
+    request: &ObjectRequest,
+    reads: &ObjectReads<'_>,
+    settings: &JwtAuthSettings,
+) -> Result<ResolvedIdentity, ProvisioningError> {
+    let upsert = request
+        .user_id_upsert
+        .unwrap_or_else(|| is_upsert_user_id(settings, request.valid_user_email));
+    reads
+        .identity
+        .read_identity(
+            &UserQuery {
+                user_id: request.user_id.clone(),
+                user_email: request.user_email.clone(),
+                sso_user_id: request.user_id.clone(),
+                upsert,
+            },
+            request.team_id.as_deref(),
+        )
+        .await
+        .map_err(ProvisioningError::from)
+}
+
+// B739's end-user read, which a truthy id alone reaches.
+async fn read_end_user(
+    request: &ObjectRequest,
+    end_users: &dyn EndUserRead,
+) -> Result<Option<LiteLLMEndUserTable>, ProvisioningError> {
+    let Some(end_user_id) = request
+        .end_user_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    end_users
+        .get_end_user_object(&EndUserRequest {
+            end_user_id: Some(end_user_id),
+            key_end_user_budget_id: None,
+            token_end_user_max_budget: None,
+        })
+        .await
+        .map_err(ProvisioningError::from)
+}
+
 // org_id before org_alias, and a falsey value of either falls through to the next branch.
 async fn read_organization(
     request: &ObjectRequest,
     lookup: &dyn OrgReader,
 ) -> Result<Option<OrganizationTable>, ProvisioningError> {
-    let org_id = request.org_id.as_deref().filter(|value| !value.is_empty());
-    if let Some(org_id) = org_id {
+    let requested_id = request.org_id.as_deref().filter(|value| !value.is_empty());
+    if let Some(org_id) = requested_id {
         return lookup.by_id(org_id).await;
     }
     let Some(org_alias) = request
@@ -175,7 +195,7 @@ async fn read_organization(
 }
 
 // is_upsert_user_id: an explicit argument wins, and a rejected email never upserts.
-fn is_upsert_user_id(settings: &JwtAuthSettings, valid_user_email: Option<bool>) -> bool {
+const fn is_upsert_user_id(settings: &JwtAuthSettings, valid_user_email: Option<bool>) -> bool {
     match valid_user_email {
         Some(false) => false,
         Some(true) | None => settings.user_id_upsert,

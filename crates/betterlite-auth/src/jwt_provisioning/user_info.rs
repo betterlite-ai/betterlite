@@ -14,13 +14,15 @@ pub struct UserInfo {
 pub fn get_user_info(claims: &JwtClaims<'_>) -> Result<UserInfo, ClaimError> {
     let user_email = claims.user_email(None)?;
     // is_enforced_email_domain: any configured domain string enforces, the empty one included
-    let valid_user_email = if claims.settings.user_allowed_email_domain.is_some() {
-        Some(user_email.as_deref().is_some_and(|email| {
-            is_allowed_domain(claims.settings.user_allowed_email_domain.as_deref(), email)
-        }))
-    } else {
-        None
-    };
+    let valid_user_email = claims
+        .settings
+        .user_allowed_email_domain
+        .is_some()
+        .then(|| {
+            user_email.as_deref().is_some_and(|email| {
+                is_allowed_domain(claims.settings.user_allowed_email_domain.as_deref(), email)
+            })
+        });
     let user_id = claims.user_id(user_email.as_deref())?;
     Ok(UserInfo {
         user_id,

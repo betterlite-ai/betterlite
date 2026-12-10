@@ -143,7 +143,7 @@ impl MembershipLoader for IdentityWorld {
 // The organization rows B879 reads, recorded on the shared log.
 pub struct RecordingOrgStore {
     log: Log,
-    org: Mutex<Option<Option<String>>>,
+    org: Mutex<Option<String>>,
     aliases: Mutex<Option<Vec<String>>>,
 }
 
@@ -178,8 +178,7 @@ impl OrgStore for RecordingOrgStore {
             .org
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or(None))
+            .take())
     }
 
     async fn find_by_alias(&self, org_alias: &str) -> StoreAnswer<Vec<String>> {

@@ -30,11 +30,11 @@ pub async fn sync_user_role_and_teams(
     if !context.settings.sync.sync_user_role_and_teams || !context.database_connected {
         return Ok(());
     }
-    let Some(user) = user.as_mut() else {
+    let Some(stored) = user.as_mut() else {
         return Ok(());
     };
-    sync_role(claims, context, user).await?;
-    sync_teams(claims, context, user).await
+    sync_role(claims, context, stored).await?;
+    sync_teams(claims, context, stored).await
 }
 
 // map_jwt_role_to_litellm_role, written only when the stored role differs, then the row and cache are updated.
@@ -43,10 +43,10 @@ async fn sync_role(
     context: &SyncContext<'_>,
     user: &mut LiteLLMUserTable,
 ) -> Result<(), ProvisioningError> {
-    let Some(role) = litellm_role(&claims.claims, context.settings)? else {
+    let Some(mapped) = litellm_role(&claims.claims, context.settings)? else {
         return Ok(());
     };
-    let role = auth_role(role).to_string();
+    let role = auth_role(mapped).to_string();
     if user.user_role.as_deref() == Some(role.as_str()) {
         return Ok(());
     }
@@ -65,12 +65,12 @@ async fn sync_teams(
     user: &mut LiteLLMUserTable,
 ) -> Result<(), ProvisioningError> {
     let fallback = context.settings.routing.fallback_to_db_teams;
-    let claimed = if fallback {
+    let claimed_teams = if fallback {
         claims.all_team_ids()?
     } else {
         claims.team_ids()?
     };
-    let claimed = deduplicated(claimed);
+    let claimed = deduplicated(claimed_teams);
     let claimed_ids: BTreeSet<&str> = claimed.iter().map(String::as_str).collect();
     let teams_to_add: Vec<String> = claimed
         .iter()
