@@ -112,6 +112,13 @@ description: >-
   B1100 registers routes/model_patch.rs as a stub, so fill only crates/betterlite-server/src/routes/model_patch.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routing/member_router_writes.rs"
+    - "crates/betterlite-server/src/routes/model_create.rs"
+    - "crates/betterlite-server/src/routes/model_create/ports.rs"
+    - "crates/betterlite-server/src/credentials/tests/support.rs"
+    - "crates/betterlite-server-management/src/model_team_assignment/store.rs"
+    - "crates/betterlite-server-management/src/model_create/checks.rs"
+    - "crates/betterlite-server-management/src/model_block/reload.rs"
     - crates/betterlite-server-management/src/model_patch.rs
     - crates/betterlite-server-management/src/model_patch/**
     - crates/betterlite-server/Cargo.toml
