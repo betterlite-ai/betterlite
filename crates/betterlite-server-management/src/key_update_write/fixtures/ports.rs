@@ -19,8 +19,16 @@ use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
 pub(crate) struct Recording {
     pub(crate) calls: Mutex<Vec<String>>,
     pub(crate) events: Mutex<Vec<(UpdatedEvent, KeyEventCaller, Option<String>)>>,
-    pub(crate) team_moves: Mutex<Vec<Row>>,
+    pub(crate) team_moves: Mutex<Vec<TeamMove>>,
     pub(crate) retries: Mutex<Vec<String>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct TeamMove {
+    pub(crate) key: Row,
+    pub(crate) destination: String,
+    pub(crate) caller: Option<String>,
+    pub(crate) allowed: bool,
 }
 
 impl FailureSink for Recording {

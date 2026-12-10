@@ -94,6 +94,7 @@ use super::error::UpdateError;
 use super::fixtures::harness::Harness;
 use super::fixtures::hooks::PythonFixture;
 use super::fixtures::observed::ResponseMode;
+use super::fixtures::ports::TeamMove;
 use crate::key_management::error::DetailValue;
 use crate::key_policy_fields::hooks::{DEFAULT_DENIAL, HookPolicyError};
 use axum::http::StatusCode;
@@ -328,20 +329,15 @@ async fn old_key_limits_checked(#[case] old: &str, #[case] denied: bool) {
     harness.database.close().await;
     assert_eq!(
         harness.recording.team_moves.lock().unwrap().as_slice(),
-        [to_object(harness.existing.as_ref().unwrap()).unwrap()]
+        [TeamMove {
+            key: to_object(harness.existing.as_ref().unwrap()).unwrap(),
+            destination: String::from("new"),
+            caller: Some(String::from("actor")),
+            allowed: !denied,
+        }]
     );
     if denied {
         assert!(matches!(result.unwrap_err(), UpdateError::Existing(_)));
-        assert_eq!(
-            harness
-                .recording
-                .calls
-                .lock()
-                .unwrap()
-                .last()
-                .map(String::as_str),
-            Some("team-change:")
-        );
     } else {
         assert_eq!(
             result.unwrap().get("team_id"),

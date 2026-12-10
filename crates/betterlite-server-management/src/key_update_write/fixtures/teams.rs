@@ -1,4 +1,4 @@
-use super::ports::Recording;
+use super::ports::{Recording, TeamMove};
 use crate::key_limit_policy::reads::{KeyLimitReadError, KeyLimitReads, KeyOwner};
 use crate::key_limit_policy::request::KeyLimitRequest;
 use crate::key_update_write::error::UpdateError;
@@ -119,16 +119,14 @@ impl TeamChecks for ObservedTeams<'_> {
         team: &LiteLLMTeamTableCachedObj,
         caller: &TeamCaller,
     ) -> Result<(), UpdateError> {
-        self.recording
-            .calls
-            .lock()
-            .unwrap()
-            .push(String::from("team-change:"));
-        self.recording
-            .team_moves
-            .lock()
-            .unwrap()
-            .push(to_object(key).unwrap());
-        self.native.change(key, team, caller).await
+        let result = self.native.change(key, team, caller).await;
+        let checked = TeamMove {
+            key: to_object(key).unwrap(),
+            destination: team.team.fields.base.team_id.clone(),
+            caller: caller.user_id.clone(),
+            allowed: result.is_ok(),
+        };
+        self.recording.team_moves.lock().unwrap().push(checked);
+        result
     }
 }
