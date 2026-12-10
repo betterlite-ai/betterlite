@@ -15,10 +15,9 @@ use betterlite_server_ops::signup_defaults_routes::{
     testing::{Fixture, Observations},
 };
 use serde::Deserialize;
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use tokio::runtime::Builder;
 use tower::ServiceExt as _;
 
@@ -58,7 +57,7 @@ async fn observe(input: &Input) -> HelperResult {
         organizations: input.organizations.clone(),
         failed_team: input.failed_team.clone(),
         fail_save: input.fail_save.0,
-        reload_error: None,
+        failure: None,
         postgres: None,
         observed: Observations::default(),
     });
@@ -78,33 +77,7 @@ async fn observe(input: &Input) -> HelperResult {
         audit: Arc::<Fixture>::clone(&fake),
     };
     let (status, body) = send(input, state, Arc::clone(&fake)).await?;
-    Ok(project(&fake, status, body))
-}
-
-fn project(fake: &Fixture, status: u16, body: JsonValue) -> JsonValue {
-    let runtime = fake
-        .observed
-        .runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let budgets = fake
-        .observed
-        .budgets
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let events = fake
-        .observed
-        .events
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let reloads = events.iter().filter(|event| *event == "reload").count();
-    let team_reads = events
-        .iter()
-        .filter(|event| event.starts_with("teams:"))
-        .count();
-    json!({"status":status,"body":body,"runtime":runtime,"budgets":budgets,"reloads":reloads,"team_reads":team_reads})
+    Ok(fake.observed.response(status, body))
 }
 
 async fn send(

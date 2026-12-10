@@ -1,15 +1,17 @@
 use super::error::SignupError;
 use async_trait::async_trait;
 use betterlite_db::postgres_store::{
-    errors::backend,
     repository::Repository,
     rows::{Key, KeyColumn},
     session::PostgresStore,
 };
-use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
+use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::user_repository::tables::ORGANIZATION_TABLE;
+use betterlite_server_base::management_admins::{
+    adapters::PostgresTeamReads,
+    ports::{TeamReadError, TeamReads as _},
+};
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
 
 #[async_trait]
 pub trait References: Send + Sync {
@@ -20,13 +22,19 @@ pub trait References: Send + Sync {
 #[async_trait]
 impl References for PostgresStore {
     async fn team_ids(&self, ids: &[String]) -> Result<BTreeSet<String>, SignupError> {
-        let client = self.session().await?;
-        let rows = client.query("SELECT row_to_json(t)::text FROM \"LiteLLM_TeamTable\" t WHERE team_id = ANY($1::text[])", &[&ids]).await.map_err(backend::<Infallible>)?;
+        let reader = PostgresTeamReads {
+            store: self.clone(),
+        };
+        let records = reader
+            .teams_by_ids(ids)
+            .await
+            .map_err(|error| match error {
+                TeamReadError::Database(source) => SignupError::Database(source),
+                TeamReadError::Record(source) => SignupError::Team(source),
+            })?;
         let mut found = BTreeSet::new();
-        for row in rows {
-            let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-            let record = TeamRecord::parse(text.as_bytes())?;
-            if let Some(team) = decode_team_record(record.as_ref())? {
+        for record in records {
+            if let Some(team) = decode_team_record(Some(&record))? {
                 found.insert(team.fields.base.team_id);
             }
         }

@@ -7,12 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[rstest]
-#[case::user("/get/internal_user_settings")]
-#[case::team("/get/default_team_settings")]
+#[case::user("/get/internal_user_settings", None)]
+#[case::team("/get/default_team_settings", None)]
+#[case::team_query("/update/internal_user_settings", Some(r#"{"teams":["a"]}"#))]
+#[case::org_query("/update/default_team_settings", Some(r#"{"organization_id":"org"}"#))]
 #[tokio::test]
-async fn get_reload_database_unavailable_body(#[case] path: &str) {
+async fn get_reload_database_unavailable_body(#[case] path: &str, #[case] input: Option<&str>) {
     let fake = Arc::new(Fixture {
-        reload_error: Some(ConfigOverlayPortError::DatabaseUnavailable),
+        failure: Some(ConfigOverlayPortError::DatabaseUnavailable),
         config: BTreeMap::new(),
         teams: BTreeSet::new(),
         organizations: BTreeSet::new(),
@@ -21,21 +23,43 @@ async fn get_reload_database_unavailable_body(#[case] path: &str) {
         postgres: None,
         observed: Observations::default(),
     });
-    let (status, body) = send(&fake, state(&fake, true), path, None).await;
+    let (status, body) = send(&fake, state(&fake, true), path, input).await;
     assert_eq!(status, 503);
     assert_eq!(body, serde_json::from_str::<JsonValue>(r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#).unwrap());
-    assert_eq!(*fake.observed.events.lock().unwrap(), ["reload"]);
+    assert_eq!(fake.observed.events.lock().unwrap().len(), 1);
 }
 
 #[rstest]
-#[case::user_reload("/get/internal_user_settings", ConfigOverlayPortError::Reload)]
-#[case::team_reload("/get/default_team_settings", ConfigOverlayPortError::Reload)]
-#[case::user_pass("/get/internal_user_settings", ConfigOverlayPortError::PassThrough)]
-#[case::team_pass("/get/default_team_settings", ConfigOverlayPortError::PassThrough)]
+#[case::user_reload("/get/internal_user_settings", ConfigOverlayPortError::Reload, None)]
+#[case::team_reload("/get/default_team_settings", ConfigOverlayPortError::Reload, None)]
+#[case::user_pass(
+    "/get/internal_user_settings",
+    ConfigOverlayPortError::PassThrough,
+    None
+)]
+#[case::team_pass(
+    "/get/default_team_settings",
+    ConfigOverlayPortError::PassThrough,
+    None
+)]
+#[case::team_query(
+    "/update/internal_user_settings",
+    ConfigOverlayPortError::Reload,
+    Some(r#"{"teams":["a"]}"#)
+)]
+#[case::org_query(
+    "/update/default_team_settings",
+    ConfigOverlayPortError::Reload,
+    Some(r#"{"organization_id":"org"}"#)
+)]
 #[tokio::test]
-async fn get_reload_failure_body(#[case] path: &str, #[case] failure: ConfigOverlayPortError) {
+async fn get_reload_failure_body(
+    #[case] path: &str,
+    #[case] failure: ConfigOverlayPortError,
+    #[case] input: Option<&str>,
+) {
     let fake = Arc::new(Fixture {
-        reload_error: Some(failure),
+        failure: Some(failure),
         config: BTreeMap::new(),
         teams: BTreeSet::new(),
         organizations: BTreeSet::new(),
@@ -44,7 +68,7 @@ async fn get_reload_failure_body(#[case] path: &str, #[case] failure: ConfigOver
         postgres: None,
         observed: Observations::default(),
     });
-    let (status, body) = send(&fake, state(&fake, true), path, None).await;
+    let (status, body) = send(&fake, state(&fake, true), path, input).await;
     assert_eq!(status, 500);
     assert_eq!(
         body,
@@ -84,7 +108,7 @@ async fn get_reads_overlay_and_schema(
         teams: BTreeSet::new(),
         organizations: BTreeSet::new(),
         failed_team: None,
-        reload_error: None,
+        failure: None,
         fail_save: false,
         postgres: None,
         observed: Observations::default(),
@@ -156,7 +180,7 @@ async fn budgets_precede_storage_and_continue(#[case] enabled: bool, #[case] exp
         failed_team: Some("b".to_owned()),
         config: BTreeMap::new(),
         organizations: BTreeSet::new(),
-        reload_error: None,
+        failure: None,
         fail_save: false,
         postgres: None,
         observed: Observations::default(),
@@ -219,7 +243,7 @@ async fn replacement_and_exact_success(
         teams: ["a".to_owned()].into_iter().collect(),
         organizations: ["org".to_owned()].into_iter().collect(),
         failed_team: None,
-        reload_error: None,
+        failure: None,
         fail_save: false,
         postgres: None,
         observed: Observations::default(),

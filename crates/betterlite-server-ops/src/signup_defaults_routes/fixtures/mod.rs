@@ -24,6 +24,7 @@ use betterlite_server_mcp::proxy_config_state::{
     error::ConfigStateError,
     snapshot::ConfigWithBaseline,
 };
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
@@ -33,7 +34,7 @@ pub struct Fixture {
     pub teams: BTreeSet<String>,
     pub organizations: BTreeSet<String>,
     pub failed_team: Option<String>,
-    pub reload_error: Option<ConfigOverlayPortError>,
+    pub failure: Option<ConfigOverlayPortError>,
     pub fail_save: bool,
     pub postgres: Option<PostgresStore>,
     pub observed: Observations,
@@ -57,7 +58,7 @@ impl ConfigOverlayPort for Fixture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("reload".to_owned());
-        match self.reload_error {
+        match self.failure {
             Some(error) => Err(error),
             None => Ok(ConfigWithBaseline::with_baseline(
                 self.config.clone(),
@@ -82,6 +83,7 @@ impl References for Fixture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("teams:{}", ids.join(",")));
+        reference_failure(self.failure).map_err(SignupError::Database)?;
         Ok(self.teams.clone())
     }
     async fn organization_exists(&self, id: &str) -> Result<bool, SignupError> {
@@ -90,6 +92,7 @@ impl References for Fixture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("org:{id}"));
+        reference_failure(self.failure).map_err(SignupError::Organization)?;
         Ok(self.organizations.contains(id))
     }
 }
@@ -215,5 +218,40 @@ impl Fixture {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(team_id.to_owned(), amount);
         Ok(())
+    }
+}
+
+#[mutants::skip]
+fn reference_failure<E>(failure: Option<ConfigOverlayPortError>) -> Result<(), DbError<E>> {
+    match failure {
+        None => Ok(()),
+        Some(ConfigOverlayPortError::DatabaseUnavailable) => Err(DbError::NoDbConnected),
+        Some(ConfigOverlayPortError::Reload | ConfigOverlayPortError::PassThrough) => {
+            Err(DbError::CreateNull)
+        }
+    }
+}
+
+#[mutants::skip]
+impl Observations {
+    #[must_use]
+    pub fn response(&self, status: u16, body: JsonValue) -> JsonValue {
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let budgets = self
+            .budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let reloads = events.iter().filter(|event| *event == "reload").count();
+        let team_reads = events
+            .iter()
+            .filter(|event| event.starts_with("teams:"))
+            .count();
+        json!({"status":status,"body":body,"runtime":runtime,"budgets":budgets,"reloads":reloads,"team_reads":team_reads})
     }
 }

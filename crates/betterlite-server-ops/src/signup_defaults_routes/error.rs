@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::user_repository::RowDecodeError;
@@ -70,6 +71,14 @@ impl IntoResponse for SignupError {
                 .into_response(),
             Self::Decode(error) => validation_response(&error),
             Self::Shared(error) => error.into_response(),
+            Self::Database(ref source) if is_native_transport_error(source) => {
+                SettingsUpdateError::Overlay(ConfigOverlayPortError::DatabaseUnavailable)
+                    .into_response()
+            }
+            Self::Organization(ref source) if is_native_transport_error(source) => {
+                SettingsUpdateError::Overlay(ConfigOverlayPortError::DatabaseUnavailable)
+                    .into_response()
+            }
             Self::Json(_)
             | Self::Schema(_)
             | Self::Database(_)

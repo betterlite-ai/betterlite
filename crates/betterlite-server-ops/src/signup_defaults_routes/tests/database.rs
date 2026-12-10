@@ -21,7 +21,7 @@ async fn failed_middle_update_and_save_retain_database_writes() {
         config: BTreeMap::new(),
         teams: BTreeSet::new(),
         organizations: BTreeSet::new(),
-        reload_error: None,
+        failure: None,
         observed: Observations::default(),
     });
     let mut routes = state(&fake, true);
