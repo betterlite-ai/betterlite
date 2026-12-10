@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::panic::Location;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
 use betterlite_config::sections::settings::JsonValue;
@@ -154,6 +156,7 @@ struct MergeEffects<'state> {
 }
 
 #[cfg_attr(test, mutants::skip)]
+#[async_trait]
 impl TeamMergePatchEffects for MergeEffects<'_> {
     fn database_connected(&self) -> bool {
         self.store.is_some()
@@ -210,10 +213,10 @@ impl TeamMergePatchEffects for MergeEffects<'_> {
     ) -> Result<TeamUpdateResponse, TeamMergePatchError> {
         let body = serde_json::to_vec(&request.raw)
             .map_err(|error| TeamMergePatchError::failure(None, &error.to_string()))?;
-        let mut internal = axum::http::Request::builder()
+        let mut internal = Request::builder()
             .method("POST")
             .uri(UPDATE_PATH)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, "application/json")
             .body(Body::from(body))
             .map_err(|error| TeamMergePatchError::failure(None, &error.to_string()))?;
         internal.extensions_mut().insert(self.context.clone());
