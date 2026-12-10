@@ -25,8 +25,7 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
-// a speech body outside the decoder's contract fails before any provider call: a non-object JSON
-// document and a body without its model both answer 500 with type and param None
+// a non-object speech body and a missing model both fail before any provider call with type and param None
 async fn speech_errors_before_provider() {
     for raw in ["\"not-an-object\"", r#"{"input":"hello","voice":"alloy"}"#] {
         let calls = FakeCalls::new();
