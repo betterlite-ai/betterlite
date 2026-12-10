@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
@@ -279,9 +280,18 @@ fn rejects_an_invalid_usage_token_count() {
 fn replays_the_config_yaml_corpus(
     #[files("fuzz/corpus/config_yaml/mock-response-timeout-*")] path: PathBuf,
 ) {
-    let source = fs::read_to_string(path).expect("every corpus seed is readable");
-    // the seeds cover the accepted spellings and the refused number, so either load outcome replays
-    drop(load(&source, &BTreeMap::new()));
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let outcome = load(&source, &BTreeMap::new());
+    let refused = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.contains("wrong-type"));
+    if refused {
+        let error = outcome.expect_err("the wrong-type seed stops loading");
+        assert!(matches!(error, ConfigError::InvalidScalar { .. }));
+    } else {
+        outcome.expect("every accepted seed loads with the key claimed");
+    }
 }
 
 #[rstest]
