@@ -26,23 +26,23 @@ use crate::user_update::error::UserUpdateError;
 struct PrismaUserRow<'row> {
     #[serde(flatten)]
     user: &'row LiteLLMUserTable,
-    invitations_created: Option<JsonData>,
-    invitations_updated: Option<JsonData>,
-    invitations_user: Option<JsonData>,
-    litellm_organization_table: Option<JsonData>,
-    verified_subjects: Option<JsonData>,
+    invitations_created: (),
+    invitations_updated: (),
+    invitations_user: (),
+    litellm_organization_table: (),
+    verified_subjects: (),
     #[serde(skip_serializing_if = "Option::is_none")]
-    password: Option<JsonData>,
+    password: Option<()>,
 }
 fn prisma_row(row: &LiteLLMUserTable, with_password: bool) -> Result<JsonData, UserUpdateError> {
     let projection = PrismaUserRow {
         user: row,
-        invitations_created: None,
-        invitations_updated: None,
-        invitations_user: None,
-        litellm_organization_table: None,
-        verified_subjects: None,
-        password: with_password.then_some(JsonData::Null),
+        invitations_created: (),
+        invitations_updated: (),
+        invitations_user: (),
+        litellm_organization_table: (),
+        verified_subjects: (),
+        password: with_password.then_some(()),
     };
     to_json(&projection).map_err(UserUpdateError::from)
 }
