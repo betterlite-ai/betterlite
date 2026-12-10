@@ -26,8 +26,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use std::io;
-use std::mem;
+use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
     caller: Option<Extension<AuthContext>>,
@@ -69,7 +68,11 @@ fn decode_body(
             call_id,
             include_call_id,
         ))),
-        Err(SpeechRequestError::Json { source }) if source.is_syntax() || source.is_eof() => {
+        Err(SpeechRequestError::Json { source })
+            if !body.is_empty()
+                && from_utf8(body).is_ok()
+                && (source.is_syntax() || source.is_eof()) =>
+        {
             Err(Box::new(body_failure(&RequestBodyError::InvalidJson)))
         }
         Err(error @ SpeechRequestError::Json { .. }) => Err(Box::new(render::failure(

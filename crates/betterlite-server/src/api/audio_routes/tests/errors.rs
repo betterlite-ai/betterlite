@@ -26,9 +26,14 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
-// a non-object speech body and a missing model both fail before any provider call with type and param None
+// non-object, empty and invalid UTF-8 speech bodies and a missing model all fail before any provider call with type and param None
 async fn speech_errors_before_provider() {
-    for raw in ["\"not-an-object\"", r#"{"input":"hello","voice":"alloy"}"#] {
+    for raw in [
+        b"\"not-an-object\"".as_slice(),
+        br#"{"input":"hello","voice":"alloy"}"#.as_slice(),
+        b"".as_slice(),
+        b"{\"model\": \"\xff\"}".as_slice(),
+    ] {
         let calls = FakeCalls::new();
         let config = config_with(SPEECH_CONFIG, &[]);
         let response = post(
