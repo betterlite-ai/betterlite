@@ -1,13 +1,13 @@
 id: B10272
 milestone: R2 bug fixes
 title: The loader accepts num_retries in a deployment's litellm_params
-status: todo
+status: done
 depends_on: [B017, B306]
 file: tasks/B10272-deployment-num-retries.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3981
