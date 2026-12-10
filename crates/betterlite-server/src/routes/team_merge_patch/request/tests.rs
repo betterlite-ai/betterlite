@@ -51,7 +51,7 @@ async fn a_body_over_the_size_limit_is_a_failure() {
                 )
             );
         }
-        Err(BodyError::Failure(_)) | Err(BodyError::Validation(_)) | Ok(_) => {
+        Ok(_) | Err(BodyError::Validation(_) | BodyError::Failure(_)) => {
             panic!("a body over the size limit is a failure");
         }
     }
@@ -61,7 +61,7 @@ async fn a_body_over_the_size_limit_is_a_failure() {
 async fn a_body_at_the_depth_limit_is_accepted() {
     match decode(nested_body(MAX_JSON_DEPTH - 1).as_bytes()) {
         Ok(_) => {}
-        Err(BodyError::Validation(_)) | Err(BodyError::Failure(_)) => {
+        Err(BodyError::Validation(_) | BodyError::Failure(_)) => {
             panic!("a body at the depth limit is accepted");
         }
     }
@@ -77,7 +77,7 @@ async fn a_body_past_the_depth_limit_is_a_failure() {
             assert_eq!(status_code, None);
             assert_eq!(message, "the JSON payload nests deeper than 64 levels");
         }
-        Err(BodyError::Failure(_)) | Err(BodyError::Validation(_)) | Ok(_) => {
+        Ok(_) | Err(BodyError::Validation(_) | BodyError::Failure(_)) => {
             panic!("a body past the depth limit is a failure");
         }
     }
