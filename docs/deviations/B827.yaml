@@ -53,16 +53,16 @@ deviations:
       not own.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L727
   - what: >-
-      Metadata stored by jsonify_object as JSON text is parsed back into the object it names before
-      the merge, and JSON text in the update and delete responses is parsed back into the objects
-      LiteLLM_OrganizationTableWithMembers declares. LiteLLM writes those columns through
-      jsonify_object and returns them from the include as JSON text while its response model
-      declares dict.
+      A stored organization metadata value that is JSON text, as an earlier betterlite build wrote it,
+      is parsed back into the object it names before the merge, and JSON text in the update and delete
+      responses, including the team columns betterlite's team writes store as text, is parsed back
+      into the objects LiteLLM_OrganizationTableWithMembers declares. LiteLLM's own rows hold
+      objects: jsonify_object makes the text its Prisma Json input expects, and the engine stores it
+      as a JSON value.
     why: >-
-      docs/compatibility.md ends parity at the declared types: a stored row that LiteLLM would fail
-      to serialize still answers the documented shape, and a working setup relies on updating
-      metadata it previously stored. B2342 records the same response repair for the v2 route and B2362
-      owns jsonify_object.
+      docs/compatibility.md ends parity at the declared types: a row an earlier betterlite build left
+      as text still answers the documented shape, and a working setup relies on updating metadata it
+      previously stored. B2342 records the same response repair for the v2 route.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L769-L786
   - what: >-
       PATCH /organization/update is unreachable on the production router: no admission table lists the
