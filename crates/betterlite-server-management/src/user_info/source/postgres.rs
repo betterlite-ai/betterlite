@@ -15,7 +15,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::table_ops::access::{KEY_ATTRIBUTE, TEAM_ATTRIBUTE, USER_ATTRIBUTE};
 use betterlite_db::table_ops::reads::keys::KeyReads as _;
-use betterlite_db::table_ops::reads::teams::TeamReads as _;
 use betterlite_db::table_ops::reads::users::UserReads as _;
 use betterlite_db::table_ops::rows::RowDecoder as _;
 use betterlite_db::table_ops::{
@@ -34,6 +33,9 @@ const USER_PERMISSION_SQL: &str = r#"SELECT row_to_json(x)::text FROM (SELECT u.
 const ADMIN_SQL: &str = r#"SELECT COALESCE(json_agg(x), '[]'::json)::text FROM (SELECT (SELECT json_agg(t.*) FROM "LiteLLM_TeamTable" t) AS teams, (SELECT json_agg(k.*) FROM "LiteLLM_VerificationToken" k WHERE k."team_id" != 'litellm-dashboard' OR k."team_id" IS NULL) AS keys) x"#;
 // find_unique's include({"organization_memberships": True}) arrives as a list, empty when the user has none
 const ORGANIZATION_MEMBERSHIPS_SQL: &str = r#"SELECT COALESCE(json_agg(m.*), '[]'::json)::text FROM "LiteLLM_OrganizationMembership" m WHERE m."user_id" = $1"#;
+// find_many(where={"team_id": {"in": team_ids}}), the same rows teams_by_ids decodes
+const TEAMS_SQL: &str =
+    r#"SELECT row_to_json(t)::text FROM "LiteLLM_TeamTable" t WHERE t."team_id" = ANY($1::text[])"#;
 
 pub struct PostgresUserInfoStore {
     pub store: PostgresStore,
@@ -120,22 +122,17 @@ impl UserInfoStore for PostgresUserInfoStore {
         &self,
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE],
-        };
-        let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
-            ports: TablePorts {
-                clock: &SystemWriteClock,
-                jitter: &NoJitter,
-                pause: &NoPause,
-                sink: &NoSink,
-                invalidator: &NoInvalidator,
-            },
-            settings: TableSettings::default(),
-        };
-        Ok(operations.teams_by_ids(team_ids).await?)
+        let session = self.store.session().await?;
+        let rows = session
+            .query(TEAMS_SQL, &[&team_ids])
+            .await
+            .map_err(backend)?;
+        let mut teams = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let text: String = row.try_get(0).map_err(backend)?;
+            teams.push(LiteLLMTeamTable::decode_row(&text)?);
+        }
+        Ok(teams)
     }
 
     async fn admin_rows(&self) -> Result<AdminRows, UserInfoStoreError> {

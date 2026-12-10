@@ -119,8 +119,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         })
 }
 
-// The config loader resolves TZDIR; this projection parses durations without naming a zone, so a
-// missing or unreadable directory needs no fallback beyond UTC.
+// the config loader resolves TZDIR; a missing or unreadable directory needs no fallback beyond UTC
 #[cfg_attr(test, mutants::skip)]
 fn timezone_database(directory: Option<&Path>) -> TimeZoneDatabase {
     directory.map_or_else(TimeZoneDatabase::none, |path| {

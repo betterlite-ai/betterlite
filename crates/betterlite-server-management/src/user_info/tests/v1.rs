@@ -59,15 +59,17 @@ async fn v1_self_default() {
         .as_object()
         .expect("the v1 user_info is an object");
     // the five Prisma-only relations are not fields of the declared model, so they never reach the body
-    for relation in [
-        "litellm_organization_table",
-        "invitations_created",
-        "invitations_updated",
-        "invitations_user",
-        "verified_subjects",
-    ] {
-        assert!(!info.contains_key(relation), "{relation} must be absent");
-    }
+    assert!(
+        [
+            "litellm_organization_table",
+            "invitations_created",
+            "invitations_updated",
+            "invitations_user",
+            "verified_subjects",
+        ]
+        .iter()
+        .all(|relation| !info.contains_key(*relation))
+    );
     assert_eq!(response.keys.len(), 1);
     assert_eq!(response.keys[0]["team_alias"], json!("None"));
     assert_eq!(teams.requested(), vec![Some(String::from("u1"))]);
