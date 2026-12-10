@@ -49,15 +49,27 @@ def graph_projection(input_value: Input) -> JsonValue:
     return cast(JsonValue, {"response": response, "group_ids": group_ids})  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L42-L47
 
 
+def overlaid_projection(
+    defaults: DefaultTeamSSOParams | dict[str, JsonValue],
+    team_id: str,
+    team_name: str | None,
+) -> JsonValue:
+    request = NewTeamRequest(team_id=team_id, team_alias=team_name)
+    overlaid = ui_sso.SSOAuthenticationHandler._cast_and_deepcopy_litellm_default_team_params(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3416-L3439
+        default_team_params=defaults,
+        team_request=request,
+        litellm_team_id=team_id,
+        litellm_team_name=team_name,
+    )
+    return projection(overlaid)
+
+
 def dictionary_defaults(input_value: Input) -> JsonValue:
     defaults = input_value.get("default_team_params")
     if defaults is None:
         raise ValueError("the dictionary_defaults function needs default_team_params")
     team_id = required(input_value.get("team_id"), "dictionary_defaults", "team_id")
-    team_name = input_value.get("team_name")
-    request = NewTeamRequest(team_id=team_id, team_alias=team_name)
-    overlaid = ui_sso.MicrosoftSSOHandler._cast_and_deepcopy_litellm_default_team_params(default_team_params=defaults, team_request=request, litellm_team_id=team_id, litellm_team_name=team_name)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3356-L3439
-    return projection(overlaid)
+    return overlaid_projection(defaults, team_id, input_value.get("team_name"))
 
 
 def typed_defaults(input_value: Input) -> JsonValue:
@@ -65,15 +77,12 @@ def typed_defaults(input_value: Input) -> JsonValue:
     if params is None:
         raise ValueError("the typed_defaults function needs params")
     team_id = required(input_value.get("team_id"), "typed_defaults", "team_id")
-    team_name = input_value.get("team_name")
     typed = DefaultTeamSSOParams.model_validate(params)
     litellm.default_team_params = typed
     try:
-        request = NewTeamRequest(team_id=team_id, team_alias=team_name)
-        overlaid = ui_sso.MicrosoftSSOHandler._cast_and_deepcopy_litellm_default_team_params(default_team_params=typed, team_request=request, litellm_team_id=team_id, litellm_team_name=team_name)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3356-L3439
+        return overlaid_projection(typed, team_id, input_value.get("team_name"))
     finally:
         litellm.default_team_params = None
-    return projection(overlaid)
 
 
 def run(input_value: Input) -> JsonValue:

@@ -101,13 +101,9 @@ fn dictionary_defaults(input: &Input) -> Result<Value, Failure> {
         function: "dictionary_defaults",
         field: "default_team_params",
     })?;
-    let team_id = input.team_id.as_deref().ok_or(Failure::Missing {
-        function: "dictionary_defaults",
-        field: "team_id",
-    })?;
     overlay(
-        team_id,
-        input.team_name.as_deref(),
+        input,
+        "dictionary_defaults",
         TeamDefaults::Dictionary(defaults),
     )
 }
@@ -118,24 +114,25 @@ fn typed_defaults(input: &Input) -> Result<Value, Failure> {
         function: "typed_defaults",
         field: "params",
     })?;
-    let team_id = input.team_id.as_deref().ok_or(Failure::Missing {
-        function: "typed_defaults",
-        field: "team_id",
-    })?;
-    overlay(
-        team_id,
-        input.team_name.as_deref(),
-        TeamDefaults::Typed(params),
-    )
+    overlay(input, "typed_defaults", TeamDefaults::Typed(params))
 }
 
 fn overlay(
-    team_id: &str,
-    team_name: Option<&str>,
+    input: &Input,
+    function: &'static str,
     defaults: TeamDefaults<'_>,
 ) -> Result<Value, Failure> {
-    let request = cast_default_team_params(team_id, team_name, defaults)?;
-    projection(&request)
+    let Some(team_id) = input.team_id.as_deref() else {
+        return Err(Failure::Missing {
+            function,
+            field: "team_id",
+        });
+    };
+    projection(&cast_default_team_params(
+        team_id,
+        input.team_name.as_deref(),
+        Some(defaults),
+    )?)
 }
 
 // the validated request's model_dump() restricted to the keys the defaults can move
