@@ -1,15 +1,20 @@
 #![cfg(test)]
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::str;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::budget_reset::clock::decode_reset_clock;
 use betterlite_config::sections::budget_reset::{BudgetResetSettings, get_budget_reset_settings};
-use chrono::{DateTime, Utc};
+use betterlite_config::sections::user_update::Settings;
+use betterlite_db::budget_permission_rows::JsonData;
+use chrono::{DateTime, SecondsFormat, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Number, json};
 
 use super::{
     ResetClocks, budget_duration_error, compute_budget_reset_at, is_persistable_budget_duration,
@@ -394,4 +399,108 @@ fn replays_the_reset_clock_corpus(#[files("fuzz/corpus/budget_reset_clock/*")] p
         return;
     };
     drop(decode_reset_clock(text));
+}
+
+const USER_UPDATE_NOW: &str = "2026-03-01T12:00:00Z";
+
+const USER_UPDATE_SETTINGS: &str = "\
+litellm_settings:
+  max_internal_user_budget: 20.0
+  internal_user_budget_duration: 1d
+";
+
+// B792's config boundary: the litellm_settings globals /user/new reads, with B002 computing the reset.
+fn user_update_settings(source: &str) -> Settings {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .expect("the settings load")
+    .sections
+    .user_update
+}
+
+fn user_update_reset(duration: &str) -> String {
+    let reset = compute_budget_reset_at(
+        duration,
+        &BudgetResetSettings::default(),
+        moment(USER_UPDATE_NOW),
+        &DATABASE(),
+    )
+    .expect("the configured duration is valid");
+    reset.instant.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+fn user_update_defaults(source: &str, values: &mut BTreeMap<String, JsonData>) -> bool {
+    let called = Cell::new(false);
+    user_update_settings(source)
+        .apply_update_defaults(values, Some("internal_user"), |_duration| {
+            called.set(true);
+            Ok::<JsonData, ()>(JsonData::String(user_update_reset("1d")))
+        })
+        .expect("the defaults apply");
+    called.get()
+}
+
+#[test]
+fn internal_role_defaults() {
+    let mut values = BTreeMap::new();
+    assert!(user_update_defaults(USER_UPDATE_SETTINGS, &mut values));
+    assert_eq!(
+        values.get("max_budget"),
+        Some(&JsonData::Number(Number::from_f64(20.0).expect("a number")))
+    );
+    assert_eq!(
+        values.get("budget_duration"),
+        Some(&JsonData::String("1d".to_owned()))
+    );
+    assert_eq!(
+        values.get("budget_reset_at"),
+        Some(&JsonData::String(user_update_reset("1d")))
+    );
+    // A role other than internal_user takes no budget defaults.
+    let mut viewer = BTreeMap::new();
+    user_update_settings(USER_UPDATE_SETTINGS)
+        .apply_update_defaults(&mut viewer, Some("internal_user_viewer"), |_duration| {
+            Ok::<JsonData, ()>(JsonData::Null)
+        })
+        .expect("no default applies");
+    assert!(viewer.is_empty());
+}
+
+#[test]
+fn explicit_null_suppresses_defaults() {
+    let mut values = BTreeMap::from([
+        ("max_budget".to_owned(), JsonData::Null),
+        ("budget_duration".to_owned(), JsonData::Null),
+    ]);
+    assert!(!user_update_defaults(USER_UPDATE_SETTINGS, &mut values));
+    assert_eq!(values.get("max_budget"), Some(&JsonData::Null));
+    assert_eq!(values.get("budget_duration"), Some(&JsonData::Null));
+    assert_eq!(values.get("budget_reset_at"), None);
+}
+
+#[test]
+fn default_duration_errors() {
+    let mut values = BTreeMap::new();
+    let settings = user_update_settings(
+        "litellm_settings:\n  max_internal_user_budget: 20.0\n  internal_user_budget_duration: not-a-duration\n",
+    );
+    let database = TimeZoneDatabase::from_env();
+    settings
+        .apply_update_defaults(&mut values, Some("internal_user"), |duration| {
+            compute_budget_reset_at(
+                duration,
+                &BudgetResetSettings::default(),
+                moment(USER_UPDATE_NOW),
+                &database,
+            )
+            .map(|reset| JsonData::String(reset.instant.to_rfc3339()))
+        })
+        .expect_err("the invalid configured duration is not replaced");
+    assert_eq!(
+        values.get("budget_duration"),
+        Some(&JsonData::String("not-a-duration".to_owned()))
+    );
+    assert_eq!(values.get("budget_reset_at"), None);
 }
