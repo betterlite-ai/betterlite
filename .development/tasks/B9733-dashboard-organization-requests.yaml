@@ -73,6 +73,13 @@ scope:
     - ui/dashboard/patches/43-organization-pages.json
     - ui/dashboard/tests/organizations/**
     - tools/oracle/cases/ui/organizations/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/**
+    - crates/betterlite-server/src/auth/organization_route_policy/tests.rs
+    - crates/betterlite-server/src/routes/organization_update/tests.rs
+    - docs/deviations/B826.yaml
+    - docs/deviations/B827.yaml
+    - docs/deviations/B2342.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/organizations/useOrganizations.ts#L13-L53
@@ -133,5 +140,5 @@ pitfalls:
   - Removing only the panel's upsell leaves useOrganizations disabled and produces an empty selector.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
