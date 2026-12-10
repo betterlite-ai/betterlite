@@ -52,6 +52,39 @@ struct EffectPorts<'deps> {
     clock: KeyClock<'deps>,
 }
 
+impl<'deps> EffectPorts<'deps> {
+    fn new(update: &'deps PendingUpdate<'_>, invalidation: &'deps AuthInvalidation) -> Self {
+        Self {
+            invalidation,
+            groups: PostgresKeyMembership {
+                client: Some(update.harness.database.prisma()),
+            },
+            tasks: PublishTasks::default(),
+            event_tasks: TaskTracker::new(),
+            registry: update.harness.servers.iter().collect(),
+            writes: WritePorts {
+                clock: &SystemWriteClock,
+                jitter: update.harness.recording.as_ref(),
+                pause: &TokioPause,
+                sink: update.harness.recording.as_ref(),
+            },
+            clock: KeyClock {
+                now: update.deps.clocks.reset_now,
+                reset: update.deps.reset,
+                database: update.deps.timezones,
+            },
+            cipher: StoredCipher {
+                settings: CipherSettings {
+                    signing_key: Some(SecretString::from("b1220-test-key")),
+                    algorithm: Algorithm::Aes256Gcm,
+                },
+                nonces: OsNonces,
+                diagnostics: TracingDiagnostics,
+            },
+        }
+    }
+}
+
 fn team_lookup(harness: &Harness, invalidation: &Arc<AuthInvalidation>) -> TeamLookup {
     let rows = Arc::new(TeamRows {
         row: harness.team.clone(),
@@ -124,34 +157,7 @@ impl PendingUpdate<'_> {
         teams: &dyn TeamChecks,
         invalidation: &AuthInvalidation,
     ) -> Result<Row, UpdateError> {
-        let ports = EffectPorts {
-            invalidation,
-            groups: PostgresKeyMembership {
-                client: Some(self.harness.database.prisma()),
-            },
-            tasks: PublishTasks::default(),
-            event_tasks: TaskTracker::new(),
-            registry: self.harness.servers.iter().collect(),
-            writes: WritePorts {
-                clock: &SystemWriteClock,
-                jitter: self.harness.recording.as_ref(),
-                pause: &TokioPause,
-                sink: self.harness.recording.as_ref(),
-            },
-            clock: KeyClock {
-                now: self.deps.clocks.reset_now,
-                reset: self.deps.reset,
-                database: self.deps.timezones,
-            },
-            cipher: StoredCipher {
-                settings: CipherSettings {
-                    signing_key: Some(SecretString::from("b1220-test-key")),
-                    algorithm: Algorithm::Aes256Gcm,
-                },
-                nonces: OsNonces,
-                diagnostics: TracingDiagnostics,
-            },
-        };
+        let ports = EffectPorts::new(self, invalidation);
         let events = SupervisedUpdateEvents {
             tasks: &ports.event_tasks,
             delivery: Arc::<Recording>::clone(&self.harness.recording),

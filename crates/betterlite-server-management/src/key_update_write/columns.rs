@@ -6,13 +6,7 @@ use betterlite_db::key_repository::table::{TokenValue, TokenWrite};
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use serde::de::DeserializeOwned;
 
-// Compared with betterlite-server/src/key_persistence/writes.rs::key_write:
-// creation binds its Row verbatim and returns WriteError; this update boundary must
-// first jsonify top-level objects and preserve field-specific serde errors, Decimal,
-// and the shared Timestamp decoder (aware or naive, unlike creation's RFC3339 parser).
-// Importing the server here would create a dependency cycle. Its writes.rs is outside
-// B1220's scope, so retain this adapter until that owner can share the column binder
-// through betterlite-db; the two callers must keep their distinct preprocessing.
+// Unlike out-of-scope server key_persistence::writes::key_write, updates jsonify objects and preserve serde field errors and Timestamp decoding; direct reuse cycles crates (comparison in report).
 const COLUMNS: &[TokenColumn] = &[
     TokenColumn::Token,
     TokenColumn::KeyName,
