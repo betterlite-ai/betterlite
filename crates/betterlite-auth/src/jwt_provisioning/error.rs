@@ -13,6 +13,7 @@ use crate::identity_grants::records::IdentityLoadError;
 use crate::jwt_claims::claims::ClaimError;
 use crate::jwt_role_claims::error::RoleClaimError;
 use crate::resolved_key::auth::AuthError as PrincipalError;
+use crate::team_budget_admission::error::membership_failure;
 
 // The failures JWT provisioning raises, each translated the way _as_proxy_exception translates the exception it came from.
 #[derive(Debug, Error)]
@@ -83,8 +84,11 @@ fn identity_exception(error: &IdentityLoadError) -> ProxyException {
             | UserLookupError::UserMissing(_)
             | UserLookupError::PreLookup(_) => authentication_exception(user.to_string()),
         },
+        // is_database_service_unavailable_error runs first here as well: a membership outage keeps B1217's 503
         IdentityLoadError::Membership(membership) => {
-            authentication_exception(membership.to_string())
+            as_proxy_exception(&membership_failure(membership))
+                .exception()
+                .clone()
         }
     }
 }

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use betterlite_db::postgres_store::errors::DbError;
+
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::identity_grants::records::IdentityLoadError;
 use crate::jwt_provisioning::error::ProvisioningError;
@@ -10,6 +12,7 @@ use crate::jwt_provisioning::fixtures::support::{
     IdentityWorld, RecordingEndUsers, RecordingOrgStore, log, org_lookup, recorded,
 };
 use crate::jwt_provisioning::objects::{ObjectReads, ObjectRequest, get_objects};
+use crate::membership_load::error::{MembershipLoadError, MembershipReadFailure};
 
 // A truthy org_id reads only the id; the alias branch is a separate test.
 #[tokio::test]
@@ -396,4 +399,25 @@ fn unavailable_user_read_is_503() {
     assert_eq!(exception.code, "503");
     assert_eq!(exception.error_type, "no_db_connection");
     assert_eq!(exception.param.as_deref(), Some("None"));
+}
+
+// is_database_service_unavailable_error runs before the 401 here too: a membership read that never reached
+// a table keeps the same 503 no_db_connection shape, while an ordinary membership failure stays a 401.
+#[test]
+fn membership_outage_is_503() {
+    let error = ProvisioningError::Identity(IdentityLoadError::Membership(Box::new(
+        MembershipLoadError::Read(MembershipReadFailure::Access(Box::new(
+            DbError::NoDbConnected,
+        ))),
+    )));
+    let exception = error.into_proxy_exception();
+    assert_eq!(exception.code, "503");
+    assert_eq!(exception.error_type, "no_db_connection");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    let ordinary = ProvisioningError::Identity(IdentityLoadError::Membership(Box::new(
+        MembershipLoadError::LoadLost,
+    )))
+    .into_proxy_exception();
+    assert_eq!(ordinary.code, "401");
+    assert_eq!(ordinary.error_type, "auth_error");
 }
