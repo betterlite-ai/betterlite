@@ -44,26 +44,8 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let (io, output, stderr) = CliIo::buffered();
         let mut environment = input.env.clone();
-        let runtime = Builder::new_current_thread().enable_all().build()?;
-        let parts = CliParts {
-            health: None,
-            processes: None,
-            prober: Some(Arc::new(FreePort)),
-            random: None,
-            xai_login: None,
-            kms: None,
-            tokens: None,
-            database: None,
-            metrics: None,
-            backends: None,
-            lifespan: None,
-            startup: None,
-            shutdown: None,
-            serve: None,
-        };
-        let code = runtime.block_on(run_cli(&input.args, &mut environment, &io, &parts));
+        let (code, output, stderr) = invoke_cli(&input.args, &mut environment)?;
         let exit_code = exit_number(code);
         match input.operation {
             Operation::SkipServerStartup => Ok(json!({
@@ -87,6 +69,32 @@ impl Helper for Op {
             })),
         }
     }
+}
+
+fn invoke_cli(
+    args: &[String],
+    environment: &mut BTreeMap<String, String>,
+) -> HelperResult<(ExitCode, OutputBuffer, OutputBuffer)> {
+    let (io, output, stderr) = CliIo::buffered();
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let parts = CliParts {
+        health: None,
+        processes: None,
+        prober: Some(Arc::new(FreePort)),
+        random: None,
+        xai_login: None,
+        kms: None,
+        tokens: None,
+        database: None,
+        metrics: None,
+        backends: None,
+        lifespan: None,
+        startup: None,
+        shutdown: None,
+        serve: None,
+    };
+    let code = runtime.block_on(run_cli(args, environment, &io, &parts));
+    Ok((code, output, stderr))
 }
 
 fn exit_number(code: ExitCode) -> u8 {
