@@ -488,7 +488,7 @@ enum OutageCase {
 async fn assert_transient((settings, users, teams, search): Fakes<'_>, case: &OutageCase) {
     let caller = principal(Some("caller"), None, &[]);
     let error = run(
-        (&settings, &users, &teams, &search),
+        (settings, users, teams, search),
         &caller,
         &SearchParams::default(),
     )
@@ -637,7 +637,7 @@ async fn permanent_fault_uses_the_deployment_message() {
         serde_json::to_value(response.body).unwrap(),
         serde_json::json!({
             "error": {
-                "message": "Service Unavailable, the authentication database reported a Prisma fault, which is not a transient outage and will clear by retrying. The proxy deployment needs attention.",
+                "message": "Service Unavailable, the authentication database reported a Prisma fault, which is not a transient outage and will not clear by retrying. The proxy deployment needs attention.",
                 "type": "no_db_connection",
                 "param": "None",
                 "code": "503",

@@ -12,7 +12,7 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_base::key_fields::values::InsensitiveContains;
 use betterlite_server_management::ui_settings_state::cache::UiSettingsReadError;
 use betterlite_server_management::user_contracts::search::UserSearchTerm;
-use betterlite_server_management::user_search_scope::answer::{SearchResponse, answer};
+use betterlite_server_management::user_search_scope::answer::answer;
 use betterlite_server_management::user_search_scope::ports::{
     ScopeMembership, ScopeSearch, ScopeSettings, ScopeTeams, ScopeUser, ScopeUsers,
 };
@@ -154,7 +154,7 @@ fn run_step(step: &Step, runtime: &Runtime) -> Result<StepResult, Box<HelperErro
         teams: &teams,
         search: &search,
     };
-    let response: SearchResponse = answer(runtime.block_on(ui_search(&deps, &principal, &params)));
+    let response = answer(runtime.block_on(ui_search(&deps, &principal, &params)));
     let recorded = search
         .query
         .lock()

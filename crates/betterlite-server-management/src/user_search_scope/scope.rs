@@ -7,7 +7,6 @@ use betterlite_server_base::team_access::access::is_team_admin;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
 use super::error::{ScopeRejection, UserSearchError};
-use super::ports::{ScopeSettings as _, ScopeTeams as _, ScopeUsers as _};
 use super::{SearchDeps, SearchParams};
 use crate::scim_records::lax_bool::ScimBool;
 

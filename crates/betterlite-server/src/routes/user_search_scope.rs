@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::access_support::team_lookup;
@@ -43,7 +43,7 @@ struct UserSearchState {
 // the route registers once; the UI settings tier it needs is built before the endpoint is mounted
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let Some(cache) = settings_cache(state) else {
+    let Some(cache) = settings_cache() else {
         tracing::error!(
             "the UI settings cache tier cannot be built, so GET /user/filter/ui is not mounted"
         );
@@ -60,13 +60,19 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn settings_cache(state: &Arc<ServerState>) -> Option<DualCache<LocalMemoryOps>> {
+fn settings_cache() -> Option<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
-    Some(DualCache::new(
-        Arc::new(memory),
-        None,
-        DualCacheSettings::from_environment(&state.config.environment_variables),
-    ))
+    Some(DualCache::new(Arc::new(memory), None, dual_settings()))
+}
+
+const fn dual_settings() -> DualCacheSettings {
+    DualCacheSettings {
+        default_in_memory_ttl: None,
+        default_redis_ttl: None,
+        batch_cache_expiry: None,
+        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+    }
 }
 
 // FastAPI resolves the auth dependency (401), then binds the query (422), then runs the body

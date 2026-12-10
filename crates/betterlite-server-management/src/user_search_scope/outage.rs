@@ -48,7 +48,7 @@ pub fn service_unavailable(error: &UserSearchError) -> Option<ServiceUnavailable
 
 // type(e).__name__ for the warning line; the answer body never carries it.
 #[must_use]
-pub fn class_name(error: &UserSearchError) -> &'static str {
+pub const fn class_name(error: &UserSearchError) -> &'static str {
     match error {
         UserSearchError::Search(_)
         | UserSearchError::Settings(UiSettingsReadError::Table(TableError::Database(_)))

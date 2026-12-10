@@ -24,7 +24,7 @@ use crate::ui_settings_state::cache::{UiSettingsReadError, get_ui_settings_cache
 use crate::ui_settings_state::repository::UiSettingsRepository;
 
 // get_ui_settings_cached over the store's row, with the process-wide dual cache in front of it.
-pub struct CachedScopeSettings<'cache, Memory> {
+pub struct CachedScopeSettings<'cache, Memory: MemoryCacheOps> {
     pub cache: &'cache DualCache<Memory>,
     pub repository: Option<&'cache dyn UiSettingsRepository>,
 }
