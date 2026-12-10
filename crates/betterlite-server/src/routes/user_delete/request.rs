@@ -5,6 +5,8 @@ use betterlite_models::decisions::Json;
 use betterlite_server_management::user_delete::request::DeleteUserRequest;
 use serde::Serialize;
 
+mod tests;
+
 #[derive(Serialize)]
 struct ValidationBody {
     detail: [ValidationIssue; 1],

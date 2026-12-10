@@ -9,6 +9,8 @@ use serde::Serialize;
 
 use crate::error_body::json_error;
 
+mod tests;
+
 #[derive(Serialize)]
 struct DetailBody {
     detail: ErrorDetail,

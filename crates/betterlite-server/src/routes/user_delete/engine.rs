@@ -32,6 +32,8 @@ use uuid::Uuid;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
+mod tests;
+
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;

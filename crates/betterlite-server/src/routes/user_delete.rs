@@ -1,6 +1,7 @@
 mod engine;
 mod request;
 mod respond;
+mod tests;
 
 use std::sync::Arc;
 
