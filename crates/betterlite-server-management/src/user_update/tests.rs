@@ -81,11 +81,13 @@ async fn delete_user(pool: &Pool, user_id: &str) {
 }
 
 // LiteLLM_UserTable's relations, which a Prisma row dumps as null because the query includes none.
-const PRISMA_RELATIONS: [&str; 5] = [
+const PRISMA_RELATIONS: [&str; 7] = [
     "invitations_created",
     "invitations_updated",
     "invitations_user",
     "litellm_organization_table",
+    "organization_memberships",
+    "object_permission",
     "verified_subjects",
 ];
 
