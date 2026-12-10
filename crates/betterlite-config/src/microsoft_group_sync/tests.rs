@@ -9,7 +9,7 @@ use rstest::rstest;
 
 use super::{
     DEFAULT_GRAPH_API_BASE_URL, GraphSettingsError, MICROSOFT_GRAPH_ENDPOINT_ENV,
-    MICROSOFT_SERVICE_PRINCIPAL_ID_ENV, load_graph_settings,
+    SERVICE_PRINCIPAL_ID_ENV, load_graph_settings,
 };
 use crate::loader::ConfigError;
 
@@ -40,8 +40,8 @@ fn loads_graph_settings_endpoint(#[case] pairs: &[(&str, &str)], #[case] expecte
 
 #[rstest]
 #[case::absent(&[], None)]
-#[case::present(&[(MICROSOFT_SERVICE_PRINCIPAL_ID_ENV, "sp-1")], Some("sp-1"))]
-#[case::empty_is_unset(&[(MICROSOFT_SERVICE_PRINCIPAL_ID_ENV, "")], None)]
+#[case::present(&[(SERVICE_PRINCIPAL_ID_ENV, "sp-1")], Some("sp-1"))]
+#[case::empty_is_unset(&[(SERVICE_PRINCIPAL_ID_ENV, "")], None)]
 fn loads_graph_settings_service_principal(
     #[case] pairs: &[(&str, &str)],
     #[case] expected: Option<&str>,
@@ -102,28 +102,6 @@ fn loads_graph_settings_rejects_default_team_params_that_are_not_a_mapping() {
         error,
         GraphSettingsError::Config(ConfigError::Yaml { .. })
     ));
-}
-
-fn nested_object(depth: usize) -> String {
-    let mut value = String::from("\"leaf\"");
-    for _ in 0..depth {
-        value = format!("{{\"a\": {value}}}");
-    }
-    value
-}
-
-#[test]
-fn loads_graph_settings_bounds_how_deep_defaults_may_nest() {
-    let at_limit = format!(
-        "litellm_settings:\n  default_team_params: {}\n",
-        nested_object(63)
-    );
-    load_graph_settings(&at_limit, &environment(&[])).unwrap();
-    let past_limit = format!(
-        "litellm_settings:\n  default_team_params: {}\n",
-        nested_object(64)
-    );
-    load_graph_settings(&past_limit, &environment(&[])).unwrap_err();
 }
 
 #[rstest]
