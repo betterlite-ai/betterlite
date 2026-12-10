@@ -1,0 +1,12 @@
+task: B5838
+deviations:
+  - what: A video status, content or list reply with a 4xx or 5xx status returns EdenAiError with that status, the body text and the reply headers.
+    why: LiteLLM calls raise_for_status and lets httpx.HTTPStatusError escape; the status reaches the client the same way, and a typed error carries the provider body without Python's exception text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/videos/transformation.py#L116-L137
+  - what: A reply whose content-type contains application/json but whose body is not a JSON object returns EdenAiError with status 502 and a message naming audio/transcriptions.
+    why: LiteLLM calls response.json() and lets the JSONDecodeError escape as an unhandled 500; a typed upstream error says which endpoint answered with what.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L78
+  - what: A transcription reply without a JSON content-type whose bytes are not UTF-8 returns EdenAiError with status 502.
+    why: httpx decodes response.text with the charset it detects and replaces invalid bytes, while betterlite refuses bytes that are not UTF-8 instead of mangling them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L76-L77
+kept_bugs: []
