@@ -62,14 +62,14 @@ async fn update_user_handler(
     let Some(Extension(context)) = authenticated else {
         return unauthenticated();
     };
-    let audit_settings = &state.server.config.sections.audit_events;
-    if let Some(error) = audit_callback_rejection(audit_settings) {
-        return denial_response(&error.route_exception());
-    }
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
         Err(response) => return *response,
     };
+    // LiteLLM parses the body before the endpoint runs, and this check refuses the endpoint itself.
+    if let Some(error) = audit_callback_rejection(&state.server.config.sections.audit_events) {
+        return denial_response(&error.route_exception());
+    }
     Box::pin(respond(&state, &request, &context, tasks)).await
 }
 
