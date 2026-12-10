@@ -19,14 +19,14 @@ pub(crate) struct Fields {
     pub user_id_jwt_field: Option<String>,
     pub user_email_jwt_field: Option<String>,
     pub user_allowed_email_domain: Option<String>,
-    pub user_id_upsert: bool,
+    pub user_id_upsert: Option<bool>,
     pub end_user_id_jwt_field: Option<String>,
     pub agent_id_jwt_field: Option<String>,
     pub object_id_jwt_field: Option<String>,
     pub roles_jwt_field: Option<String>,
     pub jwt_litellm_role_map: Option<Vec<RoleMap>>,
-    pub sync_user_role_and_teams: bool,
-    pub fallback_to_db_teams: bool,
+    pub sync_user_role_and_teams: Option<bool>,
+    pub fallback_to_db_teams: Option<bool>,
 }
 
 impl Fields {
@@ -42,7 +42,7 @@ impl Fields {
             user_id_jwt_field: self.user_id_jwt_field.clone(),
             user_email_jwt_field: self.user_email_jwt_field.clone(),
             user_allowed_email_domain: self.user_allowed_email_domain.clone(),
-            user_id_upsert: self.user_id_upsert,
+            user_id_upsert: self.user_id_upsert.unwrap_or_default(),
             end_user_id_jwt_field: self.end_user_id_jwt_field.clone(),
             agent_id_jwt_field: self.agent_id_jwt_field.clone(),
             object_id_jwt_field: self.object_id_jwt_field.clone(),
@@ -53,7 +53,7 @@ impl Fields {
     pub(crate) fn settings(&self) -> Settings {
         let sync = SyncFields {
             jwt_litellm_role_map: self.jwt_litellm_role_map.clone(),
-            sync_user_role_and_teams: self.sync_user_role_and_teams,
+            sync_user_role_and_teams: self.sync_user_role_and_teams.unwrap_or_default(),
         };
         let rbac = RbacFields {
             roles_jwt_field: self.roles_jwt_field.clone(),
@@ -61,7 +61,7 @@ impl Fields {
             ..RbacFields::default()
         };
         let routing = RoutingFields {
-            fallback_to_db_teams: self.fallback_to_db_teams,
+            fallback_to_db_teams: self.fallback_to_db_teams.unwrap_or_default(),
             // ast-grep-ignore: no-default-struct-update - only fallback_to_db_teams matters here
             ..RoutingFields::default()
         };
