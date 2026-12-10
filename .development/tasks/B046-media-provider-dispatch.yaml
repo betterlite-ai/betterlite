@@ -1,6 +1,9 @@
 id: B046
 title: Compose image, video and Runway speech providers in the gateway
 description: >-
+  B038 handed over its case tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml: AIML and CometAPI image generation (B1431) through the three image generation aliases, which needs the image routes this task wires to the gateway dispatch.
+
+
   Connect black_forest_labs, recraft, stability, topaz, fal_ai and runwayml operations through
   api::media_providers in betterlite-core, composing B1517-B1539. Extend B010's closed provider
   identities/contracts and B174 selection at the upper layer; lower provider crates must not import
@@ -67,6 +70,7 @@ scope:
     - tools/oracle/helpers/b046/**
     - tools/oracle/src/helpers/core_ops/b046.rs
     - tools/oracle/src/helpers/core_ops/b046/**
+    - tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fal_ai/image_generation/__init__.py#L1-L84
@@ -99,6 +103,7 @@ checks:
       why: media composition or its booted-proxy behavior suite is absent
       run: cargo nextest run --locked -p betterlite-core -p betterlite-server-ops --no-tests=fail -E 'test(/media_providers::/)'
 oracle_cases:
+  - tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml
   - tools/oracle/cases/providers/media/generation-provider-aliases.yaml
   - tools/oracle/cases/providers/media/edit-provider-aliases.yaml
   - tools/oracle/cases/providers/media/fal-profile-collisions.yaml

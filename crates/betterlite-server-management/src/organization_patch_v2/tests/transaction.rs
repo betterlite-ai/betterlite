@@ -97,6 +97,11 @@ async fn v2_budget_fields_written() {
     assert_number(&budget["rpm_limit"], 7.0);
     assert_number(&budget["tpm_limit"], 3.0);
     assert_number(&budget["max_budget"], 5.0);
+    // the budget writer stores the mapping as an object, the way Prisma's Json column holds it
+    assert_eq!(
+        budget["model_max_budget"],
+        json(r#"{"gpt-4":{"budget_limit":10}}"#)
+    );
     let included = budget_table(&reply);
     assert_eq!(
         included["model_max_budget"],

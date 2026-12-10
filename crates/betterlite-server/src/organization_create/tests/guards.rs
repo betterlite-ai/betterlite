@@ -121,14 +121,8 @@ async fn assert_inherited_budget_row(app: &TestApp, budget_id: &str) {
         budget["allowed_models"],
         JsonData::Array(vec![JsonData::String(String::from("gpt-4"))])
     );
-    // the jsonified mapping columns are stored as JSON text, like every LiteLLM Prisma Json write
-    let JsonData::String(model_max_budget) = &budget["model_max_budget"] else {
-        panic!("model_max_budget is jsonified into the row");
-    };
-    assert_eq!(
-        serde_json::from_str::<JsonData>(model_max_budget).unwrap(),
-        parsed(r#"{"gpt-4":9}"#)
-    );
+    // the mapping column is stored as a JSON object, the way Prisma's Json column holds it
+    assert_eq!(budget["model_max_budget"], parsed(r#"{"gpt-4":9}"#));
 }
 
 fn assert_inherited_budget_table(reply: &Reply) {

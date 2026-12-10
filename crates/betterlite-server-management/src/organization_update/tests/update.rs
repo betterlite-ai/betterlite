@@ -269,9 +269,9 @@ async fn legacy_metadata_merge_depth() {
         json(r#"{"keep":"old","nested":{"a":9,"b":null},"replace":{"deep":true},"fresh":"new"}"#);
     assert_eq!(reply.field("metadata"), expected);
     assert_eq!(app.db().metadata("org-1").await, expected);
-    // jsonify_object stores the object as JSON text in the column, as LiteLLM's helper does
+    // the merged metadata is stored as a JSON object, the way Prisma's Json column holds it
     let stored = app.db().organization_row("org-1").await.unwrap();
-    assert!(matches!(stored.get("metadata"), Some(JsonData::String(_))));
+    assert_eq!(stored["metadata"], expected);
     app.close().await;
 }
 

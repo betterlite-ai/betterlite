@@ -1,0 +1,247 @@
+# OrgSettingsForm's dirty patches: an edited alias, cleared number/duration/metadata nulls,
+# an emptied model list, a partial object permission merge and an explicit empty grant list.
+# The final info read returns the persisted organization, budget and permission.
+name: ui-organizations-dirty-v2-patch-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-organizations-dirty-v2-patch-eligible-mit}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /organization/new
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        organization_alias: Acme
+        models: [seeded-model]
+        max_budget: 0.5
+        tpm_limit: 50
+        rpm_limit: 20
+        budget_duration: 30d
+        metadata: {team: core}
+        object_permission:
+          vector_stores: [vs-1]
+          mcp_servers: [srv-1]
+          mcp_toolsets: [ts-1]
+    captures:
+      - name: organization-id
+        source: {body: {pointer: /organization_id}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+  - request:
+      method: PATCH
+      path: /v2/organization/{{capture:organization-id:query}}
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        organization_alias: Acme Renamed
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+  - request:
+      method: PATCH
+      path: /v2/organization/{{capture:organization-id:query}}
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        tpm_limit: null
+        budget_duration: null
+        metadata: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+  - request:
+      method: PATCH
+      path: /v2/organization/{{capture:organization-id:query}}
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        models: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+  - request:
+      method: PATCH
+      path: /v2/organization/{{capture:organization-id:query}}
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        object_permission:
+          mcp_servers: [srv-9]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+  - request:
+      method: PATCH
+      path: /v2/organization/{{capture:organization-id:query}}
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-admin
+      body:
+        object_permission:
+          vector_stores: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152
+  - request:
+      method: GET
+      path: /organization/info?organization_id={{capture:organization-id:query}}
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /organization_id
+          why: each proxy mints its own organization id
+        - pointer: /budget_id
+          why: each proxy mints its own budget id
+        - pointer: /object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /object_permission/object_permission_id
+          why: each proxy mints its own permission id
+        - pointer: /litellm_budget_table/budget_id
+          why: each proxy mints its own budget id
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L152

@@ -109,14 +109,13 @@ async fn v2_metadata_replaces() {
 
 async fn stored_metadata(db: &TestDatabase, organization_id: &str) -> JsonData {
     let stored = db.organization_row(organization_id).await.unwrap();
-    match &stored["metadata"] {
-        JsonData::String(text) => serde_json::from_str(text).unwrap(),
-        other @ (JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_)) => other.clone(),
-    }
+    let value = stored["metadata"].clone();
+    // the v2 writer stores the mapping as an object, the way Prisma's Json column holds it
+    assert!(
+        matches!(value, JsonData::Object(_)),
+        "the stored metadata is a JSON object: {value:?}"
+    );
+    value
 }
 
 #[tokio::test]

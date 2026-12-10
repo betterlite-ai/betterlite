@@ -1,6 +1,9 @@
 id: B8634
 title: Search and decisions mounts with provider selection chains
 description: >-
+  B038 handed over native Messages for JSON-configured and compatible providers: the case tools/oracle/cases/providers/compatible-a-l/json-native-messages.yaml sends /v1/messages to a JSON-registry provider whose B1440 policy is a native Messages family and to one that falls back to the chat bridge, with LiteLLM on the other side. It needs this chain JSON tail in place of the gateway Unbuilt arm, and the gateway port sending OpenAI-like targets.
+
+
   Three groups of inference duties end at a trait or an unmounted router. B8275 (crates/betterlite-server-ops/src/search_call_routes.rs) and B8276 (decisions_routes.rs) each export `pub fn routes()` and leave the mount; B4114 declares `SearchToolGrants` and `SearchMetadataSource` in crates/betterlite-websearch/src/search_tool_access.rs and says no entry owns their server implementation; B982 and B8580 leave the order of the Anthropic messages config selectors to the wiring, and B7320 leaves the `ApiBaseHooks` implementation to it. This task does all of them. Every name stays at 30 characters or fewer.
 
 
@@ -39,6 +42,7 @@ scope:
   - tools/oracle/cases/decisions-routes/**
   - tools/oracle/cases/self-hosted-compatible/media/decisions.yaml
   - tools/oracle/cases/ui/guardrail-forms/decision-questions-and-model-groups.yaml
+  - tools/oracle/cases/providers/compatible-a-l/json-native-messages.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L17-L40
@@ -75,6 +79,7 @@ checks:
     why: without new case files the oracle compares nothing for these mounts
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/search/wiring tools/oracle/cases/decisions/wiring tools/oracle/cases/search-call tools/oracle/cases/decisions-routes)"
 oracle_cases:
+- tools/oracle/cases/providers/compatible-a-l/json-native-messages.yaml
 - tools/oracle/cases/search/wiring/tools-list.yaml
 - tools/oracle/cases/search/wiring/tools-list-empty.yaml
 - tools/oracle/cases/search/wiring/call-unknown-tool.yaml

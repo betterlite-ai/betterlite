@@ -166,6 +166,7 @@ where
             return Ok(KeyUpdateResult {
                 token: SecretString::from(lookup),
                 data: None,
+                stored: None,
             });
         };
         let mut record = rows::row_object(&row)?;
@@ -181,6 +182,7 @@ where
         Ok(KeyUpdateResult {
             token: SecretString::from(lookup),
             data: decoded,
+            stored: Some(stored),
         })
     }
 
