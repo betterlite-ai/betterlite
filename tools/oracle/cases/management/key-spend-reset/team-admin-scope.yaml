@@ -1,0 +1,39 @@
+kind: helper
+name: key spend reset admits the key team's admin and refuses an ordinary teammate
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: 1.25
+    caller:
+      user_id: team-admin
+      user_role: internal_user
+    record:
+      spend: 2.5
+      max_budget: 5.0
+      team_id: team-1
+    team:
+      team_id: team-1
+      admins:
+        - team-admin
+    now: "2026-01-01T00:00:00.123456+00:00"
+calls:
+  - b780:
+      key: task-sk-middle
+      body:
+        reset_to: 1.25
+      caller:
+        user_id: user-2
+        user_role: internal_user
+      record:
+        spend: 2.5
+        max_budget: 5.0
+        team_id: team-1
+      team:
+        team_id: team-1
+        admins:
+          - team-admin
+      now: "2026-01-01T00:00:00.123456+00:00"
+env: {}
+compare:
+  ignore: []

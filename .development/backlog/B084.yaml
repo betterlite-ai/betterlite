@@ -1,7 +1,7 @@
 id: B084
 milestone: M5 api families
 title: Realtime WebRTC SDP routes
-status: todo
+status: done
 depends_on: [B001, B003, B014, B061, B732, B856, B1010, B1012, B1087, B1103, B1139, B8399]
 file: tasks/B084-realtime-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/realtime_endpoints/__init__.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3921
