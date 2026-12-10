@@ -401,8 +401,7 @@ fn unavailable_user_read_is_503() {
     assert_eq!(exception.param.as_deref(), Some("None"));
 }
 
-// is_database_service_unavailable_error runs before the 401 here too: a membership read that never reached
-// a table keeps the same 503 no_db_connection shape, while an ordinary membership failure stays a 401.
+// is_database_service_unavailable_error runs first here too: an outage keeps the 503 shape, anything else the 401.
 #[test]
 fn membership_outage_is_503() {
     let error = ProvisioningError::Identity(IdentityLoadError::Membership(Box::new(
