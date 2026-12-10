@@ -67,6 +67,8 @@ description: >-
 scope:
   paths:
     - "crates/betterlite-provider/src/api/transcription_http/wire.rs"
+    - crates/betterlite-provider/src/api/transcription_http.rs
+    - crates/betterlite-provider/src/azure_media_dispatch/transcription.rs
     - "crates/betterlite-openai/src/api/transcription_contract.rs"
     - "tools/oracle/src/helpers/core_ops/b3340/config.rs"
     - "crates/betterlite-core/src/api/video_remix_call/tests/support.rs"
