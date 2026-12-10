@@ -53,7 +53,6 @@ pub trait StartupHooks: Send + Sync {
 pub struct LifespanInputs {
     pub config: Config,
     pub environment: BTreeMap<String, String>,
-    pub cli: config_source::CliValues,
     pub host: String,
     pub port: u16,
     pub output: Box<dyn Write + Send>,

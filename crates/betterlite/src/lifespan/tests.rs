@@ -19,7 +19,6 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::config_source::CliValues;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::feedback;
 use crate::lifespan::initialize::CliModelConfig;
@@ -538,7 +537,6 @@ impl Harness {
         let inputs = LifespanInputs {
             config: self.config,
             environment: self.environment,
-            cli: CliValues::default(),
             host: "127.0.0.1".to_owned(),
             port: 4000,
             output,
