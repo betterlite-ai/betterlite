@@ -21,11 +21,14 @@ deviations:
       A V1 user or admin user_info object carries the fields of LiteLLM's declared
       LiteLLM_UserTable model; LiteLLM's Postgres client dumps the whole Prisma row model, so its
       objects also carry the five null relation keys litellm_organization_table,
-      invitations_created, invitations_updated, invitations_user and verified_subjects.
+      invitations_created, invitations_updated, invitations_user and verified_subjects, and every
+      loaded organization membership carries the Prisma row's organization relation instead of
+      the declared model's user_email field.
     why: >-
       betterlite's row type is the declared model, which does not name those Prisma relations, and
       a relation that was not included is always null; clients that read the declared fields see
-      the same values, and the HTTP oracle case ignores exactly those five pointers.
+      the same values, and the HTTP oracle case ignores exactly those five pointers (its seeded
+      user has no organization membership, so no membership row is compared).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4986-L4989
   - what: >-
       Model-budget spend comes from B8481's shared services when they hand out a spend counter
