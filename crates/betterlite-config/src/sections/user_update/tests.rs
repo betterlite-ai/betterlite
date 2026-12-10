@@ -6,9 +6,45 @@ use std::path::PathBuf;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
+use serde_json::Number;
 
 use crate::loader::ConfigLoader;
 use crate::sections::user_update::Settings;
+
+#[test]
+fn explicit_values_suppress_defaults() {
+    let mut values = BTreeMap::from([
+        (
+            "max_budget".to_owned(),
+            JsonData::Number(Number::from(1_i64)),
+        ),
+        (
+            "budget_duration".to_owned(),
+            JsonData::String("2h".to_owned()),
+        ),
+    ]);
+    let settings = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings:\n  max_internal_user_budget: 20.0\n  internal_user_budget_duration: 1d\n")
+    .expect("the settings load")
+    .sections
+    .user_update;
+    settings
+        .apply_update_defaults(&mut values, Some("internal_user"), |_duration| {
+            Ok::<JsonData, ()>(JsonData::Null)
+        })
+        .expect("the defaults apply");
+    assert_eq!(
+        values.get("max_budget"),
+        Some(&JsonData::Number(Number::from(1_i64)))
+    );
+    assert_eq!(
+        values.get("budget_duration"),
+        Some(&JsonData::String("2h".to_owned()))
+    );
+    assert_eq!(values.get("budget_reset_at"), None);
+}
 
 #[test]
 fn settings_default_to_none() {
