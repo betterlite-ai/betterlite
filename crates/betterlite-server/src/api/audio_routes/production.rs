@@ -57,7 +57,15 @@ impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (deployment, model) = route(&self.executor, call.model, SPEECH_PROVIDERS)?;
         if let Some(model) = model {
-            return openai_speech(&self.executor, deployment, model, call).await;
+            let request = SpeechRequest {
+                model,
+                input: call.input,
+                voice: call.voice,
+                options: call.options,
+            };
+            let response =
+                run_speech(request, speech_connection(deployment), &self.executor).await?;
+            return Ok(speech::served(response, deployment));
         }
         speech::speech(self.state.as_ref(), call, deployment).await
     }
@@ -71,21 +79,6 @@ impl AudioCalls for ProductionCalls {
             Some(model) => openai_transcription(&self.executor, deployment, model, call).await,
         }
     }
-}
-async fn openai_speech(
-    executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    model: &str,
-    call: SpeechCallInput<'_>,
-) -> Result<ServedSpeech, AudioFailure> {
-    let request = SpeechRequest {
-        model,
-        input: call.input,
-        voice: call.voice,
-        options: call.options,
-    };
-    let response = run_speech(request, speech_connection(deployment), executor).await?;
-    Ok(speech::served(response, deployment))
 }
 async fn openai_transcription(
     executor: &ChatExecutor,

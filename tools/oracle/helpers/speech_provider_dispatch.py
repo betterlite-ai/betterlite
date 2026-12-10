@@ -1,10 +1,9 @@
 import asyncio
 import inspect
 import json
-from collections.abc import Awaitable
+from collections.abc import Coroutine, Mapping
 from datetime import datetime
-from typing import Literal, TypedDict, cast
-from typing_extensions import override
+from typing import Literal, TypedDict
 
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -17,6 +16,7 @@ from litellm.llms.soniox.audio_transcription.transformation import (
 )
 from litellm.types.utils import FileTypes, TranscriptionResponse
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 litellm.suppress_debug_info = True
 
@@ -44,7 +44,7 @@ class Capture(TypedDict):
 
 HandlerArgument = (
     JsonValue | FileTypes | TranscriptionResponse | Logging
-    | SonioxAudioTranscriptionConfig | HTTPHandler | AsyncHTTPHandler
+    | Mapping[str, str] | SonioxAudioTranscriptionConfig | HTTPHandler | AsyncHTTPHandler
 )
 
 
@@ -53,20 +53,30 @@ def captured_response(client_kind: Literal["sync", "async", "none"], headers: di
     return TranscriptionResponse(text=json.dumps(payload))
 
 
+def synchronous_response(kwargs: dict[str, HandlerArgument]) -> TranscriptionResponse:
+    client_kind: Literal["sync", "none"] = (
+        "sync" if kwargs["client"] is not None else "none"
+    )
+    headers = TypeAdapter(dict[str, str]).validate_python(kwargs["headers"])
+    return captured_response(client_kind, headers)
+
+
 class CapturingHandler(LiteLLMHandler):
     @override
     def audio_transcriptions(
-        self,
-        *_args: HandlerArgument,
-        **kwargs: HandlerArgument,
-    ) -> TranscriptionResponse | Awaitable[TranscriptionResponse]:
-        response = cast(
-            TranscriptionResponse | Awaitable[TranscriptionResponse],
-            super().audio_transcriptions(
-                *_args, **kwargs
-            ),  # type: ignore[call-arg, arg-type]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/handler.py#L111-L172
+        self, model: str, audio_file: FileTypes | None,
+        optional_params: dict[str, JsonValue], litellm_params: dict[str, JsonValue],
+        model_response: TranscriptionResponse, timeout: float, max_retries: int,
+        logging_obj: Logging, api_key: str | None, api_base: str | None,
+        client: HTTPHandler | AsyncHTTPHandler | None = None, atranscription: bool = False,
+        headers: dict[str, str] | None = None,
+        provider_config: SonioxAudioTranscriptionConfig | None = None,
+    ) -> TranscriptionResponse | Coroutine[object, object, TranscriptionResponse]:
+        return super().audio_transcriptions(
+            model, audio_file, optional_params, litellm_params, model_response,
+            timeout, max_retries, logging_obj, api_key, api_base, client,
+            atranscription, headers, provider_config,
         )
-        return response
 
     @override
     def _sync_audio_transcriptions(
@@ -74,11 +84,7 @@ class CapturingHandler(LiteLLMHandler):
         *_args: HandlerArgument,
         **kwargs: HandlerArgument,
     ) -> TranscriptionResponse:
-        client_kind: Literal["sync", "none"] = (
-            "sync" if kwargs["client"] is not None else "none"
-        )
-        headers = TypeAdapter(dict[str, str]).validate_python(kwargs["headers"])
-        return captured_response(client_kind, headers)
+        return synchronous_response(kwargs)
 
     @override
     async def _async_audio_transcriptions(
@@ -93,8 +99,11 @@ class CapturingHandler(LiteLLMHandler):
         return captured_response(client_kind, headers)
 
 
-async def await_response(pending: Awaitable[TranscriptionResponse]) -> TranscriptionResponse:
-    return await pending
+async def await_response(
+    pending: Coroutine[object, object, TranscriptionResponse],
+) -> TranscriptionResponse:
+    response = await pending
+    return TypeAdapter(TranscriptionResponse).validate_python(response)
 
 
 def run(input_value: Input) -> Output:
@@ -113,13 +122,11 @@ def run(input_value: Input) -> Output:
         client = AsyncHTTPHandler()
 
     handler = CapturingHandler()
+    response = TranscriptionResponse(text="")
     pending = handler.audio_transcriptions(
-        model="soniox/soniox", audio_file=None, optional_params=optional_params,
-        litellm_params=litellm_params,
-        model_response=TranscriptionResponse(text=""), timeout=1.0,
-        max_retries=input_value["max_retries"], logging_obj=logging,
-        api_key="soniox-key", api_base="https://soniox.example", client=client,
-        atranscription=input_value["asynchronous"], headers=input_value["headers"],
+        "soniox/soniox", None, optional_params, litellm_params, response, 1.0,
+        input_value["max_retries"], logging, "soniox-key", "https://soniox.example",
+        client, input_value["asynchronous"], input_value["headers"],
     )
     if input_value["asynchronous"] and inspect.isawaitable(pending):
         result = asyncio.run(await_response(pending))

@@ -117,23 +117,9 @@ where
         } else {
             ClientKind::Sync
         };
-        if let Some(client) = supplied.filter(|client| client.kind == expected) {
-            self.launch(call, prepared, target, client.transport)
-        } else {
-            self.launch(call, prepared, target, self.provider)
-        }
-    }
-    fn launch<'run, T, R>(
-        &'run self,
-        call: &'run PipelineCall<'_>,
-        prepared: Prepared,
-        target: R,
-        transport: &'run T,
-    ) -> JobFuture<'run>
-    where
-        T: RemoteTransport,
-        R: StartTarget<'run>,
-    {
+        let transport = supplied
+            .filter(|client| client.kind == expected)
+            .map_or(self.provider, |client| client.transport);
         let resolved = target.into_processed(&prepared, self.audio_files);
         Box::pin(async move {
             let ready_target = resolved?;
