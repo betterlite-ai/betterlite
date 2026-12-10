@@ -311,3 +311,30 @@ fn empty_global_values_fall_through_to_environment() {
         Some("env-key")
     );
 }
+
+#[test]
+fn compatible_defaults_receive_loaded_environment() {
+    let loaded = settings(
+        "",
+        &[
+            ("CEREBRAS_API_KEY", "env-key"),
+            ("FRIENDLI_API_BASE", "https://friendli.test"),
+        ],
+    );
+    assert_eq!(
+        loaded
+            .provider_environment
+            .get("CEREBRAS_API_KEY")
+            .unwrap()
+            .expose_secret(),
+        "env-key"
+    );
+    assert_eq!(
+        loaded
+            .provider_environment
+            .get("FRIENDLI_API_BASE")
+            .unwrap()
+            .expose_secret(),
+        "https://friendli.test"
+    );
+}

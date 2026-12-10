@@ -167,3 +167,40 @@ fn compatible_extension_accepts_registered_hosts() {
     assert_eq!(selected.provider.to_string(), "moonshot");
     assert!(Compatible::from_slug("openai").is_none());
 }
+
+#[rstest]
+#[case::deepseek("deepseek", "seed", true)]
+#[case::deepinfra("deepinfra", "seed", false)]
+#[case::cerebras("cerebras", "functions", false)]
+#[case::featherless("featherless_ai", "functions", true)]
+fn parameter_support_distinguishes_native_hosts(
+    #[case] slug: &str,
+    #[case] parameter: &str,
+    #[case] supported: bool,
+) {
+    use super::parameters::Parameters;
+    use betterlite_openai::json_provider_policy::ChatCapabilities;
+    use betterlite_openai::openai_base_config::{
+        ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
+    };
+    let parent = OpenAiConfig {
+        family: ConfigFamily::Other,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    };
+    let catalog = CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    };
+    let parameters = Parameters {
+        provider: slug.parse().unwrap(),
+        model: "gpt-4o",
+        parent: &parent,
+        catalog: &catalog,
+        json: None,
+        capabilities: ChatCapabilities::default(),
+        supports_vision: false,
+    };
+    assert_eq!(parameters.supported().contains(&parameter), supported);
+}
