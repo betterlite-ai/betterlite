@@ -44,15 +44,20 @@ where
         .into_iter()
         .map(|deployment| deployment.litellm_params.call)
         .collect();
-    gdc.global = gdc_settings::GlobalSettings {
+    gdc.global = gdc_global(raw);
+    Ok((gdc, gdc_models))
+}
+
+// The global aliases GDC reads from litellm_settings before its own section defaults.
+fn gdc_global(raw: &RawSettings) -> gdc_settings::GlobalSettings {
+    gdc_settings::GlobalSettings {
         api_base: raw.api_base.clone(),
         gdc_api_base: raw.gdc_api_base.clone(),
         vertex_project: raw.vertex_project.clone(),
         vertex_ai_project: raw.vertex_ai_project.clone(),
         vertex_location: raw.vertex_location.clone(),
         vertex_ai_location: raw.vertex_ai_location.clone(),
-    };
-    Ok((gdc, gdc_models))
+    }
 }
 
 pub(super) fn host_components<L>(

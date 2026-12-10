@@ -22,10 +22,9 @@ use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
-use crate::compatible_providers::Compatible;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
-use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
@@ -97,7 +96,6 @@ fn client() -> ProxiedClient {
 #[case::vertex_ai(Provider::VertexAi(VertexAi), "vertex_ai")]
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
-#[case::compatible(Provider::Compatible(Compatible), "compatible")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
@@ -136,6 +134,28 @@ async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] n
         Err(error) => error,
     };
     assert!(matches!(decoded, OperationError::UnavailableAdapter { .. }));
+}
+
+// The compatible family answers its slugs and runs chat through the shared OpenAI execution.
+#[test]
+fn the_compatible_family_prepares_and_decodes_chat() {
+    let provider = Provider::from_slug("openai_like", &azure_composition())
+        .expect("the compatible slug resolves");
+    let prepared = provider
+        .prepare(&chat(), &deployment(), &catalog())
+        .expect("the compatible adapter prepares chat");
+    assert!(matches!(&prepared, PreparedRequest::Compatible(_)));
+    let upstream = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#.to_vec(),
+    });
+    assert!(matches!(
+        provider
+            .decode(&prepared, upstream)
+            .expect("the reply decodes"),
+        OperationResult::Chat(_)
+    ));
 }
 
 #[rstest]
