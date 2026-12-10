@@ -57,7 +57,7 @@ async fn worker_config_json_config_path_loads_the_file() {
     let mut harness = base_harness();
     harness.environment.insert(
         "WORKER_CONFIG".to_owned(),
-        format!(r#"{{"config": "{}"}}"#, path),
+        format!(r#"{{"config": "{path}"}}"#),
     );
     let outcome = harness.run().await;
     assert!(called(&outcome, "jwt_auth memory=42.0 redis=Some(42.0)"));
