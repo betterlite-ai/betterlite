@@ -81,6 +81,7 @@ scope:
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/config.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/tests.rs"
     - "crates/betterlite-core/src/embedding_rerank_providers.rs"
+    - crates/betterlite-core/src/messages_host_binding.rs
     - crates/betterlite-core/src/api/rerank_provider_plan/selection.rs
     - "crates/betterlite-provider/src/api/rerank_operations/choice.rs"
     - "crates/betterlite-core/src/api/responses_routes/configs.rs"
@@ -160,12 +161,12 @@ oracle_cases:
   - tools/oracle/cases/providers/compatible-a-l/bytez-preflight-errors.yaml
   - tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml
   - tools/oracle/cases/providers/compatible-a-l/comet-and-generic-embeddings.yaml
-  - tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml
   - tools/oracle/cases/providers/compatible-a-l/deepinfra-rerank-aliases.yaml
   - tools/oracle/cases/providers/compatible-a-l/json-responses-and-native-messages.yaml
   - tools/oracle/cases/providers/compatible-a-l/auth-errors-and-upstream-failures.yaml
 deviations: []
 out_of_scope:
+  - "AIML and CometAPI image generation through the HTTP image routes and its case aiml-comet-image-aliases: B046, which wires the image routes to the gateway dispatch."
   - B1424, B1425, B1426 and B1428–B1440 own the extracted provider source; B1427's shared line iterator remains a B042 part used by B1428.
   - B1440 owns the shared openai_like/llamafile/lm_studio and CometAPI embedding branches plus the enumerated API selectors; B2230 owns the chat selector.
   - Other main.py functions retain the callable owners recorded by B500; the nine listed dispatchers are the only main.py bodies owned here.
