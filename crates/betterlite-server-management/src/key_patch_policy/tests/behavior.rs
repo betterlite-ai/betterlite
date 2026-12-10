@@ -48,6 +48,7 @@ async fn validation_sequence_reads_in_source_order() {
             String::from("team_route:"),
             String::from("end_user_budget::"),
             String::from("key_admin_access:/key/update:hashed"),
+            String::from("access_groups::0"),
         ]
     );
 }
