@@ -1,0 +1,34 @@
+kind: helper
+name: model-patch-config-only-or-unknown
+# A missing row splits on the configured router: an id the config serves is refused as config-based
+# (400 validation_error), any other id is the not_found_error 404. Neither branch writes or reloads.
+call:
+  b835:
+    stored: null
+    patch:
+      litellm_params: {temperature: 0.5}
+    user_id: admin-user
+    user_role: admin
+    database: connected
+    storage: enabled
+    config_model_ids: [m-1]
+    member: false
+    denial: allowed
+    reload: live
+    failure: none
+calls:
+  - b835:
+      stored: null
+      patch:
+        litellm_params: {temperature: 0.5}
+      user_id: admin-user
+      user_role: admin
+      database: connected
+      storage: enabled
+      config_model_ids: []
+      member: false
+      denial: allowed
+      reload: live
+      failure: none
+env: {}
+compare: {ignore: []}
