@@ -112,13 +112,14 @@ impl Collaborators for World {
 
     async fn generate_key(&self, input: KeyInput<'_>) -> Result<KeyResponse, Self::Error> {
         let fields = to_object(&input)?;
-        {
+        let outcome = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.keys.push(fields);
             state.active = state.active.saturating_add(1);
-            state.peak = state.peak.max(state.active)
+            state.peak = state.peak.max(state.active);
+            drop(state);
+            self.record(format!("key:{}", input.user_id), Step::Key, input.user_id)
         };
-        let outcome = self.record(format!("key:{}", input.user_id), Step::Key, input.user_id);
         yield_now().await;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.active = state.active.saturating_sub(1);
