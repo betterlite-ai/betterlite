@@ -15,6 +15,8 @@ use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
+use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rcgen::{CertificateParams, KeyPair};
@@ -496,9 +498,9 @@ fn a_mock_timeout_flag_reaches_its_deployment_model_id() {
     assert!(!chat.mock.responses.contains_key(&plain.model_id));
 }
 
-// LiteLLM hashes every litellm_params key into the model id; betterlite's fixed list leaves mock_timeout out (deviation)
+// LiteLLM hashes mock_timeout into the model id, so the flagged deployment never shares its sibling's id
 #[test]
-fn a_mock_timeout_flag_leaves_the_deployment_model_id_alone() {
+fn a_mock_timeout_flag_gets_its_own_model_id_in_its_model_group() {
     let yaml = "model_list:\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_response: hi\n      mock_timeout: true\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_response: hi\n";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -509,7 +511,92 @@ fn a_mock_timeout_flag_leaves_the_deployment_model_id_alone() {
     let [timed, plain] = chat.deployments.as_slice() else {
         panic!("both deployments start");
     };
-    assert_eq!(timed.model_id, plain.model_id);
+    assert_ne!(timed.model_id, plain.model_id);
+    assert_eq!(
+        chat.mock.mock_timeouts,
+        BTreeSet::from([timed.model_id.clone()])
+    );
+    assert_eq!(
+        chat.mock.responses.get(&timed.model_id),
+        Some(&MockResponse::Text(String::from("hi")))
+    );
+    assert_eq!(
+        chat.mock.responses.get(&plain.model_id),
+        Some(&MockResponse::Text(String::from("hi")))
+    );
+}
+
+// a flag-only deployment gets an id of its own, so its identical sibling stays out of the timeout set
+#[test]
+fn a_mock_timeout_flag_without_a_mock_response_keeps_its_sibling_unflagged() {
+    let yaml = "model_list:\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_timeout: true\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [timed, plain] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert_ne!(timed.model_id, plain.model_id);
+    assert_eq!(
+        chat.mock.mock_timeouts,
+        BTreeSet::from([timed.model_id.clone()])
+    );
+    assert_eq!(
+        chat.mock.responses.get(&timed.model_id),
+        Some(&MockResponse::Text(String::new()))
+    );
+    assert!(!chat.mock.responses.contains_key(&plain.model_id));
+}
+
+// the flag reaches MockSettings, but a text-endpoint model takes the route that never reads it (deviation)
+#[test]
+fn a_text_completion_deployment_takes_the_text_endpoint_around_the_mock_timeout() {
+    let yaml = "model_list:\n  - model_name: instruct\n    litellm_params:\n      model: text-completion-openai/gpt-3.5-turbo-instruct\n      api_key: k\n      mock_timeout: true\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    assert!(chat.mock.mock_timeouts.contains(&deployment.model_id));
+    assert_eq!(
+        chat_endpoint(deployment),
+        ChatEndpoint::Text { convert: true }
+    );
+}
+
+// the flag names one deployment, so the unflagged sibling in its model group still answers its mock response
+#[tokio::test]
+async fn a_mock_timeout_flag_leaves_its_model_group_sibling_answering() {
+    let yaml = "model_list:\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_base: http://127.0.0.1:1\n      api_key: k\n      mock_response: hi\n      mock_timeout: true\n      timeout: 0.01\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_base: http://127.0.0.1:1\n      api_key: k\n      mock_response: hi\n      timeout: 0.01\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [timed, plain] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    let request = ChatRequest::parse(br#"{"model":"mock","messages":[]}"#).unwrap();
+    let error = chat
+        .send(timed, &request)
+        .await
+        .err()
+        .expect("the flagged deployment answers the timeout");
+    assert!(matches!(error, ChatError::Timeout));
+    let answered = chat
+        .send(plain, &request)
+        .await
+        .expect("the unflagged sibling still answers its mock response");
+    assert_eq!(
+        answered.response.choices[0].message.content.as_deref(),
+        Some("hi")
+    );
 }
 
 #[test]

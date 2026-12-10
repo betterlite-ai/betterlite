@@ -8,8 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ChatDeployment;
 
-// LiteLLM's generate_model_id hashes the model group and each litellm_params key and value, mock_response included
-pub(super) fn mock_model_id(entry: &ModelDeployment, mock: &MockResponse) -> Option<String> {
+// LiteLLM's generate_model_id hashes the model group and each litellm_params key and value, mock_response and mock_timeout included
+pub(super) fn mock_model_id(
+    entry: &ModelDeployment,
+    mock: Option<&MockResponse>,
+    mock_timeout: bool,
+) -> Option<String> {
     if entry.model_info.id.is_some() {
         return None;
     }
@@ -41,8 +45,14 @@ pub(super) fn mock_model_id(entry: &ModelDeployment, mock: &MockResponse) -> Opt
             hasher.update(text.as_bytes());
         }
     }
-    hasher.update(b"mock_response");
-    hasher.update(mock_id_value(mock).as_bytes());
+    if let Some(response) = mock {
+        hasher.update(b"mock_response");
+        hasher.update(mock_id_value(response).as_bytes());
+    }
+    if mock_timeout {
+        hasher.update(b"mock_timeout");
+        hasher.update(b"True");
+    }
     Some(hex::encode(hasher.finalize()))
 }
 
@@ -58,20 +68,24 @@ fn mock_id_value(mock: &MockResponse) -> String {
     }
 }
 
-// LiteLLM's model id hashes litellm_params, mock_response included, so deployments that differ only in it stay distinct
+// LiteLLM's model id hashes litellm_params, mock_response and mock_timeout included, so deployments that differ only in one of them stay distinct
 pub(super) fn mock_settings(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
     let section = &config.sections.mock_response;
     let mut responses = BTreeMap::new();
     let mut mock_timeouts = BTreeSet::new();
     for (index, deployment) in deployments.iter_mut().enumerate() {
-        if let Some(response) = section.deployments.get(index).and_then(Option::as_ref) {
+        let selected = section.deployments.get(index).and_then(Option::as_ref);
+        let flagged = section.mock_timeouts.get(index).copied().unwrap_or(false);
+        if selected.is_some() || flagged {
             let entry = config.model_list.get(index);
-            if let Some(id) = entry.and_then(|listed| mock_model_id(listed, response)) {
+            if let Some(id) = entry.and_then(|listed| mock_model_id(listed, selected, flagged)) {
                 deployment.model_id = id;
             }
+        }
+        if let Some(response) = selected {
             responses.insert(deployment.model_id.clone(), response.clone());
         }
-        if section.mock_timeouts.get(index).copied().unwrap_or(false) {
+        if flagged {
             // the chat route only enters the executor for a model id with a mock response, so it carries a placeholder
             if !responses.contains_key(&deployment.model_id) {
                 responses.insert(
