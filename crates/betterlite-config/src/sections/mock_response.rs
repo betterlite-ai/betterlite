@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 const PROMPT_TOKEN_COUNT_ENV: &str = "DEFAULT_MOCK_RESPONSE_PROMPT_TOKEN_COUNT";
 const COMPLETION_TOKEN_COUNT_ENV: &str = "DEFAULT_MOCK_RESPONSE_COMPLETION_TOKEN_COUNT";
@@ -112,12 +113,16 @@ struct RawDeployment {
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
     mock_response: Option<MockResponse>,
+    #[serde(default)]
+    mock_timeout: JsonValue,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     // one entry per model_list entry, in file order, so chat_setup can pair it with its deployment
     pub deployments: Vec<Option<MockResponse>>,
+    // one flag per model_list entry in file order, the deployment's litellm_params.mock_timeout
+    pub mock_timeouts: Vec<bool>,
     pub usage: UsageDefaults,
 }
 
@@ -129,17 +134,22 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut mock_timeouts = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
+            let RawParams {
+                mock_response,
+                mock_timeout: flag,
+            } = deployment.litellm_params;
+            mock_timeouts.push(mock_timeout(flag, index)?);
             deployments.push(
-                deployment
-                    .litellm_params
-                    .mock_response
+                mock_response
                     .map(|response| resolve(response, index, lookup))
                     .transpose()?,
             );
         }
         Ok(Settings {
             deployments,
+            mock_timeouts,
             usage: UsageDefaults {
                 prompt_tokens: token_count(lookup, PROMPT_TOKEN_COUNT_ENV)?
                     .unwrap_or(DEFAULT_PROMPT_TOKEN_COUNT),
@@ -163,6 +173,21 @@ where
         lookup,
     )
     .map(MockResponse::Text)
+}
+
+// LiteLLM compares mock_timeout with `is True`, so only a YAML boolean turns the mock on
+fn mock_timeout(flag: JsonValue, index: usize) -> Result<bool, ConfigError> {
+    match flag {
+        JsonValue::Null => Ok(false),
+        JsonValue::Bool(on) => Ok(on),
+        JsonValue::String(_)
+        | JsonValue::Number(_)
+        | JsonValue::Array(_)
+        | JsonValue::Object(_) => Err(ConfigError::InvalidScalar {
+            path: format!("model_list.{index}.litellm_params.mock_timeout"),
+            value: false,
+        }),
+    }
 }
 
 fn token_count<L>(lookup: &L, name: &str) -> Result<Option<u64>, ConfigError>
