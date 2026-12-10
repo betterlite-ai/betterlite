@@ -5,6 +5,11 @@
     reason = "each scenario states one LiteLLM behavior end to end against a real database"
 )]
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use axum::http::StatusCode;
+use betterlite_auth::user_roles::UserRole;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -24,6 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::model_block::reload::WriteReload;
+use crate::model_reload::cache::ReconcileOutcome;
 use crate::model_team_assignment::types::{PatchSources, TeamAssignment};
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_models::store::{PostgresTeamModels, TeamModelStore};
@@ -195,7 +201,6 @@ pub(crate) fn catalog(ids: &[&str]) -> CatalogHandle {
 }
 
 struct World<'db> {
-    db: &'db Database,
     store: PostgresPatchStore<'db>,
     teams_store: PostgresTeamModels<'db>,
     team_rows: FakeTeamRows,
@@ -212,7 +217,6 @@ struct World<'db> {
 impl<'db> World<'db> {
     fn new(db: &'db Database, teams: &[&str]) -> Self {
         Self {
-            db,
             store: db.patch_store(),
             teams_store: db.teams(),
             team_rows: FakeTeamRows::with_teams(teams),
@@ -370,7 +374,7 @@ async fn admin_name_fallback() {
     let db = Database::new().await;
     seed(&db, None, None).await;
     let world = World {
-        caller: super::support::caller("", Some(betterlite_auth::user_roles::UserRole::ProxyAdmin)),
+        caller: super::support::caller("", Some(UserRole::ProxyAdmin)),
         ..World::new(&db, &[])
     };
     let mut reload = FakeReload::live(&["m-1"]);
@@ -533,13 +537,15 @@ async fn grant_failure_keeps_row() {
         .expect_err("the team grant finds no team");
     match failure {
         PatchFailure::Http(http) => {
-            assert_eq!(http.status, axum::http::StatusCode::NOT_FOUND);
+            assert_eq!(http.status, StatusCode::NOT_FOUND);
             assert!(matches!(
-                http.detail,
-                HttpDetail::Error(ref detail) if detail.contains("team-2")
+                &http.detail,
+                HttpDetail::Error(detail) if detail.contains("team-2")
             ));
         }
-        other => panic!("a missing team answers an HTTPException, not {other:?}"),
+        PatchFailure::Proxy(exception) => {
+            panic!("a missing team answers an HTTPException, not {exception:?}")
+        }
     }
     let stored = db
         .field("model_name", "m-1")
@@ -555,7 +561,7 @@ async fn rename_sync_failure_keeps_row() {
     seed(&db, None, None).await;
     let world = World {
         rename: FakeRename {
-            calls: std::sync::Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
             fail: true,
         },
         ..World::new(&db, &[])
@@ -567,7 +573,9 @@ async fn rename_sync_failure_keeps_row() {
         .expect_err("the rename sync fails after the write");
     let message = match failure {
         PatchFailure::Proxy(exception) => exception.message,
-        other => panic!("the outer catch answers a ProxyException, not {other:?}"),
+        PatchFailure::Http(http) => {
+            panic!("the outer catch answers a ProxyException, not {http:?}")
+        }
     };
     assert!(message.starts_with("Error updating model:"), "{message}");
     assert_eq!(
@@ -584,9 +592,17 @@ async fn clear_cache_failure_before_audit() {
     seed(&db, None, None).await;
     let world = World::new(&db, &[]);
     let mut reload = FakeReload::failing();
-    let _ = world
+    let failure = world
         .patch(r#"{"model_name":"renamed"}"#, &mut reload)
-        .await;
+        .await
+        .expect_err("no reload report leaves the written model unserved");
+    let exception = match failure {
+        PatchFailure::Proxy(exception) => exception,
+        PatchFailure::Http(http) => {
+            panic!("the missing reload report answers a ProxyException, not {http:?}")
+        }
+    };
+    assert_eq!(exception.code, "500", "the verdict is the outer 500");
     assert_eq!(reload.calls, 1, "the reload runs before the audit event");
     assert_eq!(world.audit.entries().len(), 1, "the audit still goes out");
     db.teardown().await;
@@ -597,9 +613,9 @@ async fn degraded_reload_after_audit() {
     seed(&db, None, None).await;
     let world = World::new(&db, &[]);
     let mut reload = FakeReload {
-        outcome: crate::model_reload::cache::ReconcileOutcome {
-            still_desired: Some(["m-1".to_owned()].into_iter().collect()),
-            live_after: Some(std::collections::BTreeSet::new()),
+        outcome: ReconcileOutcome {
+            still_desired: Some(BTreeSet::from(["m-1".to_owned()])),
+            live_after: Some(BTreeSet::new()),
         },
         calls: 0,
     };
@@ -613,7 +629,9 @@ async fn degraded_reload_after_audit() {
             assert_eq!(exception.error_type, "internal_server_error");
             assert!(exception.message.contains("m-1"), "{}", exception.message);
         }
-        other => panic!("a degraded reload answers a ProxyException, not {other:?}"),
+        PatchFailure::Http(http) => {
+            panic!("a degraded reload answers a ProxyException, not {http:?}")
+        }
     }
     assert_eq!(world.audit.entries().len(), 1);
     assert_eq!(db.count("m-1").await, 1, "the row stays written");
@@ -629,9 +647,9 @@ async fn collateral_serving_loss() {
         ..World::new(&db, &[])
     };
     let mut reload = FakeReload {
-        outcome: crate::model_reload::cache::ReconcileOutcome {
+        outcome: ReconcileOutcome {
             still_desired: None,
-            live_after: Some(["m-1".to_owned()].into_iter().collect()),
+            live_after: Some(BTreeSet::from(["m-1".to_owned()])),
         },
         calls: 0,
     };
@@ -647,7 +665,9 @@ async fn collateral_serving_loss() {
                 exception.message
             );
         }
-        other => panic!("collateral loss answers a ProxyException, not {other:?}"),
+        PatchFailure::Http(http) => {
+            panic!("collateral loss answers a ProxyException, not {http:?}")
+        }
     }
     assert_eq!(world.audit.entries().len(), 1);
     db.teardown().await;

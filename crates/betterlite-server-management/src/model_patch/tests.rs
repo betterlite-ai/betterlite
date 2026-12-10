@@ -30,7 +30,8 @@ use super::store::StoredRow;
 use support::{
     CredentialRefusal, FakeAudit, FakeCache, FakePatchStore, FakePolicy, FakeReload, FakeRename,
     FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, SettingsAnswer, SettingsReader,
-    TestRouter, access, cipher, object, plain_user, proxy_admin, row_of, sealed, text,
+    StoreFailure, TestRouter, access, cipher, object, plain_user, proxy_admin, row_of, sealed,
+    text,
 };
 
 struct Harness {
@@ -256,7 +257,7 @@ async fn unknown_model() {
 
 async fn missing_after_write() {
     let mut store = FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#));
-    store.missing_after_write = true;
+    store.failure = StoreFailure::MissingAfterWrite;
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
@@ -480,7 +481,7 @@ async fn proxy_exception_unchanged() {
 
 async fn unexpected_error_500() {
     let mut store = FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#));
-    store.read_failure = true;
+    store.failure = StoreFailure::Read;
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world

@@ -88,7 +88,7 @@ pub(super) fn row_report(row: &StoredRow, stored_params: Option<&JsonObject>) ->
 }
 
 pub(super) fn audit_report(entry: Option<&PatchAuditEntry>) -> AuditReport {
-    let Some(entry) = entry else {
+    let Some(found) = entry else {
         return AuditReport {
             called: false,
             changed_by: None,
@@ -98,11 +98,11 @@ pub(super) fn audit_report(entry: Option<&PatchAuditEntry>) -> AuditReport {
     };
     AuditReport {
         called: true,
-        changed_by: entry.litellm_changed_by.clone(),
-        before_model_name: serde_json::from_str::<JsonObject>(&entry.before_value)
+        changed_by: found.litellm_changed_by.clone(),
+        before_model_name: serde_json::from_str::<JsonObject>(&found.before_value)
             .ok()
             .and_then(|parsed| text_field(&parsed, "model_name").map(str::to_owned)),
-        after_model_name: serde_json::from_str::<JsonObject>(&entry.after_value)
+        after_model_name: serde_json::from_str::<JsonObject>(&found.after_value)
             .ok()
             .and_then(|parsed| text_field(&parsed, "model_name").map(str::to_owned)),
     }

@@ -19,7 +19,11 @@ pub(super) struct FakeStore {
 }
 
 impl FakeStore {
-    pub(super) fn new(connected: bool, row: Option<StoredRow>, failure: StoreFailure) -> Self {
+    pub(super) const fn new(
+        connected: bool,
+        row: Option<StoredRow>,
+        failure: StoreFailure,
+    ) -> Self {
         Self {
             connected,
             row: Mutex::new(row),
@@ -68,12 +72,11 @@ impl PatchStore for FakeStore {
         let parse = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
         let params: JsonObject = serde_json::from_str(&update.litellm_params).map_err(parse)?;
         let info: JsonObject = serde_json::from_str(&update.model_info).map_err(parse)?;
-        let mut slot = self.row.lock().unwrap_or_else(PoisonError::into_inner);
         let blocked = update
             .blocked
-            .unwrap_or_else(|| slot.as_ref().is_some_and(|row| row.deployment.blocked));
+            .unwrap_or_else(|| self.row().is_some_and(|row| row.deployment.blocked));
         let row = row_of(&update.model_name, params, info, blocked, updated_by);
-        *slot = Some(row.clone());
+        *self.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(row.clone());
         Ok(row)
     }
 }

@@ -7,12 +7,16 @@ mod store;
 mod teams;
 
 use betterlite_auth::user_roles::UserRole;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::model_patch::error::PatchFailure;
 use betterlite_server_management::model_patch::request::{PatchRequest, decode};
 use betterlite_server_management::model_patch::service::{Dependencies, patch_stored_model};
+use betterlite_server_management::model_patch::store::StoredRow;
 use betterlite_server_management::model_team_assignment::types::{PatchSources, TeamAssignment};
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
 use betterlite_server_management::team_models::store::TeamModelStore;
@@ -43,7 +47,7 @@ struct StoredInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     #[serde(default)]
     stored: Option<StoredInput>,
     patch: JsonObject,
@@ -115,92 +119,118 @@ impl Helper for Op {
     }
 }
 
+// The fakes patch_stored_model reads beside the request and caller.
+struct World {
+    store: FakeStore,
+    seed: Option<StoredRow>,
+    policy: FakePolicy,
+    rename: FakeRename,
+    audit: FakeAudit,
+    teams: FakeTeams,
+    team_store: FakeTeamStore,
+    team_access: TeamAccess,
+    cache: FakeCache,
+    codec: DbCipher,
+    live: NoLive,
+    loaded: NoCatalog,
+    attribution: Flag,
+    router: GrantingRouter,
+    config_model_ids: Vec<String>,
+    storage: bool,
+    now: DateTime<Utc>,
+}
+
+impl World {
+    fn new(input: &Input) -> Result<Self, Box<HelperError>> {
+        let storage = matches!(input.storage, Storage::Enabled);
+        let connected = matches!(input.database, Database::Connected);
+        let seed = input.stored.as_ref().map(stored_row);
+        Ok(Self {
+            store: FakeStore::new(connected, seed.clone(), input.failure),
+            seed,
+            policy: FakePolicy {
+                denial: input.denial,
+            },
+            rename: FakeRename::default(),
+            audit: FakeAudit::default(),
+            teams: FakeTeams::new(input.member)?,
+            team_store: FakeTeamStore,
+            team_access: access(),
+            cache: FakeCache,
+            codec: cipher(),
+            live: NoLive,
+            loaded: NoCatalog,
+            attribution: Flag { enabled: false },
+            router: GrantingRouter,
+            config_model_ids: input.config_model_ids.clone(),
+            storage,
+            now: fixed_now()?,
+        })
+    }
+
+    fn dependencies<'world>(
+        &'world self,
+        caller: &'world TeamCaller,
+        model_write: &'world ModelWriteAccess<'_>,
+    ) -> Dependencies<'world, GrantingRouter> {
+        let teams: TeamAssignment<'world, dyn TeamModelStore + 'world> = TeamAssignment {
+            store: Some(&self.team_store),
+            deployments: None,
+            access: Some(&self.team_access),
+            cache: &self.cache,
+            caller,
+        };
+        Dependencies {
+            store: &self.store,
+            store_model_in_db: self.storage,
+            config_model_ids: &self.config_model_ids,
+            teams,
+            model_write,
+            sources: PatchSources {
+                cipher: &self.codec,
+                live: &self.live,
+                loaded: &self.loaded,
+                attribution: &self.attribution,
+            },
+            policy: &self.policy,
+            member_router: Some(&self.router),
+            rename: &self.rename,
+            audit: &self.audit,
+            catalog: None,
+            environment: None,
+            now: self.now,
+        }
+    }
+
+    fn report(&self, input: &Input, failure: Option<&PatchFailure>, reload_calls: u32) -> Report {
+        let stored_params = input.stored.as_ref().map(|row| &row.litellm_params);
+        Report {
+            row: self
+                .store
+                .row()
+                .as_ref()
+                .map(|written| row_report(written, stored_params)),
+            stored: self.seed.as_ref().map(|row| row_report(row, stored_params)),
+            error: failure.map(error_report),
+            rename: self.rename.calls(),
+            audit: audit_report(self.audit.entry().as_ref()),
+            reload_calls,
+        }
+    }
+}
+
 async fn answer(input: &Input) -> HelperResult {
     let request = request_of(input)?;
-    let seed = input.stored.as_ref().map(stored_row);
-    let connected = match input.database {
-        Database::Connected => true,
-        Database::Disconnected => false,
-    };
-    let storage = match input.storage {
-        Storage::Enabled => true,
-        Storage::Disabled => false,
-    };
-    let store = FakeStore::new(connected, seed.clone(), input.failure);
-    let policy = FakePolicy {
-        denial: input.denial,
-    };
-    let rename = FakeRename::default();
-    let audit = FakeAudit::default();
-    let mut reload = FakeReload::new(input.reload);
     let caller = caller_of(input);
-    let team_access = access();
-    let teams = FakeTeams::new(input.member)?;
-    let team_store = FakeTeamStore;
-    let cache = FakeCache;
-    let assignment: TeamAssignment<'_, dyn TeamModelStore + '_> = TeamAssignment {
-        store: Some(&team_store),
-        deployments: None,
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
+    let world = World::new(input)?;
+    let write_access = ModelWriteAccess {
+        teams: &world.teams,
+        team_access: &world.team_access,
     };
-    let model_write = ModelWriteAccess {
-        teams: &teams,
-        team_access: &team_access,
-    };
-    let codec = cipher();
-    let live = NoLive;
-    let loaded = NoCatalog;
-    let attribution = Flag { enabled: false };
-    let sources = PatchSources {
-        cipher: &codec,
-        live: &live,
-        loaded: &loaded,
-        attribution: &attribution,
-    };
-    let router = GrantingRouter;
-    let now = fixed_now()?;
-    let dependencies = Dependencies {
-        store: &store,
-        store_model_in_db: storage,
-        config_model_ids: &input.config_model_ids,
-        teams: assignment,
-        model_write: &model_write,
-        sources,
-        policy: &policy,
-        member_router: Some(&router),
-        rename: &rename,
-        audit: &audit,
-        catalog: None,
-        environment: None,
-        now,
-    };
+    let dependencies = world.dependencies(&caller, &write_access);
+    let mut reload = FakeReload::new(input.reload);
     let result = patch_stored_model(MODEL_ID, &request, &caller, &dependencies, &mut reload).await;
-    let report = Report {
-        row: store.row().as_ref().map(|written| {
-            row_report(
-                written,
-                input
-                    .stored
-                    .as_ref()
-                    .map(|row_input| &row_input.litellm_params),
-            )
-        }),
-        stored: seed.as_ref().map(|row| {
-            row_report(
-                row,
-                input
-                    .stored
-                    .as_ref()
-                    .map(|row_input| &row_input.litellm_params),
-            )
-        }),
-        error: result.as_ref().err().map(error_report),
-        rename: rename.calls(),
-        audit: audit_report(audit.entry().as_ref()),
-        reload_calls: reload.calls,
-    };
+    let report = world.report(input, result.as_ref().err(), reload.calls);
     serde_json::to_value(report).map_err(|error| helper_failure("Output", error.to_string()))
 }
 

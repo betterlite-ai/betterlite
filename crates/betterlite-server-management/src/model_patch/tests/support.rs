@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -146,16 +147,21 @@ pub(crate) struct FakePatchStore {
     pub(crate) connected: bool,
     pub(crate) row: Mutex<Option<StoredRow>>,
     pub(crate) writes: Mutex<Vec<Recorded>>,
-    pub(crate) read_failure: bool,
-    pub(crate) missing_after_write: bool,
+    pub(crate) failure: StoreFailure,
+}
+
+// What the fake store does instead of answering normally: a read error, or an update matching no row.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StoreFailure {
+    #[default]
+    None,
+    Read,
+    MissingAfterWrite,
 }
 
 #[derive(Clone)]
 pub(crate) struct Recorded {
-    pub(crate) model_id: String,
     pub(crate) update: PreparedUpdate,
-    pub(crate) updated_by: String,
-    pub(crate) updated_at: String,
 }
 
 impl FakePatchStore {
@@ -164,8 +170,7 @@ impl FakePatchStore {
             connected: true,
             row: Mutex::new(row),
             writes: Mutex::new(Vec::new()),
-            read_failure: false,
-            missing_after_write: false,
+            failure: StoreFailure::None,
         }
     }
 
@@ -192,7 +197,7 @@ impl PatchStore for FakePatchStore {
     }
 
     async fn read(&self, _model_id: &str) -> Result<Option<StoredRow>, ModelTeamAssignmentError> {
-        if self.read_failure {
+        if self.failure == StoreFailure::Read {
             return Err(ModelTeamAssignmentError::Failure {
                 message: String::from("the read failed"),
             });
@@ -208,19 +213,16 @@ impl PatchStore for FakePatchStore {
         &self,
         model_id: &str,
         update: &PreparedUpdate,
-        updated_by: &str,
-        updated_at: &str,
+        _updated_by: &str,
+        _updated_at: &str,
     ) -> Result<StoredRow, ModelTeamAssignmentError> {
         self.writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Recorded {
-                model_id: model_id.to_owned(),
                 update: update.clone(),
-                updated_by: updated_by.to_owned(),
-                updated_at: updated_at.to_owned(),
             });
-        if self.missing_after_write {
+        if self.failure == StoreFailure::MissingAfterWrite {
             return Err(ModelTeamAssignmentError::Failure {
                 message: super::super::error::MISSING_ROW.to_owned(),
             });
@@ -347,7 +349,7 @@ pub(crate) struct FakeAudit {
 
 impl FakeAudit {
     pub(crate) fn entries(&self) -> Vec<PatchAuditEntry> {
-        std::mem::take(&mut *self.entries.lock().unwrap_or_else(PoisonError::into_inner))
+        mem::take(&mut *self.entries.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
