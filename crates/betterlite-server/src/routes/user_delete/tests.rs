@@ -36,7 +36,14 @@ fn identity(key: &str, role: UserRole) -> UserAPIKeyAuth {
 async fn missing_caller_is_unauthorized() {
     let state = state_for(&empty_config());
     let engine = Arc::new(build(&state));
-    let response = delete_users(State(engine), None, None, HeaderMap::new(), Bytes::new()).await;
+    let response = Box::pin(delete_users(
+        State(engine),
+        None,
+        None,
+        HeaderMap::new(),
+        Bytes::new(),
+    ))
+    .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 

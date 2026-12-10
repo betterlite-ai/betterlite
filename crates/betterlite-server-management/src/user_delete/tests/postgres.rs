@@ -51,6 +51,8 @@ const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "member
 const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "key_name") VALUES ($1, $2, $1)"#;
 const INSERT_MEMBERSHIP: &str =
     r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id") VALUES ($1, $2)"#;
+const INSERT_BUDGET: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ($1, 'seed', 'seed')"#;
+const INSERT_ORGANIZATION: &str = r#"INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by") VALUES ($1, $1, $2, 'seed', 'seed')"#;
 const INSERT_ORG_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, $3)"#;
 const SELECT_ORG_MEMBERSHIP_EXISTS: &str = r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_OrganizationMembership" WHERE "user_id" = $1 AND "organization_id" = $2)"#;
 const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW() + INTERVAL '1 day', NOW(), $3, NOW(), $4)"#;
@@ -162,6 +164,13 @@ impl Harness {
 
     async fn seed_org_membership(&self, user_id: &str, organization_id: &str, role: &str) {
         self.exec(INSERT_ORG_MEMBERSHIP, &[&user_id, &organization_id, &role])
+            .await;
+    }
+
+    async fn seed_organization(&self, organization_id: &str) {
+        let budget_id = format!("{organization_id}-budget");
+        self.exec(INSERT_BUDGET, &[&budget_id]).await;
+        self.exec(INSERT_ORGANIZATION, &[&organization_id, &budget_id])
             .await;
     }
 
@@ -409,6 +418,8 @@ async fn created_user_directory_reads_the_seeded_row() {
 async fn org_admin_deletes_a_member_of_its_organization() {
     let harness = Harness::open().await;
     harness.seed_user("u1", &[]).await;
+    harness.seed_user("org-admin", &[]).await;
+    harness.seed_organization("org-a").await;
     harness
         .seed_org_membership("org-admin", "org-a", "org_admin")
         .await;

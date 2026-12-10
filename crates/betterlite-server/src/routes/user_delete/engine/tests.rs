@@ -48,7 +48,7 @@ async fn call_service_reports_the_session_error() {
     let request = DeleteUserRequest {
         user_ids: vec![String::from("u1")],
     };
-    let error = call_service(wiring, &request, (&auth, None), None)
+    let error = Box::pin(call_service(wiring, &request, (&auth, None), None))
         .await
         .expect_err("the pool-less store cannot answer the delete");
     assert!(
