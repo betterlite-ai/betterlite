@@ -1,0 +1,15 @@
+kind: helper
+name: jwt-provisioning-singular-claim-sync
+call:
+  jwt_provisioning:
+    # with the fallback on, both claim shapes count, so the singular team joins the plural one
+    fields:
+      user_id_jwt_field: sub
+      team_ids_jwt_field: team_ids
+      team_id_jwt_field: team_id
+      sync_user_role_and_teams: true
+      fallback_to_db_teams: true
+    claims: {sub: user-1, team_ids: [plural-team], team_id: singular-team}
+    user: {user_id: user-1, teams: []}
+env: {}
+compare: {ignore: []}

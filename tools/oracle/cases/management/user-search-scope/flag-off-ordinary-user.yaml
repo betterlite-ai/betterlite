@@ -1,0 +1,28 @@
+# The flag is absent, false, and false again with a query team: none of the three scopes the search.
+kind: helper
+name: user-search-scope-flag-off-ordinary-user
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {}
+        memberships: []
+        teams: []
+        rows:
+          - {user_id: u1, user_email: u1@example.com}
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: bob}
+        settings: {scope_user_search_to_org: false}
+        memberships: []
+        teams: []
+        rows: []
+        params: {team_id: team-x, search: bob, page: 1, page_size: 50}
+      - caller: {}
+        settings: {scope_user_search_to_org: false}
+        memberships: []
+        teams: []
+        rows:
+          - {user_id: u2, user_email: null}
+        params: {user_id: u2, page: 1, page_size: 10}
+env: {}
+compare: {ignore: []}
