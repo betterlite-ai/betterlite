@@ -65,11 +65,14 @@ impl CreationAudit for AuditService {
     }
 }
 
-pub async fn write_audits<B: Collaborators>(
+pub async fn write_audits<B>(
     backend: &B,
     context: &AuditContext<'_>,
     created: &[PreparedUser],
-) -> Result<(), CreateError<B::Error>> {
+) -> Result<(), CreateError<B::Error>>
+where
+    B: Collaborators,
+{
     if created.is_empty() {
         return Ok(());
     }

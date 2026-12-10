@@ -44,12 +44,15 @@ fn request_fields(user: &PendingUser) -> Result<BTreeMap<String, JsonData>, Deco
     Ok(fields)
 }
 
-pub async fn prepare<B: Collaborators>(
+pub(super) async fn prepare<B>(
     backend: &B,
     pending: Vec<PendingUser>,
     settings: &Settings,
     defaults: Option<&DefaultUserParams>,
-) -> (Vec<PreparedUser>, Vec<RowFailure>) {
+) -> (Vec<PreparedUser>, Vec<RowFailure>)
+where
+    B: Collaborators,
+{
     let mut prepared = Vec::new();
     let mut failures = Vec::new();
     for user in pending {
@@ -80,12 +83,15 @@ pub async fn prepare<B: Collaborators>(
     (prepared, failures)
 }
 
-async fn prepare_one<B: Collaborators>(
+async fn prepare_one<B>(
     backend: &B,
     user: &PendingUser,
     settings: &Settings,
     defaults: Option<&DefaultUserParams>,
-) -> Result<UserRow, CreateError<B::Error>> {
+) -> Result<UserRow, CreateError<B::Error>>
+where
+    B: Collaborators,
+{
     let mut fields = request_fields(user)?;
     update_new_user_params(
         settings,
@@ -100,7 +106,10 @@ async fn prepare_one<B: Collaborators>(
     Ok(decode_group(&fields)?)
 }
 
-fn error_kind<B: Collaborators>(error: &CreateError<B::Error>) -> &str {
+fn error_kind<B>(error: &CreateError<B::Error>) -> &str
+where
+    B: Collaborators,
+{
     match error {
         CreateError::Collaborator(source) => B::error_kind(source),
         CreateError::Decode(_) => "ValidationError",

@@ -34,31 +34,35 @@ pub enum Step {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct Input {
-    #[serde(default)]
     pub users: Vec<TypedValue>,
-    #[serde(default = "default_caller_role")]
     pub caller_role: Option<UserRole>,
-    #[serde(default)]
     pub defaults: Option<IndexMap<String, JsonData>>,
-    #[serde(default)]
     pub stored: Vec<StoredUser>,
-    #[serde(default)]
     pub teams: Vec<LiteLLMTeamTable>,
-    #[serde(default)]
     pub failures: BTreeMap<Step, Vec<String>>,
-    #[serde(default)]
     pub prepare_extra: BTreeMap<String, JsonData>,
-    #[serde(default)]
     pub billable: u64,
-    #[serde(default)]
     pub key_response: Option<TypedValue>,
-    #[serde(default)]
     pub http_error: Option<JsonData>,
 }
 
-const fn default_caller_role() -> Option<UserRole> {
-    Some(UserRole::ProxyAdmin)
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            users: Vec::new(),
+            caller_role: Some(UserRole::ProxyAdmin),
+            defaults: None,
+            stored: Vec::new(),
+            teams: Vec::new(),
+            failures: BTreeMap::new(),
+            prepare_extra: BTreeMap::new(),
+            billable: 0,
+            key_response: None,
+            http_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

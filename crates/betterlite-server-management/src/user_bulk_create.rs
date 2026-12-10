@@ -146,10 +146,13 @@ impl<B: Collaborators, Gauge: Collector + Send + Sync> Service<'_, B, Gauge> {
     }
 }
 
-fn response<E: Error + 'static>(
+fn response<E>(
     mut results: BTreeMap<usize, UserCreateResult>,
     failures: Vec<RowFailure>,
-) -> Result<BulkNewUserResponse, CreateError<E>> {
+) -> Result<BulkNewUserResponse, CreateError<E>>
+where
+    E: Error + 'static,
+{
     for failure in failures {
         results.insert(
             failure.index,

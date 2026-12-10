@@ -11,18 +11,21 @@ use super::error::CreateError;
 use super::partition::normalized_email;
 use super::ports::Collaborators;
 
-pub struct Preflight {
+pub(super) struct Preflight {
     pub creatable: Vec<PendingUser>,
     pub failures: Vec<RowFailure>,
     pub teams: BTreeMap<String, LiteLLMTeamTable>,
 }
 
-pub async fn preflight<B: Collaborators>(
+pub(super) async fn preflight<B>(
     backend: &B,
     pending: Vec<PendingUser>,
     caller: &TeamCaller,
     access: &TeamAccess,
-) -> Result<Preflight, CreateError<B::Error>> {
+) -> Result<Preflight, CreateError<B::Error>>
+where
+    B: Collaborators,
+{
     let (existing_ids, existing_emails) = conflicts(backend, &pending).await?;
     let teams = load_teams(backend, &pending).await?;
     let checks = try_join_all(
@@ -65,9 +68,9 @@ fn classify(
     let mut creatable = Vec::new();
     let mut failures = Vec::new();
     for user in pending {
-        let error = db_failure(&user, existing_ids, existing_emails)
+        let failure = db_failure(&user, existing_ids, existing_emails)
             .or_else(|| team_errors(&user, teams, denied));
-        if let Some(error) = error {
+        if let Some(error) = failure {
             failures.push(RowFailure {
                 index: user.index,
                 user_id: Some(user.user_id),
@@ -81,10 +84,13 @@ fn classify(
     (creatable, failures)
 }
 
-async fn load_teams<B: Collaborators>(
+async fn load_teams<B>(
     backend: &B,
     pending: &[PendingUser],
-) -> Result<BTreeMap<String, LiteLLMTeamTable>, CreateError<B::Error>> {
+) -> Result<BTreeMap<String, LiteLLMTeamTable>, CreateError<B::Error>>
+where
+    B: Collaborators,
+{
     let ids: Vec<String> = pending
         .iter()
         .flat_map(|user| user.teams.iter().map(|team| team.team_id.clone()))
@@ -104,10 +110,13 @@ async fn load_teams<B: Collaborators>(
         .collect())
 }
 
-async fn conflicts<B: Collaborators>(
+async fn conflicts<B>(
     backend: &B,
     pending: &[PendingUser],
-) -> Result<(BTreeSet<String>, BTreeSet<String>), CreateError<B::Error>> {
+) -> Result<(BTreeSet<String>, BTreeSet<String>), CreateError<B::Error>>
+where
+    B: Collaborators,
+{
     if pending.is_empty() {
         return Ok((BTreeSet::new(), BTreeSet::new()));
     }
@@ -174,10 +183,10 @@ fn team_errors(
         .teams
         .iter()
         .filter_map(|team| {
-            if !teams.contains_key(&team.team_id) {
-                Some(format!("Team id={} does not exist", team.team_id))
-            } else {
+            if teams.contains_key(&team.team_id) {
                 denied.get(&team.team_id).cloned()
+            } else {
+                Some(format!("Team id={} does not exist", team.team_id))
             }
         })
         .collect();

@@ -20,6 +20,7 @@ use betterlite_server_base::audit_events::sink::{
     AuditClock, AuditLogRepository, AuditRepositoryError,
 };
 use chrono::{DateTime, FixedOffset};
+use tokio::task::yield_now;
 
 use crate::audit::service::{AuditService, AuditServiceDeps};
 use crate::user_bulk_create::audit::CreationAudit as _;
@@ -33,7 +34,7 @@ impl AuditLogRepository for AuditRecorder {
         true
     }
     async fn insert_audit_log(&self, record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.0.lock().unwrap().push(record.clone());
         Ok(())
     }

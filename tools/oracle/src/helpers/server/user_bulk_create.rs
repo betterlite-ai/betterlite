@@ -27,7 +27,10 @@ impl Helper for Op {
     }
 }
 
-fn runtime_error<E: Display>(error: E) -> Box<HelperError> {
+fn runtime_error<E>(error: E) -> Box<HelperError>
+where
+    E: Display,
+{
     Box::new(HelperError {
         class: "RuntimeError".to_owned(),
         status: None,

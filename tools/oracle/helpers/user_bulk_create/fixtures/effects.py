@@ -9,7 +9,7 @@ from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 
-from user_bulk_create.fixtures.state import State
+from .state import State
 
 
 class UserIdentity(TypedDict):

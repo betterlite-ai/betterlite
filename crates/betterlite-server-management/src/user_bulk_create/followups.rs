@@ -19,19 +19,22 @@ use crate::user_contracts::bulk_new::UserCreateResult;
 use super::key::KeyInput;
 use super::ports::{Collaborators, KeyResponse, OrganizationCall};
 
-pub struct CreatedUser<'user> {
-    pub prepared: &'user PreparedUser,
-    pub teams: Vec<String>,
-    pub key: Option<SecretString>,
-    pub errors: Vec<String>,
+struct CreatedUser<'user> {
+    prepared: &'user PreparedUser,
+    teams: Vec<String>,
+    key: Option<SecretString>,
+    errors: Vec<String>,
 }
 
-pub async fn followups<B: Collaborators>(
+pub(super) async fn followups<B>(
     backend: &B,
     caller: &UserAPIKeyAuth,
     created: &[PreparedUser],
     writes: &IndexMap<String, TeamWrite>,
-) -> Result<BTreeMap<usize, UserCreateResult>, BulkWriteError> {
+) -> Result<BTreeMap<usize, UserCreateResult>, BulkWriteError>
+where
+    B: Collaborators,
+{
     let keyed: Vec<&PreparedUser> = created
         .iter()
         .filter(|user| user.pending.request.request.auto_create_key)
@@ -54,12 +57,15 @@ pub async fn followups<B: Collaborators>(
     finish::<B>(created, writes, &mut keys, &mut organizations)
 }
 
-fn finish<B: Collaborators>(
+fn finish<B>(
     created: &[PreparedUser],
     writes: &IndexMap<String, TeamWrite>,
     keys: &mut BTreeMap<&str, Result<KeyResponse, B::Error>>,
     organizations: &mut BTreeMap<&str, Result<(), B::Error>>,
-) -> Result<BTreeMap<usize, UserCreateResult>, BulkWriteError> {
+) -> Result<BTreeMap<usize, UserCreateResult>, BulkWriteError>
+where
+    B: Collaborators,
+{
     let mut results = BTreeMap::new();
     for user in created {
         let (teams, errors) = row_teams(user, writes)?;
@@ -99,11 +105,14 @@ where
         .collect()
 }
 
-async fn add_organizations<B: Collaborators>(
+async fn add_organizations<B>(
     backend: &B,
     caller: &UserAPIKeyAuth,
     user: &PreparedUser,
-) -> Result<(), B::Error> {
+) -> Result<(), B::Error>
+where
+    B: Collaborators,
+{
     for organization_id in user.row.organizations.as_deref().unwrap_or_default() {
         backend
             .add_organization(OrganizationCall {
@@ -126,11 +135,13 @@ async fn add_organizations<B: Collaborators>(
     Ok(())
 }
 
-fn apply_outcomes<B: Collaborators>(
+fn apply_outcomes<B>(
     created: &mut CreatedUser<'_>,
     key: Option<Result<KeyResponse, B::Error>>,
     organizations: Option<Result<(), B::Error>>,
-) {
+) where
+    B: Collaborators,
+{
     match key {
         Some(Ok(response)) => created.key = Some(response.token),
         Some(Err(error)) => created.errors.push(format!(

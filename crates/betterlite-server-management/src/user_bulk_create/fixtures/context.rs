@@ -20,7 +20,7 @@ use crate::user_bulk_create::{Service, Writes};
 use super::types::{FixtureError, Step};
 use super::world::{NoOrgRoles, RecordingGauge, World};
 
-pub struct Context {
+pub(super) struct Context {
     now: DateTime<Utc>,
     reset: BudgetResetSettings,
     database: TimeZoneDatabase,
@@ -33,7 +33,7 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(world: &World) -> Result<Self, FixtureError> {
+    pub(super) fn new(world: &World) -> Result<Self, FixtureError> {
         Ok(Self {
             now: DateTime::from_timestamp(1_777_809_600_i64, 0)
                 .ok_or(FixtureError::Injected { step: Step::Count })?,
@@ -67,11 +67,11 @@ impl Context {
         })
     }
 
-    pub fn service<'a>(
-        &'a self,
-        world: &'a World,
-        caller: &'a UserAPIKeyAuth,
-    ) -> Service<'a, World, RecordingGauge> {
+    pub(super) fn service<'context>(
+        &'context self,
+        world: &'context World,
+        caller: &'context UserAPIKeyAuth,
+    ) -> Service<'context, World, RecordingGauge> {
         Service {
             backend: world,
             caller,

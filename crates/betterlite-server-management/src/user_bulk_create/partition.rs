@@ -92,9 +92,9 @@ pub fn partition_rows(
     let mut pending = Vec::new();
     let mut failures = Vec::new();
     for (index, (item, user_id)) in users.iter().zip(assigned).enumerate() {
-        let error = duplicate_error(item, &user_id, &mut ids, &mut emails)
+        let failure = duplicate_error(item, &user_id, &mut ids, &mut emails)
             .or_else(|| row_error(item, context));
-        if let Some(error) = error {
+        if let Some(error) = failure {
             failures.push(RowFailure {
                 index,
                 user_id: Some(user_id),

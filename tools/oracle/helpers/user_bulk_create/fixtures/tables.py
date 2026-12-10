@@ -4,7 +4,7 @@ from typing import TypedDict
 from litellm.proxy._types import Member
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from user_bulk_create.fixtures.state import State, StoredRow
+from .state import State, StoredRow
 
 
 class Selection(BaseModel):

@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::decode::to_object;
 use secrecy::SecretString;
+use tokio::task::yield_now;
 use uuid::Uuid;
 
 use crate::member_request_contracts::members::OneOrMany;
@@ -52,11 +53,14 @@ impl Collaborators for World {
     }
 
     async fn users_by_ids(&self, ids: &[String]) -> Result<Vec<Identity>, Self::Error> {
-        self.find_users(ids, Lookup::Id).await
+        find_users(self, ids, Lookup::Id).await
     }
 
-    async fn users_by_emails(&self, emails: &[String]) -> Result<Vec<Identity>, Self::Error> {
-        self.find_users(emails, Lookup::Email).await
+    async fn users_by_emails(
+        &self,
+        original_emails: &[String],
+    ) -> Result<Vec<Identity>, Self::Error> {
+        find_users(self, original_emails, Lookup::Email).await
     }
 
     async fn teams(&self, ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, Self::Error> {
@@ -99,6 +103,8 @@ impl Collaborators for World {
                 JsonData::String(permission),
             );
             fields.remove("object_permission");
+        } else {
+            // No permission object was requested.
         }
         fields.extend(self.input.prepare_extra.clone());
         Ok(())
@@ -110,10 +116,10 @@ impl Collaborators for World {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.keys.push(fields);
             state.active = state.active.saturating_add(1);
-            state.peak = state.peak.max(state.active);
-        }
+            state.peak = state.peak.max(state.active)
+        };
         let outcome = self.record(format!("key:{}", input.user_id), Step::Key, input.user_id);
-        tokio::task::yield_now().await;
+        yield_now().await;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.active = state.active.saturating_sub(1);
         drop(state);
@@ -183,32 +189,30 @@ impl Lookup {
     }
 }
 
-impl World {
-    async fn find_users(
-        &self,
-        wanted: &[String],
-        lookup: Lookup,
-    ) -> Result<Vec<Identity>, FixtureError> {
-        let (event, step) = match lookup {
-            Lookup::Id => (format!("ids:{}", wanted.join(",")), Step::Ids),
-            Lookup::Email => (
-                format!("emails:{}:insensitive", wanted.join(",")),
-                Step::Emails,
-            ),
-        };
-        self.record(event, step, "")?;
-        if let Some(database) = &self.database {
-            return identities(database, wanted, matches!(lookup, Lookup::Email)).await;
-        }
-        let mut found = Vec::new();
-        for row in &self.input.stored {
-            if lookup.matches(row, wanted) {
-                found.push(Identity {
-                    user_id: row.user_id.clone(),
-                    user_email: row.user_email.clone(),
-                });
-            }
-        }
-        Ok(found)
+async fn find_users(
+    world: &World,
+    wanted: &[String],
+    lookup: Lookup,
+) -> Result<Vec<Identity>, FixtureError> {
+    let (event, step) = match lookup {
+        Lookup::Id => (format!("ids:{}", wanted.join(",")), Step::Ids),
+        Lookup::Email => (
+            format!("emails:{}:insensitive", wanted.join(",")),
+            Step::Emails,
+        ),
+    };
+    world.record(event, step, "")?;
+    if let Some(database) = &world.database {
+        return identities(database, wanted, matches!(lookup, Lookup::Email)).await;
     }
+    let mut found = Vec::new();
+    for row in &world.input.stored {
+        if lookup.matches(row, wanted) {
+            found.push(Identity {
+                user_id: row.user_id.clone(),
+                user_email: row.user_email.clone(),
+            });
+        }
+    }
+    Ok(found)
 }

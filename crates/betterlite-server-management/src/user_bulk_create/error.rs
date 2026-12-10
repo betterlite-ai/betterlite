@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::num::TryFromIntError;
 
 use betterlite_config::loader::ConfigError;
@@ -8,7 +7,7 @@ use betterlite_server_base::team_access::error::TeamAccessError;
 use crate::bulk_user_write::error::BulkWriteError;
 
 #[derive(Debug, thiserror::Error)]
-pub enum CreateError<E: Error + 'static> {
+pub enum CreateError<E> {
     #[error("{0}")]
     Collaborator(#[source] E),
     #[error("{0}")]

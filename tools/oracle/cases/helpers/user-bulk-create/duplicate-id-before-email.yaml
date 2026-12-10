@@ -27,7 +27,7 @@
   "compare": {
     "ignore": [
       {
-        "pointer": "/response/data/1/error",
+        "pointer": "/value/response/data/1/error",
         "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
       }
     ]

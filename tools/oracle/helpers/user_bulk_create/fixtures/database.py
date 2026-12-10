@@ -6,8 +6,8 @@ from litellm.proxy._types import Member
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue
 
-from user_bulk_create.fixtures.state import State
-from user_bulk_create.fixtures.tables import Memberships, TeamRow, Teams, UserRepo
+from .state import State
+from .tables import Memberships, TeamRow, Teams, UserRepo
 
 
 class Database(PrismaClient):

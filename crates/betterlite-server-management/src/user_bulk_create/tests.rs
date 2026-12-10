@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use uuid::Uuid;
 
 use super::fixtures::types::{Answer, Input};
@@ -48,6 +48,7 @@ use super::fixtures::world::{State, World};
 use super::partition::requested_teams;
 use crate::proxy_request_contracts::user::TeamUserRole;
 use crate::user_contracts::bulk_new::{BulkNewUserItem, BulkNewUserRequest};
+use betterlite_auth::user_roles::UserRole;
 
 async fn answer(body: &str) -> Answer {
     let input: Input = serde_json::from_str(body).unwrap();
@@ -468,7 +469,10 @@ async fn key_response_validation(#[case] key_response: &str, #[case] expected: O
     let response = result.response.unwrap();
     assert!(response.data[0].success);
     assert_eq!(
-        response.data[0].key.as_ref().map(|key| key.expose_secret()),
+        response.data[0]
+            .key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         expected
     );
     assert_eq!(response.data[0].error.is_some(), expected.is_none());
@@ -713,6 +717,14 @@ async fn admin_roles_are_allowed_for_proxy_admin() {
     let result = answer(r#"{"users":[{"user_id":"a","user_role":"proxy_admin"},{"user_id":"b","user_role":"proxy_admin_viewer"}]}"#).await;
     assert_eq!(result.response.unwrap().meta.created, 2);
     assert_eq!(result.persisted, ["a", "b"]);
+}
+
+#[test]
+fn caller_role_defaults_only_when_absent() {
+    let omitted: Input = serde_json::from_str("{}").unwrap();
+    let explicit_null: Input = serde_json::from_str(r#"{"caller_role":null}"#).unwrap();
+    assert_eq!(omitted.caller_role, Some(UserRole::ProxyAdmin));
+    assert_eq!(explicit_null.caller_role, None);
 }
 
 #[tokio::test]

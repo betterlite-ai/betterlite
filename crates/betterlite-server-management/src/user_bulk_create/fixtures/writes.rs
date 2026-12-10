@@ -27,7 +27,7 @@ use super::world::World;
 impl UserTableActions for World {
     async fn create_many(&self, payloads: &[UserCreateData]) -> Result<(), BulkWriteError> {
         self.record("insert".to_owned(), Step::Insert, "")
-            .map_err(|_| BulkWriteError::MissingTeamWrite {
+            .map_err(|_injected| BulkWriteError::MissingTeamWrite {
                 team_id: "insert".to_owned(),
             })?;
         if let Some(database) = &self.database {
@@ -43,6 +43,7 @@ impl UserTableActions for World {
         for row in payloads {
             state.persisted.insert(row.user_id.clone(), row.clone());
         }
+        drop(state);
         Ok(())
     }
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
@@ -51,7 +52,7 @@ impl UserTableActions for World {
             Step::Insert,
             &payload.user_id,
         )
-        .map_err(|_| BulkWriteError::MissingTeamWrite {
+        .map_err(|_injected| BulkWriteError::MissingTeamWrite {
             team_id: "insert".to_owned(),
         })?;
         self.state
@@ -61,22 +62,22 @@ impl UserTableActions for World {
             .insert(payload.user_id.clone(), payload.clone());
         Ok(())
     }
-    async fn find_user_ids(&self, ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
+    async fn find_user_ids(&self, user_ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(state
             .persisted
             .keys()
-            .filter(|id| ids.contains(id))
+            .filter(|id| user_ids.contains(id))
             .cloned()
             .collect())
     }
-    async fn update_teams(&self, user: &str, teams: &TeamsData) -> Result<(), BulkWriteError> {
+    async fn update_teams(&self, user_id: &str, teams: &TeamsData) -> Result<(), BulkWriteError> {
         self.record(
-            format!("detach:{user}:{}", teams.teams.join(",")),
+            format!("detach:{user_id}:{}", teams.teams.join(",")),
             Step::Detach,
-            user,
+            user_id,
         )
-        .map_err(|_| BulkWriteError::MissingTeamWrite {
+        .map_err(|_injected| BulkWriteError::MissingTeamWrite {
             team_id: "detach".to_owned(),
         })?;
         if let Some(database) = &self.database {
@@ -85,7 +86,7 @@ impl UserTableActions for World {
                     pool: database.pool.clone(),
                 },
             }
-            .update_teams(user, teams)
+            .update_teams(user_id, teams)
             .await?;
         }
         if let Some(row) = self
@@ -93,7 +94,7 @@ impl UserTableActions for World {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .persisted
-            .get_mut(user)
+            .get_mut(user_id)
         {
             row.teams.clone_from(&teams.teams);
         }
@@ -111,7 +112,7 @@ impl TeamRosterSession for World {
     ) -> Result<TeamWrite, BulkWriteError> {
         let team_id = &team.fields.base.team_id;
         self.record(format!("roster:{team_id}"), Step::Roster, team_id)
-            .map_err(|_| BulkWriteError::TeamNotFound {
+            .map_err(|_injected| BulkWriteError::TeamNotFound {
                 team_id: team_id.clone(),
             })?;
         if let Some(database) = &self.database {
@@ -171,11 +172,15 @@ impl MetadataFold for World {
 
 #[async_trait]
 impl MemberSpendInvalidation for World {
-    async fn invalidate(&self, user: &str, team: &str) -> Result<(), BulkWriteError> {
-        self.record(format!("publish:{user}:{team}"), Step::Publish, user)
-            .map_err(|_| BulkWriteError::TeamNotFound {
-                team_id: team.to_owned(),
-            })
+    async fn invalidate(&self, user_id: &str, team_id: &str) -> Result<(), BulkWriteError> {
+        self.record(
+            format!("publish:{user_id}:{team_id}"),
+            Step::Publish,
+            user_id,
+        )
+        .map_err(|_injected| BulkWriteError::TeamNotFound {
+            team_id: team_id.to_owned(),
+        })
     }
 }
 
@@ -196,6 +201,6 @@ impl CreationAudit for World {
             Step::Audit,
             &user.user_id,
         )
-        .map_err(|_| AuditError::Refused)
+        .map_err(|_injected| AuditError::Refused)
     }
 }

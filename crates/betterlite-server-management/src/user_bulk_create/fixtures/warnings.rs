@@ -9,7 +9,7 @@ use tracing_subscriber::layer::Context;
 use super::types::Warning;
 use super::world::State;
 
-pub struct Warnings {
+pub(super) struct Warnings {
     pub state: Arc<Mutex<State>>,
 }
 
@@ -28,7 +28,7 @@ impl Visit for Fields {
     }
     fn record_str(&mut self, field: &Field, value: &str) {
         if field.name() == "error" {
-            self.class = value.to_owned();
+            value.clone_into(&mut self.class);
         }
     }
     fn record_u64(&mut self, field: &Field, value: u64) {

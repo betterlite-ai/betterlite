@@ -15,9 +15,10 @@ from litellm.types.proxy.management_endpoints.internal_user_endpoints import (
 from pydantic import JsonValue, TypeAdapter
 
 from user_bulk_create import Input
-from user_bulk_create.fixtures.database import Database, NoOrgRoles, Repositories
-from user_bulk_create.fixtures.effects import Effects, Metrics, MetricsFactory
-from user_bulk_create.fixtures.state import FrozenDateTime, State, Warnings
+
+from .database import Database, NoOrgRoles, Repositories
+from .effects import Effects, Metrics, MetricsFactory
+from .state import FrozenDateTime, State, Warnings
 
 JSON: Final = TypeAdapter(JsonValue)
 USERS: Final = TypeAdapter(list[BulkNewUserItem])
