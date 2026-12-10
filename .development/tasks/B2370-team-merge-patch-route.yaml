@@ -46,6 +46,8 @@ scope:
     - crates/betterlite-server/src/auth/auth_route_policy/**
     - crates/betterlite-server-management/src/team_limits/write.rs
     - crates/betterlite-server-management/src/team_limits/tests.rs
+    - crates/betterlite-db/src/team_rows/validator.rs
+    - crates/betterlite-db/src/team_rows/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2568-L2642
