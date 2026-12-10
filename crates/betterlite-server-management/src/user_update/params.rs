@@ -12,7 +12,6 @@ use betterlite_server_base::management_guards::metadata::METADATA_FIELDS;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::FromPrimitive as _;
 
 use self::model_budget::{normalize_model_budget, validate_model_max_budget};
 use crate::key_patch_fields::{Row, string_of};
@@ -120,21 +119,31 @@ pub fn check_finite_spend(values: &Row) -> Result<(), UserUpdateError> {
 
 fn guard_amount(number: &serde_json::Number) -> Option<GuardAmount> {
     let text = number.to_string();
-    Decimal::from_scientific(&text).map_or_else(
-        |_error| parse_unbounded(&text),
-        |decimal| Some(GuardAmount::Finite(decimal)),
-    )
+    if let Some(decimal) = decimal_from_text(&text) {
+        return Some(GuardAmount::Finite(decimal));
+    }
+    // A JSON number Decimal cannot hold is still one Python parsed into a float, where overflow is infinity.
+    let Ok(value) = text.parse::<f64>() else {
+        return None;
+    };
+    if value.is_nan() {
+        return Some(GuardAmount::Nan);
+    }
+    if value.is_infinite() {
+        return Some(if value.is_sign_negative() {
+            GuardAmount::NegativeInfinity
+        } else {
+            GuardAmount::PositiveInfinity
+        });
+    }
+    None
 }
 
-// A JSON number no Decimal holds is still one Python parsed into a float, where overflow is infinity.
-fn parse_unbounded(text: &str) -> Option<GuardAmount> {
-    match text.parse::<f64>() {
-        Ok(value) if value.is_nan() => Some(GuardAmount::Nan),
-        Ok(value) if value == f64::INFINITY => Some(GuardAmount::PositiveInfinity),
-        Ok(value) if value == f64::NEG_INFINITY => Some(GuardAmount::NegativeInfinity),
-        Ok(value) => Decimal::from_f64(value).map(GuardAmount::Finite),
-        Err(_) => None,
-    }
+// The exact decimal text, with an exponent form only where rust_decimal's plain parser stops.
+fn decimal_from_text(text: &str) -> Option<Decimal> {
+    Decimal::from_str_exact(text)
+        .or_else(|_error| Decimal::from_scientific(text))
+        .ok()
 }
 
 fn is_empty_like(value: &JsonData) -> bool {

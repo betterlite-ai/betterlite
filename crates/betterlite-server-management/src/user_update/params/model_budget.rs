@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use rust_decimal::Decimal;
-use rust_decimal::prelude::FromPrimitive as _;
 
+use super::decimal_from_text;
 use crate::user_update::error::UserUpdateError;
 
 const MODEL_BUDGET_TARGET: &str = "dict[str,float|BudgetConfig]";
@@ -40,10 +39,10 @@ pub(super) fn normalize_model_budget(value: JsonData) -> JsonData {
 
 fn validate_model_budget_entry(model: &str, entry: &JsonData) -> Result<(), UserUpdateError> {
     match entry {
-        JsonData::Number(number) => finite_number_text(&number.to_string())
+        JsonData::Number(number) => decimal_from_text(&number.to_string())
             .map(|_amount| ())
             .ok_or_else(|| invalid_model_budget(model)),
-        JsonData::String(text) => finite_number_text(text)
+        JsonData::String(text) => decimal_from_text(text)
             .map(|_amount| ())
             .ok_or_else(|| invalid_model_budget(model)),
         JsonData::Object(fields) => validate_budget_config(model, fields),
@@ -63,7 +62,7 @@ fn validate_budget_config(
             ("max_budget" | "budget_limit" | "tpm_limit" | "rpm_limit", JsonData::Null)
             | ("budget_duration" | "time_period", JsonData::Null | JsonData::String(_)) => true,
             ("max_budget" | "budget_limit", JsonData::Number(number)) => {
-                finite_number_text(&number.to_string()).is_some()
+                decimal_from_text(&number.to_string()).is_some()
             }
             ("tpm_limit" | "rpm_limit", JsonData::Number(number)) => integer_of(number).is_some(),
             (
@@ -94,23 +93,15 @@ fn validate_budget_config(
     Ok(())
 }
 
-fn finite_number_text(text: &str) -> Option<Decimal> {
-    Decimal::from_scientific(text)
-        .ok()
-        .or_else(|| text.parse::<f64>().ok().and_then(Decimal::from_f64))
-}
-
 fn integer_of(number: &serde_json::Number) -> Option<i64> {
     if let Some(value) = number.as_i64() {
         return Some(value);
     }
-    let value = number.as_f64()?;
-    if value.fract() != 0.0_f64 {
+    let decimal = decimal_from_text(&number.to_string())?;
+    if decimal.trunc() != decimal {
         return None;
     }
-    let decimal = Decimal::from_f64(value)?;
-    let whole: i64 = decimal.try_into().ok()?;
-    Some(whole)
+    decimal.try_into().ok()
 }
 
 fn invalid_model_budget(model: &str) -> UserUpdateError {
