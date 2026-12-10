@@ -106,6 +106,7 @@ scope:
     - crates/betterlite-server/src/routes.rs
     - crates/betterlite-server/src/routes/key_regenerate/wiring.rs
     - crates/betterlite-server/src/routes/key_management/generation.rs
+    - crates/betterlite-server/src/routes/key_block.rs
     - crates/betterlite-server/src/routes/key_block/deps.rs
   lint_tables: false
 references:
