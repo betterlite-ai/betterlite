@@ -209,7 +209,20 @@ where
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     let Some(settlement_parts) = settlement else {
-        return no_settlement(spend_counter_cache, reservations_enabled);
+        if reservations_enabled {
+            return Err(BudgetServicesError::MissingSettlementBackend);
+        }
+        let settlement = Arc::new(NoSettlement);
+        return Ok(SettlementPorts {
+            settlement: Arc::<NoSettlement>::clone(&settlement),
+            releaser: Arc::<NoSettlement>::clone(&settlement),
+            spend: Some(SpendCounters {
+                reader: Arc::new(SpendCounterCache {
+                    cache: spend_counter_cache,
+                }),
+                writer: Arc::<NoSettlement>::clone(&settlement),
+            }),
+        });
     };
     let engine = Arc::new(SpendCounterEngine {
         writes: Arc::new(SpendCounterWrites {
@@ -223,39 +236,9 @@ where
         reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
     };
-    Ok(ports(engine, spend))
-}
-
-fn no_settlement<Memory>(
-    spend_counter_cache: Arc<DualCache<Memory>>,
-    reservations_enabled: bool,
-) -> Result<SettlementPorts, BudgetServicesError>
-where
-    Memory: MemoryCacheOps + 'static,
-{
-    if reservations_enabled {
-        return Err(BudgetServicesError::MissingSettlementBackend);
-    }
-    let settlement = Arc::new(NoSettlement);
-    let spend = SpendCounters {
-        reader: Arc::new(SpendCounterCache {
-            cache: spend_counter_cache,
-        }),
-        writer: Arc::<NoSettlement>::clone(&settlement),
-    };
-    Ok(ports(settlement, spend))
-}
-
-// both backends hand the release layer the same three ports over their own engine
-fn ports<Engine>(engine: Arc<Engine>, spend: SpendCounters) -> SettlementPorts
-where
-    Engine: ReservationSettlement
-        + ReservationReleaser<Reservation = ReservationHandle, Error = SettlementError>
-        + 'static,
-{
-    SettlementPorts {
-        settlement: Arc::<Engine>::clone(&engine),
-        releaser: Arc::<Engine>::clone(&engine),
+    Ok(SettlementPorts {
+        settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+        releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
-    }
+    })
 }

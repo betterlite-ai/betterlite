@@ -314,7 +314,7 @@ async fn management_success_emits_a_span_with_the_callers_parent() {
     });
     let mut state = route_state(reader);
     state.management = Some(transport);
-    let mut request = Request::get("/user/info?user_id=u1")
+    let mut request = Request::get("/v2/user/info?user_id=u1")
         .body(Body::empty())
         .unwrap();
     request.extensions_mut().insert(RequestParentSpan(parent));
@@ -324,7 +324,7 @@ async fn management_success_emits_a_span_with_the_callers_parent() {
     assert_eq!(spans.len(), 1, "the success hook runs once");
     let span = spans.first().expect("the recorded span");
     assert_eq!(span.hook, SpanHook::Success);
-    assert_eq!(span.route, "user_info");
+    assert_eq!(span.route, "user_info_v2");
     assert_eq!(
         span.parent.as_ref().map(SpanContext::trace_id),
         Some(trace_id)

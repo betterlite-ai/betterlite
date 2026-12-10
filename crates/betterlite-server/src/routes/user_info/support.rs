@@ -9,12 +9,15 @@ use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_token_route::DetailBody;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_contracts::decode_user_info_query;
 use betterlite_server_management::user_info::UserInfoRequest;
 use betterlite_server_management::user_info::error::UserInfoError;
@@ -28,13 +31,17 @@ use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
 use super::usage;
-use super::{Projection, RouteResponse};
+use super::{Projection, RouteResponse, SpanTransport};
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
-use crate::management_effects::wrapper::{ManagementFailure, default_management_auth};
+use crate::management_effects::wrapper::{
+    ManagementCall, ManagementDeps, ManagementFailure, NoEffects, SystemClock,
+    default_management_auth, management_endpoint_wrapper,
+};
+use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::state::ServerState;
 
@@ -156,6 +163,49 @@ pub(super) async fn projection_outcome(
         )),
     };
     Ok(response)
+}
+
+// The wrapper owns the hook dispatch: build its call and deps, then map its outcome to the response.
+#[cfg_attr(test, mutants::skip)]
+pub(super) async fn run_projection(
+    outcome: &Outcome<'_>,
+    inputs: &RouteInputs,
+    management: Option<&SpanTransport>,
+    projection: Projection,
+    parent: Option<&LiveSpan>,
+) -> Response {
+    let body_settings = &outcome.server.config.sections.request_body;
+    let limits = ApiLimits::default();
+    let effects = NoEffects;
+    let deps = ManagementDeps {
+        alert: Option::<&NoEffects>::None,
+        span: ManagementSpanDeps {
+            transport: management,
+            otel_v2_enabled: outcome.server.callback_loggers.otel_v2_enabled,
+            body_settings,
+            limits: &limits,
+        },
+        cache: &effects,
+        default_auth: &inputs.default_auth,
+        clock: Arc::new(SystemClock),
+    };
+    let call = ManagementCall {
+        function_name: projection.function_name(),
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: inputs.source_key.as_ref(),
+        parent_otel_span: parent,
+        http_request: None,
+    };
+    let handler = async {
+        projection_outcome(outcome, projection)
+            .await
+            .map_err(|error| failure(outcome.server, &error))
+    };
+    match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
+        Ok(response) => Json(response).into_response(),
+        Err(response) => response,
+    }
 }
 
 // Every user-info error keeps LiteLLM's classes: an HTTPException detail, or an ordinary exception text.

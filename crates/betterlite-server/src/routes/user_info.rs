@@ -7,23 +7,20 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Extension;
-use axum::Json;
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::Uri;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_invalidation::clock::{
     InvalidationClock, SystemClock as InvalidationSystemClock,
 };
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use betterlite_server_management::proxy_request_contracts::user::info::{
     UserInfoResponse, UserInfoV2Response,
@@ -37,10 +34,7 @@ use tokio_util::task::TaskTracker;
 use crate::app::callbacks::telemetry::ManagementTelemetry;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::management_effects::wrapper::{
-    ManagementCall, ManagementDeps, NoEffects, SystemClock, management_endpoint_wrapper,
-};
-use crate::management_payload::otel_span::{ManagementSpanDeps, ManagementSpanTransport};
+use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
@@ -181,30 +175,6 @@ async fn user_info(
         Ok(inputs) => inputs,
         Err(response) => return *response,
     };
-    let projection = Projection::of(uri.path());
-    let body_settings = &state.server.config.sections.request_body;
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = ManagementDeps {
-        alert: Option::<&NoEffects>::None,
-        span: ManagementSpanDeps {
-            transport: state.management.as_deref(),
-            otel_v2_enabled: state.server.callback_loggers.otel_v2_enabled,
-            body_settings,
-            limits: &limits,
-        },
-        cache: &effects,
-        default_auth: &inputs.default_auth,
-        clock: Arc::new(SystemClock),
-    };
-    let call = ManagementCall {
-        function_name: projection.function_name(),
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: inputs.source_key.as_ref(),
-        parent_otel_span: parent.as_ref().map(|extension| &extension.0.0),
-        http_request: None,
-    };
     let outcome = support::Outcome {
         server: state.server.as_ref(),
         database: state.database.as_ref(),
@@ -218,15 +188,14 @@ async fn user_info(
         request: &inputs.request,
         availability: Availability::default(),
     };
-    let handler = async {
-        support::projection_outcome(&outcome, projection)
-            .await
-            .map_err(|error| support::failure(outcome.server, &error))
-    };
-    match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
-        Ok(response) => Json(response).into_response(),
-        Err(response) => response,
-    }
+    support::run_projection(
+        &outcome,
+        &inputs,
+        state.management.as_deref(),
+        Projection::of(uri.path()),
+        parent.as_ref().map(|extension| &extension.0.0),
+    )
+    .await
 }
 
 mod tests;

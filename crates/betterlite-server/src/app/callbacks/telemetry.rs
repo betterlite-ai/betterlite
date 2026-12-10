@@ -7,10 +7,13 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_error::normalize::Normalizer;
-use betterlite_http::otlp_client::OtlpClient;
-use betterlite_http::tls::websocket_client_config;
-use betterlite_logging::otel::config::{OtlpHttpTls, Signal, resolve_otlp_http_tls};
+use betterlite_error::normalize::{NormalizeError, Normalizer};
+use betterlite_http::otlp_client::{OtlpClient, OtlpClientError};
+use betterlite_http::tls::{TlsError, websocket_client_config};
+use betterlite_logging::otel::config::{
+    OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
+};
+use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
 use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
     LegacyLifecycle, LegacyLifecycleOptions,
@@ -37,8 +40,16 @@ use crate::management_payload::otel_span::ManagementSpanTransport;
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
-    #[error("the management span telemetry could not be built: {0}")]
-    Build(String),
+    #[error("the management span normalizer could not be built: {0}")]
+    Normalizer(#[source] NormalizeError),
+    #[error("the legacy otel providers could not be built: {0}")]
+    Init(#[source] LegacyExporterError),
+    #[error("the otlp endpoint tls settings could not be resolved: {0}")]
+    ResolveTls(#[source] OTelConfigError),
+    #[error("the otlp client tls could not be configured: {0}")]
+    Tls(#[source] TlsError),
+    #[error("the otlp client could not be built: {0}")]
+    Client(#[source] OtlpClientError),
 }
 
 // B3858's legacy management hooks behind B865's transport port
@@ -114,7 +125,7 @@ pub fn management_transport(
         return Ok(None);
     }
     let error_info = ErrorInformationConfig {
-        normalizer: Normalizer::new().map_err(|error| TelemetryError::Build(error.to_string()))?,
+        normalizer: Normalizer::new().map_err(TelemetryError::Normalizer)?,
         redactor: None,
         log_client_error_tracebacks: false,
     };
@@ -159,8 +170,7 @@ fn build_lifecycle(
         injected: InjectedProviders::default(),
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
-    let otel = init_legacy_otel(init, &otel_environment)
-        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
     Ok(LegacyLifecycle::from_otel(
         otel,
         LegacyLifecycleOptions::default(),
@@ -185,16 +195,15 @@ fn exporter_client(
     signal: Signal,
     policy: &Arc<ProxyPolicy>,
 ) -> Result<Arc<OtlpClient>, TelemetryError> {
-    let wire = resolve_otlp_http_tls(config, environment, signal)
-        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    let wire =
+        resolve_otlp_http_tls(config, environment, signal).map_err(TelemetryError::ResolveTls)?;
     let verification = match wire {
         OtlpHttpTls::NoVerify => Verification::Disabled,
         OtlpHttpTls::CertificateFile(path) => Verification::CaFile(path),
         OtlpHttpTls::DefaultVerified => Verification::Enabled,
     };
-    let tls = websocket_client_config(&verification)
-        .map_err(|error| TelemetryError::Build(error.to_string()))?;
+    let tls = websocket_client_config(&verification).map_err(TelemetryError::Tls)?;
     OtlpClient::with_tls(tls, policy)
         .map(Arc::new)
-        .map_err(|error| TelemetryError::Build(error.to_string()))
+        .map_err(TelemetryError::Client)
 }
