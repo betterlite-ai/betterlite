@@ -83,6 +83,42 @@ pub enum CompatibleIdentity {
     Bytez,
 }
 
+impl CompatibleIdentity {
+    fn resolve_key(
+        self,
+        settings: &Settings,
+        api_base: Option<&str>,
+        api_key: Option<&SecretString>,
+    ) -> Option<SecretString> {
+        match self {
+            Self::Compactifai => {
+                let (_, host_key) = settings
+                    .host_identity
+                    .resolve_compactifai(api_base, api_key);
+                first_secret([Some(&host_key), settings.api_key.as_ref(), None, None])
+            }
+            Self::Cometapi => first_secret([
+                api_key,
+                settings.cometapi_key.as_ref(),
+                settings.cometapi_credentials.api_key.as_ref(),
+                settings.api_key.as_ref(),
+            ]),
+            Self::Gdc => first_secret([
+                api_key,
+                settings.gdc_key.as_ref(),
+                settings.gdc_api_key_environment.as_ref(),
+                settings.api_key.as_ref(),
+            ]),
+            Self::Bytez => first_secret([
+                api_key,
+                settings.bytez_key.as_ref(),
+                settings.bytez_api_key_environment.as_ref(),
+                settings.api_key.as_ref(),
+            ]),
+        }
+    }
+}
+
 impl Settings {
     // LiteLLM's chains fall through empty values: explicit, global or leaf setting, environment alias.
     #[must_use]
@@ -93,7 +129,7 @@ impl Settings {
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
         let base = self.identity_base(identity, api_base, api_key);
-        let key = self.identity_key(identity, api_base, api_key);
+        let key = identity.resolve_key(self, api_base, api_key);
         (base, key)
     }
 
@@ -129,38 +165,6 @@ impl Settings {
                 ])
             }
             CompatibleIdentity::Bytez => None,
-        }
-    }
-
-    fn identity_key(
-        &self,
-        identity: CompatibleIdentity,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> Option<SecretString> {
-        match identity {
-            CompatibleIdentity::Compactifai => {
-                let (_, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
-                first_secret([Some(&host_key), self.api_key.as_ref(), None, None])
-            }
-            CompatibleIdentity::Cometapi => first_secret([
-                api_key,
-                self.cometapi_key.as_ref(),
-                self.cometapi_credentials.api_key.as_ref(),
-                self.api_key.as_ref(),
-            ]),
-            CompatibleIdentity::Gdc => first_secret([
-                api_key,
-                self.gdc_key.as_ref(),
-                self.gdc_api_key_environment.as_ref(),
-                self.api_key.as_ref(),
-            ]),
-            CompatibleIdentity::Bytez => first_secret([
-                api_key,
-                self.bytez_key.as_ref(),
-                self.bytez_api_key_environment.as_ref(),
-                self.api_key.as_ref(),
-            ]),
         }
     }
 }
