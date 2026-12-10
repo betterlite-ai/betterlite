@@ -13,6 +13,7 @@ use betterlite_core::agents::json::AgentJson;
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_base::management_rbac::AGENTS_DISABLED;
 use betterlite_server_management::key_management::flow::DATABASE_MESSAGE;
+use rstest::rstest;
 
 use self::support::FakeFeature;
 use self::support::FakeReads;
@@ -65,15 +66,6 @@ fn deny() -> FakeFeature {
     FakeFeature { denial: true }
 }
 
-fn body_for(method: &str) -> Option<&'static str> {
-    match method {
-        "PATCH" => Some(PATCH_BODY),
-        "DELETE" => None,
-        "PUT" => Some(REPLACE_BODY),
-        _ => Some(CREATE_BODY),
-    }
-}
-
 #[derive(serde::Deserialize)]
 struct ErrorBody {
     detail: TestDetail,
@@ -100,24 +92,25 @@ fn detail_object(reply: &Reply) -> String {
     }
 }
 
+#[rstest]
+#[case::post("POST", POST_PATH)]
+#[case::put("PUT", AGENT_PATH)]
+#[case::patch("PATCH", AGENT_PATH)]
+#[case::delete("DELETE", AGENT_PATH)]
 #[tokio::test]
-async fn every_write_route_requires_an_authenticated_caller() {
-    for (method, path) in [
-        ("POST", POST_PATH),
-        ("PUT", AGENT_PATH),
-        ("PATCH", AGENT_PATH),
-        ("DELETE", AGENT_PATH),
-    ] {
-        let reply = send(
-            state(store(), reads(None), urls(), registry(), allow()),
-            method,
-            path,
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
-    }
+async fn every_write_route_requires_an_authenticated_caller(
+    #[case] method: &str,
+    #[case] path: &str,
+) {
+    let reply = send(
+        state(store(), reads(None), urls(), registry(), allow()),
+        method,
+        path,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
 }
 
 #[tokio::test]
@@ -143,26 +136,28 @@ async fn a_body_that_does_not_fit_answers_422_before_the_feature_check() {
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+#[rstest]
+#[case::post("POST", POST_PATH, Some(CREATE_BODY))]
+#[case::put("PUT", AGENT_PATH, Some(REPLACE_BODY))]
+#[case::patch("PATCH", AGENT_PATH, Some(PATCH_BODY))]
+#[case::delete("DELETE", AGENT_PATH, None)]
 #[tokio::test]
-async fn the_feature_check_answers_before_the_admin_check() {
+async fn the_feature_check_answers_before_the_admin_check(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] body: Option<&str>,
+) {
     let user = caller(USER, Some("user-1"));
-    for (method, path) in [
-        ("POST", POST_PATH),
-        ("PUT", AGENT_PATH),
-        ("PATCH", AGENT_PATH),
-        ("DELETE", AGENT_PATH),
-    ] {
-        let reply = send(
-            state(store(), reads(None), urls(), registry(), deny()),
-            method,
-            path,
-            body_for(method),
-            Some(&user),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
-        assert_eq!(detail_object(&reply), AGENTS_DISABLED, "{method} {path}");
-    }
+    let reply = send(
+        state(store(), reads(None), urls(), registry(), deny()),
+        method,
+        path,
+        body,
+        Some(&user),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
+    assert_eq!(detail_object(&reply), AGENTS_DISABLED, "{method} {path}");
 }
 
 #[tokio::test]
@@ -183,38 +178,47 @@ async fn a_non_admin_answers_the_management_denial_before_the_database_check() {
     );
 }
 
+#[rstest]
+#[case::post("POST", POST_PATH, Some(CREATE_BODY))]
+#[case::delete("DELETE", AGENT_PATH, None)]
 #[tokio::test]
-async fn post_and_delete_without_a_database_answer_the_prisma_text() {
+async fn post_and_delete_without_a_database_answer_the_prisma_text(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] body: Option<&str>,
+) {
     let admin = caller(ADMIN, Some("admin-1"));
-    for (method, path) in [("POST", POST_PATH), ("DELETE", AGENT_PATH)] {
-        let reply = send(
-            state(store(), no_database(), urls(), registry(), allow()),
-            method,
-            path,
-            body_for(method),
-            Some(&admin),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{method}");
-        assert_eq!(detail_text(&reply), PRISMA_TEXT, "{method}");
-    }
+    let reply = send(
+        state(store(), no_database(), urls(), registry(), allow()),
+        method,
+        path,
+        body,
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{method}");
+    assert_eq!(detail_text(&reply), PRISMA_TEXT, "{method}");
 }
 
+#[rstest]
+#[case::put("PUT", Some(REPLACE_BODY))]
+#[case::patch("PATCH", Some(PATCH_BODY))]
 #[tokio::test]
-async fn put_and_patch_without_a_database_answer_the_db_not_connected_text() {
+async fn put_and_patch_without_a_database_answer_the_db_not_connected_text(
+    #[case] method: &str,
+    #[case] body: Option<&str>,
+) {
     let admin = caller(ADMIN, Some("admin-1"));
-    for (method, path) in [("PUT", AGENT_PATH), ("PATCH", AGENT_PATH)] {
-        let reply = send(
-            state(store(), no_database(), urls(), registry(), allow()),
-            method,
-            path,
-            body_for(method),
-            Some(&admin),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{method}");
-        assert_eq!(detail_text(&reply), DATABASE_MESSAGE, "{method}");
-    }
+    let reply = send(
+        state(store(), no_database(), urls(), registry(), allow()),
+        method,
+        AGENT_PATH,
+        body,
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{method}");
+    assert_eq!(detail_text(&reply), DATABASE_MESSAGE, "{method}");
 }
 
 #[tokio::test]

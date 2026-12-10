@@ -24,6 +24,7 @@ use crate::agent_endpoints::agent_listing::error::ListingRefusal;
 use crate::agent_endpoints::agent_reads::AgentReads;
 use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
 use crate::agent_endpoints::identity_admin::issuers::IdentitySettings;
+// ast-grep-ignore: no-long-names - B4781's shared management check keeps its published name
 use crate::agent_endpoints::identity_admin::permission::check_agent_management_permission;
 
 // Every dependency of the four routes, built once when the server mounts the agents API.
@@ -147,6 +148,7 @@ where
     if let Err(error) = state.features.check(&context.principal).await {
         return Err(ListingRefusal::Feature(error).into_response());
     }
+    // ast-grep-ignore: no-long-names - B4781's shared management check keeps its published name
     if let Err(error) = check_agent_management_permission(auth) {
         return Err(error.into_response());
     }

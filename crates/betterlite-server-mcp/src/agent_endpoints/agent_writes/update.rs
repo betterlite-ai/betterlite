@@ -25,6 +25,7 @@ use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
 use crate::agent_endpoints::identity_admin::error::IdentityAdminError;
 use crate::agent_endpoints::identity_admin::issuers::IdentitySettings;
 use crate::agent_endpoints::identity_admin::validate::IdentityRequest;
+// ast-grep-ignore: no-long-names - B4781's request check keeps its published name
 use crate::agent_endpoints::identity_admin::validate::validate_managed_identity_request;
 
 const UNKNOWN_UPDATER: &str = "unknown";
@@ -153,6 +154,7 @@ fn check_existing_agent(
     legacy: Option<&BTreeMap<String, AgentJson>>,
     existing: &AgentResponse,
 ) -> Result<(), Response> {
+    // ast-grep-ignore: no-long-names - B4781's request check keeps its published name
     if let Err(error) = validate_managed_identity_request(&identity, Some(existing), settings) {
         return Err(error.into_response());
     }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
+use rstest::rstest;
 
 use crate::agent_endpoints::agent_writes::tests::support::FakeFeature;
 use crate::agent_endpoints::agent_writes::tests::support::FakeReads;
@@ -107,27 +108,28 @@ async fn patch_answers_404_with_the_same_text() {
     assert_eq!(detail(&reply), "Agent with ID agent-1 not found");
 }
 
+#[rstest]
+#[case::put("PUT")]
+#[case::patch("PATCH")]
 #[tokio::test]
-async fn put_and_patch_validate_the_identity_against_the_stored_binding() {
-    for (method, body) in [("PUT", RENAME_BODY), ("PATCH", RENAME_BODY)] {
-        let fake_store = store(OLD_AGENT);
-        let reply = write(
-            method,
-            body,
-            reads(Some(BOUND_AGENT)),
-            Arc::clone(&fake_store),
-            registry(),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{method}");
-        assert_eq!(
-            detail(&reply),
-            "Configure trusted JWT issuer and audience validation for this Entra tenant first",
-            "{method}"
-        );
-        assert!(fake_store.records().updated.is_empty(), "{method}");
-        assert!(fake_store.records().patched.is_empty(), "{method}");
-    }
+async fn put_and_patch_validate_the_identity_against_the_stored_binding(#[case] method: &str) {
+    let fake_store = store(OLD_AGENT);
+    let reply = write(
+        method,
+        RENAME_BODY,
+        reads(Some(BOUND_AGENT)),
+        Arc::clone(&fake_store),
+        registry(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{method}");
+    assert_eq!(
+        detail(&reply),
+        "Configure trusted JWT issuer and audience validation for this Entra tenant first",
+        "{method}"
+    );
+    assert!(fake_store.records().updated.is_empty(), "{method}");
+    assert!(fake_store.records().patched.is_empty(), "{method}");
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@ use super::state::route_input;
 use crate::agent_endpoints::agent_reads::AgentReads;
 use crate::agent_endpoints::agent_reads::features::AgentFeatureGate;
 use crate::agent_endpoints::identity_admin::error::IdentityAdminError;
+// ast-grep-ignore: no-long-names - B4781's request check keeps its published name
 use crate::agent_endpoints::identity_admin::validate::validate_managed_identity_request;
 
 const NO_DATABASE: &str = "Prisma client not initialized";
@@ -79,6 +80,7 @@ where
         Ok(identity) => identity,
         Err(error) => return Err(write_failure(error, LOG_PREFIX)),
     };
+    // ast-grep-ignore: no-long-names - B4781's request check keeps its published name
     if let Err(error) = validate_managed_identity_request(&identity, None, &state.identity) {
         return Err(error.into_response());
     }
