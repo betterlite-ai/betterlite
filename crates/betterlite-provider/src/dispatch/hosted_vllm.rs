@@ -4,9 +4,7 @@ use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionFiles,
     AudioTranscriptionRequestData, TranscriptionResponse,
 };
-use betterlite_openai::hosted_vllm_media::transcription::{
-    get_complete_url, transform_audio_transcription_request,
-};
+use betterlite_openai::hosted_vllm_media::transcription as hosted_vllm;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -56,7 +54,8 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
         )) else {
             return Err(CONTRACT_FAILURE);
         };
-        let Ok(data) = transform_audio_transcription_request(model, &options) else {
+        // ast-grep-ignore: no-long-names - B8151 names the transform it exports
+        let Ok(data) = hosted_vllm::transform_audio_transcription_request(model, &options) else {
             return Err(CONTRACT_FAILURE);
         };
         let mut fields = Object::new();
@@ -133,7 +132,7 @@ impl TranscriptionHttpConfig for HostedVllmTranscription {
     }
 
     fn complete_transcription_url(&self, input: &UrlInput<'_>) -> Result<String, ConfigFailure> {
-        get_complete_url(input.api_base).map_err(|error| ConfigFailure {
+        hosted_vllm::get_complete_url(input.api_base).map_err(|error| ConfigFailure {
             message: error.to_string(),
         })
     }

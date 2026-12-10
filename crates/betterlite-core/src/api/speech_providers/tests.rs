@@ -8,7 +8,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use serde_json::json;
+use serde_json::{Number, json};
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
@@ -113,7 +113,7 @@ fn soniox_async_client() {
 // only the literal true selects the async path, and the retry argument is carried but never reaches the pipeline
 #[test]
 fn ignored_max_retries() {
-    let integer = Json::Number(1.into());
+    let integer = Json::Number(Number::from(1_i64));
     let plan = plan(HandlerCall {
         atranscription: Some(&integer),
         client: Some(SuppliedClientKind::HttpHandler),
@@ -192,7 +192,7 @@ fn elevenlabs_maps_body_and_query() {
         "eleven_multilingual_v2",
         object(r#"{"response_format":"mp3","speed":"1.5"}"#),
         &options(
-            Some(SpeechVoice::Name("alloy".into())),
+            Some(SpeechVoice::Name(String::from("alloy"))),
             r#"{"stability":0.5}"#,
         ),
     );

@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
@@ -8,6 +10,7 @@ use serde_json::Value;
 use crate::api::deepgram::transcription::request as deepgram;
 use crate::api::elevenlabs::transcription::mapping as elevenlabs;
 use crate::api::riva::records as riva;
+use crate::api::soniox::records::SUPPORTED_OPENAI_PARAMS as SONIOX_SUPPORTED;
 use crate::api::soniox::records::params as soniox;
 
 // The OpenAI Whisper config the hosted_vllm transcription inherits names these five params.
@@ -18,10 +21,6 @@ const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
     "temperature",
     "timestamp_granularities",
 ];
-
-fn names(supported: &[&str]) -> Vec<String> {
-    supported.iter().map(|name| (*name).to_owned()).collect()
-}
 
 // Params is a BTreeMap<String, JsonValue>; a provider leaf reads the same JSON as a serde object
 fn object_of(params: &Params) -> Result<Object, MapperError> {
@@ -34,10 +33,6 @@ fn object_of(params: &Params) -> Result<Object, MapperError> {
     }
 }
 
-fn params_of(object: Object) -> Result<Params, MapperError> {
-    serde_json::from_value(Value::Object(object)).map_err(mapper_error)
-}
-
 fn mapper_error(source: serde_json::Error) -> MapperError {
     MapperError {
         status_code: 400,
@@ -45,13 +40,49 @@ fn mapper_error(source: serde_json::Error) -> MapperError {
     }
 }
 
-// ElevenLabs: language becomes language_code and temperature is copied.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ElevenLabsParamsMapper;
+// A leaf's refusal is a caller error, whichever module's RecordsError it came from
+fn records_error<E: Display>(source: &E) -> MapperError {
+    MapperError {
+        status_code: 400,
+        message: source.to_string(),
+    }
+}
 
-impl OptionalParamsMapper for ElevenLabsParamsMapper {
+// The provider family behind a mapper: the names it supports and how it rewrites them.
+#[derive(Debug, Clone, Copy)]
+enum Family {
+    ElevenLabs,
+    Deepgram,
+    Soniox,
+    Riva,
+    HostedVllm,
+}
+
+impl Family {
+    const fn supported(self) -> &'static [&'static str] {
+        match self {
+            Self::ElevenLabs => &elevenlabs::SUPPORTED_OPENAI_PARAMS,
+            Self::Deepgram => &deepgram::SUPPORTED_OPENAI_PARAMS,
+            Self::Soniox => &SONIOX_SUPPORTED,
+            Self::Riva => &riva::SUPPORTED_OPENAI_PARAMS,
+            Self::HostedVllm => &HOSTED_VLLM_SUPPORTED,
+        }
+    }
+}
+
+// One mapper for every family: the param conversion lives here once and the family only maps names.
+#[derive(Debug, Clone, Copy)]
+pub struct SpeechProviderMapper {
+    family: Family,
+}
+
+impl OptionalParamsMapper for SpeechProviderMapper {
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        names(&elevenlabs::SUPPORTED_OPENAI_PARAMS)
+        self.family
+            .supported()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
     }
 
     fn map_openai_params(
@@ -63,121 +94,60 @@ impl OptionalParamsMapper for ElevenLabsParamsMapper {
     ) -> Result<Params, MapperError> {
         let non_default = object_of(non_default_params)?;
         let mut mapped = object_of(&optional_params)?;
-        elevenlabs::map_openai_params(&non_default, &mut mapped);
-        params_of(mapped)
-    }
-}
-
-// Deepgram copies the one supported name and keeps the options it was handed.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DeepgramParamsMapper;
-
-impl OptionalParamsMapper for DeepgramParamsMapper {
-    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        names(&deepgram::SUPPORTED_OPENAI_PARAMS)
-    }
-
-    fn map_openai_params(
-        &self,
-        non_default_params: &Params,
-        optional_params: Params,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Result<Params, MapperError> {
-        let non_default = object_of(non_default_params)?;
-        let mapped = deepgram::map_openai_params(&non_default, object_of(&optional_params)?);
-        params_of(mapped)
-    }
-}
-
-// Soniox merges language into language_hints, copies response_format and the passthrough names.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SonioxParamsMapper;
-
-impl OptionalParamsMapper for SonioxParamsMapper {
-    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        names(&crate::api::soniox::records::SUPPORTED_OPENAI_PARAMS)
-    }
-
-    fn map_openai_params(
-        &self,
-        non_default_params: &Params,
-        optional_params: Params,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Result<Params, MapperError> {
-        let non_default = object_of(non_default_params)?;
-        let mut mapped = object_of(&optional_params)?;
-        soniox::map_openai_params(&non_default, &mut mapped).map_err(|source| MapperError {
-            status_code: 400,
-            message: source.to_string(),
-        })?;
-        params_of(mapped)
-    }
-}
-
-// Riva maps language to language_code and timestamp granularities to the word-offset flag.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RivaParamsMapper;
-
-impl OptionalParamsMapper for RivaParamsMapper {
-    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        names(&riva::SUPPORTED_OPENAI_PARAMS)
-    }
-
-    fn map_openai_params(
-        &self,
-        non_default_params: &Params,
-        optional_params: Params,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Result<Params, MapperError> {
-        let non_default = object_of(non_default_params)?;
-        let mapped =
-            riva::options::map_openai_params(&non_default).map_err(|source| MapperError {
-                status_code: 400,
-                message: source.to_string(),
-            })?;
-        let mut options = object_of(&optional_params)?;
-        options.extend(mapped);
-        params_of(options)
-    }
-}
-
-// The hosted_vllm config inherits the OpenAI Whisper mapping: the five supported names are copied as sent.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HostedVllmParamsMapper;
-
-impl OptionalParamsMapper for HostedVllmParamsMapper {
-    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        names(&HOSTED_VLLM_SUPPORTED)
-    }
-
-    fn map_openai_params(
-        &self,
-        non_default_params: &Params,
-        optional_params: Params,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Result<Params, MapperError> {
-        let mut mapped = optional_params;
-        for (name, value) in non_default_params {
-            if HOSTED_VLLM_SUPPORTED.contains(&name.as_str()) {
-                mapped.insert(name.clone(), value.clone());
+        match self.family {
+            Family::ElevenLabs => elevenlabs::map_openai_params(&non_default, &mut mapped),
+            Family::Deepgram => mapped = deepgram::map_openai_params(&non_default, mapped),
+            Family::Soniox => {
+                soniox::map_openai_params(&non_default, &mut mapped)
+                    .map_err(|source| records_error(&source))?;
+            }
+            Family::Riva => {
+                let options = riva::options::map_openai_params(&non_default)
+                    .map_err(|source| records_error(&source))?;
+                mapped.extend(options);
+            }
+            Family::HostedVllm => {
+                for (name, value) in &non_default {
+                    if HOSTED_VLLM_SUPPORTED.contains(&name.as_str()) {
+                        mapped.insert(name.clone(), value.clone());
+                    }
+                }
             }
         }
-        Ok(mapped)
+        serde_json::from_value(Value::Object(mapped)).map_err(mapper_error)
     }
 }
 
 // Every provider config this composition serves, selected by the config tag the plan chose.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SpeechProviderMappers {
-    pub elevenlabs: ElevenLabsParamsMapper,
-    pub deepgram: DeepgramParamsMapper,
-    pub soniox: SonioxParamsMapper,
-    pub riva: RivaParamsMapper,
-    pub hosted_vllm: HostedVllmParamsMapper,
+    pub elevenlabs: SpeechProviderMapper,
+    pub deepgram: SpeechProviderMapper,
+    pub soniox: SpeechProviderMapper,
+    pub riva: SpeechProviderMapper,
+    pub hosted_vllm: SpeechProviderMapper,
+}
+
+impl Default for SpeechProviderMappers {
+    fn default() -> Self {
+        Self {
+            elevenlabs: SpeechProviderMapper {
+                family: Family::ElevenLabs,
+            },
+            deepgram: SpeechProviderMapper {
+                family: Family::Deepgram,
+            },
+            soniox: SpeechProviderMapper {
+                family: Family::Soniox,
+            },
+            riva: SpeechProviderMapper {
+                family: Family::Riva,
+            },
+            hosted_vllm: SpeechProviderMapper {
+                family: Family::HostedVllm,
+            },
+        }
+    }
 }
 
 impl SpeechProviderMappers {

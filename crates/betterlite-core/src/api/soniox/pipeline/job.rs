@@ -70,36 +70,7 @@ pub(super) struct Started<'run, T, S> {
     model: &'run str,
 }
 
-// LiteLLM reads and uploads the audio before it enters the try, so a start that fails owns no id yet
-pub(super) fn begin<'run, P, S, T>(
-    pipeline: &'run SonioxPipeline<'_, P, S>,
-    call: &'run PipelineCall<'_>,
-    prepared: Prepared,
-    target: PipelineTarget<'run, '_>,
-    transport: &'run T,
-) -> Result<Started<'run, T, S>, PipelineError>
-where
-    P: RemoteTransport,
-    S: Sleeper,
-    T: RemoteTransport,
-{
-    let PipelineTarget {
-        mut audio_file,
-        response,
-        logger,
-    } = target;
-    let processed = select_reference(&prepared, pipeline.audio_files, audio_file.as_deref_mut())?;
-    let logged_audio = logged_audio(audio_file.as_deref());
-    let target = ProcessedTarget {
-        processed,
-        logged_audio,
-        response,
-        logger,
-    };
-    begin_processed(pipeline, call, prepared, target, transport)
-}
-
-// The same start for audio the caller already read; a file_id or audio_url still outranks it
+// The start both target kinds run; a file_id or audio_url still outranks the audio it carries
 pub(super) fn begin_processed<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
@@ -123,7 +94,6 @@ where
         uploaded_file: None,
         transcription: None,
     };
-    let processed = selected_reference(&prepared, processed)?;
     Ok(Started {
         prepared,
         transport,
@@ -243,7 +213,7 @@ where
 }
 
 // LiteLLM uploads only without a file_id or audio_url; only a supplied file can be missing.
-fn select_reference(
+pub(super) fn select_reference(
     prepared: &Prepared,
     sources: &(dyn AuthorizedAudioFiles + Sync),
     audio_file: Option<&mut AudioFile<'_>>,
@@ -262,7 +232,7 @@ fn select_reference(
 }
 
 // A named source makes the supplied audio irrelevant, exactly as LiteLLM skips its upload
-fn selected_reference(
+pub(super) fn selected_reference(
     prepared: &Prepared,
     processed: Option<ProcessedAudioFile>,
 ) -> Result<Option<ProcessedAudioFile>, PipelineError> {
@@ -292,7 +262,7 @@ impl SonioxLogger for LoggedAudio {
     }
 }
 
-fn logged_audio(audio: Option<&AudioFile<'_>>) -> Option<String> {
+pub(super) fn logged_audio(audio: Option<&AudioFile<'_>>) -> Option<String> {
     let mut captured = LoggedAudio(None);
     log_post_call(&mut captured, audio, &Object::new(), &Object::new());
     captured.0
