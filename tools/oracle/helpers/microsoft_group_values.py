@@ -55,7 +55,7 @@ def overlaid_projection(
     team_name: str | None,
 ) -> JsonValue:
     request = NewTeamRequest(team_id=team_id, team_alias=team_name)
-    overlaid = ui_sso.SSOAuthenticationHandler._cast_and_deepcopy_litellm_default_team_params(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3416-L3439
+    overlaid = ui_sso.SSOAuthenticationHandler._cast_and_deepcopy_litellm_default_team_params(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3416-L3439
         default_team_params=defaults,
         team_request=request,
         litellm_team_id=team_id,
