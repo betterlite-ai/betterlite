@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
@@ -206,7 +207,8 @@ model_list:
     assert_eq!(first.mode.as_deref(), Some("embedding"));
     assert_eq!(first.timeout, Some(2.5_f64));
     assert_eq!(first.background_disabled, Some(true));
-    assert_eq!(first.params.as_ref().map(JsonObject::len), Some(1));
+    let params = JsonObject::from([("mediaSource".to_owned(), Json::Text("S3".to_owned()))]);
+    assert_eq!(first.params.as_ref(), Some(&params));
     assert_eq!(first.model.as_deref(), Some("gpt-4o-mini"));
     assert_eq!(first.max_tokens, Some(16));
     assert_eq!(first.max_tokens_reasoning, Some(32));
