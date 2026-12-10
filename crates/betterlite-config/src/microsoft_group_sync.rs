@@ -28,15 +28,6 @@ pub enum GraphSettingsError {
     Config(#[from] ConfigError),
 }
 
-// get_graph_api_base_url: get_secret_str(MICROSOFT_GRAPH_ENDPOINT) or the default, an empty secret included
-#[must_use]
-pub fn graph_api_base_url(configured: Option<&str>) -> &str {
-    match configured.filter(|value| !value.is_empty()) {
-        Some(value) => value,
-        None => DEFAULT_GRAPH_API_BASE_URL,
-    }
-}
-
 #[derive(Debug, Default, Deserialize)]
 struct Raw {
     #[serde(default)]
@@ -54,8 +45,13 @@ where
 {
     let (raw, _unknown_keys) = parse_view::<Raw>(source)?;
     let environment: &dyn EnvironmentLookup = lookup;
-    let configured_endpoint = environment.lookup(MICROSOFT_GRAPH_ENDPOINT_ENV);
-    let endpoint = graph_api_base_url(configured_endpoint.as_deref());
+    // get_graph_api_base_url: get_secret_str(MICROSOFT_GRAPH_ENDPOINT) or the default, an empty secret included
+    let mut endpoint = environment
+        .lookup(MICROSOFT_GRAPH_ENDPOINT_ENV)
+        .unwrap_or_default();
+    if endpoint.is_empty() {
+        endpoint = DEFAULT_GRAPH_API_BASE_URL.to_owned();
+    }
     let service_principal_id = environment
         .lookup(SERVICE_PRINCIPAL_ID_ENV)
         .filter(|value| !value.is_empty());
@@ -65,7 +61,7 @@ where
         .map(|value| team_params(value, environment))
         .transpose()?;
     Ok(Settings {
-        graph_api_base_url: endpoint.to_owned(),
+        graph_api_base_url: endpoint,
         service_principal_id,
         default_team_params,
     })

@@ -20,7 +20,7 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn json(text: &str) -> JsonData {
+fn object(text: &str) -> BTreeMap<String, JsonData> {
     serde_json::from_str(text).expect("the expected value is JSON")
 }
 
@@ -53,7 +53,7 @@ fn loads_graph_settings_service_principal(
 
 #[test]
 fn loads_graph_settings_resolves_nested_default_team_params() {
-    let source = r"
+    let source = "
 litellm_settings:
   default_team_params:
     models: [gpt-4o]
@@ -70,7 +70,7 @@ litellm_settings:
     ]);
     let settings = load_graph_settings(source, &lookup).expect("the settings load");
     let params = settings.default_team_params.expect("the defaults");
-    let expected = json(
+    let expected = object(
         r#"{
             "models": ["gpt-4o"],
             "max_budget": 12.5,
