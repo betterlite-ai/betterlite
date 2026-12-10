@@ -257,6 +257,7 @@ impl ScopeSearch for CaseSearch {
     async fn find_users(&self, query: &UserQuery) -> Result<Vec<FilteredUser>, DbError> {
         let mut slot = self.query.lock().unwrap_or_else(PoisonError::into_inner);
         *slot = Some(query.clone());
+        drop(slot);
         Ok(self.rows.clone())
     }
 }
