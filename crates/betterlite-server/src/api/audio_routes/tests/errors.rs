@@ -16,8 +16,7 @@ use super::support::{
 };
 
 pub(super) async fn run() {
-    missing_speech_argument().await;
-    speech_non_object_body().await;
+    speech_errors_before_provider().await;
     unreadable_form().await;
     http_exceptions().await;
     error_bodies().await;
@@ -26,56 +25,36 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
-// a speech body outside the decoder's JSON-object boundary fails before any provider call
-async fn speech_non_object_body() {
-    let calls = FakeCalls::new();
-    let config = config_with(SPEECH_CONFIG, &[]);
-    let response = post(
-        audio_state(&config, None, &calls, None),
-        "/v1/audio/speech",
-        &[("content-type", "application/json")],
-        None,
-        Body::from("\"not-an-object\""),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(calls.speech_count(), 0);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/param").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("500")
-    );
-}
-
-// a speech body without its model fails like LiteLLM's missing-argument path: no provider call, 500
-async fn missing_speech_argument() {
-    let calls = FakeCalls::new();
-    let config = config_with(SPEECH_CONFIG, &[]);
-    let response = post_json(
-        audio_state(&config, None, &calls, None),
-        "/v1/audio/speech",
-        r#"{"input":"hello","voice":"alloy"}"#,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(calls.speech_count(), 0);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("500")
-    );
+// a speech body outside the decoder's contract fails before any provider call: a non-object JSON
+// document and a body without its model both answer 500 with type and param None
+async fn speech_errors_before_provider() {
+    for raw in ["\"not-an-object\"", r#"{"input":"hello","voice":"alloy"}"#] {
+        let calls = FakeCalls::new();
+        let config = config_with(SPEECH_CONFIG, &[]);
+        let response = post(
+            audio_state(&config, None, &calls, None),
+            "/v1/audio/speech",
+            &[("content-type", "application/json")],
+            None,
+            Body::from(raw),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(calls.speech_count(), 0);
+        let body = body_json(response).await;
+        assert_eq!(
+            body.pointer("/error/type").and_then(JsonValue::as_str),
+            Some("None")
+        );
+        assert_eq!(
+            body.pointer("/error/param").and_then(JsonValue::as_str),
+            Some("None")
+        );
+        assert_eq!(
+            body.pointer("/error/code").and_then(JsonValue::as_str),
+            Some("500")
+        );
+    }
 }
 
 // a multipart form too broken to parse is a 400 from the form decoder, never a provider call

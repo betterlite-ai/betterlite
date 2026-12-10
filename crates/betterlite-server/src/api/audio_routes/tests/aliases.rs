@@ -135,18 +135,41 @@ fn assert_missing_file_detail(body: &JsonValue) {
     assert_eq!(detail[0].get("input").cloned(), Some(JsonValue::Null));
 }
 
+struct RejectedCredential {
+    bearer: Option<&'static str>,
+    status: StatusCode,
+    message: &'static str,
+    error_type: &'static str,
+    param: Option<&'static str>,
+    code: &'static str,
+}
+
+const REJECTED_CREDENTIALS: [RejectedCredential; 2] = [
+    RejectedCredential {
+        bearer: None,
+        status: StatusCode::UNAUTHORIZED,
+        message: "Authentication Error, No api key passed in.",
+        error_type: "auth_error",
+        param: Some("None"),
+        code: "401",
+    },
+    RejectedCredential {
+        bearer: Some("Bearer wrong-key"),
+        status: StatusCode::BAD_REQUEST,
+        message: "No connected db.",
+        error_type: "no_db_connection",
+        param: None,
+        code: "400",
+    },
+];
+
 // the shared auth middleware answers as LiteLLM does: no key is 401, a wrong key with no db is 400
 async fn unauthorized_aliases() {
     let application = full_router(&config_with(AUTH_CONFIG, &[]));
-    for uri in [
-        "/audio/speech",
-        "/v1/audio/speech",
-        "/audio/transcriptions",
-        "/v1/audio/transcriptions",
-    ] {
-        assert_missing_credential(&application, uri).await;
-        assert_invalid_credential(&application, uri).await;
-    }
+    assert_alias_rejections(&application, "/audio/speech").await;
+    assert_alias_rejections(&application, "/v1/audio/speech").await;
+    assert_alias_rejections(&application, "/audio/transcriptions").await;
+    assert_alias_rejections(&application, "/v1/audio/transcriptions").await;
 }
 
 async fn alias_answer(application: &Router, uri: &str, bearer: Option<&str>) -> Response {
@@ -157,43 +180,24 @@ async fn alias_answer(application: &Router, uri: &str, bearer: Option<&str>) -> 
         .expect("the router answers")
 }
 
-async fn assert_missing_credential(application: &Router, uri: &str) {
-    let response = alias_answer(application, uri, None).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/message").and_then(JsonValue::as_str),
-        Some("Authentication Error, No api key passed in.")
-    );
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("auth_error")
-    );
-    assert_eq!(
-        body.pointer("/error/param").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("401")
-    );
-}
-
-async fn assert_invalid_credential(application: &Router, uri: &str) {
-    let response = alias_answer(application, uri, Some("Bearer wrong-key")).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/message").and_then(JsonValue::as_str),
-        Some("No connected db.")
-    );
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("no_db_connection")
-    );
-    assert_eq!(body.pointer("/error/param").cloned(), Some(JsonValue::Null));
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("400")
-    );
+async fn assert_alias_rejections(application: &Router, uri: &str) {
+    for rejected in &REJECTED_CREDENTIALS {
+        let response = alias_answer(application, uri, rejected.bearer).await;
+        assert_eq!(response.status(), rejected.status);
+        let body = body_json(response).await;
+        assert_eq!(
+            body.pointer("/error/message").and_then(JsonValue::as_str),
+            Some(rejected.message)
+        );
+        assert_eq!(
+            body.pointer("/error/type").and_then(JsonValue::as_str),
+            Some(rejected.error_type)
+        );
+        let expected_param = rejected.param.map_or(JsonValue::Null, JsonValue::from);
+        assert_eq!(body.pointer("/error/param").cloned(), Some(expected_param));
+        assert_eq!(
+            body.pointer("/error/code").and_then(JsonValue::as_str),
+            Some(rejected.code)
+        );
+    }
 }
