@@ -84,7 +84,7 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
                     api_key: request.api_key,
                     environment_key: environment_key.as_ref(),
                 })
-                .map_err(super::deepinfra_failure)?
+                .map_err(FamilyError::DeepinfraRerank)?
             }
             RerankConfig::Voyage => voyage_headers(self.environment, request.api_key)?,
         };

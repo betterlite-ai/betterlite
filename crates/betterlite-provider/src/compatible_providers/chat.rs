@@ -214,3 +214,7 @@ fn capabilities(provider: ProviderId, deployment: &Deployment) -> (ChatCapabilit
         .is_some_and(|info| info.capabilities.supports_vision == Some(true));
     (chat, vision)
 }
+
+#[cfg(test)]
+#[path = "tests/capabilities.rs"]
+mod tests;

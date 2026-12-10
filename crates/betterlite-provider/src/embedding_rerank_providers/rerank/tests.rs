@@ -46,6 +46,20 @@ fn deepinfra_endpoint_keeps_the_model_and_leaf_error() {
             .unwrap(),
         "https://api.deepinfra.com/v1/inference/reranker"
     );
+    assert_eq!(
+        family
+            .url(Some("https://api.deepinfra.com/v1/openai"))
+            .unwrap(),
+        "https://api.deepinfra.com/v1/inference/"
+    );
+    assert_eq!(
+        family.get_complete_url(
+            Some("https://api.deepinfra.com/v1/openai"),
+            "reranker",
+            None
+        ),
+        "https://api.deepinfra.com/v1/inference/reranker"
+    );
     assert!(matches!(
         family.endpoint(None, "reranker"),
         Err(FamilyError::DeepinfraRerank(RerankError::MissingApiBase))

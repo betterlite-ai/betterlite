@@ -3,7 +3,7 @@
 use super::super::{Compatible, CompatiblePrepared};
 use super::bindings::{deployment, prepare};
 use crate::operation::{ChatCompletion, EmbeddingOperation, OperationRequest, OperationResult};
-use crate::prepared::{PreparedRequest, Upstream};
+use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -46,11 +46,12 @@ async fn embedding_bindings_prepare_native_body_and_secret_headers(#[case] slug:
     let PreparedRequest::Embedding(embedding) = *binding.inner else {
         panic!("embedding request")
     };
-    assert_eq!(
-        embedding.http.url.as_str(),
-        "https://mock.test/v1/embeddings"
-    );
-    let body: Object = serde_json::from_slice(&embedding.http.body).unwrap();
+    assert_embedding_request(&embedding.http, slug);
+}
+
+fn assert_embedding_request(http: &PreparedHttp, slug: &str) {
+    assert_eq!(http.url.as_str(), "https://mock.test/v1/embeddings");
+    let body: Object = serde_json::from_slice(&http.body).unwrap();
     assert_eq!(
         body.get("model"),
         Some(&Json::Text(String::from("embedding-model")))
@@ -59,10 +60,7 @@ async fn embedding_bindings_prepare_native_body_and_secret_headers(#[case] slug:
         body.get("input"),
         Some(&serde_json::from_str::<Json>(r#"["text"]"#).unwrap())
     );
-    assert_eq!(
-        embedding.http.headers.contains_key("accept"),
-        slug == "cometapi"
-    );
+    assert_eq!(http.headers.contains_key("accept"), slug == "cometapi");
 }
 
 #[rstest]

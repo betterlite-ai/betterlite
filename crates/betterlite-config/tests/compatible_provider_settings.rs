@@ -249,3 +249,65 @@ fn gdc_reads_the_project_settings_of_its_own_section() {
         Some("global-location")
     );
 }
+
+#[rstest]
+#[case::explicit("https://explicit.test", "explicit-key")]
+#[case::empty("", "")]
+fn json_credentials_fall_through_empty_call_values(#[case] base: &str, #[case] key: &str) {
+    let loaded = settings(
+        "",
+        &[
+            ("PUBLICAI_API_BASE", "https://env.test"),
+            ("PUBLICAI_API_KEY", "env-key"),
+        ],
+    );
+    let explicit = SecretString::from(key.to_owned());
+    let (resolved_base, resolved_key) =
+        loaded.resolve_json_provider(ProviderId::Publicai, Some(base), Some(&explicit));
+    assert_eq!(
+        resolved_base.as_deref(),
+        Some(if base.is_empty() {
+            "https://env.test"
+        } else {
+            base
+        })
+    );
+    assert_eq!(
+        resolved_key.as_ref().map(SecretString::expose_secret),
+        Some(if key.is_empty() { "env-key" } else { key })
+    );
+}
+
+#[test]
+fn empty_environment_values_do_not_override_descriptor_defaults() {
+    let loaded = settings(
+        "",
+        &[
+            ("PUBLICAI_API_BASE", ""),
+            ("PUBLICAI_API_KEY", ""),
+            ("CEREBRAS_API_KEY", ""),
+        ],
+    );
+    let (base, key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
+    assert!(base.as_deref().is_some_and(|value| !value.is_empty()));
+    assert!(key.is_none());
+    assert!(!loaded.provider_environment.contains_key("CEREBRAS_API_KEY"));
+}
+
+#[test]
+fn empty_global_values_fall_through_to_environment() {
+    let loaded = settings(
+        "litellm_settings:\n  cometapi_key: ''\n  api_base: ''\n",
+        &[
+            ("COMETAPI_KEY", "env-key"),
+            ("COMETAPI_API_BASE", "https://env.test"),
+        ],
+    );
+    let empty = SecretString::from(String::new());
+    let (base, key) = loaded.resolve_identity(CompatibleIdentity::Cometapi, Some(""), Some(&empty));
+    assert_eq!(base.as_deref(), Some("https://env.test"));
+    assert_eq!(
+        key.as_ref().map(SecretString::expose_secret),
+        Some("env-key")
+    );
+}

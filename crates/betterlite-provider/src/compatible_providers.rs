@@ -3,7 +3,6 @@ use crate::operation::{OperationError, OperationRequest, OperationResult, Reques
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
-use betterlite_core::compatible_providers_m_z;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -47,6 +46,13 @@ pub struct CompatiblePrepared {
     inner: Box<PreparedRequest>,
 }
 
+// An inherent EXTENDED_SLUGS constant supplied by B039 takes precedence over this
+// trait default, so its module can extend registration without editing this file.
+pub trait AdditionalProviders {
+    const EXTENDED_SLUGS: &'static [&'static str] = &[];
+}
+impl AdditionalProviders for Compatible {}
+
 const NATIVE_SLUGS: &[&str] = &[
     "aiml",
     "baseten",
@@ -81,7 +87,7 @@ impl Adapter for Compatible {
         let supported = NATIVE_SLUGS.contains(&slug)
             || slug == "openai_like"
             || registry.exists(slug)
-            || compatible_providers_m_z::from_slug(slug).is_some();
+            || Self::EXTENDED_SLUGS.contains(&slug);
         supported.then_some(Self { provider })
     }
 

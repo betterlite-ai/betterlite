@@ -90,3 +90,47 @@ async fn assert_policy(provider: &str, policy: &ResponsesProviderConfig<'_>) {
         );
     }
 }
+
+#[tokio::test]
+async fn responses_factory_keeps_names_and_endpoint_eligibility() {
+    use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
+    let environment =
+        BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("openai-key"))]);
+    let subscription = runtime();
+    let configs = ResponsesConfigs {
+        environment: &environment,
+        subscription: &subscription,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    for (provider, name) in [("openai", "openai"), ("prism", "json_provider")] {
+        let request = ConfigRequest {
+            model: "fixture",
+            provider,
+            api_base: None,
+            model_info: &JsonValue::Null,
+        };
+        let policy = configs.create_config(&request).unwrap();
+        assert_eq!(policy.name(), name);
+        assert!(
+            configs
+                .responses_api_config("fixture", provider, None)
+                .is_some()
+        );
+        if provider == "openai" {
+            let headers = policy
+                .validate_environment(Headers::new(), "fixture", &CreateParams::default())
+                .await
+                .unwrap();
+            assert_eq!(
+                headers.get("Authorization").map(String::as_str),
+                Some("Bearer openai-key")
+            );
+        }
+    }
+    assert!(
+        configs
+            .responses_api_config("fixture", "scx-ai", None)
+            .is_none()
+    );
+}

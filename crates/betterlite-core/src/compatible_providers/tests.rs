@@ -60,3 +60,22 @@ fn compatible_api_bindings_keep_native_and_descriptor_policies_distinct() {
 }
 
 mod responses;
+
+#[test]
+fn descriptor_endpoints_are_opt_in() {
+    let mut registry = JSONProviderRegistry::load();
+    let descriptor = registry.providers.get_mut(&ProviderId::Publicai).unwrap();
+    descriptor.config.supported_endpoints = vec![String::from("/v1/embeddings")];
+    assert_eq!(
+        api_binding(ProviderId::Publicai, ApiEndpoint::Embeddings, &registry),
+        Some(ApiBinding::JsonProvider(ProviderId::Publicai))
+    );
+    assert_eq!(
+        api_binding(ProviderId::Publicai, ApiEndpoint::Images, &registry),
+        None
+    );
+    assert_eq!(
+        api_binding(ProviderId::Publicai, ApiEndpoint::Rerank, &registry),
+        None
+    );
+}

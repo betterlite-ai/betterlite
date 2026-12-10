@@ -158,6 +158,8 @@ async fn gradient_binding_prefers_global_base() {
 #[case::featherless("featherless_ai", "FEATHERLESS_AI_API_KEY", "FEATHERLESS_AI_API_BASE")]
 #[case::publicai("publicai", "PUBLICAI_API_KEY", "PUBLICAI_API_BASE")]
 #[case::cerebras("cerebras", "CEREBRAS_API_KEY", "CEREBRAS_API_BASE")]
+#[case::friendliai("friendliai", "FRIENDLIAI_API_KEY", "FRIENDLI_API_BASE")]
+#[case::galadriel("galadriel", "GALADRIEL_API_KEY", "GALADRIEL_API_BASE")]
 #[case::aiml("aiml", "AIML_API_KEY", "AIML_API_BASE")]
 #[tokio::test]
 async fn host_binding_resolves_environment(
@@ -211,4 +213,42 @@ async fn prepared_binding_rejects_wrong_provider_and_unwrapped_requests() {
         compatible_prepared(&wrapped, ProviderId::OpenaiLike).unwrap(),
         PreparedRequest::Chat(_)
     ));
+}
+
+#[tokio::test]
+async fn global_drop_reaches_deepinfra_tool_choice_policy() {
+    let mut selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    selected.global_drop_params = true;
+    let prepared = prepare(
+        "deepinfra",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"required"}"#,
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert!(!body.contains_key("tool_choice"));
+}
+
+#[rstest]
+#[case::generic("openai_like", "Bearer caller")]
+#[case::featherless("featherless_ai", "Bearer fixture-key")]
+#[tokio::test]
+async fn host_authorization_override_policy(#[case] slug: &str, #[case] expected: &str) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"Authorization":"Bearer caller"}}"#,
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        expected
+    );
 }
