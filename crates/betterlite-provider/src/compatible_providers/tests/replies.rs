@@ -140,3 +140,38 @@ async fn bytez_reply_binding_uses_native_output_and_usage() {
     );
     assert!(reply.usage.total_tokens > 0);
 }
+
+#[rstest]
+#[case::json(true, Some("{\"answer\":42}"))]
+#[case::ordinary(false, None)]
+#[tokio::test]
+async fn compactifai_json_mode_projects_tool_arguments(
+    #[case] json_mode: bool,
+    #[case] expected: Option<&str>,
+) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let request =
+        format!(r#"{{"messages":[{{"role":"user","content":"hi"}}],"json_mode":{json_mode}}}"#);
+    let chat = prepare("compactifai", &selected, &request);
+    let prepared = PreparedRequest::Compatible(CompatiblePrepared {
+        provider: ProviderId::Compactifai,
+        inner: Box::new(PreparedRequest::Chat(Box::new(chat))),
+    });
+    let upstream = Upstream::Buffered(UpstreamResponse { status: 200, headers: HeaderMap::new(), body: br#"{"id":"reply","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call","type":"function","function":{"name":"answer","arguments":"{\"answer\":42}"}}]},"finish_reason":"tool_calls"}]}"#.to_vec() });
+    let result = Compatible {
+        provider: ProviderId::Compactifai,
+    }
+    .decode(&prepared, upstream)
+    .unwrap();
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = result else {
+        panic!("chat response")
+    };
+    assert_eq!(
+        reply.choices.first().unwrap().message.content.as_deref(),
+        expected
+    );
+}
