@@ -1,5 +1,4 @@
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::proxy_request_contracts::user::info::UserInfoResponse;
 use crate::user_info::UserInfoRequest;
@@ -19,7 +18,14 @@ where
     let rows = store.admin_rows().await?;
     tracing::debug!("results_keys: {}", redacted_results_summary(&rows));
     let mut teams = rows.teams;
-    teams.sort_by(|left, right| alias_of(left).cmp(alias_of(right)));
+    teams.sort_by(|left, right| {
+        left.fields
+            .base
+            .team_alias
+            .as_deref()
+            .unwrap_or("")
+            .cmp(right.fields.base.team_alias.as_deref().unwrap_or(""))
+    });
     let keys = process_keys(Some(&rows.keys), Some(&teams), &request.key_options())?;
     let admin_user_id = request.caller_id.clone();
     let user_info = match admin_user_id.as_deref() {
@@ -46,9 +52,7 @@ where
 // The raw row list LiteLLM debug-logs carries token hashes; this summary is what the log may hold.
 #[must_use]
 pub fn redacted_results_summary(rows: &AdminRows) -> String {
-    format!("keys={}, teams={}", rows.keys.len(), rows.teams.len())
-}
-
-fn alias_of(team: &LiteLLMTeamTable) -> &str {
-    team.fields.base.team_alias.as_deref().unwrap_or("")
+    let keys = rows.keys.len();
+    let teams = rows.teams.len();
+    format!("keys={keys}, teams={teams}")
 }

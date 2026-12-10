@@ -1,6 +1,7 @@
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use serde_json::json;
 
-use crate::user_info::keys::{KeyOptions, UI_SESSION_TOKEN_TEAM_ID, process_keys};
+use crate::user_info::keys::{KeyOptions, process_keys};
 
 use super::support::{key, team};
 
@@ -37,7 +38,7 @@ fn key_master_exact_boolean() {
 #[test]
 fn key_ui_session_filtered() {
     let keys = vec![
-        key(json!({"token": "ui", "user_id": "u1", "team_id": UI_SESSION_TOKEN_TEAM_ID})),
+        key(json!({"token": "ui", "user_id": "u1", "team_id": UI_TEAM_ID})),
         key(json!({"token": "normal", "user_id": "u1", "team_id": "t1"})),
     ];
     let options = KeyOptions {

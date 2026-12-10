@@ -167,8 +167,3 @@ where
     }
     Ok(store.teams(&caller.teams).await?)
 }
-
-// Python's stable sort on team_alias or the empty string, which also settles appended rows.
-pub fn sort_entries(entries: &mut [TeamEntry]) {
-    entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
-}

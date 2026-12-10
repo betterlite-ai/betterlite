@@ -78,13 +78,15 @@ impl UserInfoError {
             Self::DatabaseNotConnectedV2(text) => {
                 http_exception(STATUS_INTERNAL, (*text).to_owned())
             }
-            Self::DatabaseNotConnectedV1(text) => ordinary_exception((*text).to_owned()),
+            Self::DatabaseNotConnectedV1(text) => {
+                http_exception(STATUS_INTERNAL, (*text).to_owned())
+            }
             Self::Store(_)
             | Self::TeamService(_)
             | Self::Usage(_)
             | Self::Row(_)
             | Self::Build(_)
-            | Self::Caller(_) => ordinary_exception(self.to_string()),
+            | Self::Caller(_) => http_exception(STATUS_INTERNAL, self.to_string()),
         }
     }
 }
@@ -99,8 +101,4 @@ fn http_exception(status: i64, message: String) -> ProxyException {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-
-fn ordinary_exception(message: String) -> ProxyException {
-    http_exception(STATUS_INTERNAL, message)
 }

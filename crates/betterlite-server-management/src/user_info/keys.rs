@@ -1,12 +1,11 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use secrecy::ExposeSecret as _;
 use subtle::ConstantTimeEq as _;
 
 use crate::user_info::error::UserInfoError;
-
-pub const UI_SESSION_TOKEN_TEAM_ID: &str = "litellm-dashboard";
 
 pub struct KeyOptions<'hash> {
     pub master_key_hash: Option<&'hash str>,
@@ -27,7 +26,7 @@ pub fn process_keys(
         if master_key_dropped(key, options) {
             continue;
         }
-        if key.team_id.as_deref() == Some(UI_SESSION_TOKEN_TEAM_ID) {
+        if key.team_id.as_deref() == Some(UI_TEAM_ID) {
             continue;
         }
         let mut value =

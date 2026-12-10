@@ -20,7 +20,7 @@ use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoError};
 use crate::user_info::keys::{KeyOptions, process_keys};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;
-use crate::user_info::teams::{MergedTeams, UserInfoTeamList, merge_teams, sort_entries};
+use crate::user_info::teams::{MergedTeams, UserInfoTeamList, merge_teams};
 
 #[derive(Serialize)]
 struct SynthesizedSpend {
@@ -114,7 +114,8 @@ pub fn build_user_info_response(
     };
     let returned_keys = process_keys(keys, merged.first_list.as_deref(), options)?;
     let mut entries = merged.entries;
-    sort_entries(&mut entries);
+    // Python's stable sort on team_alias or the empty string, which also settles appended rows.
+    entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
     let teams = entries
         .iter()
         .map(|entry| entry.to_json())

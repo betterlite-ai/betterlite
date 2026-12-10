@@ -227,7 +227,7 @@ async def call_answer(call: Call) -> JsonValue:
     request = request_for(call["query"])
     bound = request.query_params.get("user_id")
     auth = caller_key(call["caller"])
-    client: Final = cast(PrismaClient | None, client_for(call))
+    client: Final = cast(PrismaClient | None, client_for(call))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2609
     proxy_server.prisma_client = client
     proxy_server.general_settings = {
         "disable_master_key_return": call["disable_master_key_return"],

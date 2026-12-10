@@ -41,13 +41,8 @@ use crate::state::ServerState;
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn decoded_user_id(raw: Option<&str>) -> Option<String> {
     let query = raw.unwrap_or_default();
-    let supplied = query_values(query).get("user_id").cloned();
-    decode_user_info_query(query, supplied.as_deref())
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn query_values(query: &str) -> IndexMap<String, String> {
-    parse(query.as_bytes()).into_owned().collect()
+    let values: IndexMap<String, String> = parse(query.as_bytes()).into_owned().collect();
+    decode_user_info_query(query, values.get("user_id").map(String::as_str))
 }
 
 #[cfg_attr(test, mutants::skip)]

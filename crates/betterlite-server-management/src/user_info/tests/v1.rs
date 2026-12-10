@@ -9,7 +9,7 @@ use crate::user_contracts::decode_user_info_query;
 use crate::user_info::error::DATABASE_NOT_CONNECTED_V1;
 use crate::user_info::keys::KeyOptions;
 use crate::user_info::metadata::redact_scim_metadata;
-use crate::user_info::teams::{MergedTeams, merge_teams, sort_entries};
+use crate::user_info::teams::{MergedTeams, merge_teams};
 use crate::user_info::{enforce_user_info_access, v1};
 
 use super::support::{
@@ -211,7 +211,7 @@ async fn team_merge_order_and_dedup() {
     assert_eq!(merged.first_list.as_ref().unwrap().len(), 2);
     let mut entries = merged.entries;
     assert_eq!(entries.len(), 3);
-    sort_entries(&mut entries);
+    entries.sort_by(|left, right| left.team_alias().cmp(right.team_alias()));
     let ids: Vec<&str> = entries.iter().map(|entry| entry.team_id()).collect();
     assert_eq!(ids, vec!["t1", "t2", "t3"]);
     let listed = entries[0].to_json().unwrap();
