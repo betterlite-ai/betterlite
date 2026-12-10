@@ -10,7 +10,6 @@ use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs
 use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
 use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_http::error::HttpError;
-use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
@@ -51,7 +50,9 @@ pub(super) async fn speech(
         operations: &operations,
     };
     let request = request(&call, deployment);
-    let mut logging = call_logging(state, "speech", &request.model).map_err(logging_failure)?;
+    let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
     let content = dispatch
         .speech(&request, &mut logging, &state.executor.redactor)
         .await
@@ -127,10 +128,6 @@ fn failure(exception: SpeechException) -> AudioFailure {
         Some(status),
         None,
     ))
-}
-
-fn logging_failure(error: LoggingStateError) -> AudioFailure {
-    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 
 // The bridge belongs to the Gemini and Vertex branches, which this composition does not serve.

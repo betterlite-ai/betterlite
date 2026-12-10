@@ -6,6 +6,7 @@ mod soniox;
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_context::non_default_params::Params;
 use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
@@ -28,7 +29,7 @@ use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
 use super::super::upload::NoFiles;
-use super::support::{Routing, call_logging, params};
+use super::support::{Routing, call_logging};
 use crate::state::ServerState;
 
 // The transcription route's native providers: the HTTP contract, the Riva SDK and the Soniox pipeline.
@@ -95,7 +96,8 @@ fn request(
     call: &TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
 ) -> Result<TranscriptionCall, AudioFailure> {
-    let mut fields = params(call.data).map_err(encode_failure)?;
+    let encoded = serde_json::to_value(call.data).map_err(encode_failure)?;
+    let mut fields: Params = serde_json::from_value(encoded).map_err(encode_failure)?;
     fields.remove("model");
     Ok(TranscriptionCall {
         model: deployment.litellm_model.clone(),

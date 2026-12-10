@@ -3,14 +3,11 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::audio_file_input::{
-    AudioFile, AuthorizedAudioFiles, ProcessedAudioFile, process_audio_file,
-};
+use betterlite_openai::api::audio_file_input::{AudioFile, ProcessedAudioFile};
 use betterlite_openai::openai_base_config::Object;
 
 use super::PipelineCall;
 use super::SonioxPipeline;
-use super::audio;
 use super::error::PipelineError;
 use super::hidden;
 use crate::api::api_boundaries::ApiLimits;
@@ -212,40 +209,25 @@ where
     Ok(())
 }
 
-// LiteLLM uploads only without a file_id or audio_url; only a supplied file can be missing.
-pub(super) fn select_reference(
+// LiteLLM uploads only without a file_id or audio_url; a supplied source makes the audio irrelevant.
+pub(super) fn resolve_reference<T, F>(
     prepared: &Prepared,
-    sources: &(dyn AuthorizedAudioFiles + Sync),
-    audio_file: Option<&mut AudioFile<'_>>,
-) -> Result<Option<ProcessedAudioFile>, PipelineError> {
+    supplied: Option<T>,
+    process: F,
+) -> Result<Option<ProcessedAudioFile>, PipelineError>
+where
+    F: FnOnce(T) -> Result<ProcessedAudioFile, PipelineError>,
+{
     let audio_url = prepared.options.audio_url.as_deref();
     let has_url = audio_url.is_some_and(|url| !url.is_empty());
     let file_id = prepared.options.file_id.as_deref();
     if file_id.is_some_and(|id| !id.is_empty()) || has_url {
         return Ok(None);
     }
-    let Some(selected) = audio_file else {
+    let Some(supplied) = supplied else {
         return Err(missing_input());
     };
-    let processed = process_audio_file(audio::reborrow(selected), sources)?;
-    Ok(Some(processed))
-}
-
-// A named source makes the supplied audio irrelevant, exactly as LiteLLM skips its upload
-pub(super) fn selected_reference(
-    prepared: &Prepared,
-    processed: Option<ProcessedAudioFile>,
-) -> Result<Option<ProcessedAudioFile>, PipelineError> {
-    let audio_url = prepared.options.audio_url.as_deref();
-    let has_url = audio_url.is_some_and(|url| !url.is_empty());
-    let file_id = prepared.options.file_id.as_deref();
-    if file_id.is_some_and(|id| !id.is_empty()) || has_url {
-        return Ok(None);
-    }
-    let Some(processed) = processed else {
-        return Err(missing_input());
-    };
-    Ok(Some(processed))
+    process(supplied).map(Some)
 }
 
 // The audio's borrow cannot cross an await, so post_call's input is captured and replayed.

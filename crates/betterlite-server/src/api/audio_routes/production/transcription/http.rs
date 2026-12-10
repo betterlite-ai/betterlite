@@ -8,6 +8,7 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::transcription_contract::AudioFile as ProviderAudioFile;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
 };
@@ -20,7 +21,7 @@ use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
 use secrecy::ExposeSecret as _;
 
-use super::super::support::{object, pre_post_env};
+use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode, http_failure};
 
@@ -85,8 +86,10 @@ async fn post<C: TranscriptionHttpConfig>(
     input: &TranscriptionInput<'_>,
     provider: &str,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
-    let optional = object(&input.optional_params).map_err(dispatch_encode)?;
-    let litellm = object(&input.litellm_params).map_err(dispatch_encode)?;
+    let encoded_optional = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
+    let optional: Object = serde_json::from_value(encoded_optional).map_err(dispatch_encode)?;
+    let encoded_litellm = serde_json::to_value(&input.litellm_params).map_err(dispatch_encode)?;
+    let litellm: Object = serde_json::from_value(encoded_litellm).map_err(dispatch_encode)?;
     let headers = HttpHeaders::new();
     let audio = ProviderAudioFile {
         filename: &input.file.filename,

@@ -1,17 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_context::non_default_params::Params;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -30,17 +27,22 @@ pub(super) struct Routing {
 
 impl Routing {
     pub(super) fn new(state: &ServerState) -> Self {
+        let resolved_environment = environment(state);
+        let names = state
+            .config
+            .model_list
+            .iter()
+            .map(|deployment| deployment.model_name.clone())
+            .collect();
+        let custom_providers = BTreeSet::new();
+        let registry = JSONProviderRegistry::load();
+        let globals = GlobalCredentials::from(&state.config);
         Self {
-            environment: environment(state),
-            names: state
-                .config
-                .model_list
-                .iter()
-                .map(|deployment| deployment.model_name.clone())
-                .collect(),
-            custom_providers: BTreeSet::new(),
-            registry: JSONProviderRegistry::load(),
-            globals: GlobalCredentials::from(&state.config),
+            environment: resolved_environment,
+            names,
+            custom_providers,
+            registry,
+            globals,
         }
     }
 
@@ -105,15 +107,6 @@ pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     }
-}
-
-// The form fields as the optional params the seam maps, through the same JSON shape.
-pub(super) fn params(data: &JsonObject) -> Result<Params, serde_json::Error> {
-    serde_json::from_value(serde_json::to_value(data)?)
-}
-
-pub(super) fn object(params: &Params) -> Result<Object, serde_json::Error> {
-    serde_json::from_value(serde_json::to_value(params)?)
 }
 
 pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {

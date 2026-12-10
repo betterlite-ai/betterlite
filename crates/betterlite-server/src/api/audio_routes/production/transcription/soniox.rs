@@ -11,10 +11,11 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_openai::openai_base_config::Object;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::super::support::{object, pre_post_env};
+use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode, soniox_failure};
 use crate::api::audio_routes::upload::NoFiles;
@@ -25,7 +26,8 @@ pub(super) async fn soniox(
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
-    let optional = object(&input.optional_params).map_err(dispatch_encode)?;
+    let encoded = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
+    let optional: Object = serde_json::from_value(encoded).map_err(dispatch_encode)?;
     let call = PipelineCall {
         model: input.model,
         optional_params: &optional,

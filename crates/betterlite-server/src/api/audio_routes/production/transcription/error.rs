@@ -87,19 +87,17 @@ pub(super) fn dispatch_encode(error: serde_json::Error) -> DispatchFailure {
 
 // The route's failure envelope: provider statuses pass through, the facade's own refusals map to 4xx/5xx.
 pub(super) fn failure(error: TranscriptionError<DispatchFailure>) -> AudioFailure {
-    let status = match &error {
+    let status = if matches!(
+        &error,
         TranscriptionError::Resolution(_)
-        | TranscriptionError::Audio(_)
-        | TranscriptionError::Params(_) => 400,
-        TranscriptionError::Dispatch(source) => source.status_code().unwrap_or(500),
-        TranscriptionError::UnmappedProvider
-        | TranscriptionError::InvalidResponse { .. }
-        | TranscriptionError::CachedResponseNotObject
-        | TranscriptionError::CachedField { .. }
-        | TranscriptionError::CachedValue { .. }
-        | TranscriptionError::InvalidTimeout { .. }
-        | TranscriptionError::Logging { .. }
-        | TranscriptionError::NotBuilt(_) => 500,
+            | TranscriptionError::Audio(_)
+            | TranscriptionError::Params(_)
+    ) {
+        400
+    } else if let TranscriptionError::Dispatch(source) = &error {
+        source.status_code().unwrap_or(500)
+    } else {
+        500
     };
     AudioFailure::Other(generic_failure(
         error.to_string(),

@@ -11,13 +11,14 @@ use std::future::{Future, ready};
 use std::pin::Pin;
 use std::time::Duration;
 
-use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
+use betterlite_openai::api::audio_file_input::{
+    AuthorizedAudioFiles, ProcessedAudioFile, process_audio_file,
+};
 use betterlite_openai::openai_base_config::{Headers, Object};
 
 use self::error::PipelineError;
 use self::job::{
-    PipelineTarget, ProcessedTarget, begin_processed, finish, logged_audio, select_reference,
-    selected_reference,
+    PipelineTarget, ProcessedTarget, begin_processed, finish, logged_audio, resolve_reference,
 };
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::soniox::prepare::{PrepareInput, Prepared, prepare};
@@ -72,7 +73,11 @@ impl<'run> StartTarget<'run> for ProcessedTarget<'run> {
         prepared: &Prepared,
         _sources: &(dyn AuthorizedAudioFiles + Sync),
     ) -> Result<Self, PipelineError> {
-        let selected = selected_reference(prepared, self.processed)?;
+        let selected = resolve_reference(
+            prepared,
+            self.processed,
+            Ok::<ProcessedAudioFile, PipelineError>,
+        )?;
         Ok(Self {
             processed: selected,
             logged_audio: self.logged_audio,
@@ -132,14 +137,12 @@ where
         T: RemoteTransport,
         R: StartTarget<'run>,
     {
-        let target = match target.into_processed(&prepared, self.audio_files) {
-            Ok(target) => target,
-            Err(error) => return Box::pin(ready(Err(error))),
-        };
-        match begin_processed(self, call, prepared, target, transport) {
-            Ok(started) => Box::pin(finish(started)),
-            Err(error) => Box::pin(ready(Err(error))),
-        }
+        let resolved = target.into_processed(&prepared, self.audio_files);
+        Box::pin(async move {
+            let ready_target = resolved?;
+            let started = begin_processed(self, call, prepared, ready_target, transport)?;
+            finish(started).await
+        })
     }
 }
 
@@ -154,7 +157,9 @@ fn file_target<'run>(
         response,
         logger,
     } = target;
-    let processed = select_reference(prepared, sources, audio_file.as_deref_mut())?;
+    let processed = resolve_reference(prepared, audio_file.as_deref_mut(), |selected| {
+        process_audio_file(audio::reborrow(selected), sources).map_err(PipelineError::from)
+    })?;
     let captured = logged_audio(audio_file.as_deref());
     Ok(ProcessedTarget {
         processed,
