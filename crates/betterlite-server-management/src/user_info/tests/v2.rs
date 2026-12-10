@@ -265,6 +265,50 @@ async fn v2_projection_defaults() {
 }
 
 #[tokio::test]
+async fn v2_models_projection() {
+    let mut store = FakeStore::new();
+    store.users.push(user(json!({
+        "user_id": "u1",
+        "models": ["gpt-4", "claude-3"],
+    })));
+    let caller = auth(Some("u1"), Some("internal_user"));
+    let request = request(None, &caller);
+    let hours = Hours;
+    let response = v2::user_info_v2(
+        Some(&store),
+        None::<&RecordingCache>,
+        runtime(&hours),
+        &request,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.models,
+        vec![String::from("gpt-4"), String::from("claude-3")]
+    );
+}
+
+#[tokio::test]
+async fn v2_non_string_model_rejected() {
+    let mut store = FakeStore::new();
+    store
+        .users
+        .push(user(json!({"user_id": "u1", "models": [7]})));
+    let caller = auth(Some("u1"), Some("internal_user"));
+    let request = request(None, &caller);
+    let hours = Hours;
+    let error = v2::user_info_v2(
+        Some(&store),
+        None::<&RecordingCache>,
+        runtime(&hours),
+        &request,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "the stored user models are not strings");
+}
+
+#[tokio::test]
 async fn v2_reset_counter_not_history() {
     let mut store = FakeStore::new();
     let record = user(json!({

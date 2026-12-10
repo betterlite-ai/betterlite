@@ -38,7 +38,7 @@ pub fn process_keys(
             )));
         };
         match fields.get("team_id").and_then(JsonValue::as_str) {
-            Some(team_id) if team_id != UI_SESSION_TOKEN_TEAM_ID => {
+            Some(team_id) => {
                 let alias = all_teams
                     .unwrap_or_default()
                     .iter()
@@ -53,7 +53,7 @@ pub fn process_keys(
                     }
                 }
             }
-            Some(_) | None => {
+            None => {
                 fields.insert(
                     String::from("team_alias"),
                     JsonValue::String(String::from("None")),
