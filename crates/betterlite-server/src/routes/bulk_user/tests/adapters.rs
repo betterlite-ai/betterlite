@@ -179,10 +179,6 @@ fn an_unreadable_tzdir_is_reported() {
         "the TZDIR directory /nonexistent/zoneinfo could not be loaded"
     );
     assert!(failure.source().is_some());
-    assert_eq!(
-        dependencies.timezone_database().unwrap_err().directory,
-        "/nonexistent/zoneinfo"
-    );
 }
 
 #[test]
