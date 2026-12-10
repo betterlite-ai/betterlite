@@ -3,7 +3,7 @@ name: elevenlabs-transcription-aliases
 config: |-
   model_list:
     - model_name: transcript
-      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key}
+      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key, api_base: "{{upstream}}"}
   general_settings: {master_key: sk-test}
 env: {ELEVENLABS_API_KEY: xi-key}
 steps:

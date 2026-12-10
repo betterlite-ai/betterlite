@@ -2,7 +2,7 @@
 
 use crate::types::Config;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use std::collections::BTreeMap;
 
 #[rstest]
@@ -25,10 +25,7 @@ fn riva_dispatch_settings(
     let key = explicit.map(SecretString::from);
     let (api_base, api_key) = Config::riva_dispatch_settings(&environment, None, key.as_ref());
     assert_eq!(api_base, None);
-    assert_eq!(
-        api_key.as_ref().map(|value| value.expose_secret()),
-        expected
-    );
+    assert_eq!(api_key.as_ref().map(ExposeSecret::expose_secret), expected);
 }
 
 #[rstest]

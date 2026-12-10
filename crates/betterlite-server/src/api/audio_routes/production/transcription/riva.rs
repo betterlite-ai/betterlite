@@ -5,21 +5,18 @@ use betterlite_core::api::transcription_call::dispatch::{
 };
 use betterlite_core::api::transcription_call::target::InjectedTranscription;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_pyhost::blocking_work::WorkTracker;
 use betterlite_pyhost::host::{HostConfig, PythonHost};
 
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
-use super::error::{DispatchFailure, dispatch_encode, host_failure, riva_failure};
+use super::error::{DispatchFailure, host_failure, riva_failure};
 
 pub(super) async fn riva(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
-    let encoded = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
-    let optional: Object = serde_json::from_value(encoded).map_err(dispatch_encode)?;
     let (api_base, api_key) =
         Config::riva_dispatch_settings(server.environment, input.api_base, input.api_key);
     let host = PythonHost::start(&HostConfig::default()).map_err(host_failure)?;
@@ -28,7 +25,7 @@ pub(super) async fn riva(
         model: input.model,
         input: input.input,
         file: input.file,
-        optional_params: &optional,
+        optional_params: &input.optional_params,
         atranscription: input.atranscription,
         timeout: input.timeout,
         api_base: api_base.as_deref(),

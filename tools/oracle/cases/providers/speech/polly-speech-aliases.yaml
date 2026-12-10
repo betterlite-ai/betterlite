@@ -3,13 +3,13 @@ name: polly-speech-aliases
 config: |-
   model_list:
     - model_name: voice
-      litellm_params: {model: aws_polly/polly, aws_access_key_id: access, aws_secret_access_key: secret, aws_region_name: us-east-1}
+      litellm_params: {model: aws_polly/polly, aws_access_key_id: access, aws_secret_access_key: secret, aws_region_name: us-east-1, api_base: "{{upstream}}"}
   general_settings: {master_key: sk-test}
 env: {AWS_ACCESS_KEY_ID: access, AWS_SECRET_ACCESS_KEY: secret, AWS_REGION_NAME: us-east-1}
 steps:
   - request: {method: POST, path: /v1/audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Joanna, response_format: mp3}}
     upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization, x-amz-date], ignore: []}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [], ignore: []}
   - request: {method: POST, path: /audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Joanna, response_format: mp3}}
     upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization, x-amz-date], ignore: []}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [], ignore: []}

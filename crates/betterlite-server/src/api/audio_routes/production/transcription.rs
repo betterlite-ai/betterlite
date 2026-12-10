@@ -2,11 +2,15 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
+mod tests;
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
 use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
@@ -39,9 +43,11 @@ pub(super) async fn transcription(
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let providers = SpeechProviderSettings::load(&routing.environment);
+    let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
         providers: &providers,
+        mappers: &mappers,
         environment: &routing.environment,
         model: &deployment.litellm_model,
     };
@@ -124,12 +130,22 @@ fn request(
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
     providers: &'deps SpeechProviderSettings,
+    mappers: &'deps SpeechProviderMappers,
     environment: &'deps BTreeMap<String, String>,
     model: &'deps str,
 }
 
 impl TranscriptionDispatch for ServerTranscription<'_> {
     type Error = DispatchFailure;
+
+    fn mapper(
+        &self,
+        provider: &str,
+        config: Option<AudioTranscriptionConfigTag>,
+    ) -> Option<&dyn OptionalParamsMapper> {
+        self.mappers.select(provider, config)
+    }
+
     fn transcribe(
         &self,
         target: TranscriptionTarget<'_>,

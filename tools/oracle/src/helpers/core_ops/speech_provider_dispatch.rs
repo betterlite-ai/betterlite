@@ -8,35 +8,46 @@ use serde_json::json;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct Input {
     asynchronous: bool,
     client: Option<Client>,
     headers: Option<Headers>,
+    config: Option<Config>,
     max_retries: u32,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Client {
     HttpHandler,
     AsyncHttpHandler,
     OpenAi,
 }
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Config {
+    Soniox,
+    Deepgram,
+}
 pub(crate) struct Op;
 impl Helper for Op {
     type Input = Input;
     fn run(input: &Self::Input) -> HelperResult {
-        let client = match input.client {
+        let client = match input.client.as_ref() {
             Some(Client::HttpHandler) => Some(SuppliedClientKind::HttpHandler),
             Some(Client::AsyncHttpHandler) => Some(SuppliedClientKind::AsyncHttpHandler),
             Some(Client::OpenAi) | None => Some(SuppliedClientKind::OpenAi),
         };
+        let config = input.config.map(|config| match config {
+            Config::Soniox => AudioTranscriptionConfigTag::Soniox,
+            Config::Deepgram => AudioTranscriptionConfigTag::Deepgram,
+        });
         let async_true = Json::Bool(true);
         let plan = soniox::plan(HandlerCall {
             atranscription: input.asynchronous.then_some(&async_true),
             client,
             headers: input.headers.as_ref(),
-            config: Some(AudioTranscriptionConfigTag::Soniox),
+            config,
             max_retries: input.max_retries,
         });
         Ok(json!({
@@ -47,9 +58,31 @@ impl Helper for Op {
                 None => "none",
             },
             "headers": plan.headers,
-            "config": if plan.config == AudioTranscriptionConfigTag::Soniox { "soniox" } else { "deepgram" },
+            "config": config_name(plan.config),
             "max_retries": plan.max_retries,
             "pipeline_max_retries": null,
         }))
+    }
+}
+
+fn config_name(config: AudioTranscriptionConfigTag) -> &'static str {
+    match config {
+        AudioTranscriptionConfigTag::Soniox => "soniox",
+        AudioTranscriptionConfigTag::Deepgram => "deepgram",
+        AudioTranscriptionConfigTag::ElevenLabs => "elevenlabs",
+        AudioTranscriptionConfigTag::AzureSpeech => "azure_speech",
+        AudioTranscriptionConfigTag::XAI => "xai",
+        AudioTranscriptionConfigTag::OpenAIGPT => "openai_gpt",
+        AudioTranscriptionConfigTag::OpenAIWhisper => "openai_whisper",
+        AudioTranscriptionConfigTag::HostedVLLM => "hosted_vllm",
+        AudioTranscriptionConfigTag::IBMWatsonX => "ibm_watsonx",
+        AudioTranscriptionConfigTag::OVHCloud => "ovh_cloud",
+        AudioTranscriptionConfigTag::Scaleway => "scaleway",
+        AudioTranscriptionConfigTag::Mistral => "mistral",
+        AudioTranscriptionConfigTag::NvidiaRiva => "nvidia_riva",
+        AudioTranscriptionConfigTag::VertexGemini => "vertex_gemini",
+        AudioTranscriptionConfigTag::VertexAI => "vertex_ai",
+        AudioTranscriptionConfigTag::Gemini => "gemini",
+        AudioTranscriptionConfigTag::EdenAI => "eden_ai",
     }
 }

@@ -1,21 +1,35 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::speech::result::SpeechTransport;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 use serde_json::{Number, json};
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
 use super::mappers::SpeechProviderMappers;
+use super::operations::ProviderSpeechOperations;
+use super::settings::SpeechProviderSettings;
 use super::soniox::{DEFAULT_CONFIG, HandlerCall, plan};
 use crate::api::speech_call::operations::SpeechMappingOptions;
 use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource};
+use crate::api::speech_call::operations::{SpeechOperation, SpeechOperationKind};
 use crate::api::transcription_call::call::SuppliedClientKind;
 
 fn headers(pairs: &[(&str, &str)]) -> Headers {
@@ -42,6 +56,85 @@ fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
         drop_params: false,
         kwargs: object(kwargs),
     }
+}
+
+struct SpeechRequestCapture {
+    request: Mutex<Option<OutboundRequest>>,
+}
+
+impl SpeechTransport for SpeechRequestCapture {
+    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+        *self.request.lock().expect("the request capture lock") = Some(request);
+        Ok(StreamReply {
+            status: 200,
+            headers: http::HeaderMap::new(),
+            body: stream::iter([Ok::<Vec<u8>, HttpError>(Vec::new())]).boxed(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
+    let transport = SpeechRequestCapture {
+        request: Mutex::new(None),
+    };
+    let settings = Settings::default();
+    let providers = SpeechProviderSettings::load(&BTreeMap::new());
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &settings,
+        providers: &providers,
+        environment: &BTreeMap::new(),
+        credentials: None,
+    };
+    let config = ElevenLabsSpeechConfig;
+    operations
+        .execute(SpeechOperation {
+            kind: SpeechOperationKind::Dispatch,
+            provider: String::from("elevenlabs"),
+            config: Some(&config),
+            config_tag: Some(TextToSpeechConfigTag::ElevenLabs),
+            model: String::from("eleven_multilingual_v2"),
+            input: String::from("hello"),
+            voice: Some(SpeechVoice::Name(String::from("voice-id"))),
+            optional_params: object(
+                r#"{"stability":0.5,"__elevenlabs_query_params__":{"output_format":"pcm_44100"}}"#,
+            ),
+            litellm_params: object(r#"{"__elevenlabs_voice_id__":"voice-id"}"#),
+            timeout_seconds: 1.0,
+            extra_headers: None,
+            api_base: None,
+            api_key: None,
+            api_version: None,
+            organization: None,
+            max_retries: 0,
+            azure_ad_token: None,
+            azure_ad_token_provider: None,
+            client: None,
+            aspeech: true,
+            kwargs: Object::new(),
+        })
+        .await
+        .expect("the mocked provider answers");
+    let request = transport
+        .request
+        .lock()
+        .expect("the request capture lock")
+        .take()
+        .expect("the provider request was captured");
+    assert_eq!(
+        request
+            .url
+            .query_pairs()
+            .find(|(name, _)| name == "output_format"),
+        Some((String::from("output_format"), String::from("pcm_44100")))
+    );
+    let RequestBody::Json(body) = request.body else {
+        panic!("the ElevenLabs request body is JSON");
+    };
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("the body is JSON");
+    assert_eq!(body.get("stability"), Some(&json!(0.5)));
+    assert!(body.get("__elevenlabs_query_params__").is_none());
 }
 
 #[test]

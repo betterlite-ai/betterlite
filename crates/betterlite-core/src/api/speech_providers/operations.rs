@@ -10,7 +10,7 @@ use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport, read_er
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 use url::Url;
 
@@ -18,6 +18,7 @@ use super::settings::SpeechProviderSettings;
 use crate::api::elevenlabs::speech::auth::{self as eleven_auth, SpeechKeys};
 use crate::api::elevenlabs::speech::endpoint as eleven_endpoint;
 use crate::api::elevenlabs::speech::error::SpeechError as ElevenSpeechError;
+use crate::api::elevenlabs::speech::mapping::QUERY_PARAMS_KEY;
 use crate::api::elevenlabs::speech::request as eleven_request;
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::polly::speech::error::SpeechError as PollySpeechError;
@@ -77,17 +78,19 @@ where
             environment: self.providers.elevenlabs_api_key.as_ref(),
         };
         headers = eleven_auth::validate_environment(&headers, &keys).map_err(eleven_failure)?;
+        let mut optional_params = operation.optional_params.clone();
+        let mut litellm_params = operation.litellm_params.clone();
+        if let Some(query) = optional_params.remove(QUERY_PARAMS_KEY) {
+            litellm_params.insert(QUERY_PARAMS_KEY.to_owned(), query);
+        }
         let url = eleven_endpoint::complete_url(
             operation.api_base.as_deref(),
             &self.providers.elevenlabs_api_base,
-            &operation.litellm_params,
+            &litellm_params,
         )
         .map_err(eleven_failure)?;
-        let request = eleven_request::transform_request(
-            &operation.model,
-            &operation.input,
-            &operation.optional_params,
-        );
+        let request =
+            eleven_request::transform_request(&operation.model, &operation.input, &optional_params);
         if let Some(supplied) = request.headers.as_ref() {
             for (name, value) in supplied {
                 headers.insert(name.clone(), value.clone());

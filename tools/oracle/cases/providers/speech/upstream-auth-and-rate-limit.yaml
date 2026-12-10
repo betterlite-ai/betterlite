@@ -3,7 +3,7 @@ name: upstream-auth-and-rate-limit
 config: |-
   model_list:
     - model_name: transcript
-      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key}
+      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key, api_base: "{{upstream}}"}
   general_settings: {master_key: sk-test}
   router_settings: {num_retries: 0}
 env: {ELEVENLABS_API_KEY: xi-key}

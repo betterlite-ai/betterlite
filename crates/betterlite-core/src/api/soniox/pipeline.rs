@@ -56,7 +56,7 @@ pub trait StartTarget<'run> {
     ) -> Result<ProcessedTarget<'run>, PipelineError>;
 }
 
-impl<'run, 'file> StartTarget<'run> for PipelineTarget<'run, 'file> {
+impl<'run> StartTarget<'run> for PipelineTarget<'run, '_> {
     fn into_processed(
         self,
         prepared: &Prepared,

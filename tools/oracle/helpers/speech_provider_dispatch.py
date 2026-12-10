@@ -1,6 +1,5 @@
 import asyncio
 import json
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
 
@@ -24,6 +23,7 @@ class Input(TypedDict):
     asynchronous: bool
     client: Literal["http_handler", "async_http_handler", "open_ai"] | None
     headers: dict[str, str] | None
+    config: Literal["soniox", "deepgram"] | None
     max_retries: int
 
 
@@ -39,59 +39,75 @@ class Output(TypedDict):
 class Capture(TypedDict):
     client: Literal["sync", "async", "none"]
     headers: dict[str, str]
+    config: Literal["soniox"]
 
 
-HandlerArgument = (
-    JsonValue | FileTypes | TranscriptionResponse | Logging
-    | Mapping[str, str] | SonioxAudioTranscriptionConfig | HTTPHandler | AsyncHTTPHandler
-)
+class CallArguments(TypedDict):
+    model: str
+    audio_file: FileTypes | None
+    optional_params: dict[str, JsonValue]
+    litellm_params: dict[str, JsonValue]
+    model_response: TranscriptionResponse
+    timeout: float
+    max_retries: int
+    logging_obj: Logging
+    api_key: str | None
+    api_base: str | None
+    client: HTTPHandler | AsyncHTTPHandler | None
+    atranscription: bool
+    headers: dict[str, str] | None
+    provider_config: SonioxAudioTranscriptionConfig | None
 
 
 def captured_response(
-    client_kind: Literal["sync", "async", "none"], headers: dict[str, str],
+    client_kind: Literal["sync", "async", "none"],
+    headers: dict[str, str],
 ) -> TranscriptionResponse:
-    payload: Capture = {"client": client_kind, "headers": headers}
+    payload: Capture = {
+        "client": client_kind,
+        "headers": headers,
+        "config": "soniox",
+    }
     return TranscriptionResponse(text=json.dumps(payload))
 
 
-def synchronous_response(kwargs: dict[str, HandlerArgument]) -> TranscriptionResponse:
-    client_kind: Literal["sync", "none"] = (
-        "sync" if kwargs["client"] is not None else "none"
-    )
-    headers = TypeAdapter(dict[str, str]).validate_python(kwargs["headers"])
-    return captured_response(client_kind, headers)
-
-
 class CapturingHandler(LiteLLMHandler):
-    async def dispatch(
-        self,
-        mode: Literal["sync", "async"],
-        arguments: dict[str, HandlerArgument],
-    ) -> TranscriptionResponse:
-        if mode == "async":
-            result = await self._async_audio_transcriptions(**arguments)
-        else:
-            result = self._sync_audio_transcriptions(**arguments)
-        return result
-
     @override
     def _sync_audio_transcriptions(
         self,
-        *_args: HandlerArgument,
-        **kwargs: HandlerArgument,
+        model: str,
+        audio_file: FileTypes | None,
+        optional_params: dict[str, JsonValue],
+        litellm_params: dict[str, JsonValue],
+        model_response: TranscriptionResponse,
+        timeout: float,
+        logging_obj: Logging,
+        api_key: str | None,
+        api_base: str | None,
+        client: HTTPHandler | None,
+        headers: dict[str, str],
+        provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        return synchronous_response(kwargs)
+        client_kind: Literal["sync", "none"] = "sync" if client is not None else "none"
+        return captured_response(client_kind, headers)
 
     @override
     async def _async_audio_transcriptions(
         self,
-        *_args: HandlerArgument,
-        **kwargs: HandlerArgument,
+        model: str,
+        audio_file: FileTypes | None,
+        optional_params: dict[str, JsonValue],
+        litellm_params: dict[str, JsonValue],
+        model_response: TranscriptionResponse,
+        timeout: float,
+        logging_obj: Logging,
+        api_key: str | None,
+        api_base: str | None,
+        client: AsyncHTTPHandler | None,
+        headers: dict[str, str],
+        provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        client_kind: Literal["async", "none"] = (
-            "async" if kwargs["client"] is not None else "none"
-        )
-        headers = TypeAdapter(dict[str, str]).validate_python(kwargs["headers"])
+        client_kind: Literal["async", "none"] = "async" if client is not None else "none"
         return captured_response(client_kind, headers)
 
 
@@ -111,16 +127,18 @@ def run(input_value: Input) -> Output:
         client = AsyncHTTPHandler()
 
     headers = input_value["headers"]
-    if headers is None:
-        headers = {}
+    provider_config = (
+        SonioxAudioTranscriptionConfig()
+        if input_value["config"] == "soniox"
+        else None
+    )
     handler = CapturingHandler()
-    response = TranscriptionResponse(text="")
-    arguments: dict[str, HandlerArgument] = {
+    arguments: CallArguments = {
         "model": "soniox/soniox",
         "audio_file": None,
         "optional_params": optional_params,
         "litellm_params": litellm_params,
-        "model_response": response,
+        "model_response": TranscriptionResponse(text=""),
         "timeout": 1.0,
         "max_retries": input_value["max_retries"],
         "logging_obj": logging,
@@ -128,11 +146,14 @@ def run(input_value: Input) -> Output:
         "api_base": "https://soniox.example",
         "client": client,
         "headers": headers,
+        "atranscription": input_value["asynchronous"],
+        "provider_config": provider_config,
     }
-    mode: Literal["sync", "async"] = (
-        "async" if input_value["asynchronous"] else "sync"
-    )
-    result = asyncio.run(handler.dispatch(mode, arguments))
+    if input_value["asynchronous"]:
+        pending = handler.audio_transcriptions(**arguments)
+        result = asyncio.run(pending)
+    else:
+        result = handler.audio_transcriptions(**arguments)
 
     if result.text is None:
         raise RuntimeError("Soniox dispatch did not return captured pipeline values")
@@ -141,7 +162,7 @@ def run(input_value: Input) -> Output:
         "asynchronous": input_value["asynchronous"],
         "client": captured["client"],
         "headers": captured["headers"],
-        "config": "soniox" if input_value["asynchronous"] else None,
+        "config": captured["config"],
         "max_retries": input_value["max_retries"],
         "pipeline_max_retries": None,
     }
