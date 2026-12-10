@@ -4,8 +4,8 @@ deviations:
       An unknown key in either PATCH body or in a stored defaults block is refused: 422 on PATCH, and the
       unhandled 500 on GET of a stored block. pydantic ignores every key its model does not declare.
     why: >-
-      Rule no-silent-drops makes an unhandled key an error that names it, and a misspelled
-      default_internal_user_params field would otherwise be saved and then read as though it were absent.
+      Rule no-silent-drops makes an unhandled key an error that names it; otherwise a misspelled
+      default_internal_user_params field is accepted and silently dropped from the saved block.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5595-L5625
   - what: >-
