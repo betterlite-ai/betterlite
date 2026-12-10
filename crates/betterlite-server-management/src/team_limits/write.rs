@@ -136,7 +136,19 @@ async fn read_back(
     };
     let stored: String = row.try_get(0).map_err(backend)?;
     let record = TeamRecord::parse(stored.as_bytes())?;
-    decode_team_record(record.as_ref()).map_err(TeamWriteError::from)
+    decode_team_record(record.map(required_arrays_as_lists).as_ref()).map_err(TeamWriteError::from)
+}
+
+// Prisma's generated client reads a NULL required array column as [], and LiteLLM reads every team through it
+fn required_arrays_as_lists(mut record: TeamRecord) -> TeamRecord {
+    for field in ["admins", "members", "models"] {
+        if matches!(record.fields.get(field), Some(JsonData::Null)) {
+            record
+                .fields
+                .insert(field.to_owned(), JsonData::Array(Vec::new()));
+        }
+    }
+    record
 }
 
 fn encode(
