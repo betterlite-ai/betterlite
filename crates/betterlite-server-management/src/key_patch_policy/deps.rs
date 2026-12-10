@@ -19,7 +19,6 @@ use crate::key_management::error::CaughtFailure;
 use crate::resource_delegation::ObjectPermissionGrants;
 use crate::team_fields::rows::GeneralSettingsMap;
 
-// The collaborators the update checks read, injected as the source injects its proxy globals.
 pub struct PatchDeps<'deps> {
     pub caller: &'deps CreateCaller,
     pub auth: &'deps UserAPIKeyAuth,
@@ -34,7 +33,6 @@ pub struct PatchDeps<'deps> {
     pub llm_router_present: bool,
 }
 
-// The reads and checks other tasks own; every one is a read, never a row write.
 #[async_trait]
 pub trait PatchPolicyChecks: Send + Sync {
     async fn fresh_team(
@@ -114,7 +112,6 @@ pub trait PatchPolicyChecks: Send + Sync {
     ) -> Result<(), CaughtFailure>;
 }
 
-// B818's three grants: MCP servers, search tools and vector stores.
 #[async_trait]
 pub trait PermissionGrants: Send + Sync {
     async fn mcp_servers(

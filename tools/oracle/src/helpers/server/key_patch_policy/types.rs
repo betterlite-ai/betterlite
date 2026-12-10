@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
-use std::fmt::Display;
 
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_oracle_helper_api::error::HelperError;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -43,18 +41,4 @@ pub(super) struct Input {
     #[serde(default)]
     pub(super) denies: BTreeSet<String>,
     pub(super) normalize_mcp: Option<Vec<String>>,
-}
-
-pub(super) fn failure<Message>(class: &str, message: Message) -> Box<HelperError>
-where
-    Message: Display,
-{
-    Box::new(HelperError {
-        class: class.to_owned(),
-        status: None,
-        error_type: None,
-        param: None,
-        code: None,
-        message: message.to_string(),
-    })
 }

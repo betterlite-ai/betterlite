@@ -19,6 +19,7 @@ use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use betterlite_server_management::key_patch_policy::deps::PatchDeps;
+// ast-grep-ignore: no-long-names - the LiteLLM helper this task owns
 use betterlite_server_management::key_patch_policy::object_permission::with_validated_object_permission;
 use betterlite_server_management::key_patch_policy::validation::validate_update_key_data;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
@@ -26,7 +27,7 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use serde_json::{Value, json};
 
-use super::fakes::Script;
+use super::script::Script;
 use super::types::{Entry, Input};
 
 struct World {
@@ -61,13 +62,9 @@ impl World {
             input.settings.clone()
         };
         let settings = GeneralSettingsMap::from_value(&settings_source).or_value_error()?;
+        let caller = CreateCaller::from_auth(&auth).or_value_error()?;
         Ok(Self {
-            caller: CreateCaller {
-                user_id: input.caller.user_id.clone(),
-                user_role: input.caller.user_role,
-                team_id: input.caller.team_id.clone(),
-                ..CreateCaller::default()
-            },
+            caller,
             auth,
             principal,
             settings,
@@ -133,17 +130,6 @@ fn request_data(input: &Input) -> Result<UpdateKeyRequest, Box<HelperError>> {
     .or_value_error()
 }
 
-fn existing_row(input: &Input) -> Result<LiteLLMVerificationToken, Box<HelperError>> {
-    serde_json::from_value(input.existing.clone()).or_value_error()
-}
-
-fn permission_value(request: &UpdateKeyRequest) -> Result<Value, Box<HelperError>> {
-    match &request.base.base.object_permission {
-        Some(Some(permission)) => Ok(serde_json::to_value(permission)?),
-        Some(None) | None => Ok(Value::Null),
-    }
-}
-
 fn detail_value(detail: &DetailValue) -> Value {
     match detail {
         DetailValue::Text(text) => Value::String(text.clone()),
@@ -152,43 +138,36 @@ fn detail_value(detail: &DetailValue) -> Value {
 }
 
 fn view(result: &Result<(), CaughtFailure>, events: Vec<String>, permission: Value) -> Value {
-    match result {
-        Ok(()) => json!({
-            "outcome": "allowed",
-            "status": null,
-            "detail": null,
-            "events": events,
-            "writes": [],
-            "permission": permission,
-        }),
-        Err(CaughtFailure::Http { status, detail }) => json!({
-            "outcome": "rejected",
-            "status": status,
-            "detail": detail_value(detail),
-            "events": events,
-            "writes": [],
-            "permission": permission,
-        }),
-        Err(CaughtFailure::Proxy(_) | CaughtFailure::Failure { .. }) => json!({
-            "outcome": "failed",
-            "status": null,
-            "detail": null,
-            "events": events,
-            "writes": [],
-            "permission": permission,
-        }),
-    }
+    let (outcome, status, detail) = match result {
+        Ok(()) => ("allowed", Value::Null, Value::Null),
+        Err(CaughtFailure::Http { status, detail }) => {
+            ("rejected", json!(status), detail_value(detail))
+        }
+        Err(CaughtFailure::Proxy(_) | CaughtFailure::Failure { .. }) => {
+            ("failed", Value::Null, Value::Null)
+        }
+    };
+    json!({
+        "outcome": outcome,
+        "status": status,
+        "detail": detail,
+        "events": events,
+        "writes": [],
+        "permission": permission,
+    })
 }
 
 pub(super) async fn answer(input: &Input) -> HelperResult {
     let world = World::new(input)?;
     let script = Script::new(input)?;
     let mut request = request_data(input)?;
-    let existing = existing_row(input)?;
+    let existing: LiteLLMVerificationToken =
+        serde_json::from_value(input.existing.clone()).or_value_error()?;
     let deps = world.deps(input, &script);
     let result = match input.entry {
         Entry::Validate => validate_update_key_data(&mut request, &existing, &deps).await,
         Entry::WithPermission => {
+            // ast-grep-ignore: no-long-names - the LiteLLM helper this task owns
             let updated = with_validated_object_permission(&request, None, &existing, &deps).await;
             match updated {
                 Ok(updated) => {
@@ -199,6 +178,9 @@ pub(super) async fn answer(input: &Input) -> HelperResult {
             }
         }
     };
-    let permission = permission_value(&request)?;
+    let permission = match &request.base.base.object_permission {
+        Some(Some(permission)) => serde_json::to_value(permission)?,
+        Some(None) | None => Value::Null,
+    };
     Ok(view(&result, script.events(), permission))
 }

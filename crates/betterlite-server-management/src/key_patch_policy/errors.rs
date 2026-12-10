@@ -11,7 +11,6 @@ pub fn http_text(status: u16, message: String) -> CaughtFailure {
     }
 }
 
-// the two admin-only guards answer 403 with the {"error": ...} body B745's message carries.
 #[must_use]
 pub fn limit_inputs_failure(error: &AuthLimitInputsError) -> CaughtFailure {
     match error {

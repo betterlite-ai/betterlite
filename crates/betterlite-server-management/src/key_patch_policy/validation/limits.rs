@@ -11,7 +11,6 @@ use crate::key_management::error::CaughtFailure;
 use crate::key_patch_fields::accessors::is_different_team;
 use crate::key_regenerate::error::http_error;
 
-// The team, access-group, project and org limit reads, then the team move and the MCP normalization.
 pub(super) async fn check_limits(
     data: &mut UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,
@@ -22,10 +21,18 @@ pub(super) async fn check_limits(
     let team_obj = check_team(data, existing, deps, is_proxy_admin).await?;
     check_access_groups(data, deps, team_obj.as_ref(), team_caller)?;
     check_project_limits(data, existing, deps).await?;
-    check_org(data, deps, is_proxy_admin).await?;
+    check_org_assignment(data, deps, is_proxy_admin).await?;
+    check_org_limits(data, deps).await?;
     check_team_move(data, existing, deps, team_obj.as_ref(), team_caller).await?;
     normalize_permission(data, team_obj.as_ref(), existing, deps, is_proxy_admin).await?;
     Ok(())
+}
+
+fn optional_str(value: &Option<Option<String>>) -> Option<&str> {
+    match value {
+        Some(Some(text)) => Some(text.as_str()),
+        Some(None) | None => None,
+    }
 }
 
 async fn check_team(
@@ -34,13 +41,7 @@ async fn check_team(
     deps: &PatchDeps<'_>,
     is_proxy_admin: bool,
 ) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
-    let request_team = data
-        .base
-        .base
-        .team_id
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(String::as_str);
+    let request_team = optional_str(&data.base.base.team_id);
     let Some(team_id) = request_team.or(existing.team_id.as_deref()) else {
         return Ok(None);
     };
@@ -87,11 +88,7 @@ async fn check_project_limits(
 ) -> Result<(), CaughtFailure> {
     let supplied = data.update.project_id.is_some();
     let project = if supplied {
-        data.update
-            .project_id
-            .as_ref()
-            .and_then(Option::as_ref)
-            .map(String::as_str)
+        optional_str(&data.update.project_id)
     } else {
         existing.project_id.as_deref()
     };
@@ -113,26 +110,12 @@ async fn check_project_limits(
     Ok(())
 }
 
-async fn check_org(
-    data: &UpdateKeyRequest,
-    deps: &PatchDeps<'_>,
-    is_proxy_admin: bool,
-) -> Result<(), CaughtFailure> {
-    check_org_assignment(data, deps, is_proxy_admin).await?;
-    check_org_limits(data, deps).await
-}
-
 async fn check_org_assignment(
     data: &UpdateKeyRequest,
     deps: &PatchDeps<'_>,
     is_proxy_admin: bool,
 ) -> Result<(), CaughtFailure> {
-    let request_org = data
-        .update
-        .organization_id
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(String::as_str);
+    let request_org = optional_str(&data.update.organization_id);
     let existing_org_id: Option<&str> = None;
     if let Some(organization_id) = request_org
         && Some(organization_id) != existing_org_id
@@ -149,12 +132,7 @@ async fn check_org_limits(
     data: &UpdateKeyRequest,
     deps: &PatchDeps<'_>,
 ) -> Result<(), CaughtFailure> {
-    let request_org = data
-        .update
-        .organization_id
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(String::as_str);
+    let request_org = optional_str(&data.update.organization_id);
     let tpm_limit = data.base.base.tpm_limit.as_ref().and_then(Option::as_ref);
     let rpm_limit = data.base.base.rpm_limit.as_ref().and_then(Option::as_ref);
     let tpm_type = data
@@ -197,13 +175,7 @@ async fn check_team_move(
     team_obj: Option<&LiteLLMTeamTableCachedObj>,
     team_caller: &TeamCaller,
 ) -> Result<(), CaughtFailure> {
-    let request_team = data
-        .base
-        .base
-        .team_id
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(String::as_str);
+    let request_team = optional_str(&data.base.base.team_id);
     if !is_different_team(request_team, existing.team_id.as_deref()) {
         return Ok(());
     }

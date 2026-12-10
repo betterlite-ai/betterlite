@@ -106,7 +106,11 @@ impl PatchPolicyChecks for Script {
         _caller: &TeamCaller,
         key_team_id: Option<&str>,
     ) -> Result<(), CaughtFailure> {
-        self.note(format!("team_route:{}", key_team_id.unwrap_or("")));
+        if let Some(team_id) = key_team_id {
+            self.note(format!("team_route:{team_id}"));
+        } else {
+            self.note(String::from("team_route:"));
+        }
         self.deny("team_route", 403)
     }
 
@@ -147,8 +151,12 @@ impl PatchPolicyChecks for Script {
         organization: &OrganizationTable,
         _request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        let organization_id = organization.organization_id.as_deref().unwrap_or("");
-        self.note(format!("org_key_limits:{organization_id}"));
+        let organization_id = organization.organization_id.clone().unwrap_or_default();
+        if organization_id.is_empty() {
+            self.note(String::from("org_key_limits:"));
+        } else {
+            self.note(format!("org_key_limits:{organization_id}"));
+        }
         self.deny("org_key_limits", 400)
     }
 
@@ -157,10 +165,10 @@ impl PatchPolicyChecks for Script {
         caller_user_id: Option<&str>,
         organization_id: &str,
     ) -> Result<(), CaughtFailure> {
-        self.note(format!(
-            "org_assignment:{}:{organization_id}",
-            caller_user_id.unwrap_or("")
-        ));
+        match caller_user_id {
+            Some(owner) => self.note(format!("org_assignment:{owner}:{organization_id}")),
+            None => self.note(format!("org_assignment::{organization_id}")),
+        }
         self.deny("org_assignment", 403)
     }
 

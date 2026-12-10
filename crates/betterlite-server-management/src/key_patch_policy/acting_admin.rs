@@ -11,7 +11,6 @@ use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::key_regenerate::error::{exception, team_failure};
 use crate::team_admin_fields::key::{edit_verdict, request_or_raise};
 
-// _acting_as_team_admin_for_key_update: a team admin acting on another member's key.
 pub async fn acting_team_admin(
     data: &UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,

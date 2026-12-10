@@ -32,7 +32,6 @@ pub async fn with_validated_object_permission(
     Ok(updated)
 }
 
-// _validate_mcp_servers_for_key_update: the MCP grant, search-tool and vector-store checks.
 pub async fn validate_mcp_servers(
     data: &UpdateKeyRequest,
     team: Option<&LiteLLMTeamTableCachedObj>,
@@ -109,7 +108,6 @@ fn decode_permission(
     Ok(decoded)
 }
 
-// existing_key_row.object_permission as the grant keys the grandfather check reads.
 fn stored_grants(stored: &LiteLLMObjectPermissionTable) -> ObjectPermissionGrants {
     ObjectPermissionGrants {
         mcp_servers: stored.mcp_servers.0.clone().unwrap_or_default(),

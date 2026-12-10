@@ -6,7 +6,7 @@ use betterlite_server_management::key_patch_policy::deps::PermissionGrants;
 use betterlite_server_management::key_regenerate::error::http_error;
 use betterlite_server_management::resource_delegation::ObjectPermissionGrants;
 
-use super::fakes::Script;
+use super::script::Script;
 
 #[async_trait]
 impl PermissionGrants for Script {
@@ -54,8 +54,12 @@ impl PermissionGrants for Script {
         scope: Option<&TeamFields>,
         admin: bool,
     ) -> Result<(), CaughtFailure> {
-        let team_id = scope.map_or("", |fields| fields.base.team_id.as_str());
-        self.note(format!("vector_stores:{team_id}:{}", u8::from(admin)));
+        let admin = u8::from(admin);
+        if let Some(fields) = scope {
+            self.note(format!("vector_stores:{}:{admin}", fields.base.team_id));
+        } else {
+            self.note(format!("vector_stores::{admin}"));
+        }
         self.deny("vector_stores", 403)
     }
 }

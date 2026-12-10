@@ -3,7 +3,6 @@ import contextlib
 import io
 from typing import Final, Literal
 
-from fastapi import HTTPException
 from litellm.models.object_permission import LiteLLM_ObjectPermissionTable
 from litellm.models.organization import LiteLLM_OrganizationTable
 from litellm.models.team import LiteLLM_TeamTable, LiteLLM_TeamTableCachedObj
@@ -16,7 +15,9 @@ from litellm.proxy.utils import PrismaClient
 from litellm.router import Router
 from litellm.types.object_permission import ObjectPermissionDict
 from pydantic import BaseModel, JsonValue, TypeAdapter
+from starlette.exceptions import HTTPException
 from typing_extensions import TypedDict
+
 
 class Caller(TypedDict):
     user_id: str | None
@@ -85,60 +86,60 @@ class Script:
             if org_row.organization_id is not None:
                 self.orgs[org_row.organization_id] = org_row
 
-    def note(self, event: str) -> None:
-        self.events.append(event)
-
     def deny(self, check: str, status: int) -> None:
         if check in self.denies:
-            raise HTTPException(status_code=status, detail={"error": f"{check} denied"})
+            detail: dict[str, str] = {"error": f"{check} denied"}
+            error = HTTPException(status_code=status)
+            object.__setattr__(error, "detail", detail)
+            raise error
 
     async def get_team(
         self, *, team_id: str, check_db_only: bool, prisma_client: PrismaClient | None,
         user_api_key_cache: UserApiKeyCache) -> LiteLLM_TeamTableCachedObj | None:
         del prisma_client, user_api_key_cache, check_db_only
-        self.note(f"team:{team_id}")
+        self.events.append(f"team:{team_id}")
         return self.teams.get(team_id)
 
     async def get_org(
         self, *, org_id: str, user_api_key_cache: UserApiKeyCache,
         prisma_client: PrismaClient) -> LiteLLM_OrganizationTable | None:
         del user_api_key_cache, prisma_client
-        self.note(f"org:{org_id}")
+        self.events.append(f"org:{org_id}")
         return self.orgs.get(org_id)
 
     def common_access(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L814-L831
         self, *, user_api_key_dict: UserAPIKeyAuth, data: UpdateKeyRequest,
         user_id: str | None, llm_router: Router | None, premium_user: bool) -> None:
         del user_api_key_dict, data, llm_router, premium_user
-        self.note(f"common_access:{text(user_id)}")
+        self.events.append(f"common_access:{text(user_id)}")
         self.deny("common_access", 403)
 
     async def key_admin_access(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7237-L7280
         self, *, user_api_key_dict: UserAPIKeyAuth, prisma_client: PrismaClient | None,
         hashed_token: str | None, user_api_key_cache: UserApiKeyCache, route: str) -> None:
         del user_api_key_dict, prisma_client, user_api_key_cache
-        self.note(f"key_admin_access:{route}:{text(hashed_token)}")
+        self.events.append(f"key_admin_access:{route}:{text(hashed_token)}")
         self.deny("key_admin_access", 403)
 
     async def team_key_limits(
         self, *, team_table: LiteLLM_TeamTableCachedObj, data: UpdateKeyRequest,
         prisma_client: PrismaClient) -> None:
         del data, prisma_client
-        self.note(f"team_key_limits:{team_table.team_id}")
+        self.events.append(f"team_key_limits:{team_table.team_id}")
         self.deny("team_key_limits", 400)
 
     async def project_key_limits(
         self, *, project_id: str, data: UpdateKeyRequest, prisma_client: PrismaClient,
         user_api_key_cache: UserApiKeyCache) -> None:
         del data, prisma_client, user_api_key_cache
-        self.note(f"project_key_limits:{project_id}")
+        self.events.append(f"project_key_limits:{project_id}")
         self.deny("project_key_limits", 400)
 
     async def org_key_limits(
         self, *, org_table: LiteLLM_OrganizationTable, data: UpdateKeyRequest,
         prisma_client: PrismaClient) -> None:
         del data, prisma_client
-        self.note(f"org_key_limits:{text(org_table.organization_id)}")
+        self.events.append(f"org_key_limits:{text(org_table.organization_id)}")
         self.deny("org_key_limits", 400)
 
     async def org_assignment(
@@ -146,7 +147,7 @@ class Script:
         prisma_client: PrismaClient) -> None:
         del prisma_client
         owner = text(user_api_key_dict.user_id)
-        self.note(f"org_assignment:{owner}:{organization_id}")
+        self.events.append(f"org_assignment:{owner}:{organization_id}")
         self.deny("org_assignment", 403)
 
     async def end_user_budget(
@@ -155,14 +156,14 @@ class Script:
         del user_api_key_dict, prisma_client
         requested = text(requested_budget_id)
         existing = text(existing_budget_id)
-        self.note(f"end_user_budget:{requested}:{existing}")
+        self.events.append(f"end_user_budget:{requested}:{existing}")
         self.deny("end_user_budget", 403)
 
     async def team_change(
         self, *, key: LiteLLM_VerificationToken, team: LiteLLM_TeamTable,
         change_initiated_by: UserAPIKeyAuth, llm_router: Router) -> None:
         del key, change_initiated_by, llm_router
-        self.note(f"team_change:{team.team_id}")
+        self.events.append(f"team_change:{team.team_id}")
         self.deny("team_change", 400)
 
     async def mcp_servers(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/object_permission_utils.py#L654-L660
@@ -176,7 +177,7 @@ class Script:
         if existing_key_object_permission is not None:
             stored = existing_key_object_permission.mcp_servers
         count = 0 if stored is None else len(stored)
-        self.note(f"mcp_servers:{team_id}:{count}")
+        self.events.append(f"mcp_servers:{team_id}:{count}")
         self.deny("mcp_servers", 403)
         if self.normalize_mcp is not None and object_permission is not None:
             object_permission["mcp_servers"] = self.normalize_mcp
@@ -187,7 +188,7 @@ class Script:
         team_obj: LiteLLM_TeamTableCachedObj | None) -> None:
         del object_permission
         team_id = "" if team_obj is None else team_obj.team_id
-        self.note(f"search_tools:{team_id}:{int(is_proxy_admin)}")
+        self.events.append(f"search_tools:{team_id}:{int(is_proxy_admin)}")
         self.deny("search_tools", 403)
 
     async def vector_stores(
@@ -195,23 +196,16 @@ class Script:
         team_obj: LiteLLM_TeamTableCachedObj | None) -> None:
         del object_permission
         team_id = "" if team_obj is None else team_obj.team_id
-        self.note(f"vector_stores:{team_id}:{int(is_proxy_admin)}")
+        self.events.append(f"vector_stores:{team_id}:{int(is_proxy_admin)}")
         self.deny("vector_stores", 403)
-
-
-class Checks:
-    script: Script
-
-    def __init__(self, script: Script) -> None:
-        self.script = script
 
     async def can_team_member_execute_key_management_endpoint(  # ast-grep-ignore: no-long-names  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/team_member_permission_checks.py#L57-L63
         self, *, user_api_key_dict: UserAPIKeyAuth, route: str, prisma_client: PrismaClient,
         user_api_key_cache: UserApiKeyCache, existing_key_row: LiteLLM_VerificationToken,
     ) -> None:
         del user_api_key_dict, route, prisma_client, user_api_key_cache
-        self.script.note(f"team_route:{text(existing_key_row.team_id)}")
-        self.script.deny("team_route", 403)
+        self.events.append(f"team_route:{text(existing_key_row.team_id)}")
+        self.deny("team_route", 403)
 
     def enforce_member_can_assign_access_groups(  # ast-grep-ignore: no-long-names
         self, *, user_api_key_dict: UserAPIKeyAuth, team_table: LiteLLM_TeamTableCachedObj | None,
@@ -219,8 +213,8 @@ class Checks:
         del user_api_key_dict
         team_id = "" if team_table is None else team_table.team_id
         count = 0 if access_group_ids is None else len(access_group_ids)
-        self.script.note(f"access_groups:{team_id}:{count}")
-        self.script.deny("access_groups", 403)
+        self.events.append(f"access_groups:{team_id}:{count}")
+        self.deny("access_groups", 403)
 
 
 def build_auth(caller: Caller) -> UserAPIKeyAuth:
@@ -236,38 +230,23 @@ def permission_view(request: UpdateKeyRequest) -> JsonValue:
     return _JSON.validate_json(permission.model_dump_json(exclude_unset=True))
 
 
-def allowed(script: Script, request: UpdateKeyRequest) -> View:
-    return {
-        "outcome": "allowed", "status": None, "detail": None, "events": script.events,
-        "writes": [], "permission": permission_view(request),
-    }
-
-
-def rejection(raised: HTTPException, script: Script, request: UpdateKeyRequest) -> View:
-    rejected = _REJECTION.validate_python(raised, from_attributes=True)
-    return {
-        "outcome": "rejected", "status": rejected.status_code,
-        "detail": _JSON.validate_python(rejected.detail), "events": script.events,
-        "writes": [], "permission": permission_view(request),
-    }
-
-
 def install(data: Input, script: Script) -> None:
-    proxy_server.general_settings = {} if data["settings"] is None else data["settings"]
-    km.get_team_object = script.get_team  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3241-L3244
-    km.get_org_object = script.get_org  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3326-L3330
-    km.common_key_access_checks = script.common_access  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3123-L3129
-    km._check_key_admin_access = script.key_admin_access  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3229-L3236
-    km._check_team_key_limits = script.team_key_limits  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3252-L3258
-    km._check_project_key_limits = script.project_key_limits  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3264-L3272
-    km._check_org_key_limits = script.org_key_limits  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3334-L3343
-    km._validate_caller_can_assign_key_org = script.org_assignment  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3313-L3321
-    km._validate_end_user_budget_id_change = script.end_user_budget  # noqa: SLF001  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3187-L3193
-    km.validate_key_team_change = script.team_change  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3346-L3352
-    km.TeamMemberPermissionChecks = Checks(script)  # type: ignore[assignment, misc]  # pyright: ignore[reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3131-L3137
-    km.validate_key_mcp_servers_against_team = script.mcp_servers  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3349-L3352
-    km.validate_key_search_tools_against_team = script.search_tools  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2961-L2965
-    km.validate_key_vector_stores_against_team = script.vector_stores  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2966-L2970
+    settings: dict[str, JsonValue] = {} if data["settings"] is None else data["settings"]
+    object.__setattr__(proxy_server, "general_settings", settings)
+    object.__setattr__(km, "get_team_object", script.get_team)
+    object.__setattr__(km, "get_org_object", script.get_org)
+    object.__setattr__(km, "common_key_access_checks", script.common_access)
+    object.__setattr__(km, "_check_key_admin_access", script.key_admin_access)
+    object.__setattr__(km, "_check_team_key_limits", script.team_key_limits)
+    object.__setattr__(km, "_check_project_key_limits", script.project_key_limits)
+    object.__setattr__(km, "_check_org_key_limits", script.org_key_limits)
+    object.__setattr__(km, "_validate_caller_can_assign_key_org", script.org_assignment)
+    object.__setattr__(km, "_validate_end_user_budget_id_change", script.end_user_budget)
+    object.__setattr__(km, "validate_key_team_change", script.team_change)
+    object.__setattr__(km, "TeamMemberPermissionChecks", script)
+    object.__setattr__(km, "validate_key_mcp_servers_against_team", script.mcp_servers)
+    object.__setattr__(km, "validate_key_search_tools_against_team", script.search_tools)
+    object.__setattr__(km, "validate_key_vector_stores_against_team", script.vector_stores)
 
 
 async def execute(data: Input, script: Script) -> View:
@@ -288,8 +267,16 @@ async def execute(data: Input, script: Script) -> View:
                 update_key_request=request, team_obj=None, existing_key_row=existing,
                 prisma_client=client, user_api_key_cache=cache, user_api_key_dict=auth)
     except HTTPException as raised:
-        return rejection(raised, script, request)
-    return allowed(script, updated)
+        rejected = _REJECTION.validate_python(raised, from_attributes=True)
+        return {
+            "outcome": "rejected", "status": rejected.status_code,
+            "detail": _JSON.validate_python(rejected.detail), "events": script.events,
+            "writes": [], "permission": permission_view(request),
+        }
+    return {
+        "outcome": "allowed", "status": None, "detail": None, "events": script.events,
+        "writes": [], "permission": permission_view(updated),
+    }
 
 
 def run(input_value: Input) -> JsonValue:

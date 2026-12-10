@@ -27,13 +27,11 @@ use crate::key_delegation::routes::enforce_routes_update;
 use crate::key_management::error::CaughtFailure;
 use crate::key_patch_fields::accessors::require_prisma_client;
 
-// The two request changes that stop the creator and team-key shortcuts from skipping the admin check.
 struct KeyChange {
     is_budget_change: bool,
     is_project_change: bool,
 }
 
-// _validate_update_key_data: the ordered policy run, each failure stopping every later read.
 pub async fn validate_update_key_data(
     data: &mut UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,
@@ -85,7 +83,6 @@ fn validate_request_values(
     )
 }
 
-// The request's metadata and the stored row's, as the JSON the guards compare.
 fn metadata_views(
     data: &UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,

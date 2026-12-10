@@ -98,8 +98,7 @@ fn estimate_fields(data: &UpdateKeyRequest) -> BTreeSet<OutputTokenEstimateField
     fields
 }
 
-// The output-token estimate gate, then the batch token limit gate; a request without a metadata
-// member leaves the stored batch limit untouched, so that gate has nothing to compare.
+// The output-token estimate gate, then the batch token limit gate.
 pub(super) fn validate_limit_input_guards(
     data: &UpdateKeyRequest,
     existing: &LiteLLMVerificationToken,
