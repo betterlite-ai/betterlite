@@ -59,7 +59,14 @@ async fn database() -> PostgresFixture {
         .expect("a Postgres database fixture")
 }
 
-fn config(database: Option<&SecretString>) -> Config {
+// A database URL parses into a pool without connecting, so a state built from this composes the shared key lookup.
+pub(crate) fn shared_config() -> Config {
+    config(Some(&SecretString::from(
+        "postgresql://betterlite:betterlite@127.0.0.1:5432/betterlite",
+    )))
+}
+
+pub(crate) fn config(database: Option<&SecretString>) -> Config {
     let database_line = database.map_or_else(String::new, |url| {
         format!("  database_url: {}\n", url.expose_secret())
     });
