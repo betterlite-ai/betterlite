@@ -158,11 +158,11 @@ impl UserDeleteSession for PostgresUserDelete<'_> {
 
     async fn user_by_id(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserDeleteError> {
         let client = self.client().await?;
-        let row = client
+        let found = client
             .query_opt(USER_SQL, &[&user_id])
             .await
             .map_err(backend)?;
-        let Some(row) = row else {
+        let Some(row) = found else {
             return Ok(None);
         };
         let text: String = row.try_get(0).map_err(backend)?;

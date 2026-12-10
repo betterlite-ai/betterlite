@@ -130,6 +130,20 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
     })
 }
 
+fn management_call<'call>(
+    data: &'call ManagementData<'call>,
+    source_key: Option<&'call UserAPIKeyAuth>,
+) -> ManagementCall<'call> {
+    ManagementCall {
+        function_name: "delete_user",
+        request_kwargs: JsonObject::new(),
+        data: Some(data),
+        user_api_key_dict: source_key,
+        parent_otel_span: None,
+        http_request: None,
+    }
+}
+
 async fn call_service(
     wiring: Wiring<'_>,
     request: &DeleteUserRequest,
@@ -142,14 +156,7 @@ async fn call_service(
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
     let data = ManagementData::DeleteUsers(&request.user_ids);
-    let call = ManagementCall {
-        function_name: "delete_user",
-        request_kwargs: JsonObject::new(),
-        data: Some(&data),
-        user_api_key_dict: source_key,
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let call = management_call(&data, source_key);
     let session = PostgresUserDelete {
         store: Some(wiring.store),
     };

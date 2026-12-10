@@ -10,7 +10,7 @@ use betterlite_logging::budget_email::event::{EntityType, WebhookEvent, WebhookE
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use rust_decimal::Decimal;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -124,7 +124,7 @@ async fn v1_email_payload() {
         key_alias: Some(String::from("invite-key")),
     };
     let alerting = email_alerting();
-    let hook = created_hook(&alerting, mailer.clone(), None, &audit.audit, &tasks);
+    let hook = created_hook(&alerting, Arc::clone(&mailer), None, &audit.audit, &tasks);
     hook.run(
         Some(true),
         &response,
@@ -147,7 +147,7 @@ async fn v1_email_payload() {
     assert_eq!(event.team_id.as_deref(), Some("team-a"));
     assert_eq!(event.key_alias.as_deref(), Some("invite-key"));
     assert_eq!(
-        event.token.as_ref().map(|token| token.expose_secret()),
+        event.token.as_ref().map(ExposeSecret::expose_secret),
         Some("sk-invited")
     );
 }
@@ -159,7 +159,7 @@ async fn enterprise_absent_v1_fallback() {
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
     let alerting = email_alerting();
-    let hook = created_hook(&alerting, mailer.clone(), None, &audit.audit, &tasks);
+    let hook = created_hook(&alerting, Arc::clone(&mailer), None, &audit.audit, &tasks);
     hook.run(
         Some(true),
         &created_user("u-new"),
@@ -187,7 +187,7 @@ async fn email_false_no_probe() {
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
     // the alerting list lacks email, so a probe or send would raise
-    let hook = created_hook(&[], mailer.clone(), None, &audit.audit, &tasks);
+    let hook = created_hook(&[], Arc::clone(&mailer), None, &audit.audit, &tasks);
     hook.run(
         Some(false),
         &created_user("u-new"),
@@ -206,7 +206,7 @@ async fn email_none_no_probe() {
     let mailer = Arc::new(RecordingMailer::default());
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
-    let hook = created_hook(&[], mailer.clone(), None, &audit.audit, &tasks);
+    let hook = created_hook(&[], Arc::clone(&mailer), None, &audit.audit, &tasks);
     hook.run(
         None,
         &created_user("u-new"),
@@ -224,7 +224,7 @@ async fn email_missing_config() {
     let mailer = Arc::new(RecordingMailer::default());
     let tasks = TaskTracker::new();
     let audit = sink_harness(true);
-    let hook = created_hook(&[], mailer.clone(), None, &audit.audit, &tasks);
+    let hook = created_hook(&[], Arc::clone(&mailer), None, &audit.audit, &tasks);
     let error = hook
         .run(
             Some(true),
@@ -255,7 +255,7 @@ async fn email_before_audit() {
     let alerting = email_alerting();
     let hook = created_hook(
         &alerting,
-        mailer.clone(),
+        Arc::clone(&mailer),
         Some(&directory),
         &harness.audit,
         &tasks,
@@ -401,7 +401,10 @@ async fn created_audit_values() {
     };
     assert!(after.contains("\"user_id\":\"u-new\""), "dump: {after}");
     assert!(after.contains("u-new@example.com"), "dump: {after}");
+}
 
+#[tokio::test]
+async fn disabled_sink_stores_nothing() {
     // the sink itself is disabled: the same scheduling call stores nothing
     let disabled = sink_harness(false);
     disabled

@@ -45,24 +45,24 @@ impl UserDelete<'_> {
         if !self.session.database_connected() {
             return Err(UserDeleteError::from(UserDeleteRejection::NoDatabase));
         }
-        let Some(user_ids) = user_ids else {
+        let Some(requested) = user_ids else {
             return Err(UserDeleteError::from(UserDeleteRejection::NoUserIds));
         };
         let caller = RemovalCaller::from_auth(auth)?;
         let admin_org_ids = self.admin_org_ids(&caller).await?;
-        let targets = self.target_orgs(admin_org_ids.as_ref(), user_ids).await?;
+        let targets = self.target_orgs(admin_org_ids.as_ref(), requested).await?;
         let pass = Pass {
             admin_org_ids: admin_org_ids.as_ref(),
             targets: &targets,
             caller: &caller,
             changed_by: litellm_changed_by,
         };
-        for user_id in user_ids {
+        for user_id in requested {
             self.delete_target(user_id, &pass).await?;
         }
-        self.delete_keys(user_ids, &caller, litellm_changed_by)
+        self.delete_keys(requested, &caller, litellm_changed_by)
             .await?;
-        self.delete_shared_rows(user_ids).await
+        self.delete_shared_rows(requested).await
     }
 
     async fn delete_shared_rows(&self, user_ids: &[String]) -> Result<u64, UserDeleteError> {

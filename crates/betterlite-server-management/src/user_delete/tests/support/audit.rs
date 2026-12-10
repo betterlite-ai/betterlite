@@ -16,7 +16,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::user_delete::audit::SinkUserAudit;
 
-pub struct StaticAuditSettings {
+pub(crate) struct StaticAuditSettings {
     pub enabled: bool,
 }
 
@@ -34,7 +34,7 @@ impl AuditSettings for StaticAuditSettings {
     }
 }
 
-pub struct FixedClock;
+pub(crate) struct FixedClock;
 
 impl AuditClock for FixedClock {
     fn now(&self) -> DateTime<FixedOffset> {
@@ -43,7 +43,7 @@ impl AuditClock for FixedClock {
     }
 }
 
-pub struct NoCallbacks;
+pub(crate) struct NoCallbacks;
 
 impl AuditCallbackRegistry for NoCallbacks {
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
@@ -59,7 +59,7 @@ impl AuditCallbackRegistry for NoCallbacks {
 }
 
 #[derive(Default)]
-pub struct RecordingRepository {
+pub(crate) struct RecordingRepository {
     pub records: Arc<Mutex<Vec<AuditLogRecord>>>,
     pub available: bool,
 }
@@ -82,24 +82,24 @@ impl AuditLogRepository for RecordingRepository {
     }
 }
 
-pub struct SinkHarness {
+pub(crate) struct SinkHarness {
     pub audit: SinkUserAudit,
     pub repository: RecordingRepository,
     pub tasks: TaskTracker,
 }
 
 impl SinkHarness {
-    pub fn records(&self) -> Vec<AuditLogRecord> {
+    pub(crate) fn records(&self) -> Vec<AuditLogRecord> {
         self.repository.lock().clone()
     }
 
-    pub async fn drain(&self) {
+    pub(crate) async fn drain(&self) {
         self.tasks.close();
         self.tasks.wait().await;
     }
 }
 
-pub fn sink_harness(enabled: bool) -> SinkHarness {
+pub(crate) fn sink_harness(enabled: bool) -> SinkHarness {
     let tasks = TaskTracker::new();
     let repository = RecordingRepository {
         records: Arc::new(Mutex::new(Vec::new())),

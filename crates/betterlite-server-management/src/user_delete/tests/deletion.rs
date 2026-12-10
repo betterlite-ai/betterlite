@@ -1,6 +1,5 @@
 use betterlite_models::decisions::Json;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use serde_json::json;
 
 use super::support::audit::sink_harness;
 use super::support::fakes::{
@@ -64,7 +63,16 @@ fn lines(entries: &[&str]) -> Vec<String> {
 fn rejection(error: &UserDeleteError) -> (FailureStatus, String) {
     match error {
         UserDeleteError::Rejection(rejection) => (rejection.status(), rejection.to_string()),
-        other => panic!("expected a rejection, got {other}"),
+        other @ (UserDeleteError::Caller(_)
+        | UserDeleteError::Database(_)
+        | UserDeleteError::UserRecord(_)
+        | UserDeleteError::KeyRecord(_)
+        | UserDeleteError::TeamRecord(_)
+        | UserDeleteError::Encode(_)
+        | UserDeleteError::Jwt(_)
+        | UserDeleteError::Audit(_)
+        | UserDeleteError::KeyAudit(_)
+        | UserDeleteError::Invalidation(_)) => panic!("expected a rejection, got {other}"),
     }
 }
 
@@ -73,6 +81,15 @@ fn position(entries: &[String], wanted: &str) -> usize {
         .iter()
         .position(|entry| entry == wanted)
         .unwrap_or_else(|| panic!("{wanted} is missing"))
+}
+
+fn in_order(entries: &[String], pairs: &[(&str, &str)]) {
+    for (earlier, later) in pairs {
+        assert!(
+            position(entries, earlier) < position(entries, later),
+            "{earlier} is recorded before {later}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -139,12 +156,12 @@ async fn delete_forbidden() {
     assert_eq!(rig.entries(), lines(&["org_admin_org_ids:plain-user"]));
 
     // a caller key with no user id cannot hold an organization membership at all
-    assert!(
-        rig.service()
-            .delete_users(Some(&ids(&["victim"])), &auth(None, "internal_user"), None,)
-            .await
-            .is_err()
-    );
+    let error = rig
+        .service()
+        .delete_users(Some(&ids(&["victim"])), &auth(None, "internal_user"), None)
+        .await
+        .expect_err("a caller key with no user id cannot hold an organization membership");
+    assert_eq!(rejection(&error).0, FailureStatus::Forbidden);
 }
 
 #[tokio::test]
@@ -165,12 +182,12 @@ async fn no_database() {
     assert_eq!(status, FailureStatus::Internal);
     assert_eq!(message, "No db connected");
     // the database check runs before the null body check
-    assert!(
-        rig.service()
-            .delete_users(None, &auth(Some("admin-user"), "proxy_admin"), None)
-            .await
-            .is_err()
-    );
+    let error = rig
+        .service()
+        .delete_users(None, &auth(Some("admin-user"), "proxy_admin"), None)
+        .await
+        .expect_err("the database check runs before the null body check");
+    assert_eq!(rejection(&error).0, FailureStatus::Internal);
     assert!(rig.entries().is_empty());
 }
 
@@ -328,11 +345,9 @@ async fn target_outside_org() {
 #[tokio::test]
 async fn supplied_org_no_bypass() {
     // pydantic ignores organization_id and organizations, so the handler cannot read them
-    let value: Json = serde_json::from_value(json!({
-        "user_ids": ["u-b"],
-        "organization_id": "org-a",
-        "organizations": ["org-a"],
-    }))
+    let value: Json = serde_json::from_str(
+        r#"{"user_ids": ["u-b"], "organization_id": "org-a", "organizations": ["org-a"]}"#,
+    )
     .expect("the probe body is JSON");
     let request = DeleteUserRequest::from_value(&value).expect("the extra fields are ignored");
     assert_eq!(request.user_ids, ids(&["u-b"]));
@@ -447,35 +462,31 @@ async fn deletion_effect_order() {
         .await
         .expect("the target is deleted");
     let entries = rig.entries();
-    assert!(
-        position(&entries, "audit_deleted:u-one:header-actor")
-            < position(&entries, "roster:t-one:")
+    in_order(
+        &entries,
+        &[
+            ("audit_deleted:u-one:header-actor", "roster:t-one:"),
+            ("roster:t-one:", "keys:u-one"),
+            ("keys:u-one", "delete_keys:u-one"),
+            ("delete_keys:u-one", "key_audit:k-one"),
+            ("key_audit:k-one", "key_objects:k-one"),
+            (
+                "key_objects:k-one",
+                "evict:jwt_key_mapping:issuer-a:sub:k-one",
+            ),
+            (
+                "evict:jwt_key_mapping:issuer-a:sub:k-one",
+                "delete_invitations:u-one",
+            ),
+            ("delete_invitations:u-one", "delete_org_memberships:u-one"),
+            (
+                "delete_org_memberships:u-one",
+                "delete_team_memberships:u-one",
+            ),
+            ("delete_team_memberships:u-one", "delete_users:u-one"),
+            ("delete_users:u-one", "evict:u-one"),
+        ],
     );
-    assert!(position(&entries, "roster:t-one:") < position(&entries, "keys:u-one"));
-    assert!(position(&entries, "keys:u-one") < position(&entries, "delete_keys:u-one"));
-    assert!(position(&entries, "delete_keys:u-one") < position(&entries, "key_audit:k-one"));
-    assert!(position(&entries, "key_audit:k-one") < position(&entries, "key_objects:k-one"));
-    assert!(
-        position(&entries, "key_objects:k-one")
-            < position(&entries, "evict:jwt_key_mapping:issuer-a:sub:k-one")
-    );
-    assert!(
-        position(&entries, "evict:jwt_key_mapping:issuer-a:sub:k-one")
-            < position(&entries, "delete_invitations:u-one")
-    );
-    assert!(
-        position(&entries, "delete_invitations:u-one")
-            < position(&entries, "delete_org_memberships:u-one")
-    );
-    assert!(
-        position(&entries, "delete_org_memberships:u-one")
-            < position(&entries, "delete_team_memberships:u-one")
-    );
-    assert!(
-        position(&entries, "delete_team_memberships:u-one")
-            < position(&entries, "delete_users:u-one")
-    );
-    assert!(position(&entries, "delete_users:u-one") < position(&entries, "evict:u-one"));
 }
 
 #[tokio::test]
@@ -559,10 +570,8 @@ async fn changed_by_authorized() {
         user_id: Some(String::from("caller-id")),
         api_key: None,
         metadata: Some(
-            serde_json::from_value(json!({
-                "allow_litellm_changed_by_header": true,
-            }))
-            .expect("the probe metadata is JSON"),
+            serde_json::from_str(r#"{"allow_litellm_changed_by_header": true}"#)
+                .expect("the probe metadata is JSON"),
         ),
         team_metadata: None,
     };
@@ -580,7 +589,10 @@ async fn changed_by_authorized() {
         harness.records()[0].changed_by.as_deref(),
         Some("header-actor")
     );
+}
 
+#[tokio::test]
+async fn changed_by_denied() {
     let denied = CallerIdentity {
         user_id: Some(String::from("caller-id")),
         api_key: None,
@@ -601,7 +613,10 @@ async fn changed_by_authorized() {
         harness.records()[0].changed_by.as_deref(),
         Some("caller-id")
     );
+}
 
+#[tokio::test]
+async fn changed_by_anonymous() {
     let anonymous = CallerIdentity::default();
     let harness = sink_harness(true);
     harness

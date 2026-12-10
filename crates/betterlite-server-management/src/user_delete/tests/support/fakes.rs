@@ -20,25 +20,25 @@ use crate::user_delete::session::UserDeleteSession;
 use super::audit::{FixedClock, StaticAuditSettings};
 
 #[derive(Clone, Default)]
-pub struct Log {
+pub(crate) struct Log {
     entries: Arc<Mutex<Vec<String>>>,
     failure: Arc<Mutex<Option<String>>>,
 }
 
 impl Log {
-    pub fn record(&self, entry: String) {
+    pub(crate) fn record(&self, entry: String) {
         self.lock().push(entry);
     }
 
-    pub fn entries(&self) -> Vec<String> {
+    pub(crate) fn entries(&self) -> Vec<String> {
         self.lock().clone()
     }
 
-    pub fn fail_at(&self, stage: &str) {
+    pub(crate) fn fail_at(&self, stage: &str) {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(stage.to_owned());
     }
 
-    pub fn should_fail(&self, stage: &str) -> bool {
+    pub(crate) fn should_fail(&self, stage: &str) -> bool {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -52,7 +52,7 @@ impl Log {
 }
 
 #[derive(Default)]
-pub struct World {
+pub(crate) struct World {
     pub connected: bool,
     pub users: BTreeMap<String, LiteLLMUserTable>,
     pub teams: BTreeMap<String, LiteLLMTeamTable>,
@@ -61,13 +61,13 @@ pub struct World {
     pub target_orgs: Vec<OrganizationGrant>,
 }
 
-pub struct FakeSession {
+pub(crate) struct FakeSession {
     pub world: World,
     pub log: Log,
 }
 
 impl FakeSession {
-    pub fn new(log: &Log) -> Self {
+    pub(crate) fn new(log: &Log) -> Self {
         Self {
             world: World {
                 connected: true,
@@ -81,14 +81,14 @@ impl FakeSession {
         }
     }
 
-    pub fn with_users(mut self, users: Vec<LiteLLMUserTable>) -> Self {
+    pub(crate) fn with_users(mut self, users: Vec<LiteLLMUserTable>) -> Self {
         for user in users {
             self.world.users.insert(user.user_id.clone(), user);
         }
         self
     }
 
-    pub fn with_teams(mut self, teams: Vec<LiteLLMTeamTable>) -> Self {
+    pub(crate) fn with_teams(mut self, teams: Vec<LiteLLMTeamTable>) -> Self {
         for team in teams {
             self.world
                 .teams
@@ -97,12 +97,12 @@ impl FakeSession {
         self
     }
 
-    pub fn with_keys(mut self, keys: Vec<LiteLLMVerificationToken>) -> Self {
+    pub(crate) fn with_keys(mut self, keys: Vec<LiteLLMVerificationToken>) -> Self {
         self.world.keys.extend(keys);
         self
     }
 
-    pub fn with_admin_orgs(mut self, user_id: &str, organization_ids: &[&str]) -> Self {
+    pub(crate) fn with_admin_orgs(mut self, user_id: &str, organization_ids: &[&str]) -> Self {
         let ids = organization_ids
             .iter()
             .map(|organization_id| (*organization_id).to_owned())
@@ -111,7 +111,7 @@ impl FakeSession {
         self
     }
 
-    pub fn with_target_orgs(mut self, grants: Vec<OrganizationGrant>) -> Self {
+    pub(crate) fn with_target_orgs(mut self, grants: Vec<OrganizationGrant>) -> Self {
         self.world.target_orgs.extend(grants);
         self
     }
@@ -261,7 +261,7 @@ impl UserDeleteSession for FakeSession {
     }
 }
 
-pub struct RecordingInvalidation {
+pub(crate) struct RecordingInvalidation {
     pub log: Log,
 }
 
@@ -288,7 +288,7 @@ impl BatchInvalidation for RecordingInvalidation {
     }
 }
 
-pub struct RecordingAudit {
+pub(crate) struct RecordingAudit {
     pub log: Log,
     pub enabled: bool,
 }
@@ -319,7 +319,7 @@ impl UserAudit for RecordingAudit {
     }
 }
 
-pub struct FakeJwt;
+pub(crate) struct FakeJwt;
 
 #[async_trait]
 impl JwtMappingSource for FakeJwt {
@@ -347,7 +347,7 @@ impl JwtMappingSource for FakeJwt {
     }
 }
 
-pub struct RecordingScheduler {
+pub(crate) struct RecordingScheduler {
     pub log: Log,
 }
 
@@ -357,7 +357,7 @@ impl KeyAuditScheduler for RecordingScheduler {
     }
 }
 
-pub fn key_event_audit(log: &Log, enabled: bool) -> KeyEventAudit {
+pub(crate) fn key_event_audit(log: &Log, enabled: bool) -> KeyEventAudit {
     KeyEventAudit {
         settings: Arc::new(StaticAuditSettings { enabled }),
         clock: Arc::new(FixedClock),
@@ -367,7 +367,7 @@ pub fn key_event_audit(log: &Log, enabled: bool) -> KeyEventAudit {
     }
 }
 
-pub fn grants(entries: &[(&str, &str)]) -> Vec<OrganizationGrant> {
+pub(crate) fn grants(entries: &[(&str, &str)]) -> Vec<OrganizationGrant> {
     entries
         .iter()
         .map(|(user_id, organization_id)| OrganizationGrant {

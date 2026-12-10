@@ -95,8 +95,10 @@ impl UserCreatedHook<'_> {
             return Err(UserCreatedHookError::EmailAlertingNotSetup);
         }
         let mailer = Arc::clone(&self.mailer);
-        let event = event.clone();
-        let _task = self.tasks.spawn(async move { mailer.send(event).await });
+        let delivered = event.clone();
+        let _task = self
+            .tasks
+            .spawn(async move { mailer.send(delivered).await });
         Ok(())
     }
 

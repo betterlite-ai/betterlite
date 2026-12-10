@@ -46,9 +46,9 @@ fn email_alerting_loaded() {
             .any(|destination| destination == "email")
     );
     let scalar = settings("general_settings:\n  alerting: email", &[]);
-    assert!(scalar.is_err(), "a bare string is not a destination list");
+    scalar.expect_err("a bare string is not a destination list");
     let mixed = settings("general_settings:\n  alerting: [email, 1]", &[]);
-    assert!(mixed.is_err(), "a numeric destination is not a string");
+    mixed.expect_err("a numeric destination is not a string");
 }
 
 #[test]
@@ -69,10 +69,7 @@ fn alerting_env_resolution() {
         "general_settings:\n  alerting: [os.environ/USER_DELETE_ALERTING]",
         &[],
     );
-    assert!(
-        missing.is_err(),
-        "a missing environment variable stops the load"
-    );
+    missing.expect_err("a missing environment variable stops the load");
 }
 
 #[rstest]

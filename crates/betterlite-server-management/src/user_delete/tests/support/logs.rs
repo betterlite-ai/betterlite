@@ -8,10 +8,10 @@ use tracing_subscriber::fmt;
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone, Default)]
-pub struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl Captured {
-    pub fn contents(&self) -> String {
+    pub(crate) fn contents(&self) -> String {
         let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         str::from_utf8(&bytes)
             .expect("the captured log lines are UTF-8")
@@ -41,7 +41,7 @@ impl MakeWriter<'_> for Captured {
     }
 }
 
-pub fn capture_logs() -> (Captured, DefaultGuard) {
+pub(crate) fn capture_logs() -> (Captured, DefaultGuard) {
     let buffer = Captured::default();
     let subscriber = fmt()
         .with_ansi(false)
