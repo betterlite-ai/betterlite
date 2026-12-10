@@ -76,6 +76,10 @@ description: >-
   cases get a 501. Leave the extension point B039 uses for the M to Z slugs inside that answer.
 scope:
   paths:
+    - crates/betterlite-provider/src/manus_responses.rs
+    - crates/betterlite-provider/src/manus_responses/tests/config.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/operation/tests.rs
     - "crates/betterlite-provider/src/embedding_rerank_providers/error.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/config.rs"
