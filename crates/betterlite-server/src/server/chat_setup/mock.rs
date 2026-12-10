@@ -72,6 +72,14 @@ pub(super) fn mock_settings(config: &Config, deployments: &mut [ChatDeployment])
             responses.insert(deployment.model_id.clone(), response.clone());
         }
         if section.mock_timeouts.get(index).copied().unwrap_or(false) {
+            // the chat route only enters the executor when the model id resolves to a mock response,
+            // so a mock_timeout deployment without one carries an empty placeholder that the timeout answers over
+            if !responses.contains_key(&deployment.model_id) {
+                responses.insert(
+                    deployment.model_id.clone(),
+                    MockResponse::Text(String::new()),
+                );
+            }
             mock_timeouts.insert(deployment.model_id.clone());
         }
     }

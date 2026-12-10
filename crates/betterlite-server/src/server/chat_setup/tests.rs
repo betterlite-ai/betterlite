@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
+use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use rand::SeedableRng as _;
@@ -487,6 +488,12 @@ fn a_mock_timeout_flag_reaches_its_deployment_model_id() {
         BTreeSet::from([timed.model_id.clone()])
     );
     assert!(!chat.mock.mock_timeouts.contains(&plain.model_id));
+    // the chat route reaches the executor only through a mock response, so the timeout carries a placeholder
+    assert_eq!(
+        chat.mock.responses.get(&timed.model_id),
+        Some(&MockResponse::Text(String::new()))
+    );
+    assert!(!chat.mock.responses.contains_key(&plain.model_id));
 }
 
 #[test]

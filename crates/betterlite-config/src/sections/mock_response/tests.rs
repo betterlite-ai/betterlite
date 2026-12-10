@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 
@@ -270,6 +272,16 @@ fn rejects_an_invalid_usage_token_count() {
         load("model_list: []\n", &environment),
         Err(ConfigError::Environment { .. })
     ));
+}
+
+// this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/mock-response-timeout-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(path).expect("every corpus seed is readable");
+    // the seeds cover the accepted spellings and the refused number, so either load outcome replays
+    drop(load(&source, &BTreeMap::new()));
 }
 
 #[rstest]
