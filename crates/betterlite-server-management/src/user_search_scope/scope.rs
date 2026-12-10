@@ -37,7 +37,7 @@ async fn member_org_ids(
         return Ok(Vec::new());
     };
     let memberships = match deps.users.get_user(&user.id).await {
-        Ok(found) => found.map_or_else(Vec::new, |found| found.memberships),
+        Ok(found) => found.map_or_else(Vec::new, |user| user.memberships),
         Err(UserLookupError::NotFound(_) | UserLookupError::UserMissing(_)) => Vec::new(),
         Err(error) => return Err(UserSearchError::User(error)),
     };
