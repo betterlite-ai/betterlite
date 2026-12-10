@@ -84,9 +84,6 @@ enum ScopePass {
     CallerRows,
 }
 
-// The rows a scope pass keeps, converted back to the handler's JSON.
-type ScopeRows = Result<Vec<JsonObject>, ModelInfoV2Error>;
-
 // The caller's scope inputs over the proxy's store, answered as a missing database before any read.
 fn scope_inputs<'view>(
     view: &'view RequestWorld,
@@ -112,7 +109,7 @@ async fn scope(
     pass: ScopePass,
     models: Vec<JsonObject>,
     caller: &UserAPIKeyAuth,
-) -> ScopeRows {
+) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
     let router = loaded_router(view)?;
     let (reads, scope_caller) = scope_inputs(view, caller)?;
     let specs = models
@@ -263,6 +260,10 @@ impl Effects for RequestWorld {
         sort_order: Option<&str>,
     ) -> Vec<JsonObject> {
         sort_models(&models, Some(sort_by), sort_order)
+    }
+
+    async fn agent_rows(&self, rows: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> Vec<JsonObject> {
+        self.append_agents(rows, caller).await
     }
 
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {

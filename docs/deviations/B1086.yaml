@@ -1,0 +1,21 @@
+task: B1086
+deviations:
+  - what: A malformed add_messages body other than empty input, a truncated document or invalid UTF-8 is answered with the generic orjson wording "unexpected character".
+    why: Only the orjson texts the cases pin are reproduced byte for byte; the remaining parse failures share the closest orjson phrase instead of porting CPython's parser wording.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13520-L13524
+  - what: A JSON null or array body on add_messages is rejected by the request setup with 400 invalid_request_error instead of reaching the wrapper call.
+    why: The body's declared type is an object; docs/compatibility.md makes a wrong-typed value an error that names the field, and B1103's preparation owns the rejection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13530-L13545
+  - what: A non-object JSON body on create_thread is refused by the auth edge with 400 invalid_request_error, param request_body, code 400; LiteLLM hands the scalar to its auth code as request_data and answers 500 internal_server_error from the unhandled exception handler.
+    why: LiteLLM's auth-time reader returns any parsed JSON value as request_data, and the code that follows expects a dict, so a body that is not an object earns a 500 where a 400 belongs. The reader and auth edge belong to B052; betterlite already answers the rejected body's own 400 instead of reproducing the 500, so no oracle case on that input can match and thread-tests proves the 400 instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L231
+kept_bugs:
+  - what: 'A mapped SDK failure whose body carries code null answers the sanitized 500 {"message": "Internal server error", "type": "internal_server_error"} because the handler raises on int(None).'
+    why: LiteLLM's handler casts the stored code a second time, and a working setup sees that sanitized answer; the route reproduces it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1899-L1901
+  - what: create_thread reads the body and forwards nothing from it; a custom_llm_provider or metadata in the body is ignored.
+    why: A working proxy setup relies on the create call taking its provider from assistant_settings, so the discarded body stays.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13350-L13362
+  - what: get_messages ignores the caller's limit, order, after and before query parameters and any body keys, so the provider list call carries no pagination parameters and matches LiteLLM's messages.list(thread_id=thread_id) call.
+    why: LiteLLM's handler never reads those query parameters or the GET body and forwards only thread_id, and a working setup, including the OpenAI SDK's messages.list, relies on that route shape, so the silent drop stays.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13602-L13632

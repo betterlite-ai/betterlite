@@ -140,6 +140,9 @@ pub trait Effects: Send + Sync {
         sort_order: Option<&str>,
     ) -> Vec<JsonObject>;
 
+    // append_agents_to_model_info, called after the sort and before the filters
+    async fn agent_rows(&self, rows: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> Vec<JsonObject>;
+
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject>;
 
     fn paginate(&self, models: Vec<JsonObject>, call: &PageCall<'_>) -> Page;
@@ -175,7 +178,7 @@ pub async fn list(
     }
     models = sorted(models, query, effects)?;
     models = effects.info_filters(
-        models,
+        effects.agent_rows(models, request.caller).await,
         &InfoFilters {
             exclude_auto_routers: query.exclude_auto_routers,
             access_group: query.access_group.as_deref(),
