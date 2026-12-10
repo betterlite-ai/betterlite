@@ -28,10 +28,10 @@ use crate::state::central_auth_checks::build::stores::{invalidation_writer, perm
 use crate::state::end_user_identity::production_cache;
 
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
-pub(super) struct Composed {
-    pub(super) authenticator: Arc<dyn KeyAuthenticator>,
-    pub(super) invalidation: Arc<AuthInvalidation>,
-    pub(super) cache: Arc<build::GatewayCache>,
+pub(crate) struct Composed {
+    pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
+    pub(crate) invalidation: Arc<AuthInvalidation>,
+    pub(crate) cache: Arc<build::GatewayCache>,
 }
 
 // The one set of parts both readers share: the identity store validates, the authenticator answers the consent route.

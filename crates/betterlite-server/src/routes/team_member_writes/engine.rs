@@ -85,7 +85,8 @@ pub(super) fn build(state: &Arc<ServerState>) -> Engine {
             .auth_key_validation
             .user_lookup(state, None)
             .map(TeamAccess::from),
-        invalidation: Slot::invalidation(state),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
         inflight: MembershipInflight::default(),
         audit,
         gauge: GaugeField {

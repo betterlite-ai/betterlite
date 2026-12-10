@@ -70,7 +70,8 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     Engine {
         store,
         users,
-        invalidation: Slot::invalidation(state),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
         audit,
         cipher_settings: state.config.general_settings.cipher.clone(),
         availability: Availability::default(),

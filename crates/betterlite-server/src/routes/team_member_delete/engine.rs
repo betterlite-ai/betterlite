@@ -74,7 +74,8 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         store,
         access,
         jwt,
-        invalidation: Slot::invalidation(state),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
         inflight: MembershipInflight::default(),
         audit,
         gauge: GaugeField {

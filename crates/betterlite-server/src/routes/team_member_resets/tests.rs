@@ -57,7 +57,9 @@ fn the_reset_paths_are_litellms() {
 async fn resets_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
-    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
+    let shared = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the installed slot hands out its writer");
     let resets = GatewaySpendReset::new(&state);
     let invalidation = resets
         .invalidation

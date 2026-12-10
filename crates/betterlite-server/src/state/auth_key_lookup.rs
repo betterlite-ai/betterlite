@@ -12,7 +12,6 @@ use tokio_util::task::TaskTracker;
 use self::compose::{Composed, compose};
 use crate::management_effects::eviction::ManagementCacheEviction;
 use crate::state::ServerState;
-use crate::state::central_auth_checks::build::GatewayCache;
 use crate::state::shared::Shared;
 
 mod compose;
@@ -44,28 +43,8 @@ impl Slot {
         }
     }
 
-    #[must_use]
-    pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        let ready = Self::composed(self)?;
-        Some(Arc::clone(&ready.authenticator))
-    }
-
-    // The shared writer the management routes evict through; None until the server installs the one composition.
-    #[must_use]
-    pub(crate) fn invalidation(state: &Arc<ServerState>) -> Option<Arc<AuthInvalidation>> {
-        let ready = Self::composed(&state.auth_key_lookup)?;
-        Some(Arc::clone(&ready.invalidation))
-    }
-
-    // The gateway cache inside that same composition, which the team and org lookups read through.
-    #[must_use]
-    pub(crate) fn gateway_cache(state: &Arc<ServerState>) -> Option<Arc<GatewayCache>> {
-        let ready = Self::composed(&state.auth_key_lookup)?;
-        Some(Arc::clone(&ready.cache))
-    }
-
     // Reads what the one installation stored; an accessor never builds a composition of its own.
-    fn composed(slot: &Self) -> Option<Arc<Composed>> {
+    pub(crate) fn composed(slot: &Self) -> Option<Arc<Composed>> {
         let installed = slot
             .installed
             .lock()
@@ -93,7 +72,7 @@ impl Slot {
         }
         let outcome = Self::build_composition(slot, state).await;
         Self::record_outcome(slot, outcome);
-        slot.authenticator()
+        Self::composed(slot).map(|composed| Arc::clone(&composed.authenticator))
     }
 
     async fn build_composition(slot: &Self, state: &Arc<ServerState>) -> Option<Arc<Composed>> {

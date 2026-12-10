@@ -23,7 +23,8 @@ pub(crate) struct KeyDeleteState {
 
 #[cfg_attr(test, mutants::skip)]
 pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyDeleteState> {
-    let invalidation = Slot::invalidation(state);
+    let invalidation =
+        Slot::composed(&state.auth_key_lookup).map(|composed| Arc::clone(&composed.invalidation));
     let database = cli_writer_store(state);
     let jwt = database.as_ref().map(|store| mappings(state, store));
     Arc::new(KeyDeleteState {

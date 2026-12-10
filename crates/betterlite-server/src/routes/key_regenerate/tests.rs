@@ -10,8 +10,9 @@ use crate::state::auth_key_lookup::tests::shared_config;
 async fn regenerate_route_evicts_through_the_slot_invalidation() {
     let state = state_for(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
-    let shared = Slot::invalidation(&state).expect("the installed slot hands out its writer");
-    let shared_cache = Slot::gateway_cache(&state).expect("the installed slot hands out its cache");
+    let composition = Slot::composed(&state.auth_key_lookup).expect("the slot composes");
+    let shared = Arc::clone(&composition.invalidation);
+    let shared_cache = Arc::clone(&composition.cache);
     let collabs = super::wiring::collaborators(&state, None);
     let invalidation = collabs
         .invalidation

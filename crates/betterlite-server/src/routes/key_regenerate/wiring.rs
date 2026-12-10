@@ -56,11 +56,14 @@ pub(crate) fn collaborators(
     state: &Arc<ServerState>,
     database: Option<Arc<PostgresStore>>,
 ) -> Collaborators {
-    let invalidation = Slot::invalidation(state);
+    let composition = Slot::composed(&state.auth_key_lookup);
+    let invalidation = composition
+        .as_ref()
+        .map(|composed| Arc::clone(&composed.invalidation));
     Collaborators {
         server: Arc::clone(state),
         database,
-        cache: Slot::gateway_cache(state),
+        cache: composition.map(|composed| Arc::clone(&composed.cache)),
         eviction: SharedCacheEviction {
             invalidation: invalidation.clone(),
         },

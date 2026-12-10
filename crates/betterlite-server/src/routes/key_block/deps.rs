@@ -131,7 +131,8 @@ pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
         access,
         audit: Arc::new(key_audit(state, &audit_store)),
         invalidation: CacheInvalidation {
-            invalidation: Slot::invalidation(state),
+            invalidation: Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.invalidation)),
         },
         decryptor: cipher_decryptor(state),
         capture: BufferCapture {

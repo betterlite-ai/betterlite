@@ -74,7 +74,9 @@ pub(super) fn build(
 ) -> Option<CentralPorts> {
     let settings = &state.end_user_identity.validation.settings;
     // The auth path reads the slot's cache, and the management routes evict it, so the readers here share it.
-    let cache = Slot::gateway_cache(state).or_else(|| production_cache(&settings.cache))?;
+    let cache = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.cache))
+        .or_else(|| production_cache(&settings.cache))?;
     let parts = BuildParts {
         state,
         slot,

@@ -31,7 +31,8 @@ impl GatewaySpendReset {
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
-            invalidation: Slot::invalidation(state),
+            invalidation: Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.invalidation)),
             inflight: MembershipInflight::default(),
         }
     }

@@ -82,7 +82,8 @@ impl TeamUpdateRouteState {
             catalog: Arc::clone(&state.shared.bundled_catalog),
             router_configured: !state.executor.deployments.is_empty(),
             member_defaults: member_defaults(state),
-            invalidation: Slot::invalidation(state),
+            invalidation: Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.invalidation)),
             inflight: MembershipInflight::default(),
             audit_spawner: Arc::new(TrackerSpawner {
                 tasks: TaskTracker::new(),

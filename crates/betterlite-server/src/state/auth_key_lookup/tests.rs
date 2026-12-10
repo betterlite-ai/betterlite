@@ -450,14 +450,14 @@ async fn blocked_key_is_refused() {
 #[tokio::test]
 async fn no_database_installs_nothing() {
     let state = state_for(&config(None));
-    assert!(state.auth_key_lookup.authenticator().is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body,
         r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#
     );
-    assert!(state.auth_key_lookup.authenticator().is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
 }
 
 #[tokio::test]
@@ -467,7 +467,7 @@ async fn master_key_record_is_cached() {
     let (status, body) = get(&application(&state), MEMBER_ROUTE, MASTER_KEY).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("seeded-model"), "{body}");
-    assert!(state.auth_key_lookup.authenticator().is_some());
+    assert!(Slot::composed(&state.auth_key_lookup).is_some());
     // the master record is written beside the request, so the test closes the tracker and waits for it
     state.auth_key_lookup.tasks.close();
     timeout(Duration::from_secs(10), state.auth_key_lookup.tasks.wait())
@@ -498,17 +498,17 @@ async fn installs_once() {
     let application = application(&state);
     let (first_status, first_body) = get(&application, MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(first_status, StatusCode::OK, "{first_body}");
-    let installed = state
-        .auth_key_lookup
-        .authenticator()
-        .expect("the database installs the authenticator");
+    let installed =
+        Slot::composed(&state.auth_key_lookup).expect("the database installs the composition");
+    let installed_authenticator = Arc::clone(&installed.authenticator);
     let (second_status, second_body) = get(&application, MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(second_status, StatusCode::OK, "{second_body}");
-    let reinstalled = state
-        .auth_key_lookup
-        .authenticator()
-        .expect("the installed authenticator stays");
-    assert!(Arc::ptr_eq(&installed, &reinstalled));
+    let reinstalled =
+        Slot::composed(&state.auth_key_lookup).expect("the installed composition stays");
+    assert!(Arc::ptr_eq(
+        &installed_authenticator,
+        &reinstalled.authenticator
+    ));
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -516,17 +516,17 @@ async fn installs_once() {
 #[tokio::test]
 async fn accessors_share_the_one_installation() {
     let state = state_for(&shared_config());
-    assert!(state.auth_key_lookup.authenticator().is_none());
-    assert!(Slot::invalidation(&state).is_none());
-    assert!(Slot::gateway_cache(&state).is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
     let (left_result, right_result) = tokio::join!(Slot::install(&state), Slot::install(&state));
     let built = left_result.expect("the first install builds the composition");
     let shared = right_result.expect("the second install shares the composition");
     assert!(Arc::ptr_eq(&built, &shared));
-    let installed = Slot::invalidation(&state).expect("the installation hands out its writer");
-    assert!(Slot::gateway_cache(&state).is_some());
-    let observed = Slot::invalidation(&state).expect("the accessor returns the installed writer");
-    assert!(Arc::ptr_eq(&observed, &installed));
+    let composition = Slot::composed(&state.auth_key_lookup).expect("the slot composes");
+    let installed = Arc::clone(&composition.invalidation);
+    let observed =
+        Slot::composed(&state.auth_key_lookup).expect("the accessor returns the composition");
+    assert!(Arc::ptr_eq(&observed.cache, &composition.cache));
+    assert!(Arc::ptr_eq(&observed.invalidation, &installed));
 }
 
 // A budget reset evicts the membership the central checks read, not a cache of the route's own.
@@ -558,7 +558,9 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
         .expect("the member exists");
     assert_eq!(budget_of(&warmed), Some(Decimal::new(10, 0)));
     update_member_budget(&fixture, "20.0").await;
-    let invalidation = Slot::invalidation(&state).expect("the slot hands out its writer");
+    let invalidation = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the slot hands out its writer");
     let inflight = MembershipInflight::<()>::default();
     invalidation
         .invalidate_team_member_spend(&inflight, "member-owner", "team-red", None)
@@ -596,7 +598,7 @@ async fn installed_keys_follow_the_database() {
         matches!(&refused, Err(KeyLookupError::MissingKey { .. })),
         "{refusal:?}"
     );
-    assert!(state.auth_key_lookup.authenticator().is_some());
+    assert!(Slot::composed(&state.auth_key_lookup).is_some());
     fixture.close_async().await.expect("the fixture closes");
 }
 
