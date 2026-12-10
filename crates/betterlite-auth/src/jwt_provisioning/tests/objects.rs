@@ -109,7 +109,8 @@ async fn domain_denied() {
         valid_user_email: Some(false),
         user_id_upsert: None,
     };
-    let exception = get_objects(&request, &reads, &jwt_auth_settings("{}"))
+    let settings = jwt_auth_settings(r#"{"user_allowed_email_domain":"example.com"}"#);
+    let exception = get_objects(&request, &reads, &settings)
         .await
         .unwrap_err()
         .into_proxy_exception();
