@@ -26,13 +26,8 @@ pub(super) async fn run(
     config_path: Option<&str>,
 ) -> Result<(), LifespanError> {
     let environment_master_key = master_key_from_environment(&runner.inputs.environment);
-    let (master_key, master_key_in_general_settings) = match runner
-        .inputs
-        .config
-        .document
-        .general_settings
-        .get(MASTER_KEY_SETTING)
-    {
+    let settings = &runner.inputs.config.document.general_settings;
+    let (master_key, master_key_in_general_settings) = match settings.get(MASTER_KEY_SETTING) {
         Some(_) => (
             runner.inputs.config.general_settings.master_key.clone(),
             true,
