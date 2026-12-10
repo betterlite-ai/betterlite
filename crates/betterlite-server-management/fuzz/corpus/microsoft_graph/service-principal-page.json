@@ -1,0 +1,1 @@
+1{"@odata.nextLink":"https://graph.microsoft.com/v1.0/servicePrincipals/sp-1/appRoleAssignedTo?$skiptoken=page2","value":[{"principalType":"Group","principalId":"group-1","principalDisplayName":"Group One"},{"principalType":"User","principalId":"user-1","principalDisplayName":"User One"},{"principalType":"Group","principalId":null,"principalDisplayName":"Broken"}]}

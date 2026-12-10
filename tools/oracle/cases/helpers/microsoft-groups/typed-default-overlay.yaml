@@ -1,0 +1,17 @@
+kind: helper
+name: typed-default-overlay
+call:
+  microsoft_group_values:
+    function: typed_defaults
+    params:
+      models: [gpt-4o]
+      max_budget: 12.5
+      budget_duration: 30d
+      tpm_limit: 100
+      rpm_limit: 200
+      team_member_permissions: [/key/generate]
+      organization_id: org-1
+    team_id: group-2
+    team_name: Group Two
+env: {}
+compare: {ignore: []}
