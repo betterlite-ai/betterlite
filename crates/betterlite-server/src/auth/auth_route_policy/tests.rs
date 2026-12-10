@@ -146,8 +146,9 @@ async fn run_request(
     )
 }
 
-// the key's own identity as the auth chain projects it: an internal user with no allowed routes and no row
-fn keyed_context() -> AuthContext {
+// the router matched the request before this runs, so MatchedPath is what the production stage reads;
+// the caller is an internal user with no allowed routes and no row, as the auth chain projects the key
+async fn decide_route_policy(mut request: Request<Body>) -> StatusCode {
     let record: BTreeMap<String, JsonData> =
         serde_json::from_str(r#"{"user_id":"user-1","user_role":"internal_user"}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
@@ -162,12 +163,7 @@ fn keyed_context() -> AuthContext {
             network: None,
         },
     );
-    AuthContext { principal }
-}
-
-// the router matched the request before this runs, so MatchedPath is what the production stage reads
-async fn decide_route_policy(mut request: Request<Body>) -> StatusCode {
-    let context = keyed_context();
+    let context = AuthContext { principal };
     let body = mem::take(request.body_mut());
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return StatusCode::INTERNAL_SERVER_ERROR;
