@@ -3,6 +3,7 @@ use std::fmt::Display;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
 use serde::Deserialize;
 use serde::de::Error as DeserializeError;
 use serde_json::Number;
