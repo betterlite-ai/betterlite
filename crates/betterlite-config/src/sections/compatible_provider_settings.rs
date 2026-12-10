@@ -83,43 +83,6 @@ pub enum CompatibleIdentity {
     Bytez,
 }
 
-impl CompatibleIdentity {
-    fn resolve_key(
-        self,
-        settings: &Settings,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> Option<SecretString> {
-        match self {
-            Self::Cometapi => first_secret([
-                api_key,
-                settings.cometapi_key.as_ref(),
-                settings.cometapi_credentials.api_key.as_ref(),
-                settings.api_key.as_ref(),
-            ]),
-            Self::Compactifai => {
-                let host_key = settings
-                    .host_identity
-                    .resolve_compactifai(api_base, api_key)
-                    .1;
-                first_secret([Some(&host_key), settings.api_key.as_ref(), None, None])
-            }
-            Self::Gdc => first_secret([
-                api_key,
-                settings.gdc_key.as_ref(),
-                settings.gdc_api_key_environment.as_ref(),
-                settings.api_key.as_ref(),
-            ]),
-            Self::Bytez => first_secret([
-                api_key,
-                settings.bytez_key.as_ref(),
-                settings.bytez_api_key_environment.as_ref(),
-                settings.api_key.as_ref(),
-            ]),
-        }
-    }
-}
-
 impl Settings {
     // LiteLLM's chains fall through empty values: explicit, global or leaf setting, environment alias.
     #[must_use]
@@ -129,42 +92,59 @@ impl Settings {
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
-        let base = self.identity_base(identity, api_base, api_key);
-        let key = identity.resolve_key(self, api_base, api_key);
-        (base, key)
-    }
-
-    fn identity_base(
-        &self,
-        identity: CompatibleIdentity,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> Option<String> {
         match identity {
-            CompatibleIdentity::Bytez => None,
+            CompatibleIdentity::Bytez => (
+                None,
+                first_secret([
+                    api_key,
+                    self.bytez_key.as_ref(),
+                    self.bytez_api_key_environment.as_ref(),
+                    self.api_key.as_ref(),
+                ]),
+            ),
             CompatibleIdentity::Gdc => {
                 let configured_base =
                     self.gdc_api_base
                         .as_deref()
                         .or(self.gdc.global.gdc_api_base.as_deref());
-                first_text([
-                    api_base,
-                    configured_base,
-                    self.gdc_api_base_environment.as_deref(),
-                    self.api_base.as_deref(),
-                ])
+                (
+                    first_text([
+                        api_base,
+                        configured_base,
+                        self.gdc_api_base_environment.as_deref(),
+                        self.api_base.as_deref(),
+                    ]),
+                    first_secret([
+                        api_key,
+                        self.gdc_key.as_ref(),
+                        self.gdc_api_key_environment.as_ref(),
+                        self.api_key.as_ref(),
+                    ]),
+                )
             }
-            CompatibleIdentity::Cometapi => Some(
-                first_text([
-                    api_base,
-                    self.api_base.as_deref(),
-                    self.cometapi_api_base.as_deref(),
-                    None,
-                ])
-                .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
+            CompatibleIdentity::Cometapi => (
+                Some(
+                    first_text([
+                        api_base,
+                        self.api_base.as_deref(),
+                        self.cometapi_api_base.as_deref(),
+                        None,
+                    ])
+                    .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
+                ),
+                first_secret([
+                    api_key,
+                    self.cometapi_key.as_ref(),
+                    self.cometapi_credentials.api_key.as_ref(),
+                    self.api_key.as_ref(),
+                ]),
             ),
             CompatibleIdentity::Compactifai => {
-                Some(self.host_identity.resolve_compactifai(api_base, api_key).0)
+                let (base, key) = self.host_identity.resolve_compactifai(api_base, api_key);
+                (
+                    Some(base),
+                    first_secret([Some(&key), self.api_key.as_ref(), None, None]),
+                )
             }
         }
     }
