@@ -28,18 +28,6 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /error/message, why: each proxy words the JSON parse failure its own way}
-  - name: a-json-array-body-is-not-an-object
-    request:
-      method: POST
-      path: /v1/images/generations
-      headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: [1, 2, 3]
-    compare:
-      headers: []
-      headers_present: [x-litellm-call-id]
-      upstream_headers: []
-      ignore:
-        - {pointer: /error/message, why: each proxy words the body type failure its own way}
   - name: a-provider-400-keeps-only-its-status
     request:
       method: POST
@@ -58,3 +46,18 @@ steps:
       upstream_headers: [authorization]
       ignore:
         - {pointer: /error/message, why: the provider text is wrapped with each proxy's own prefix}
+  # LiteLLM crashes in its auth layer on a non-object body and closes the connection, so this step runs last
+  - name: a-json-array-body-is-not-an-object
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: [1, 2, 3]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: each proxy words the body type failure its own way}
+        - {pointer: /error/code, why: betterlite answers code 500 while LiteLLM's auth crash omits code (docs/deviations/B082.yaml)}
+        - {pointer: /error/param, why: betterlite answers param null while LiteLLM's auth crash omits param (docs/deviations/B082.yaml)}
