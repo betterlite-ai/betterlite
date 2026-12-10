@@ -23,6 +23,21 @@ description: >-
   and every private copy and local_invalidation function goes. B776 (bulk key update) waits for this accessor.
 scope:
   paths:
+  - "crates/betterlite-server/src/state/central_auth_checks/build.rs"
+  - "crates/betterlite-server/src/server/tests/request_stack.rs"
+  - "crates/betterlite-server/src/server/tests/request_root_paths.rs"
+  - "crates/betterlite-server/src/server.rs"
+  - "crates/betterlite-server/src/server/component.rs"
+  - "crates/betterlite-server/src/server/chat_setup/tests.rs"
+  - "crates/betterlite-server/src/routes.rs"
+  - "crates/betterlite-server/src/routes/moderations/tests.rs"
+  - "crates/betterlite-server/src/routes/key_block.rs"
+  - "crates/betterlite-server/src/routes/completions/streaming/tests.rs"
+  - "crates/betterlite-server/src/routes/chat/tests.rs"
+  - "crates/betterlite-server/src/auth/end_user_identity/tests.rs"
+  - "crates/betterlite-server/src/auth/auth_model_budgets/tests.rs"
+  - "crates/betterlite-server/src/api/request_intake/tests/startup.rs"
+  - "crates/betterlite-server/src/admission_control/tests/boundaries.rs"
   - "crates/betterlite-server/src/routes/team_update.rs"
   - "crates/betterlite-server/src/routes/team_member_resets.rs"
   - "crates/betterlite-server/src/routes/team_member_delete.rs"
