@@ -52,16 +52,10 @@ impl Collaborators for World {
     }
 
     async fn users_by_ids(&self, ids: &[String]) -> Result<Vec<Identity>, Self::Error> {
-        self.record(format!("ids:{}", ids.join(",")), Step::Ids, "")?;
         self.find_users(ids, Lookup::Id).await
     }
 
     async fn users_by_emails(&self, emails: &[String]) -> Result<Vec<Identity>, Self::Error> {
-        self.record(
-            format!("emails:{}:insensitive", emails.join(",")),
-            Step::Emails,
-            "",
-        )?;
         self.find_users(emails, Lookup::Email).await
     }
 
@@ -195,6 +189,14 @@ impl World {
         wanted: &[String],
         lookup: Lookup,
     ) -> Result<Vec<Identity>, FixtureError> {
+        let (event, step) = match lookup {
+            Lookup::Id => (format!("ids:{}", wanted.join(",")), Step::Ids),
+            Lookup::Email => (
+                format!("emails:{}:insensitive", wanted.join(",")),
+                Step::Emails,
+            ),
+        };
+        self.record(event, step, "")?;
         if let Some(database) = &self.database {
             return identities(database, wanted, matches!(lookup, Lookup::Email)).await;
         }
