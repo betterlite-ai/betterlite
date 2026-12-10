@@ -1,3 +1,4 @@
+use betterlite_db::database_availability::projection::ServiceUnavailable;
 use serde::Serialize;
 
 use super::FilteredUser;
@@ -42,49 +43,55 @@ pub fn answer(result: Result<Vec<FilteredUser>, UserSearchError>) -> SearchRespo
             status: 200,
             body: SearchBody::Users(users),
         },
-        Err(UserSearchError::DatabaseNotConnected) => SearchResponse {
-            status: 500,
-            body: SearchBody::DetailError {
-                detail: DetailError {
-                    error: String::from("No db connected"),
-                },
-            },
+        Err(UserSearchError::DatabaseNotConnected) => {
+            detail_error_response(500, String::from("No db connected"))
+        }
+        Err(UserSearchError::Scope(rejection)) => detail_error_response(403, rejection.to_string()),
+        Err(error) => failure_response(&error),
+    }
+}
+
+fn detail_error_response(status: u16, error: String) -> SearchResponse {
+    SearchResponse {
+        status,
+        body: SearchBody::DetailError {
+            detail: DetailError { error },
         },
-        Err(UserSearchError::Scope(rejection)) => SearchResponse {
-            status: 403,
-            body: SearchBody::DetailError {
-                detail: DetailError {
-                    error: rejection.to_string(),
+    }
+}
+
+fn failure_response(error: &UserSearchError) -> SearchResponse {
+    match outage::service_unavailable(error) {
+        Some(unavailable) => service_unavailable_response(error, unavailable),
+        None => {
+            tracing::error!("Error searching users: {error}");
+            SearchResponse {
+                status: 500,
+                body: SearchBody::Detail {
+                    detail: format!("Error searching users: {error}"),
                 },
+            }
+        }
+    }
+}
+
+fn service_unavailable_response(
+    error: &UserSearchError,
+    unavailable: ServiceUnavailable,
+) -> SearchResponse {
+    tracing::warn!(
+        "Database unavailable during user search: {}",
+        outage::class_name(error)
+    );
+    SearchResponse {
+        status: unavailable.status,
+        body: SearchBody::Proxy {
+            error: ProxyError {
+                message: unavailable.message,
+                error_type: unavailable.error_type,
+                param: unavailable.param,
+                code: unavailable.code,
             },
-        },
-        Err(error) => match outage::service_unavailable(&error) {
-            Some(unavailable) => {
-                tracing::warn!(
-                    "Database unavailable during user search: {}",
-                    outage::class_name(&error)
-                );
-                SearchResponse {
-                    status: unavailable.status,
-                    body: SearchBody::Proxy {
-                        error: ProxyError {
-                            message: unavailable.message,
-                            error_type: unavailable.error_type,
-                            param: unavailable.param,
-                            code: unavailable.code,
-                        },
-                    },
-                }
-            }
-            None => {
-                tracing::error!("Error searching users: {error}");
-                SearchResponse {
-                    status: 500,
-                    body: SearchBody::Detail {
-                        detail: format!("Error searching users: {error}"),
-                    },
-                }
-            }
         },
     }
 }

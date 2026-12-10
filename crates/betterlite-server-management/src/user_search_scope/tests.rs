@@ -42,11 +42,15 @@ use support::{
 mod postgres_support;
 mod support;
 
+type Fakes<'a> = (
+    &'a FakeSettings,
+    &'a FakeUsers,
+    &'a FakeTeams,
+    &'a FakeSearch,
+);
+
 async fn run(
-    settings: &FakeSettings,
-    users: &FakeUsers,
-    teams: &FakeTeams,
-    search: &FakeSearch,
+    (settings, users, teams, search): Fakes<'_>,
     caller: &Principal,
     params: &SearchParams,
 ) -> Result<Vec<FilteredUser>, UserSearchError> {
@@ -60,7 +64,7 @@ async fn run(
     ui_search(&deps, caller, params).await
 }
 
-fn detail_error(message: &str) -> serde_json::Value {
+fn detail_error(message: &str) -> JsonValue {
     serde_json::json!({ "detail": { "error": message } })
 }
 
@@ -74,10 +78,7 @@ async fn flag_absent_or_false_allows_authenticated_search(#[case] settings: Fake
     let search = FakeSearch::rows(vec![filtered_user("u1", Some("u1@example.com"))]);
     let caller = principal(Some("caller"), None, &[]);
     let found = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &default_params(),
     )
@@ -96,10 +97,7 @@ async fn cached_truthy_flag_consumed() {
     let search = FakeSearch::rows(vec![filtered_user("u1", None)]);
     let caller = principal(Some("caller"), None, &[]);
     let found = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &SearchParams::default(),
     )
@@ -123,10 +121,7 @@ async fn admin_and_viewer_bypass_scope(#[case] roles: Vec<&str>) {
     let search = FakeSearch::rows(vec![filtered_user("u1", None)]);
     let caller = principal(Some("caller"), None, &roles);
     let found = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &default_params(),
     )
@@ -145,10 +140,7 @@ async fn any_membership_role_scopes_all_orgs() {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
     run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &SearchParams::default(),
     )
@@ -172,7 +164,7 @@ async fn memberships_precede_query_team() {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
     let params = params_with_team("team-9");
-    run(&settings, &users, &teams, &search, &caller, &params)
+    run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap();
     assert!(teams.calls().is_empty());
@@ -193,7 +185,7 @@ async fn user_value_error_falls_back_to_team(#[case] mode: UserMode) {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
     let params = params_with_team("team-1");
-    run(&settings, &users, &teams, &search, &caller, &params)
+    run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap();
     assert_eq!(
@@ -213,7 +205,7 @@ async fn other_user_error_propagates(#[case] mode: UserMode) {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
     let params = params_with_team("team-1");
-    let error = run(&settings, &users, &teams, &search, &caller, &params)
+    let error = run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(error, UserSearchError::User(_)));
@@ -232,7 +224,7 @@ async fn query_team_before_key_team() {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), Some("key-team"), &[]);
     let params = params_with_team("query-team");
-    run(&settings, &users, &teams, &search, &caller, &params)
+    run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap();
     assert_eq!(teams.calls(), vec!["query-team".to_owned()]);
@@ -250,7 +242,7 @@ async fn empty_query_team_uses_key_team() {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), Some("key-team"), &[]);
     let params = params_with_team("");
-    run(&settings, &users, &teams, &search, &caller, &params)
+    run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap();
     assert_eq!(teams.calls(), vec!["key-team".to_owned()]);
@@ -295,7 +287,7 @@ async fn four_exact_scope_forbidden_details(
     let settings = FakeSettings::flag(true);
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
-    let error = run(&settings, &users, &teams, &search, &caller, &params)
+    let error = run((&settings, &users, &teams, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(error, UserSearchError::Scope(_)));
@@ -315,7 +307,7 @@ async fn team_http_error_maps_to_not_found() {
     let caller = principal(Some("caller"), None, &[]);
     let params = params_with_team("gone");
     let http = FakeTeams::failing(TeamMode::HttpError);
-    let error = run(&settings, &users, &http, &search, &caller, &params)
+    let error = run((&settings, &users, &http, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -327,7 +319,7 @@ async fn team_http_error_maps_to_not_found() {
         "scope_user_search_to_org is enabled but team 'gone' was not found."
     );
     let no_database = FakeTeams::failing(TeamMode::NoDatabase);
-    let error = run(&settings, &users, &no_database, &search, &caller, &params)
+    let error = run((&settings, &users, &no_database, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -366,10 +358,7 @@ async fn no_match_empty_array() {
     let search = FakeSearch::rows(Vec::new());
     let caller = principal(Some("caller"), None, &[]);
     let found = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &SearchParams::default(),
     )
@@ -474,24 +463,30 @@ async fn response_only_id_and_nullable_email() {
 
 #[tokio::test]
 async fn outage_chain_503() {
-    let transient = serde_json::json!({
+    search_outage_is_transient().await;
+    user_outage_is_transient().await;
+    settings_outage_is_transient().await;
+}
+
+fn transient_outage_body() -> JsonValue {
+    serde_json::json!({
         "error": {
             "message": TRANSIENT_MESSAGE,
             "type": "no_db_connection",
             "param": "None",
             "code": "503",
         }
-    });
+    })
+}
+
+async fn search_outage_is_transient() {
     let settings = FakeSettings::flag(false);
     let users = FakeUsers::found(user_in(&[]));
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
     let caller = principal(Some("caller"), None, &[]);
     let search = FakeSearch::failing(SearchMode::Unavailable);
     let error = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &SearchParams::default(),
     )
@@ -499,15 +494,19 @@ async fn outage_chain_503() {
     .unwrap_err();
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
-    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        transient_outage_body()
+    );
+}
 
-    let scoped = FakeSettings::flag(true);
-    let unavailable = FakeUsers::failing(UserMode::Unavailable);
+async fn user_outage_is_transient() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::failing(UserMode::Unavailable);
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
     let error = run(
-        &scoped,
-        &unavailable,
-        &teams,
-        &FakeSearch::rows(Vec::new()),
+        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
         &caller,
         &SearchParams::default(),
     )
@@ -516,14 +515,19 @@ async fn outage_chain_503() {
     assert!(matches!(error, UserSearchError::User(_)));
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
-    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        transient_outage_body()
+    );
+}
 
-    let failing_settings = FakeSettings::failure(SettingsMode::Outage);
+async fn settings_outage_is_transient() {
+    let settings = FakeSettings::failure(SettingsMode::Outage);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
     let error = run(
-        &failing_settings,
-        &users,
-        &teams,
-        &FakeSearch::rows(Vec::new()),
+        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
         &caller,
         &SearchParams::default(),
     )
@@ -531,7 +535,10 @@ async fn outage_chain_503() {
     .unwrap_err();
     let response = answer(Err(error));
     assert_eq!(response.status, 503);
-    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        transient_outage_body()
+    );
 }
 
 #[tokio::test]
@@ -542,10 +549,7 @@ async fn other_exception_500() {
     let caller = principal(Some("caller"), None, &[]);
     let search = FakeSearch::failing(SearchMode::Other);
     let error = run(
-        &settings,
-        &users,
-        &teams,
-        &search,
+        (&settings, &users, &teams, &search),
         &caller,
         &SearchParams::default(),
     )
@@ -573,10 +577,7 @@ async fn non_boolean_scope_setting_is_500(#[case] value: JsonValue) {
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
     let caller = principal(Some("caller"), None, &[]);
     let error = run(
-        &settings,
-        &users,
-        &teams,
-        &FakeSearch::rows(Vec::new()),
+        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
         &caller,
         &default_params(),
     )
@@ -634,10 +635,7 @@ async fn permanent_fault_uses_the_deployment_message() {
     let teams = FakeTeams::failing(TeamMode::NoDatabase);
     let caller = principal(Some("caller"), None, &[]);
     let error = run(
-        &settings,
-        &users,
-        &teams,
-        &FakeSearch::rows(Vec::new()),
+        (&settings, &users, &teams, &FakeSearch::rows(Vec::new())),
         &caller,
         &SearchParams::default(),
     )
@@ -710,14 +708,18 @@ fn one_filter_still_renders_the_user_term() {
     assert_eq!(params_sql, expected_params);
 }
 
-#[tokio::test]
-async fn postgres_stored_flag_scopes_org_members() {
-    let harness = postgres_support::Harness::open().await;
+async fn seed_two_organizations(harness: &postgres_support::Harness) {
     harness.seed_user("bob", Some("bob@example.com")).await;
     harness.seed_user("carol", None).await;
     harness.seed_user("dave", None).await;
     harness.seed_membership("bob", "org-a").await;
     harness.seed_membership("carol", "org-b").await;
+}
+
+#[tokio::test]
+async fn postgres_stored_flag_scopes_org_members() {
+    let harness = postgres_support::Harness::open().await;
+    seed_two_organizations(&harness).await;
     harness.set_scope_flag(true).await;
     let store = harness.store();
     let ui_cache = cache();
@@ -753,16 +755,14 @@ async fn postgres_stored_flag_scopes_org_members() {
     assert_eq!(found, vec![filtered_user("bob", Some("bob@example.com"))]);
 }
 
-#[tokio::test]
-async fn postgres_cached_truthy_flag_wins_over_stored_row() {
-    let harness = postgres_support::Harness::open().await;
+async fn seed_two_members(harness: &postgres_support::Harness) {
     harness.seed_user("bob", None).await;
     harness.seed_user("carol", None).await;
     harness.seed_membership("bob", "org-a").await;
     harness.seed_membership("carol", "org-b").await;
-    harness.set_scope_flag(false).await;
-    let store = harness.store();
-    let ui_cache = cache();
+}
+
+async fn cache_truthy_scope_flag(ui_cache: &DualCache<LocalMemoryOps>) {
     ui_cache
         .async_set_cache(
             UI_SETTINGS_CACHE_KEY,
@@ -770,6 +770,16 @@ async fn postgres_cached_truthy_flag_wins_over_stored_row() {
             CacheOptions::default(),
         )
         .await;
+}
+
+#[tokio::test]
+async fn postgres_cached_truthy_flag_wins_over_stored_row() {
+    let harness = postgres_support::Harness::open().await;
+    seed_two_members(&harness).await;
+    harness.set_scope_flag(false).await;
+    let store = harness.store();
+    let ui_cache = cache();
+    cache_truthy_scope_flag(&ui_cache).await;
     let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
         store: &store,

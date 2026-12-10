@@ -100,13 +100,13 @@ fn native_failure(native: &NativeDbError) -> Option<Failure> {
 
 // A pool or a native transport fault is the outage; otherwise LiteLLM reads its words out of the server message, the stale prepared plan included.
 pub(crate) fn backend_marks_outage(transport: bool, message: Option<&str>) -> bool {
-    let Some(message) = message else {
+    let Some(failure_message) = message else {
         return transport;
     };
-    let message = message.to_ascii_lowercase();
+    let lowered = failure_message.to_ascii_lowercase();
     transport
-        || message.contains(STALE_PLAN_MARKER)
-        || is_database_transport_error(&fault_of(ErrorType::Prisma, message))
+        || lowered.contains(STALE_PLAN_MARKER)
+        || is_database_transport_error(&fault_of(ErrorType::Prisma, lowered))
 }
 
 // is_database_service_unavailable_error_in_chain picked the outage before the caller raised Unavailable.
@@ -132,26 +132,27 @@ fn permanent_fault(error: &(dyn Error + 'static)) -> Option<DatabaseFault> {
         let Some(current) = link else {
             return None;
         };
-        if let Some(fault) = current.downcast_ref::<DatabaseFault>() {
-            if is_permanent_database_fault(fault) {
-                return Some(fault.clone());
-            }
-        } else if let Some(lookup) = current.downcast_ref::<DbLookupError>() {
-            if let Some(fault) = lookup_permanent(lookup) {
-                return Some(fault);
-            }
-        } else if let Some(read) = current.downcast_ref::<AuthReadError<UserRowError>>() {
-            if let AuthReadError::Lookup(lookup) = read
-                && let Some(fault) = lookup_permanent(lookup)
-            {
-                return Some(fault);
-            }
-        } else if let Some(port) = current.downcast_ref::<PortError>() {
-            if let Some(fault) = port.database_fault.as_deref()
-                && is_permanent_database_fault(fault)
-            {
-                return Some(fault.clone());
-            }
+        if let Some(fault) = current.downcast_ref::<DatabaseFault>()
+            && is_permanent_database_fault(fault)
+        {
+            return Some(fault.clone());
+        }
+        if let Some(lookup) = current.downcast_ref::<DbLookupError>()
+            && let Some(fault) = lookup_permanent(lookup)
+        {
+            return Some(fault);
+        }
+        if let Some(read) = current.downcast_ref::<AuthReadError<UserRowError>>()
+            && let AuthReadError::Lookup(lookup) = read
+            && let Some(fault) = lookup_permanent(lookup)
+        {
+            return Some(fault);
+        }
+        if let Some(port) = current.downcast_ref::<PortError>()
+            && let Some(fault) = port.database_fault.as_deref()
+            && is_permanent_database_fault(fault)
+        {
+            return Some(fault.clone());
         }
         link = current.source();
     }

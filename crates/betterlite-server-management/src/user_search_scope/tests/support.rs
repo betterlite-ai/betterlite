@@ -289,7 +289,7 @@ pub fn filtered_user(user_id: &str, user_email: Option<&str>) -> FilteredUser {
 }
 
 pub fn principal(user: Option<&str>, team: Option<&str>, roles: &[&str]) -> Principal {
-    let teams: Vec<serde_json::Value> = team
+    let teams: Vec<JsonValue> = team
         .map(|id| vec![serde_json::json!({ "id": id })])
         .unwrap_or_default();
     let user_value = user.map(|id| serde_json::json!({ "id": id }));
@@ -360,7 +360,7 @@ pub fn params_for(page: i64, page_size: i64) -> SearchParams {
 }
 
 pub fn team_row(team_id: &str, organization_id: Option<&str>, admins: &[&str]) -> TeamBase<String> {
-    let members: Vec<serde_json::Value> = admins
+    let members: Vec<JsonValue> = admins
         .iter()
         .map(|user_id| serde_json::json!({ "user_id": user_id, "role": "admin" }))
         .collect();
