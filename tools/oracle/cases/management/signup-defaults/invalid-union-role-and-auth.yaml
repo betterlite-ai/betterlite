@@ -1,0 +1,25 @@
+name: signup-defaults-forbidden-before-validation
+config: |
+  general_settings:
+    master_key: oracle-master-policy
+env: {}
+request:
+  method: PATCH
+  path: /update/internal_user_settings
+  headers: {Authorization: Bearer sk-signup-user}
+  body:
+    teams: ["a", {team_id: "b"}]
+    user_role: org_admin
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: signup-user}]
+    keys: [{token: sk-signup-user, user_id: signup-user}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own authentication message; the complete error envelope is compared

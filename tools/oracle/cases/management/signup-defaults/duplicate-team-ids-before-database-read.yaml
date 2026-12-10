@@ -1,0 +1,5 @@
+kind: helper
+name: signup-defaults-duplicate-team-ids-before-database-read
+call: {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\": [\"z\", \"a\", \"a\", \"z\"]}", "config": {}, "teams": [], "organizations": [], "connected": false, "enabled": true, "failed_team": null, "fail_save": false}}
+env: {}
+compare: {ignore: []}
