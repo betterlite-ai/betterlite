@@ -12,6 +12,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
 };
+use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
 use betterlite_provider::api::transcription_http::reply::TranscriptionReply as HttpReply;
 use betterlite_provider::api::transcription_http::{
     TranscriptionCall as HttpCall, TranscriptionDeps, audio_transcriptions,
@@ -23,7 +24,7 @@ use secrecy::ExposeSecret as _;
 
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
-use super::error::{DispatchFailure, dispatch_encode, http_failure};
+use super::error::{DispatchFailure, dispatch_encode};
 
 pub(super) async fn openai(
     server: &ServerTranscription<'_>,
@@ -120,7 +121,17 @@ async fn post<C: TranscriptionHttpConfig>(
     };
     audio_transcriptions(&deps, &call, &mut log)
         .await
-        .map_err(http_failure)
+        .map_err(|error| {
+            let status = if let TranscriptionHttpError::Provider(source) = &error {
+                Some(source.status_code)
+            } else {
+                None
+            };
+            DispatchFailure::Provider {
+                status,
+                message: error.to_string(),
+            }
+        })
         .map(reply_answer)
 }
 

@@ -13,10 +13,8 @@ pub(crate) struct Input {
     asynchronous: bool,
     client: Option<Client>,
     headers: Option<Headers>,
-    config: Option<String>,
     max_retries: u32,
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Client {
@@ -24,9 +22,7 @@ enum Client {
     AsyncHttpHandler,
     OpenAi,
 }
-
 pub(crate) struct Op;
-
 impl Helper for Op {
     type Input = Input;
     fn run(input: &Self::Input) -> HelperResult {
@@ -35,17 +31,12 @@ impl Helper for Op {
             Some(Client::AsyncHttpHandler) => Some(SuppliedClientKind::AsyncHttpHandler),
             Some(Client::OpenAi) | None => Some(SuppliedClientKind::OpenAi),
         };
-        let config = input.config.as_deref().and_then(|value| match value {
-            "soniox" => Some(AudioTranscriptionConfigTag::Soniox),
-            "deepgram" => Some(AudioTranscriptionConfigTag::Deepgram),
-            _ => None,
-        });
         let async_true = Json::Bool(true);
         let plan = soniox::plan(HandlerCall {
             atranscription: input.asynchronous.then_some(&async_true),
             client,
             headers: input.headers.as_ref(),
-            config,
+            config: Some(AudioTranscriptionConfigTag::Soniox),
             max_retries: input.max_retries,
         });
         Ok(json!({

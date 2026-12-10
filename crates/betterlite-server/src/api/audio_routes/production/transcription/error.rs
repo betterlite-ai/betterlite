@@ -3,7 +3,6 @@ use betterlite_core::api::soniox::pipeline::error::PipelineError;
 use betterlite_core::api::transcription_call::error::{
     TranscriptionDispatchError, TranscriptionError,
 };
-use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
 use betterlite_pyhost::host::HostError;
 use thiserror::Error;
 
@@ -26,30 +25,6 @@ impl TranscriptionDispatchError for DispatchFailure {
             Self::Provider { status, .. } => *status,
             Self::Unsupported => None,
         }
-    }
-}
-
-pub(super) fn http_failure(error: TranscriptionHttpError) -> DispatchFailure {
-    let status = match &error {
-        TranscriptionHttpError::Provider(source) => Some(source.status_code),
-        TranscriptionHttpError::MissingProviderConfig { .. }
-        | TranscriptionHttpError::Contract(_)
-        | TranscriptionHttpError::Config(_)
-        | TranscriptionHttpError::Logging(_)
-        | TranscriptionHttpError::Client(_)
-        | TranscriptionHttpError::Params(_)
-        | TranscriptionHttpError::Subtitle(_)
-        | TranscriptionHttpError::Url { .. }
-        | TranscriptionHttpError::HeaderName { .. }
-        | TranscriptionHttpError::HeaderValue { .. }
-        | TranscriptionHttpError::Encode(_)
-        | TranscriptionHttpError::Multipart(_)
-        | TranscriptionHttpError::FormField { .. }
-        | TranscriptionHttpError::BytesWithFiles => None,
-    };
-    DispatchFailure::Provider {
-        status,
-        message: error.to_string(),
     }
 }
 
