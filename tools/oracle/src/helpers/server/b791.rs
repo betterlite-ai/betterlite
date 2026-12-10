@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::panic::Location;
+use std::path::PathBuf;
 
-use async_trait::async_trait;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -9,17 +10,16 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
+use betterlite_server::api::proxy_diagnostics::BugReportNotices;
+use betterlite_server::api::proxy_endpoint_support::{
+    CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
+};
+use betterlite_server_base::error_body::denial_response;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use betterlite_server_management::team_info::NoSpendCache;
-use betterlite_server_management::team_lists::legacy::TeamListResponseObject;
 use betterlite_server_management::user_contracts::decode_user_info_query;
 use betterlite_server_management::user_info::error::UserInfoError;
-use betterlite_server_management::user_info::source::{
-    AdminRows, UserInfoStore, UserInfoStoreError, decode_admin_rows,
-};
-use betterlite_server_management::user_info::teams::{
-    TeamAnswer, TeamServiceError, UserInfoTeamList,
-};
 use betterlite_server_management::user_info::{UserInfoRequest, v1, v2};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -28,6 +28,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use url::form_urlencoded;
+
+mod store;
+mod teams;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,15 +49,15 @@ struct Call {
     #[serde(default)]
     database: bool,
     #[serde(default)]
-    users: Vec<Value>,
+    users: Vec<LiteLLMUserTable>,
     #[serde(default)]
-    keys: Vec<Value>,
+    keys: Vec<LiteLLMVerificationToken>,
     #[serde(default)]
-    teams: Vec<Value>,
+    teams: Vec<LiteLLMTeamTable>,
     #[serde(default)]
-    admin_rows: Option<Value>,
+    admin_rows: Option<store::AdminRowsInput>,
     #[serde(default)]
-    listed_teams: Vec<Value>,
+    listed_teams: Vec<LiteLLMTeamTable>,
     #[serde(default)]
     listed_failure: Option<String>,
     #[serde(default)]
@@ -102,9 +105,9 @@ async fn answer(call: &Call) -> HelperResult {
         Ok(request) => {
             request.with_master_key(call.master_key_hash.clone(), call.disable_master_key_return)
         }
-        Err(error) => return Ok(raised(&error)),
+        Err(error) => return raised(&error).await,
     };
-    let store = store_of(call)?;
+    let store = store::store_of(call);
     let durations = OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     };
@@ -117,22 +120,22 @@ async fn answer(call: &Call) -> HelperResult {
         Endpoint::V2 => {
             match v2::user_info_v2(store.as_ref(), None::<&NoSpendCache>, runtime, &request).await {
                 Ok(response) => Ok(serde_json::to_value(response)?),
-                Err(error) => Ok(raised(&error)),
+                Err(error) => raised(&error).await,
             }
         }
     }
 }
 
 async fn v1_answer(
-    store: Option<&FakeStore>,
+    store: Option<&store::FakeStore>,
     call: &Call,
     runtime: BudgetRuntime<'_>,
     request: &UserInfoRequest,
 ) -> HelperResult {
-    let teams = FakeTeams::new(call)?;
+    let teams = teams::FakeTeams::new(call);
     match v1::user_info(store, &teams, None::<&NoSpendCache>, runtime, request).await {
         Ok(response) => Ok(serde_json::to_value(response)?),
-        Err(error) => Ok(raised(&error)),
+        Err(error) => raised(&error).await,
     }
 }
 
@@ -156,141 +159,45 @@ fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
 
-fn store_of(call: &Call) -> Result<Option<FakeStore>, Box<HelperError>> {
-    if !call.database {
-        return Ok(None);
-    }
-    let users = call
-        .users
-        .iter()
-        .map(|value| serde_json::from_value::<LiteLLMUserTable>(value.clone()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let keys = call
-        .keys
-        .iter()
-        .map(|value| serde_json::from_value::<LiteLLMVerificationToken>(value.clone()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let teams: Vec<LiteLLMTeamTable> = call
-        .teams
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()))
-        .collect::<Result<_, _>>()?;
-    let admin = match &call.admin_rows {
-        Some(value) => {
-            let row: JsonData = serde_json::from_value(value.clone())?;
-            decode_admin_rows(&JsonData::Array(vec![row])).or_value_error()?
-        }
-        None => AdminRows::default(),
-    };
-    Ok(Some(FakeStore {
-        users,
-        keys,
-        teams,
-        admin,
-    }))
-}
-
-// the two projections' errors travel as the exception handle_exception_on_proxy would answer
-fn raised(error: &UserInfoError) -> Value {
-    json!({
-        "raised": {
-            "status_code": error.http_status().map_or(500_i64, i64::from),
-            "error": error.proxy_exception().to_body(),
-        }
-    })
-}
-
-struct FakeStore {
-    users: Vec<LiteLLMUserTable>,
-    keys: Vec<LiteLLMVerificationToken>,
-    teams: Vec<LiteLLMTeamTable>,
-    admin: AdminRows,
-}
-
-#[async_trait]
-impl UserInfoStore for FakeStore {
-    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        self.user_with_object_permission(user_id).await
-    }
-
-    async fn user_with_object_permission(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        Ok(self
-            .users
-            .iter()
-            .find(|row| row.user_id == user_id)
-            .cloned())
-    }
-
-    async fn keys(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<LiteLLMVerificationToken>, UserInfoStoreError> {
-        let mut owned = Vec::new();
-        for key in &self.keys {
-            if key.user_id.as_deref() == Some(user_id) {
-                owned.push(key.clone());
-            }
-        }
-        Ok(owned)
-    }
-
-    async fn teams(
-        &self,
-        team_ids: &[String],
-    ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
-        Ok(self
-            .teams
-            .iter()
-            .filter(|team| team_ids.contains(&team.fields.base.team_id))
-            .cloned()
-            .collect())
-    }
-
-    async fn admin_rows(&self) -> Result<AdminRows, UserInfoStoreError> {
-        Ok(self.admin.clone())
-    }
-}
-
-// the scripted B813 team service: the listed projections, or the one failure V1 re-raises
-struct FakeTeams {
-    listed: Vec<LiteLLMTeamTable>,
-    failure: Option<String>,
-}
-
-impl FakeTeams {
-    fn new(call: &Call) -> Result<Self, Box<HelperError>> {
-        let listed = call
-            .listed_teams
-            .iter()
-            .map(|value| serde_json::from_value::<LiteLLMTeamTable>(value.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            listed,
-            failure: call.listed_failure.clone(),
-        })
-    }
-}
-
-#[async_trait]
-impl UserInfoTeamList for FakeTeams {
-    async fn list_team(&self, _user_id: Option<&str>) -> Result<TeamAnswer, TeamServiceError> {
-        if let Some(message) = &self.failure {
-            return Err(TeamServiceError {
-                message: message.clone(),
-            });
-        }
-        let entries = self
-            .listed
-            .iter()
-            .map(|team| TeamListResponseObject {
-                team: team.clone(),
-                team_memberships: Vec::new(),
-                keys: Vec::new(),
+// the two projections' errors travel through the production B2400 conversion the route applies
+async fn raised(error: &UserInfoError) -> HelperResult {
+    let message = error.to_string();
+    let location = Location::caller();
+    let caught = error.http_status().map_or_else(
+        || {
+            CaughtException::Failure(FailureFacts {
+                message: &message,
+                exception_type: "internal_server_error",
+                status_code: None,
+                param: None,
+                database_error: None,
+                location,
             })
-            .collect();
-        Ok(TeamAnswer::List(entries))
-    }
+        },
+        |status_code| {
+            CaughtException::Http(HttpFailure {
+                status_code,
+                detail: message.clone(),
+            })
+        },
+    );
+    let notices = BugReportNotices {
+        enabled: false,
+        snapshot: ProxyConfigSnapshot::default(),
+        dockerenv: PathBuf::new(),
+    };
+    let exception = handle_exception_on_proxy(caught, None, &notices, None);
+    let response = denial_response(&exception);
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .or_value_error()?;
+    let body: Value = serde_json::from_slice(&bytes)?;
+    let error_body = body.get("error").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "raised": {
+            "status_code": status,
+            "error": error_body,
+        }
+    }))
 }

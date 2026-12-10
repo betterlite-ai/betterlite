@@ -17,7 +17,7 @@ call:
             - {team_id: team-b, models: []}
           keys:
             - {token: hash-1, key_alias: one, user_id: alice, team_id: team-a}
-            - {token: hash-2, key_alias: two, user_id: alice, models: null}
+            - {token: hash-2, key_alias: two, user_id: alice, models: []}
             - {token: hash-3, key_alias: three, user_id: alice, team_id: team-z}
         listed_teams: []
         listed_failure: null
