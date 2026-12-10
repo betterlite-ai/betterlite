@@ -57,6 +57,8 @@ description: >-
   answers unavailable.
 scope:
   paths:
+    - "crates/betterlite-core/src/api/soniox/pipeline.rs"
+    - "crates/betterlite-core/src/api/soniox/pipeline/job.rs"
     - crates/betterlite-core/src/api/speech_providers.rs
     - crates/betterlite-core/src/api/speech_providers/**
     - crates/betterlite-provider/src/provider/speech_providers.rs
