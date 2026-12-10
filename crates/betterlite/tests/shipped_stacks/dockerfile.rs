@@ -35,33 +35,7 @@ impl Dockerfile {
         self.instructions
             .iter()
             .filter(|line| line.name == instruction)
-            .flat_map(|line| {
-                let words = line.arguments.split_whitespace().collect::<Vec<_>>();
-                if words.iter().any(|word| word.starts_with("--from")) {
-                    return Vec::new();
-                }
-                let mut paths = words
-                    .into_iter()
-                    .skip_while(|word| word.starts_with("--"))
-                    .collect::<Vec<_>>();
-                assert!(
-                    !paths.first().is_some_and(|word| word.starts_with('[')),
-                    "{}: JSON-array {instruction} must be checked explicitly: {}",
-                    self.path.display(),
-                    line.arguments
-                );
-                assert!(
-                    paths.len() >= 2,
-                    "{}: invalid {instruction}: {}",
-                    self.path.display(),
-                    line.arguments
-                );
-                paths.pop();
-                paths
-                    .into_iter()
-                    .map(|source| source.trim_start_matches("./").trim_end_matches('/'))
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|line| line.source_paths(&self.path))
             .collect()
     }
 
@@ -109,6 +83,36 @@ struct Stage<'source> {
 }
 
 impl Instruction {
+    fn source_paths(&self, path: &Path) -> Vec<&str> {
+        let words = self.arguments.split_whitespace().collect::<Vec<_>>();
+        if words.iter().any(|word| word.starts_with("--from")) {
+            return Vec::new();
+        }
+        let mut paths = words
+            .into_iter()
+            .skip_while(|word| word.starts_with("--"))
+            .collect::<Vec<_>>();
+        assert!(
+            !paths.first().is_some_and(|word| word.starts_with('[')),
+            "{}: JSON-array {} must be checked explicitly: {}",
+            path.display(),
+            self.name,
+            self.arguments
+        );
+        assert!(
+            paths.len() >= 2,
+            "{}: invalid {}: {}",
+            path.display(),
+            self.name,
+            self.arguments
+        );
+        paths.pop();
+        paths
+            .into_iter()
+            .map(|source| source.trim_start_matches("./").trim_end_matches('/'))
+            .collect()
+    }
+
     fn stage(&self, path: &Path) -> Option<Stage<'_>> {
         if self.name != "FROM" {
             return None;

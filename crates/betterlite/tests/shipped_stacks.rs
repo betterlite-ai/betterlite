@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 use rstest::rstest;
 
-use compose::{Compose, Prometheus, Service, image_repository, parse_command};
+use compose::{Compose, Prometheus, image_repository, parse_command};
 use config::ConfigInput;
 use dockerfile::Dockerfile;
 use inputs::{DATABASE_IMAGE, NON_ROOT_IMAGE, PUBLISHED_PACKAGE, SOURCE_IMAGE, Stack, Startup};
@@ -164,15 +164,10 @@ fn compose_build_wiring(#[case] stack: Stack) {
 #[case::quickstart_stack(Stack::Quickstart)]
 fn bind_mounts_exist(#[case] stack: Stack) {
     let repo = Repository::open();
-    let compose = Compose::read(&repo, stack);
-    let missing = compose
+    Compose::read(&repo, stack)
         .services
         .values()
-        .flat_map(Service::bind_mounts)
-        .map(|(source, _destination)| repo.packaging.join(source))
-        .filter(|path| !path.is_file())
-        .collect::<Vec<_>>();
-    assert!(missing.is_empty(), "{stack:?}: missing mounts {missing:?}");
+        .for_each(|service| service.assert_bind_mounts(&repo));
 }
 
 #[rstest]
@@ -244,30 +239,10 @@ fn prometheus_scrapes_proxy() {
 #[case::hardened_stack(Stack::Hardened)]
 fn healthcheck_probes_liveliness(#[case] stack: Stack) {
     let repo = Repository::open();
-    let compose = Compose::read(&repo, stack);
-    compose
+    Compose::read(&repo, stack)
         .services
-        .iter()
-        .filter(|(_name, service)| service.build.is_some())
-        .for_each(|(name, service)| {
-            if let Some(healthcheck) = &service.healthcheck {
-                let test = healthcheck.test.text();
-                assert!(
-                    test.contains("/health/liveliness"),
-                    "{stack:?}/{name}: {test}"
-                );
-                let port = service.port(&repo).to_string();
-                assert!(
-                    test.split(|character: char| !character.is_ascii_digit())
-                        .any(|number| number == port),
-                    "{stack:?}/{name}: {test}"
-                );
-                assert!(
-                    !test.to_lowercase().contains("python"),
-                    "{stack:?}/{name}: {test}"
-                );
-            }
-        });
+        .values()
+        .for_each(|service| service.assert_liveliness(&repo));
 }
 
 #[test]

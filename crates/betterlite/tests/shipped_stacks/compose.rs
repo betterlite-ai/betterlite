@@ -87,6 +87,37 @@ impl Compose {
 }
 
 impl Service {
+    pub(super) fn assert_bind_mounts(&self, repo: &Repository) {
+        let missing = self
+            .bind_mounts()
+            .into_iter()
+            .map(|(source, _destination)| repo.packaging.join(source))
+            .filter(|path| !path.is_file())
+            .collect::<Vec<_>>();
+        assert!(missing.is_empty(), "missing bind mounts: {missing:?}");
+    }
+
+    pub(super) fn assert_liveliness(&self, repo: &Repository) {
+        if self.build.is_none() {
+            return;
+        }
+        let Some(healthcheck) = &self.healthcheck else {
+            return;
+        };
+        let test = healthcheck.test.text();
+        assert!(test.contains("/health/liveliness"), "healthcheck: {test}");
+        let port = self.port(repo).to_string();
+        assert!(
+            test.split(|character: char| !character.is_ascii_digit())
+                .any(|number| number == port),
+            "healthcheck does not name port {port}: {test}"
+        );
+        assert!(
+            !test.to_lowercase().contains("python"),
+            "native healthcheck invokes Python: {test}"
+        );
+    }
+
     fn merge(&mut self, overlay: Self) {
         if let Some(build) = overlay.build {
             if let Some(base) = &mut self.build {
