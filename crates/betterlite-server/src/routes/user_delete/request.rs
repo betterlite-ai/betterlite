@@ -92,6 +92,9 @@ fn issue_for(value: &Json) -> ValidationIssue {
 }
 
 fn unprocessable(problem: ValidationIssue) -> Response {
-    let body = ValidationBody { detail: [problem] };
-    (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        AxumJson(ValidationBody { detail: [problem] }),
+    )
+        .into_response()
 }
