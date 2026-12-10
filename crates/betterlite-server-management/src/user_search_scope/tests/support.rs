@@ -14,13 +14,14 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::TeamBase;
 use deadpool_postgres::PoolError;
 
+use crate::team_lists::params::{DEFAULT_PAGE, UI_DEFAULT_PAGE_SIZE};
 use crate::ui_settings_state::cache::UiSettingsReadError;
 use crate::ui_settings_state::decode::StoredUiSettingsError;
 use crate::user_search_scope::ports::{
     ScopeMembership, ScopeSearch, ScopeSettings, ScopeTeams, ScopeUser, ScopeUsers,
 };
 use crate::user_search_scope::search::UserQuery;
-use crate::user_search_scope::FilteredUser;
+use crate::user_search_scope::{FilteredUser, SearchParams};
 
 pub enum SettingsMode {
     Value(UiSettingsDict),
@@ -58,12 +59,9 @@ impl FakeSettings {
 }
 
 pub fn settings_with_flag(flag: bool) -> UiSettingsDict {
-    [(
-        "scope_user_search_to_org".to_owned(),
-        JsonValue::Bool(flag),
-    )]
-    .into_iter()
-    .collect()
+    [("scope_user_search_to_org".to_owned(), JsonValue::Bool(flag))]
+        .into_iter()
+        .collect()
 }
 
 #[async_trait]
@@ -132,9 +130,10 @@ impl ScopeUsers for FakeUsers {
                 user_id: user_id.to_owned(),
                 cause: Box::new(io::Error::other("the read failed")),
             })),
-            UserMode::Unavailable => Err(UserLookupError::Unavailable(Box::new(
-                io::Error::new(io::ErrorKind::ConnectionRefused, "connection refused"),
-            ))),
+            UserMode::Unavailable => Err(UserLookupError::Unavailable(Box::new(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "connection refused",
+            )))),
             UserMode::NoDatabase => Err(UserLookupError::NoDatabase),
         }
     }
@@ -277,6 +276,50 @@ pub fn principal(user: Option<&str>, team: Option<&str>, roles: &[&str]) -> Prin
         "roles": roles,
     }))
     .unwrap()
+}
+
+pub fn default_params() -> SearchParams {
+    SearchParams {
+        user_id: None,
+        user_email: None,
+        search: None,
+        team_id: None,
+        page: DEFAULT_PAGE,
+        page_size: UI_DEFAULT_PAGE_SIZE,
+    }
+}
+
+pub fn params_with_team(team_id: &str) -> SearchParams {
+    SearchParams {
+        user_id: None,
+        user_email: None,
+        search: None,
+        team_id: Some(team_id.to_owned()),
+        page: DEFAULT_PAGE,
+        page_size: UI_DEFAULT_PAGE_SIZE,
+    }
+}
+
+pub fn params_with_filters(user_id: &str, user_email: &str, search: Option<&str>) -> SearchParams {
+    SearchParams {
+        user_id: Some(user_id.to_owned()),
+        user_email: Some(user_email.to_owned()),
+        search: search.map(str::to_owned),
+        team_id: None,
+        page: DEFAULT_PAGE,
+        page_size: UI_DEFAULT_PAGE_SIZE,
+    }
+}
+
+pub fn params_for(page: i64, page_size: i64) -> SearchParams {
+    SearchParams {
+        user_id: None,
+        user_email: None,
+        search: None,
+        team_id: None,
+        page,
+        page_size,
+    }
 }
 
 pub fn team_row(team_id: &str, organization_id: Option<&str>, admins: &[&str]) -> TeamBase<String> {

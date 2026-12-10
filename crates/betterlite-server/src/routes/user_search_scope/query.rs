@@ -78,5 +78,4 @@ fn issue(kind: &'static str, field: &'static str, message: &'static str) -> Vali
     }
 }
 
-#[cfg(test)]
 mod tests;

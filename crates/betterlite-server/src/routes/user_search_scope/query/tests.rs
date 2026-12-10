@@ -1,6 +1,9 @@
+#![cfg(test)]
+
 use super::decode_query;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::user_search_scope::SearchParams;
+use rstest::rstest;
 
 fn body(raw: &str) -> JsonValue {
     serde_json::to_value(decode_query(Some(raw)).unwrap_err()).unwrap()
@@ -26,20 +29,20 @@ fn binds_optional_strings_and_last_repeat_wins() {
     assert_eq!(params.page_size, 10);
 }
 
-#[test]
-fn page_minimum_is_one() {
-    for raw in ["page=0", "page=-3"] {
-        assert_eq!(
-            body(raw),
-            serde_json::json!({
-                "detail": [{
-                    "type": "greater_than_equal",
-                    "loc": ["query", "page"],
-                    "msg": "Input should be greater than or equal to 1",
-                }]
-            })
-        );
-    }
+#[rstest]
+#[case::zero("page=0")]
+#[case::negative("page=-3")]
+fn page_minimum_is_one(#[case] raw: &str) {
+    assert_eq!(
+        body(raw),
+        serde_json::json!({
+            "detail": [{
+                "type": "greater_than_equal",
+                "loc": ["query", "page"],
+                "msg": "Input should be greater than or equal to 1",
+            }]
+        })
+    );
 }
 
 #[test]
@@ -65,27 +68,26 @@ fn page_size_range_is_one_to_hundred() {
         })
     );
     assert_eq!(decode_query(Some("page_size=1")).unwrap().page_size, 1);
-    assert_eq!(
-        decode_query(Some("page_size=100")).unwrap().page_size,
-        100
-    );
+    assert_eq!(decode_query(Some("page_size=100")).unwrap().page_size, 100);
 }
 
-#[test]
-fn non_integers_are_int_parsing_errors() {
-    for raw in ["page=abc", "page=", "page=1.5", "page_size=first"] {
-        let field = raw.split('=').next().unwrap();
-        assert_eq!(
-            body(raw),
-            serde_json::json!({
-                "detail": [{
-                    "type": "int_parsing",
-                    "loc": ["query", field],
-                    "msg": "Input should be a valid integer, unable to parse string as an integer",
-                }]
-            })
-        );
-    }
+#[rstest]
+#[case::text("page=abc")]
+#[case::empty_page("page=")]
+#[case::float("page=1.5")]
+#[case::page_size_text("page_size=first")]
+fn non_integers_are_int_parsing_errors(#[case] raw: &str) {
+    let field = raw.split('=').next().unwrap();
+    assert_eq!(
+        body(raw),
+        serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["query", field],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+            }]
+        })
+    );
 }
 
 #[test]
