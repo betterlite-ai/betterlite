@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::error::Error as _;
+use std::fs::{create_dir_all, remove_dir_all, write};
+use std::process;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -151,15 +154,15 @@ fn an_empty_tzdir_uses_the_bundled_database() {
 
 #[test]
 fn a_configured_tzdir_is_used() {
-    let root = std::env::temp_dir().join(format!("betterlite-b1222-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("betterlite-b1222-{}", process::id()));
     let zoneinfo = root.join("zoneinfo");
-    std::fs::create_dir_all(&zoneinfo).unwrap();
-    std::fs::write(zoneinfo.join("Fake"), b"TZif").unwrap();
+    create_dir_all(&zoneinfo).unwrap();
+    write(zoneinfo.join("Fake"), b"TZif").unwrap();
     let environment = BTreeMap::from([("TZDIR".to_owned(), zoneinfo.display().to_string())]);
     let dependencies = Dependencies::from_environment(&environment);
     let database = dependencies.timezone.as_ref().unwrap();
     database.get("America/New_York").unwrap_err();
-    std::fs::remove_dir_all(&root).unwrap();
+    remove_dir_all(&root).unwrap();
 }
 
 #[test]
