@@ -5,7 +5,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use secrecy::ExposeSecret as _;
 use subtle::ConstantTimeEq as _;
 
-use crate::user_info::error::UserInfoError;
+use crate::user_info::error::{UserInfoBuildError, UserInfoError};
 
 pub struct KeyOptions<'hash> {
     pub master_key_hash: Option<&'hash str>,
@@ -26,12 +26,9 @@ pub fn process_keys(
         if master_key_dropped(key, options) || key.team_id.as_deref() == Some(UI_TEAM_ID) {
             continue;
         }
-        let mut value =
-            serde_json::to_value(key).map_err(|error| UserInfoError::Build(error.to_string()))?;
+        let mut value = serde_json::to_value(key).map_err(UserInfoBuildError::from)?;
         let JsonValue::Object(fields) = &mut value else {
-            return Err(UserInfoError::Build(String::from(
-                "the stored key row is not a JSON object",
-            )));
+            return Err(UserInfoError::Build(UserInfoBuildError::KeyNotObject));
         };
         match fields.get("team_id").and_then(JsonValue::as_str) {
             Some(team_id) => {

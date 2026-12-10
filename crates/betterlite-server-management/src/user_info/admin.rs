@@ -2,8 +2,8 @@ use betterlite_config::sections::settings::JsonValue;
 
 use crate::proxy_request_contracts::user::info::UserInfoResponse;
 use crate::user_info::UserInfoRequest;
-use crate::user_info::error::UserInfoError;
-use crate::user_info::keys::process_keys;
+use crate::user_info::error::{UserInfoBuildError, UserInfoError};
+use crate::user_info::keys::{KeyOptions, process_keys};
 use crate::user_info::metadata::json_of;
 use crate::user_info::source::{AdminRows, UserInfoStore};
 
@@ -26,7 +26,11 @@ where
             .unwrap_or("")
             .cmp(right.fields.base.team_alias.as_deref().unwrap_or(""))
     });
-    let keys = process_keys(Some(&rows.keys), Some(&teams), &request.key_options())?;
+    let options = KeyOptions {
+        master_key_hash: request.master_key_hash.as_deref(),
+        disable_master_key_return: request.disable_master_key_return,
+    };
+    let keys = process_keys(Some(&rows.keys), Some(&teams), &options)?;
     let admin_user_id = request.caller_id.clone();
     let user_info = match admin_user_id.as_deref() {
         Some(user_id) => match store.user(user_id).await? {
@@ -37,10 +41,8 @@ where
     };
     let teams_json = teams
         .iter()
-        .map(|team| {
-            serde_json::to_value(team).map_err(|error| UserInfoError::Build(error.to_string()))
-        })
-        .collect::<Result<Vec<JsonValue>, UserInfoError>>()?;
+        .map(|team| serde_json::to_value(team).map_err(UserInfoBuildError::from))
+        .collect::<Result<Vec<JsonValue>, UserInfoBuildError>>()?;
     Ok(UserInfoResponse {
         user_id: admin_user_id,
         user_info,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::spend_reads::SpendCache;
@@ -10,7 +11,7 @@ use betterlite_server_base::team_access::access::is_team_admin;
 
 use crate::proxy_request_contracts::user::info::UserInfoV2Response;
 use crate::user_info::UserInfoRequest;
-use crate::user_info::error::{DATABASE_NOT_CONNECTED_V2, UserInfoError};
+use crate::user_info::error::{DATABASE_NOT_CONNECTED_V2, UserInfoBuildError, UserInfoError};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;
 use crate::user_info::v1::user_model_budget_usage;
@@ -24,7 +25,7 @@ pub async fn user_info_v2<Store, Cache>(
 ) -> Result<UserInfoV2Response, UserInfoError>
 where
     Store: UserInfoStore,
-    Cache: SpendCache + Sync,
+    Cache: SpendCache<Error = Infallible> + Sync,
 {
     let db = store.ok_or(UserInfoError::DatabaseNotConnectedV2(
         DATABASE_NOT_CONNECTED_V2,
@@ -109,9 +110,9 @@ fn model_names(row: &LiteLLMUserTable) -> Result<Vec<String>, UserInfoError> {
             | JsonData::Bool(_)
             | JsonData::Number(_)
             | JsonData::Array(_)
-            | JsonData::Object(_) => Err(UserInfoError::Build(String::from(
-                "the stored user models are not strings",
-            ))),
+            | JsonData::Object(_) => {
+                Err(UserInfoError::Build(UserInfoBuildError::ModelsNotStrings))
+            }
         })
         .collect()
 }

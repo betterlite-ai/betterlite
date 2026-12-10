@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
@@ -16,7 +17,7 @@ use crate::proxy_request_contracts::user::info::UserInfoResponse;
 use crate::user_info::UserInfoRequest;
 use crate::user_info::admin::proxy_admin_info;
 use crate::user_info::enforce_user_info_access;
-use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoError};
+use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoBuildError, UserInfoError};
 use crate::user_info::keys::{KeyOptions, process_keys};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;
@@ -39,7 +40,7 @@ pub async fn user_info<Store, Service, Cache>(
 where
     Store: UserInfoStore,
     Service: UserInfoTeamList,
-    Cache: SpendCache + Sync,
+    Cache: SpendCache<Error = Infallible> + Sync,
 {
     enforce_user_info_access(request.user_id.as_deref(), request)?;
     let db = store.ok_or(UserInfoError::DatabaseNotConnectedV1(
@@ -70,13 +71,11 @@ where
     .await?;
     let keys = db.keys(&user_id).await?;
     let usage = user_model_budget_usage(&row, &user_id, usage_cache, runtime).await?;
-    build_user_info_response(
-        Some(&row),
-        Some(&keys),
-        merged,
-        &usage,
-        &request.key_options(),
-    )
+    let options = KeyOptions {
+        master_key_hash: request.master_key_hash.as_deref(),
+        disable_master_key_return: request.disable_master_key_return,
+    };
+    build_user_info_response(Some(&row), Some(&keys), merged, &usage, &options)
 }
 
 // both endpoints read the same per-user usage report through the limiter's dual cache
@@ -87,7 +86,7 @@ pub(crate) async fn user_model_budget_usage<Cache>(
     runtime: BudgetRuntime<'_>,
 ) -> Result<BTreeMap<String, ModelBudgetUsage>, UserInfoError>
 where
-    Cache: SpendCache + Sync,
+    Cache: SpendCache<Error = Infallible> + Sync,
 {
     build_model_max_budget_usage(
         BudgetScope::User,
@@ -97,7 +96,7 @@ where
         runtime,
     )
     .await
-    .map_err(|error| UserInfoError::Usage(error.to_string()))
+    .map_err(UserInfoError::Usage)
 }
 
 // _build_user_info_response: strip the password, redact the directory metadata, add the usage report
@@ -110,10 +109,18 @@ pub fn build_user_info_response(
 ) -> Result<UserInfoResponse, UserInfoError> {
     let user_id = user_info.map(|row| row.user_id.clone());
     let user_payload = match (user_info, keys) {
-        (Some(row), _) => Some(user_payload(row, usage)?),
+        (Some(row), _) => {
+            let payload = json_of(row)?;
+            Some(enriched_user_payload(
+                payload,
+                row.metadata.as_ref(),
+                usage,
+            )?)
+        }
         (None, Some(rows)) => {
             let spend = rows.iter().map(|key| key.spend).sum::<Decimal>();
-            Some(json_of(&SynthesizedSpend { spend })?)
+            let payload = json_of(&SynthesizedSpend { spend })?;
+            Some(enriched_user_payload(payload, None, usage)?)
         }
         (None, None) => None,
     };
@@ -133,12 +140,13 @@ pub fn build_user_info_response(
     })
 }
 
-fn user_payload(
-    row: &LiteLLMUserTable,
+// The common tail of both user payloads: redacted metadata (absent stays null) and the usage report.
+fn enriched_user_payload(
+    mut payload: Payload,
+    metadata: Option<&Payload>,
     usage: &BTreeMap<String, ModelBudgetUsage>,
 ) -> Result<Payload, UserInfoError> {
-    let mut payload: Payload = json_of(row)?;
-    let redacted = redact_scim_metadata(row.metadata.as_ref());
+    let redacted = redact_scim_metadata(metadata);
     payload
         .0
         .insert(String::from("metadata"), json_of(&redacted)?);

@@ -54,8 +54,11 @@ async fn postgres_reads_the_user_info_sources() {
     let store = PostgresStore {
         pool: Some(pool.clone()),
     };
-    let client = pool.get().await.expect("a pooled client");
-    client.batch_execute(SEED).await.expect("the fixture rows");
+    {
+        // the pool holds one connection; release it before the store asks for its own
+        let client = pool.get().await.expect("a pooled client");
+        client.batch_execute(SEED).await.expect("the fixture rows");
+    }
     let table = PostgresUserInfoStore { store: &store };
     let found = table
         .user("u1")

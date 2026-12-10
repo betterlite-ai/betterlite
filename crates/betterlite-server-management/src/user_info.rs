@@ -13,7 +13,6 @@ use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin
 use betterlite_server_base::team_access::caller::TeamCaller;
 
 use crate::user_info::error::UserInfoError;
-use crate::user_info::keys::KeyOptions;
 
 // the resolved caller facts both endpoints read: the id, the admin-view role and the team roster view
 pub struct UserInfoRequest {
@@ -27,8 +26,7 @@ pub struct UserInfoRequest {
 
 impl UserInfoRequest {
     pub fn new(user_id: Option<String>, caller: &UserAPIKeyAuth) -> Result<Self, UserInfoError> {
-        let team_caller = TeamCaller::try_from(caller)
-            .map_err(|error| UserInfoError::Caller(error.to_string()))?;
+        let team_caller = TeamCaller::try_from(caller)?;
         Ok(Self {
             user_id,
             caller_id: team_caller.user_id.clone(),
@@ -48,14 +46,6 @@ impl UserInfoRequest {
         self.master_key_hash = hash;
         self.disable_master_key_return = disable_master_key_return;
         self
-    }
-
-    #[must_use]
-    pub fn key_options(&self) -> KeyOptions<'_> {
-        KeyOptions {
-            master_key_hash: self.master_key_hash.as_deref(),
-            disable_master_key_return: self.disable_master_key_return,
-        }
     }
 }
 

@@ -1,21 +1,31 @@
-use std::collections::BTreeMap;
+use std::convert::Infallible;
 
+use betterlite_auth::model_budget_values::spend_reads::error::SpendReadError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_server_base::team_access::error::TeamAccessError;
 
+use crate::key_info::spend::KeySpendError;
 use crate::user_info::source::UserInfoStoreError;
+use crate::user_info::teams::TeamServiceError;
 
 pub const DATABASE_NOT_CONNECTED_V1: &str = "Database not connected. Connect a database to your proxy - https://docs.litellm.ai/docs/simple_proxy#managing-auth---virtual-keys";
 pub const DATABASE_NOT_CONNECTED_V2: &str = CommonProxyErrors::DbNotConnectedError.as_str();
 
-const ERROR_TYPE: &str = "internal_server_error";
-const STATUS_FORBIDDEN: i64 = 403;
-const STATUS_NOT_FOUND: i64 = 404;
-const STATUS_BAD_REQUEST: i64 = 400;
-const STATUS_INTERNAL: i64 = 500;
+// Anything the projections cannot render: the JSON layer or the spend cache, each keeping its cause.
+#[derive(Debug, thiserror::Error)]
+pub enum UserInfoBuildError {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("the stored key row is not a JSON object")]
+    KeyNotObject,
+    #[error("the stored user models are not strings")]
+    ModelsNotStrings,
+    #[error(transparent)]
+    SpendCache(#[from] KeySpendError),
+}
 
-// Every variant is the exception LiteLLM's handler caught, rendered as handle_exception_on_proxy would.
+// Every variant is the exception LiteLLM's handler caught; the B2400 conversion happens at the route.
 #[derive(Debug, thiserror::Error)]
 pub enum UserInfoError {
     #[error(
@@ -36,16 +46,16 @@ pub enum UserInfoError {
     DatabaseNotConnectedV2(&'static str),
     #[error(transparent)]
     Store(#[from] UserInfoStoreError),
-    #[error("{0}")]
-    TeamService(String),
-    #[error("{0}")]
-    Usage(String),
+    #[error(transparent)]
+    TeamService(#[from] TeamServiceError),
+    #[error(transparent)]
+    Usage(SpendReadError<Infallible>),
     #[error(transparent)]
     Row(#[from] RowError),
-    #[error("{0}")]
-    Build(String),
-    #[error("{0}")]
-    Caller(String),
+    #[error(transparent)]
+    Build(#[from] UserInfoBuildError),
+    #[error(transparent)]
+    Caller(#[from] TeamAccessError),
 }
 
 impl UserInfoError {
@@ -66,36 +76,4 @@ impl UserInfoError {
             | Self::Caller(_) => None,
         }
     }
-
-    #[must_use]
-    pub fn proxy_exception(&self) -> ProxyException {
-        match self {
-            Self::Forbidden { .. } => http_exception(STATUS_FORBIDDEN, self.to_string()),
-            Self::UserNotFound { .. } | Self::UserNotFoundV2 { .. } => {
-                http_exception(STATUS_NOT_FOUND, self.to_string())
-            }
-            Self::UserIdRequired => http_exception(STATUS_BAD_REQUEST, self.to_string()),
-            Self::DatabaseNotConnectedV1(text) | Self::DatabaseNotConnectedV2(text) => {
-                http_exception(STATUS_INTERNAL, (*text).to_owned())
-            }
-            Self::Store(_)
-            | Self::TeamService(_)
-            | Self::Usage(_)
-            | Self::Row(_)
-            | Self::Build(_)
-            | Self::Caller(_) => http_exception(STATUS_INTERNAL, self.to_string()),
-        }
-    }
-}
-
-fn http_exception(status: i64, message: String) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message,
-        error_type: String::from(ERROR_TYPE),
-        param: None,
-        code: ExceptionCode::Status(status),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }

@@ -2,7 +2,7 @@ use betterlite_db::identity_rows::Payload;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::user_info::error::UserInfoError;
+use crate::user_info::error::{UserInfoBuildError, UserInfoError};
 
 pub const SCIM_DIRECTORY_METADATA_KEYS: [&str; 3] =
     ["scim_enterprise", "scim_entitlements", "scim_roles"];
@@ -31,7 +31,7 @@ where
     Out: DeserializeOwned,
     T: Serialize + ?Sized,
 {
-    let plain =
-        serde_json::to_value(value).map_err(|error| UserInfoError::Build(error.to_string()))?;
-    serde_json::from_value(plain).map_err(|error| UserInfoError::Build(error.to_string()))
+    let plain = serde_json::to_value(value).map_err(UserInfoBuildError::from)?;
+    let decoded = serde_json::from_value(plain).map_err(UserInfoBuildError::from)?;
+    Ok(decoded)
 }

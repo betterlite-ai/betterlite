@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
+use betterlite_auth::model_budget_values::usage_report::ModelBudgetUsage;
 use chrono::Utc;
 use rust_decimal::Decimal;
 
@@ -182,7 +183,6 @@ async fn v1_database_absent() {
     .unwrap_err();
     assert_eq!(error.to_string(), DATABASE_NOT_CONNECTED_V1);
     assert_eq!(error.http_status(), None);
-    assert_eq!(error.proxy_exception().code, "500");
 }
 
 #[tokio::test]
@@ -217,6 +217,27 @@ async fn team_merge_order_and_dedup() {
     assert!(listed.get("team_memberships").is_some());
     let appended = entries[2].to_json().unwrap();
     assert!(appended.get("team_memberships").is_none());
+}
+
+#[tokio::test]
+async fn team_service_failure() {
+    let mut store = FakeStore::new();
+    store.users.push(user(json!({"user_id": "u1"})));
+    let service = FakeTeams::failed();
+    let caller = auth(Some("u1"), Some("internal_user"));
+    let request = request(None, &caller);
+    let hours = Hours;
+    let error = v1::user_info(
+        Some(&store),
+        &service,
+        None::<&RecordingCache>,
+        runtime(&hours),
+        &request,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "the team service failed");
+    assert_eq!(error.http_status(), None);
 }
 
 #[tokio::test]
@@ -308,6 +329,14 @@ fn response_nulls_and_spend() {
         key(json!({"token": "hash-1", "user_id": "u1", "spend": 1.25})),
         key(json!({"token": "hash-2", "user_id": "u1", "spend": 0.75})),
     ];
+    let usage = BTreeMap::from([(
+        String::from("gpt-4"),
+        ModelBudgetUsage {
+            current_spend: Decimal::TWO,
+            budget_limit: Some(Decimal::from(5_i64)),
+            time_period: String::from("1h"),
+        },
+    )]);
     let response = v1::build_user_info_response(
         None,
         Some(&keys),
@@ -315,11 +344,18 @@ fn response_nulls_and_spend() {
             entries: Vec::new(),
             first_list: None,
         },
-        &BTreeMap::new(),
+        &usage,
         &options(),
     )
     .unwrap();
-    assert_eq!(response.user_info, Some(payload(json!({"spend": 2.0}))));
+    let info = response.user_info.expect("the synthesized spend payload");
+    let value = serde_json::to_value(&info).unwrap();
+    assert_eq!(value["spend"].as_f64(), Some(2.0_f64));
+    assert_eq!(value["metadata"], json!(null));
+    let report = &value["model_max_budget_usage"]["gpt-4"];
+    assert_eq!(report["current_spend"].as_f64(), Some(2.0_f64));
+    assert_eq!(report["budget_limit"].as_f64(), Some(5.0_f64));
+    assert_eq!(report["time_period"], json!("1h"));
     assert_eq!(response.user_id, None);
     assert!(response.teams.is_empty());
 }

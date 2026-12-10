@@ -162,7 +162,6 @@ async fn v2_missing_and_forbidden_equal() {
     assert_eq!(missing.to_string(), "User not found: u2");
     assert_eq!(missing.to_string(), forbidden.to_string());
     assert_eq!(missing.http_status(), forbidden.http_status());
-    assert_eq!(missing.proxy_exception(), forbidden.proxy_exception());
 }
 
 #[tokio::test]
@@ -184,7 +183,6 @@ async fn v2_unbound_400() {
         "user_id is required. Either pass it as a query parameter or authenticate with a user-bound key."
     );
     assert_eq!(error.http_status(), Some(400));
-    assert_eq!(error.proxy_exception().code, "400");
     assert!(store.recorded().is_empty());
 }
 
@@ -203,7 +201,6 @@ async fn v2_database_first() {
     .unwrap_err();
     assert_eq!(error.to_string(), DATABASE_NOT_CONNECTED_V2);
     assert_eq!(error.http_status(), Some(500));
-    assert_eq!(error.proxy_exception().code, "500");
 }
 
 #[tokio::test]
@@ -224,7 +221,6 @@ async fn v2_db_failure_500() {
     .unwrap_err();
     assert_eq!(error.to_string(), "a stored row cannot be decoded");
     assert_eq!(error.http_status(), None);
-    assert_eq!(error.proxy_exception().code, "500");
 }
 
 #[tokio::test]

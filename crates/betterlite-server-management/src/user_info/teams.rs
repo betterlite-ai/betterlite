@@ -6,9 +6,10 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::team_lists::DB_NOT_CONNECTED;
+use crate::team_lists::TeamListError;
 use crate::team_lists::legacy::{TeamListResponseObject, list_team};
 use crate::team_lists::params::LegacyParams;
-use crate::user_info::error::UserInfoError;
+use crate::user_info::error::{UserInfoBuildError, UserInfoError};
 use crate::user_info::source::UserInfoStore;
 
 // list_team's answer: a list of B813 team projections, or something that is not a list at all
@@ -17,10 +18,13 @@ pub enum TeamAnswer {
     NotAList,
 }
 
+// The B813 service either answers a message or hands back its own typed failure.
 #[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct TeamServiceError {
-    pub message: String,
+pub enum TeamServiceError {
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    List(#[from] TeamListError),
 }
 
 #[async_trait]
@@ -39,19 +43,13 @@ pub struct LegacyTeamList<'list> {
 impl UserInfoTeamList for LegacyTeamList<'_> {
     async fn list_team(&self, user_id: Option<&str>) -> Result<TeamAnswer, TeamServiceError> {
         let (Some(lookup), Some(client)) = (self.lookup, self.client) else {
-            return Err(TeamServiceError {
-                message: String::from(DB_NOT_CONNECTED),
-            });
+            return Err(TeamServiceError::Message(String::from(DB_NOT_CONNECTED)));
         };
         let params = LegacyParams {
             user_id: user_id.map(str::to_owned),
             organization_id: None,
         };
-        let teams = list_team(lookup, self.caller, client, &params)
-            .await
-            .map_err(|error| TeamServiceError {
-                message: error.to_string(),
-            })?;
+        let teams = list_team(lookup, self.caller, client, &params).await?;
         Ok(TeamAnswer::List(teams))
     }
 }
@@ -80,14 +78,12 @@ impl TeamEntry {
     }
 
     pub fn to_json(&self) -> Result<JsonValue, UserInfoError> {
-        match self {
-            Self::Listed(entry) => {
-                serde_json::to_value(entry).map_err(|error| UserInfoError::Build(error.to_string()))
-            }
-            Self::Row(team) => {
-                serde_json::to_value(team).map_err(|error| UserInfoError::Build(error.to_string()))
-            }
+        let value = match self {
+            Self::Listed(entry) => serde_json::to_value(entry),
+            Self::Row(team) => serde_json::to_value(team),
         }
+        .map_err(UserInfoBuildError::from)?;
+        Ok(value)
     }
 }
 
@@ -109,10 +105,7 @@ where
     Store: UserInfoStore,
     Service: UserInfoTeamList,
 {
-    let answer = service
-        .list_team(user_id)
-        .await
-        .map_err(|error| UserInfoError::TeamService(error.message))?;
+    let answer = service.list_team(user_id).await?;
     let (mut entries, first_list) = match answer {
         TeamAnswer::List(list) => {
             let rows = list.iter().map(|entry| entry.team.clone()).collect();

@@ -217,6 +217,14 @@ impl FakeTeams {
         }
     }
 
+    pub(crate) fn failed() -> Self {
+        Self {
+            answer: Mutex::new(None),
+            fail: true,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
     pub(crate) fn requested(&self) -> Vec<Option<String>> {
         self.calls
             .lock()
@@ -233,9 +241,9 @@ impl UserInfoTeamList for FakeTeams {
             .unwrap_or_else(PoisonError::into_inner)
             .push(user_id.map(str::to_owned));
         if self.fail {
-            return Err(TeamServiceError {
-                message: String::from("the team service failed"),
-            });
+            return Err(TeamServiceError::Message(String::from(
+                "the team service failed",
+            )));
         }
         let answer = self
             .answer
