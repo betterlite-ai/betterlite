@@ -126,5 +126,5 @@ pitfalls:
   - CONFIG_FILE_PATH beats --config in the lifespan, so a PythonHooks built from --config alone would look for hook modules next to a file that was never loaded.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
