@@ -28,7 +28,7 @@ pub fn user_create_payload(
         user_id: row.user_id.clone(),
         user_email: row.user_email.clone(),
         user_alias: row.user_alias.clone(),
-        user_role: row.user_role,
+        user_role: row.user_role.clone(),
         team_id: row.team_id.clone(),
         max_budget: row.max_budget,
         spend: row.spend.unwrap_or(Amount(Decimal::ZERO)),

@@ -31,8 +31,5 @@ fn preparation_preserves_configured_role() {
     // Bulk preparation validates the defaulted data with _UserRow, whose role is str | None.
     let row: UserRow = decode_group(&fields).unwrap();
     assert_eq!(row.user_id, "new-user");
-    assert_eq!(
-        row.user_role.map(|role| role.to_string()).as_deref(),
-        Some("custom_internal_role")
-    );
+    assert_eq!(row.user_role.as_deref(), Some("custom_internal_role"));
 }
