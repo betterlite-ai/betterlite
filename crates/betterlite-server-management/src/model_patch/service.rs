@@ -48,7 +48,15 @@ pub async fn patch_stored_model<H>(
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
-    let outcome = run_patch(model_id, request, caller, dependencies, reload).await;
+    let checked = dependencies.prepare_patch(model_id, request, caller).await;
+    let outcome = match checked {
+        Ok(prepared) => {
+            dependencies
+                .commit_patch(&prepared, request, caller, reload)
+                .await
+        }
+        Err(failure) => Err(failure),
+    };
     if let Err(failure) = &outcome {
         tracing::error!("Error in patch_model: {failure:?}");
     }
@@ -56,106 +64,79 @@ where
 }
 
 // LiteLLM's order: gates, the row, authorization, the effective patch, blocked, the field checks, the write, the rename pair, then the reload verdict.
-async fn run_patch<H>(
-    model_id: &str,
-    request: &PatchRequest,
-    caller: &TeamCaller,
-    dependencies: &Dependencies<'_, H>,
-    reload: &mut dyn WriteReload,
-) -> Result<StoredRow, PatchFailure>
+impl<H> Dependencies<'_, H>
 where
     H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
-    let prepared = prepare_patch(model_id, request, caller, dependencies).await?;
-    commit_patch(&prepared, request, caller, dependencies, reload).await
-}
-
-// Every check up to the effective patch; nothing is written yet.
-async fn prepare_patch<H>(
-    model_id: &str,
-    request: &PatchRequest,
-    caller: &TeamCaller,
-    dependencies: &Dependencies<'_, H>,
-) -> Result<Prepared, PatchFailure>
-where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
-{
-    phases::check_gates(dependencies)?;
-    let existing =
-        phases::locate(model_id, dependencies.store, dependencies.config_model_ids).await?;
-    let stored_fields = phases::stored_write_fields(&existing.deployment.litellm_params)?;
-    let member = phases::authorize(
-        &existing,
-        request,
-        caller,
-        dependencies.model_write,
-        dependencies.member_router,
-    )
-    .await?;
-    let kind = if member {
-        MemberGrant::MemberAutoRouter
-    } else {
-        MemberGrant::Standard
-    };
-    let effective = effective_patch(
-        &request.patch,
-        &existing.deployment,
-        kind,
-        dependencies.policy,
-    );
-    phases::check_blocked(&request.patch, caller)?;
-    phases::check_fields(
-        request,
-        &stored_fields,
-        &existing.deployment.litellm_params,
-        caller,
-        dependencies,
-    )
-    .await?;
-    Ok(Prepared {
-        existing,
-        effective,
-    })
-}
-
-// The write, the conditional rename pair, then the reload verdict.
-async fn commit_patch<H>(
-    prepared: &Prepared,
-    request: &PatchRequest,
-    caller: &TeamCaller,
-    dependencies: &Dependencies<'_, H>,
-    reload: &mut dyn WriteReload,
-) -> Result<StoredRow, PatchFailure>
-where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
-{
-    let written = phases::write(
-        &prepared.effective,
-        &prepared.existing,
-        caller,
-        dependencies,
-    )
-    .await?;
-    phases::sync_rename(
-        request.patch.model_name.as_deref(),
-        &prepared.existing,
-        &written,
-        dependencies.rename,
-    )
-    .await?;
-    phases::judge_reload(
-        &phases::ReloadCheck {
-            existing: &prepared.existing,
-            written: &written,
+    // Every check up to the effective patch; nothing is written yet.
+    async fn prepare_patch(
+        &self,
+        model_id: &str,
+        request: &PatchRequest,
+        caller: &TeamCaller,
+    ) -> Result<Prepared, PatchFailure> {
+        phases::check_gates(self)?;
+        let existing = phases::locate(model_id, self.store, self.config_model_ids).await?;
+        let stored_fields = phases::stored_write_fields(&existing.deployment.litellm_params)?;
+        let member = phases::authorize(
+            &existing,
+            request,
             caller,
-            audit: dependencies.audit,
-            catalog: dependencies.catalog,
-            environment: dependencies.environment,
-        },
-        reload,
-    )
-    .await?;
-    Ok(written)
+            self.model_write,
+            self.member_router,
+        )
+        .await?;
+        let kind = if member {
+            MemberGrant::MemberAutoRouter
+        } else {
+            MemberGrant::Standard
+        };
+        let effective = effective_patch(&request.patch, &existing.deployment, kind, self.policy);
+        phases::check_blocked(&request.patch, caller)?;
+        phases::check_fields(
+            request,
+            &stored_fields,
+            &existing.deployment.litellm_params,
+            caller,
+            self,
+        )
+        .await?;
+        Ok(Prepared {
+            existing,
+            effective,
+        })
+    }
+
+    // The write, the conditional rename pair, then the reload verdict.
+    async fn commit_patch(
+        &self,
+        prepared: &Prepared,
+        request: &PatchRequest,
+        caller: &TeamCaller,
+        reload: &mut dyn WriteReload,
+    ) -> Result<StoredRow, PatchFailure> {
+        let written = phases::write(&prepared.effective, &prepared.existing, caller, self).await?;
+        phases::sync_rename(
+            request.patch.model_name.as_deref(),
+            &prepared.existing,
+            &written,
+            self.rename,
+        )
+        .await?;
+        phases::judge_reload(
+            &phases::ReloadCheck {
+                existing: &prepared.existing,
+                written: &written,
+                caller,
+                audit: self.audit,
+                catalog: self.catalog,
+                environment: self.environment,
+            },
+            reload,
+        )
+        .await?;
+        Ok(written)
+    }
 }
 
 // prepare_patch's answer: the stored row and the effective patch the checks approved.
