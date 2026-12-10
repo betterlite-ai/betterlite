@@ -114,6 +114,10 @@ impl Script {
             .push(event);
     }
 
+    fn note(&self, kind: &str, detail: &str) {
+        self.record(format!("{kind}:{detail}"));
+    }
+
     pub(super) fn events(&self) -> Vec<String> {
         self.events
             .lock()
@@ -122,13 +126,18 @@ impl Script {
     }
 }
 
+fn access_groups_event(team: Option<&LiteLLMTeamTableCachedObj>, ids: Option<&[String]>) -> String {
+    let team_id = team.map_or("", |team| team.team.fields.base.team_id.as_str());
+    format!("access_groups:{team_id}:{}", ids.map_or(0, <[String]>::len))
+}
+
 #[async_trait]
 impl PatchPolicyChecks for Script {
     async fn fresh_team(
         &self,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
-        self.record(format!("team:{team_id}"));
+        self.note("team", team_id);
         Ok(self.teams.get(team_id).cloned())
     }
 
@@ -136,7 +145,7 @@ impl PatchPolicyChecks for Script {
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTable>, CaughtFailure> {
-        self.record(format!("org:{organization_id}"));
+        self.note("org", organization_id);
         Ok(self.orgs.get(organization_id).cloned())
     }
 
@@ -146,7 +155,7 @@ impl PatchPolicyChecks for Script {
         _data: &KeyRequestBase,
         user_id: Option<&str>,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("common_access:{}", user_id.unwrap_or("")));
+        self.note("common_access", user_id.unwrap_or(""));
         Ok(())
     }
 
@@ -155,7 +164,7 @@ impl PatchPolicyChecks for Script {
         _caller: &TeamCaller,
         key_team_id: Option<&str>,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("team_route:{}", key_team_id.unwrap_or("")));
+        self.note("team_route", key_team_id.unwrap_or(""));
         Ok(())
     }
 
@@ -178,7 +187,7 @@ impl PatchPolicyChecks for Script {
         team: &LiteLLMTeamTableCachedObj,
         _request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("team_key_limits:{}", team.team.fields.base.team_id));
+        self.note("team_key_limits", &team.team.fields.base.team_id);
         Ok(())
     }
 
@@ -187,7 +196,7 @@ impl PatchPolicyChecks for Script {
         project_id: &str,
         _request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("project_key_limits:{project_id}"));
+        self.note("project_key_limits", project_id);
         Ok(())
     }
 
@@ -196,10 +205,10 @@ impl PatchPolicyChecks for Script {
         organization: &OrganizationTable,
         _request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!(
-            "org_key_limits:{}",
-            organization.organization_id.as_deref().unwrap_or("")
-        ));
+        self.note(
+            "org_key_limits",
+            organization.organization_id.as_deref().unwrap_or(""),
+        );
         Ok(())
     }
 
@@ -208,10 +217,8 @@ impl PatchPolicyChecks for Script {
         caller_user_id: Option<&str>,
         organization_id: &str,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!(
-            "org_assignment:{}:{organization_id}",
-            caller_user_id.unwrap_or("")
-        ));
+        let owner = caller_user_id.unwrap_or("");
+        self.record(format!("org_assignment:{owner}:{organization_id}"));
         Ok(())
     }
 
@@ -221,11 +228,9 @@ impl PatchPolicyChecks for Script {
         existing: Option<&str>,
         _caller: &TeamCaller,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!(
-            "end_user_budget:{}:{}",
-            requested.unwrap_or(""),
-            existing.unwrap_or("")
-        ));
+        let requested = requested.unwrap_or("");
+        let existing = existing.unwrap_or("");
+        self.record(format!("end_user_budget:{requested}:{existing}"));
         Ok(())
     }
 
@@ -235,7 +240,7 @@ impl PatchPolicyChecks for Script {
         team: &LiteLLMTeamTable,
         _caller: &TeamCaller,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("team_change:{}", team.fields.base.team_id));
+        self.note("team_change", &team.fields.base.team_id);
         Ok(())
     }
 
@@ -245,11 +250,7 @@ impl PatchPolicyChecks for Script {
         team: Option<&LiteLLMTeamTableCachedObj>,
         access_group_ids: Option<&[String]>,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!(
-            "access_groups:{}:{}",
-            team.map_or("", |team| team.team.fields.base.team_id.as_str()),
-            access_group_ids.map_or(0, <[String]>::len)
-        ));
+        self.record(access_groups_event(team, access_group_ids));
         Ok(())
     }
 }
@@ -288,7 +289,7 @@ impl PermissionGrants for Script {
         _team: Option<&TeamFields>,
         _is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        self.record(String::from("search_tools"));
+        self.note("search_tools", "");
         Ok(())
     }
 
@@ -298,7 +299,7 @@ impl PermissionGrants for Script {
         _team: Option<&TeamFields>,
         _is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        self.record(String::from("vector_stores"));
+        self.note("vector_stores", "");
         Ok(())
     }
 }
@@ -325,7 +326,15 @@ impl Harness {
             caller: CreateCaller {
                 user_id: user_id.map(str::to_owned),
                 user_role: role,
-                ..CreateCaller::default()
+                team_id: None,
+                is_session_token: false,
+                max_budget: None,
+                user_max_budget: None,
+                token: None,
+                api_key: None,
+                metadata: None,
+                team_metadata: None,
+                team_service_account: false,
             },
             auth,
             principal,

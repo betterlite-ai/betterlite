@@ -13,33 +13,23 @@ fn member_budget_settings() -> GeneralSettingsMap {
     GeneralSettingsMap::from_value(&value).expect("the setting fixture is a general settings map")
 }
 
-fn text_detail(failure: &CaughtFailure) -> Option<&str> {
+#[derive(Debug, PartialEq, Eq)]
+enum Detail<'a> {
+    Text(&'a str),
+    Error(&'a str),
+}
+
+fn detail(failure: &CaughtFailure) -> Option<Detail<'_>> {
     match failure {
         CaughtFailure::Http {
             detail: DetailValue::Text(text),
             ..
-        } => Some(text),
-        CaughtFailure::Http {
-            detail: DetailValue::Error(_),
-            ..
-        }
-        | CaughtFailure::Proxy(_)
-        | CaughtFailure::Failure { .. } => None,
-    }
-}
-
-fn error_detail(failure: &CaughtFailure) -> Option<&str> {
-    match failure {
+        } => Some(Detail::Text(text)),
         CaughtFailure::Http {
             detail: DetailValue::Error(error),
             ..
-        } => Some(error),
-        CaughtFailure::Http {
-            detail: DetailValue::Text(_),
-            ..
-        }
-        | CaughtFailure::Proxy(_)
-        | CaughtFailure::Failure { .. } => None,
+        } => Some(Detail::Error(error)),
+        CaughtFailure::Proxy(_) | CaughtFailure::Failure { .. } => None,
     }
 }
 
@@ -74,7 +64,7 @@ async fn mcp_grant_denied() {
         .await
         .expect_err("the denied grant stops the update");
     assert_eq!(http_status(&failure), Some(403));
-    assert_eq!(error_detail(&failure), Some("MCP access denied"));
+    assert_eq!(detail(&failure), Some(Detail::Error("MCP access denied")));
     assert_eq!(
         harness.script.events().last(),
         Some(&String::from("mcp_servers:0"))
@@ -152,7 +142,7 @@ async fn team_admin_requires_the_opt_in_setting() {
         .await
         .expect_err("member budget editing is off");
     assert_eq!(http_status(&failure), Some(403));
-    assert!(text_detail(&failure).is_some());
+    assert!(matches!(detail(&failure), Some(Detail::Text(_))));
     assert_eq!(harness.script.events(), vec![String::from("team:team-1")]);
 }
 
@@ -247,8 +237,10 @@ async fn project_reassignment_is_rejected() {
         .expect_err("a project move is not supported");
     assert_eq!(http_status(&failure), Some(400));
     assert_eq!(
-        text_detail(&failure),
-        Some("Project reassignment is not supported. Use null to detach the key.")
+        detail(&failure),
+        Some(Detail::Text(
+            "Project reassignment is not supported. Use null to detach the key."
+        ))
     );
 }
 
@@ -282,8 +274,10 @@ async fn missing_org_is_a_text_400() {
         .expect_err("the org does not exist");
     assert_eq!(http_status(&failure), Some(400));
     assert_eq!(
-        text_detail(&failure),
-        Some("Organization not found for organization_id=org-1")
+        detail(&failure),
+        Some(Detail::Text(
+            "Organization not found for organization_id=org-1"
+        ))
     );
 }
 
@@ -303,10 +297,10 @@ async fn team_move_without_router_is_an_error_400() {
         .expect_err("a team move needs the router");
     assert_eq!(http_status(&failure), Some(400));
     assert_eq!(
-        error_detail(&failure),
-        Some(
+        detail(&failure),
+        Some(Detail::Error(
             "LLM router not found. Please set it up by passing in a valid config.yaml or adding models via the UI."
-        )
+        ))
     );
 }
 
@@ -321,8 +315,10 @@ async fn team_move_without_team_object_is_an_error_500() {
         .expect_err("a team move needs the team row");
     assert_eq!(http_status(&failure), Some(500));
     assert_eq!(
-        error_detail(&failure),
-        Some("Team object not found for team change validation")
+        detail(&failure),
+        Some(Detail::Error(
+            "Team object not found for team change validation"
+        ))
     );
 }
 
@@ -337,10 +333,10 @@ async fn new_team_for_a_non_admin_is_a_text_400() {
         .expect_err("only an admin assigns a missing team");
     assert_eq!(http_status(&failure), Some(400));
     assert_eq!(
-        text_detail(&failure),
-        Some(
+        detail(&failure),
+        Some(Detail::Text(
             "Team not found for team_id=team-9. Non-admin users cannot set keys to non-existent teams."
-        )
+        ))
     );
 }
 
@@ -373,7 +369,9 @@ async fn throttle_requires_a_proxy_admin() {
         .expect_err("the throttle flag is admin only");
     assert_eq!(http_status(&failure), Some(403));
     assert_eq!(
-        error_detail(&failure),
-        Some("Only proxy admins can enable throttle_on_budget_exceeded on a key.")
+        detail(&failure),
+        Some(Detail::Error(
+            "Only proxy admins can enable throttle_on_budget_exceeded on a key."
+        ))
     );
 }

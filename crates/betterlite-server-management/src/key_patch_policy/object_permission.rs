@@ -23,8 +23,7 @@ pub async fn with_validated_object_permission(
         return Ok(request.clone());
     }
     let is_proxy_admin = deps.caller.is_proxy_admin();
-    let normalized =
-        validate_mcp_servers_for_key_update(request, team, existing, deps, is_proxy_admin).await?;
+    let normalized = validate_mcp_servers(request, team, existing, deps, is_proxy_admin).await?;
     let Some(permission) = normalized else {
         return Ok(request.clone());
     };
@@ -33,8 +32,8 @@ pub async fn with_validated_object_permission(
     Ok(updated)
 }
 
-// ast-grep-ignore: no-long-names - the LiteLLM helper this task owns
-pub async fn validate_mcp_servers_for_key_update(
+// _validate_mcp_servers_for_key_update: the MCP grant, search-tool and vector-store checks.
+pub async fn validate_mcp_servers(
     data: &UpdateKeyRequest,
     team: Option<&LiteLLMTeamTableCachedObj>,
     existing: &LiteLLMVerificationToken,
