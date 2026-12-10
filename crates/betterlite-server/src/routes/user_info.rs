@@ -34,6 +34,7 @@ use jiff::tz::TimeZoneDatabase;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
+use crate::app::callbacks::telemetry::ManagementTelemetry;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::{
@@ -138,7 +139,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 budget: Arc::clone(&state.virtual_key_auth.central_ports.budget),
             }),
             management: state.callback_loggers.management.as_ref().map(|telemetry| {
-                let erased: Arc<ErasedManagementSpan> = Arc::clone(telemetry);
+                let erased: Arc<ErasedManagementSpan> =
+                    Arc::<ManagementTelemetry>::clone(telemetry);
                 Arc::new(SpanTransport(erased))
             }),
             clock: Arc::new(InvalidationSystemClock),
