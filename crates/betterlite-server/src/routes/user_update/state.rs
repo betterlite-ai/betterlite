@@ -178,6 +178,11 @@ type LocalCache = (
     Option<Arc<AuthInvalidation>>,
 );
 
+type BuiltCaches = (
+    Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    Arc<DualCache<LocalMemoryOps>>,
+);
+
 // The server has no shared cache assembly yet, so the route installs and evicts its own local tiers.
 #[cfg_attr(test, mutants::skip)]
 fn local_cache(state: &Arc<ServerState>) -> LocalCache {
@@ -203,12 +208,7 @@ fn local_cache(state: &Arc<ServerState>) -> LocalCache {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn build_cache(
-    state: &Arc<ServerState>,
-) -> Option<(
-    Arc<AuthCache<DualCache<LocalMemoryOps>>>,
-    Arc<DualCache<LocalMemoryOps>>,
-)> {
+fn build_cache(state: &Arc<ServerState>) -> Option<BuiltCaches> {
     let settings = &state.config.sections.auth_cache;
     let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
     let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;

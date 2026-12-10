@@ -62,7 +62,7 @@ async fn update_user_handler(
         Ok(request) => request,
         Err(response) => return *response,
     };
-    respond(&state, &request, &context).await
+    Box::pin(respond(&state, &request, &context)).await
 }
 
 #[cfg_attr(test, mutants::skip)]
