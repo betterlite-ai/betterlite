@@ -1,23 +1,34 @@
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::openai_base_config::Object;
 
-// LiteLLM's request data is a form or JSON object, or the raw audio bytes
+// LiteLLM's request data is a form or JSON object, an ordered list of form pairs, or the raw audio bytes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AudioTranscriptionData {
     Object(Object),
+    Pairs(Vec<(String, Json)>),
     Bytes(Vec<u8>),
 }
 
-// A multipart file value is either text or raw bytes, as LiteLLM's files dict allows
+// httpx's (filename, content, content_type) file tuple: the name and type are sent exactly as given
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioTranscriptionFile {
+    pub filename: String,
+    pub content: Vec<u8>,
+    pub content_type: String,
+}
+
+// A multipart file value is text, raw bytes or a named file, as LiteLLM's files dict allows
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AudioTranscriptionFileValue {
     Text(String),
     Bytes(Vec<u8>),
+    File(AudioTranscriptionFile),
 }
 
 pub type AudioTranscriptionFiles = BTreeMap<String, AudioTranscriptionFileValue>;

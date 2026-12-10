@@ -120,21 +120,32 @@ fn wire_body(
             RequestBody::Json(serde_json::to_vec(fields).map_err(TranscriptionHttpError::Encode)?),
         )),
         (AudioTranscriptionData::Object(fields), Some(files)) if !files.is_empty() => {
-            multipart(headers, fields, files)
+            multipart(headers, &form_pairs(fields)?, files)
         }
         (AudioTranscriptionData::Object(fields), Some(_)) if fields.is_empty() => {
             Ok(TranscriptionBody::Encoded(RequestBody::Empty))
         }
-        (AudioTranscriptionData::Object(fields), Some(_)) => form(fields),
+        (AudioTranscriptionData::Object(fields), Some(_)) => form(&form_pairs(fields)?),
+        // An ordered pair list is a form the caller already flattened, so it is never encoded as JSON.
+        (AudioTranscriptionData::Pairs(pairs), Some(files)) if !files.is_empty() => {
+            multipart(headers, &form_values(pairs)?, files)
+        }
+        (AudioTranscriptionData::Pairs(pairs), None) if pairs.is_empty() => {
+            Ok(TranscriptionBody::Encoded(RequestBody::Empty))
+        }
+        (AudioTranscriptionData::Pairs(pairs), Some(_)) if pairs.is_empty() => {
+            Ok(TranscriptionBody::Encoded(RequestBody::Empty))
+        }
+        (AudioTranscriptionData::Pairs(pairs), _) => form(&form_values(pairs)?),
     }
 }
 
 fn multipart(
     headers: &Headers,
-    fields: &Object,
+    fields: &[(String, String)],
     files: &AudioTranscriptionFiles,
 ) -> Result<TranscriptionBody, TranscriptionHttpError> {
-    let parts = multipart_parts(fields, files)?;
+    let parts = multipart_parts(fields, files);
     // httpx keeps an explicit Content-Type and takes its boundary from it, generating a random one otherwise
     let declared = headers
         .iter()
@@ -164,32 +175,45 @@ fn multipart(
 }
 
 fn multipart_parts(
-    fields: &Object,
+    fields: &[(String, String)],
     files: &AudioTranscriptionFiles,
-) -> Result<Vec<MultipartPart>, TranscriptionHttpError> {
-    let mut parts: Vec<MultipartPart> = form_pairs(fields)?
-        .into_iter()
+) -> Vec<MultipartPart> {
+    let mut parts: Vec<MultipartPart> = fields
+        .iter()
         .map(|(name, text)| MultipartPart {
-            name,
+            name: name.clone(),
             file_name: None,
             content_type: None,
-            data: text.into_bytes(),
+            data: text.as_bytes().to_vec(),
         })
         .collect();
     for (name, value) in files {
-        let data = match value {
-            AudioTranscriptionFileValue::Text(text) => text.as_bytes().to_vec(),
-            AudioTranscriptionFileValue::Bytes(bytes) => bytes.clone(),
+        // httpx sends a named tuple's own filename and content type; a plain value gets a guessed pair
+        let (file_name, content_type, data) = match value {
+            AudioTranscriptionFileValue::Text(text) => (
+                String::from("upload"),
+                String::from("application/octet-stream"),
+                text.as_bytes().to_vec(),
+            ),
+            AudioTranscriptionFileValue::Bytes(bytes) => (
+                String::from("upload"),
+                String::from("application/octet-stream"),
+                bytes.clone(),
+            ),
+            AudioTranscriptionFileValue::File(file) => (
+                file.filename.clone(),
+                file.content_type.clone(),
+                file.content.clone(),
+            ),
         };
-        // httpx names a plain value's file upload and guesses its type from that name
         parts.push(MultipartPart {
             name: name.clone(),
-            file_name: Some(String::from("upload")),
-            content_type: Some(String::from("application/octet-stream")),
+            file_name: Some(file_name),
+            content_type: Some(content_type),
             data,
         });
     }
-    Ok(parts)
+    parts
 }
 
 fn boundary_from_content_type(declared: &str) -> Option<String> {
@@ -210,10 +234,10 @@ fn boundary_from_content_type(declared: &str) -> Option<String> {
     None
 }
 
-fn form(fields: &Object) -> Result<TranscriptionBody, TranscriptionHttpError> {
+fn form(fields: &[(String, String)]) -> Result<TranscriptionBody, TranscriptionHttpError> {
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (name, text) in form_pairs(fields)? {
-        serializer.append_pair(&name, &text);
+    for (name, text) in fields {
+        serializer.append_pair(name, text);
     }
     let encoded = serializer.finish();
     Ok(TranscriptionBody::Encoded(RequestBody::Bytes {
@@ -224,14 +248,24 @@ fn form(fields: &Object) -> Result<TranscriptionBody, TranscriptionHttpError> {
 
 // A list repeats its key, as httpx's _iter_fields does for both forms
 fn form_pairs(fields: &Object) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
-    let mut pairs = Vec::new();
+    let mut pairs: Vec<(String, Json)> = Vec::with_capacity(fields.len());
     for (name, value) in fields {
         let converted: Json =
             serde_json::from_value(value.clone()).map_err(TranscriptionHttpError::Encode)?;
+        pairs.push((name.clone(), converted));
+    }
+    form_values(&pairs)
+}
+
+// The same expansion over an ordered pair list, which keeps the caller's order
+fn form_values(pairs: &[(String, Json)]) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
+    let mut fields = Vec::new();
+    for (name, value) in pairs {
+        let converted = value.clone();
         match converted {
             Json::List(items) => {
                 for item in items {
-                    pairs.push((name.clone(), field_text(name, item)?));
+                    fields.push((name.clone(), field_text(name, item)?));
                 }
             }
             item @ (Json::Null
@@ -239,11 +273,11 @@ fn form_pairs(fields: &Object) -> Result<Vec<(String, String)>, TranscriptionHtt
             | Json::Number(_)
             | Json::Text(_)
             | Json::Object(_)) => {
-                pairs.push((name.clone(), field_text(name, item)?));
+                fields.push((name.clone(), field_text(name, item)?));
             }
         }
     }
-    Ok(pairs)
+    Ok(fields)
 }
 
 fn field_text(name: &str, value: Json) -> Result<String, TranscriptionHttpError> {
