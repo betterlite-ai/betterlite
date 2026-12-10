@@ -247,7 +247,10 @@ fn settings_values() -> SettingsValues {
     }
 }
 
-fn backend_of<'a>(database: &'a Database, budget: &'a FakeBudget) -> PostgresTeamCreate<'a> {
+fn backend_of<'store>(
+    database: &'store Database,
+    budget: &'store FakeBudget,
+) -> PostgresTeamCreate<'store> {
     PostgresTeamCreate {
         store: &database.store,
         cache: None,
@@ -259,7 +262,10 @@ fn backend_of<'a>(database: &'a Database, budget: &'a FakeBudget) -> PostgresTea
     }
 }
 
-fn ports_of<'a>(backend: &'a PostgresTeamCreate<'a>, fakes: &'a Fakes) -> TeamCreatePorts<'a> {
+fn ports_of<'ports>(
+    backend: &'ports PostgresTeamCreate<'ports>,
+    fakes: &'ports Fakes,
+) -> TeamCreatePorts<'ports> {
     TeamCreatePorts {
         backend,
         budget_writes: &fakes.writes,
