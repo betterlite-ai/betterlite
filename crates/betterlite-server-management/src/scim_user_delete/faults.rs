@@ -17,29 +17,25 @@ pub(super) fn database_fault(error: &ScimUserDeleteError) -> Option<DatabaseFaul
         ScimUserDeleteError::NoDatabase
         | ScimUserDeleteError::UserNotFound { .. }
         | ScimUserDeleteError::Principal { .. } => None,
-        ScimUserDeleteError::UserRead { source, .. } => projection_fault(source),
+        ScimUserDeleteError::UserRead { source, .. } => match source.as_ref() {
+            ProjectionError::Database { source } => Some(fault(source)),
+            ProjectionError::UserQuery { source } => Some(fault(source)),
+            ProjectionError::TeamQuery { source: team } => team_fault(team),
+            ProjectionError::NoDatabase
+            | ProjectionError::UserNotFound { .. }
+            | ProjectionError::GroupNotFound { .. }
+            | ProjectionError::ScimMetadataShape
+            | ProjectionError::ScimMetadata { .. }
+            | ProjectionError::Encode { .. }
+            | ProjectionError::Email { .. }
+            | ProjectionError::GroupDisplayName => None,
+        },
         ScimUserDeleteError::TeamRead { source, .. } => team_fault(source),
         ScimUserDeleteError::LegacyMembers { source, .. } => Some(legacy_members_fault(source)),
         ScimUserDeleteError::MemberDelete { source, .. } => member_delete_fault(source),
         ScimUserDeleteError::KeyBlock { source, .. } => key_block_fault(source),
         ScimUserDeleteError::Cleanup { source, .. } => cleanup_fault(source),
         ScimUserDeleteError::UserDelete { source, .. } => Some(user_row_fault(source)),
-    }
-}
-
-fn projection_fault(error: &ProjectionError) -> Option<DatabaseFault> {
-    match error {
-        ProjectionError::Database { source } => Some(fault(source)),
-        ProjectionError::UserQuery { source } => Some(fault(source)),
-        ProjectionError::TeamQuery { source: team } => team_fault(team),
-        ProjectionError::NoDatabase
-        | ProjectionError::UserNotFound { .. }
-        | ProjectionError::GroupNotFound { .. }
-        | ProjectionError::ScimMetadataShape
-        | ProjectionError::ScimMetadata { .. }
-        | ProjectionError::Encode { .. }
-        | ProjectionError::Email { .. }
-        | ProjectionError::GroupDisplayName => None,
     }
 }
 
@@ -57,24 +53,15 @@ fn legacy_members_fault(error: &ScimLegacyMembersError) -> DatabaseFault {
     }
 }
 
+// only these two member-delete failures come from the database; a rejection or an audit failure carries no fault
 fn member_delete_fault(error: &MemberDeleteError) -> Option<DatabaseFault> {
-    match error {
-        MemberDeleteError::Team(team) => team_fault(team),
-        MemberDeleteError::Database(database) => Some(fault(database)),
-        MemberDeleteError::Rejection(_)
-        | MemberDeleteError::Caller(_)
-        | MemberDeleteError::Access(_)
-        | MemberDeleteError::UserRecord(_)
-        | MemberDeleteError::KeyRecord(_)
-        | MemberDeleteError::Jwt(_)
-        | MemberDeleteError::Archive(_)
-        | MemberDeleteError::Audit(_)
-        | MemberDeleteError::Membership(_)
-        | MemberDeleteError::Encode(_)
-        | MemberDeleteError::Invalidation(_)
-        | MemberDeleteError::MissingRow
-        | MemberDeleteError::Timeout { .. } => None,
+    if let MemberDeleteError::Team(team) = error {
+        return team_fault(team);
     }
+    if let MemberDeleteError::Database(database) = error {
+        return Some(fault(database));
+    }
+    None
 }
 
 fn key_block_fault(error: &ScimKeyBlockError) -> Option<DatabaseFault> {

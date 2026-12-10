@@ -49,7 +49,12 @@ impl<Endpoint: AuthPubSub + 'static> ScimUserDeletion<'_, Endpoint> {
         let user = self.load_user(user_id).await?;
         let teams = load_teams(store, &user.teams).await?;
         self.leave_teams(store, &teams, user_id).await?;
-        self.block_keys(user_id).await?;
+        set_user_keys_blocked(self.keys, self.key_eviction, user_id, true)
+            .await
+            .map_err(|source| ScimUserDeleteError::KeyBlock {
+                source: Box::new(source),
+                location: Location::caller(),
+            })?;
         delete_rows_referencing_user(self.references, user_id)
             .await
             .map_err(|source| ScimUserDeleteError::Cleanup {
@@ -113,16 +118,6 @@ impl<Endpoint: AuthPubSub + 'static> ScimUserDeletion<'_, Endpoint> {
                     location: Location::caller(),
                 })?;
         }
-        Ok(())
-    }
-
-    async fn block_keys(&self, user_id: &str) -> Result<(), ScimUserDeleteError> {
-        set_user_keys_blocked(self.keys, self.key_eviction, user_id, true)
-            .await
-            .map_err(|source| ScimUserDeleteError::KeyBlock {
-                source: Box::new(source),
-                location: Location::caller(),
-            })?;
         Ok(())
     }
 }
