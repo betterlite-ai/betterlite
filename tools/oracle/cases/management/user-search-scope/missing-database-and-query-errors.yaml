@@ -20,6 +20,8 @@ steps:
           why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
         - pointer: /detail/0/ctx
           why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
       body: whole
   - name: page size above the maximum
     request:
@@ -34,6 +36,8 @@ steps:
           why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
         - pointer: /detail/0/ctx
           why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
       body: whole
   - name: page size below the minimum
     request:
@@ -48,6 +52,8 @@ steps:
           why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
         - pointer: /detail/0/ctx
           why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
       body: whole
   - name: accepted bounds without a database
     request:
