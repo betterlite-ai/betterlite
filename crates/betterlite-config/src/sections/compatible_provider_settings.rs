@@ -83,8 +83,7 @@ pub enum CompatibleIdentity {
 }
 
 impl Settings {
-    // LiteLLM's dispatcher chains, each value falling through when empty or absent:
-    // explicit, litellm global or the leaf's own section, environment alias, litellm.api_key.
+    // LiteLLM's chains fall through empty values: explicit, global or leaf setting, environment alias.
     #[must_use]
     pub fn resolve_identity(
         &self,
