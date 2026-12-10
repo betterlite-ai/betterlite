@@ -5,7 +5,7 @@ index 5448b71..e5b0b8a 100644
 @@ -197,7 +197,8 @@ describe("useOrganizations", () => {
      expect(organizationListCall).not.toHaveBeenCalled();
    });
- 
+
 -  it("does not call the organization API when the session is not premium", async () => {
 +  it("calls the organization API for a session without a subscription claim", async () => {
 +    (organizationListCall as any).mockResolvedValue(mockOrganizations);
@@ -13,9 +13,9 @@ index 5448b71..e5b0b8a 100644
        accessToken: "test-access-token",
        userId: "test-user-id",
 @@ -211,10 +212,12 @@ describe("useOrganizations", () => {
- 
+
      const { result } = renderHook(() => useOrganizations(), { wrapper });
- 
+
 -    expect(result.current.isLoading).toBe(false);
 -    expect(result.current.data).toBeUndefined();
 -    expect(result.current.isFetched).toBe(false);
@@ -27,12 +27,12 @@ index 5448b71..e5b0b8a 100644
 +    expect(result.current.data).toEqual(mockOrganizations);
 +    expect(organizationListCall).toHaveBeenCalledWith("test-access-token", null, null);
    });
- 
+
    it("should not execute query when userId is missing", async () => {
 @@ -376,7 +379,8 @@ describe("useOrganization", () => {
      expect(result.current.isLoading).toBe(false);
    });
- 
+
 -  it("does not call the organization info API when the session is not premium", () => {
 +  it("calls the organization info API for a session without a subscription claim", async () => {
 +    (organizationInfoCall as any).mockResolvedValue(mockOrganizations[0]);
@@ -40,9 +40,9 @@ index 5448b71..e5b0b8a 100644
        accessToken: "test-access-token",
        userId: "test-user-id",
 @@ -390,10 +394,12 @@ describe("useOrganization", () => {
- 
+
      const { result } = renderHook(() => useOrganization("org-1"), { wrapper });
- 
+
 -    expect(result.current.isLoading).toBe(false);
 -    expect(result.current.data).toBeUndefined();
 -    expect(result.current.isFetched).toBe(false);
@@ -54,7 +54,7 @@ index 5448b71..e5b0b8a 100644
 +    expect(organizationInfoCall).toHaveBeenCalledWith("test-access-token", "org-1");
 +    expect(result.current.data).toEqual(mockOrganizations[0]);
    });
- 
+
    it("falls through to the detail API call when no cached list contains the organization", async () => {
 diff --git a/ui/litellm-dashboard/src/app/(dashboard)/hooks/organizations/useOrganizations.ts b/ui/litellm-dashboard/src/app/(dashboard)/hooks/organizations/useOrganizations.ts
 index 98053fd..db4cba4 100644
@@ -62,7 +62,7 @@ index 98053fd..db4cba4 100644
 +++ b/ui/litellm-dashboard/src/app/(dashboard)/hooks/organizations/useOrganizations.ts
 @@ -11,7 +11,7 @@ export interface OrganizationListFilters {
  }
- 
+
  export const useOrganizations = (filters?: OrganizationListFilters): UseQueryResult<Organization[]> => {
 -  const { accessToken, userId, userRole, premiumUser } = useAuthorized();
 +  const { accessToken, userId, userRole } = useAuthorized();
@@ -77,7 +77,7 @@ index 98053fd..db4cba4 100644
 +    enabled: hasSession,
    });
  };
- 
+
  export const useOrganization = (organizationID?: string) => {
    const queryClient = useQueryClient();
 -  const { accessToken, premiumUser } = useAuthorized();
@@ -86,7 +86,7 @@ index 98053fd..db4cba4 100644
      queryKey: organizationKeys.detail(organizationID!),
 -    enabled: Boolean(accessToken && organizationID) && premiumUser === true,
 +    enabled: Boolean(accessToken && organizationID),
- 
+
      queryFn: async () => {
        if (!accessToken || !organizationID) {
 diff --git a/ui/litellm-dashboard/src/app/(dashboard)/organizations/_components/OrganizationsPanel.test.tsx b/ui/litellm-dashboard/src/app/(dashboard)/organizations/_components/OrganizationsPanel.test.tsx
@@ -95,23 +95,23 @@ index bda9f3f..4ed0911 100644
 +++ b/ui/litellm-dashboard/src/app/(dashboard)/organizations/_components/OrganizationsPanel.test.tsx
 @@ -102,14 +102,15 @@ beforeEach(() => {
  });
- 
+
  describe("OrganizationsPanel", () => {
 -  it("gates non-premium users behind the enterprise notice", () => {
 +  it("renders the page for a session without a subscription claim", () => {
      renderPanel({ premiumUser: false });
- 
+
 -    expect(screen.getByText(/LiteLLM Enterprise feature/i)).toBeInTheDocument();
 -    expect(screen.queryByText("+ Create New Organization")).not.toBeInTheDocument();
 +    expect(screen.queryByText(/LiteLLM Enterprise feature/i)).not.toBeInTheDocument();
 +    expect(screen.getByText("+ Create New Organization")).toBeInTheDocument();
 +    expect(screen.getByTestId("organizations-table")).toBeInTheDocument();
    });
- 
+
 -  it("shows the create button for a premium admin", () => {
 +  it("shows the create button for an admin", () => {
      renderPanel();
- 
+
      expect(screen.getByText("+ Create New Organization")).toBeInTheDocument();
 diff --git a/ui/litellm-dashboard/src/app/(dashboard)/organizations/_components/OrganizationsPanel.tsx b/ui/litellm-dashboard/src/app/(dashboard)/organizations/_components/OrganizationsPanel.tsx
 index 2810902..3eb4baf 100644
@@ -120,16 +120,16 @@ index 2810902..3eb4baf 100644
 @@ -27,7 +27,7 @@ const ORGANIZATION_DETAIL_STATE = {
  };
  const ORGANIZATION_DETAIL_URL_KEYS = { tab: ORGANIZATION_TAB_URL_KEY };
- 
+
 -const OrganizationsPanel: React.FC<OrganizationsPanelProps> = ({ userRole, accessToken, premiumUser }) => {
 +const OrganizationsPanel: React.FC<OrganizationsPanelProps> = ({ userRole, accessToken }) => {
    const [{ org: selectedOrgId }, setOrganizationDetail] = useQueryStates(ORGANIZATION_DETAIL_STATE, {
      history: "push",
      urlKeys: ORGANIZATION_DETAIL_URL_KEYS,
-@@ -95,25 +95,6 @@ const OrganizationsPanel: React.FC<OrganizationsPanelProps> = ({ userRole, acces
+@@ -95,25 +95,6 @@
      setOrgToDelete(null);
    };
- 
+
 -  if (!premiumUser) {
 -    return (
 -      <div className="mx-4 mt-4">
