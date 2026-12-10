@@ -281,6 +281,25 @@ fn probe_values_outside_the_declared_type_name_their_path(#[case] key: &str, #[c
 }
 
 #[test]
+fn an_unread_model_info_key_stays_unsupported() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info:
+      adaptive_router_preferences:
+        confidence: 0.9
+";
+    let error = load(source, &[]).unwrap_err();
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected unsupported keys, got {error:?}");
+    };
+    assert_eq!(
+        paths,
+        ["model_list.0.model_info.adaptive_router_preferences.?.confidence"]
+    );
+}
+
+#[test]
 fn the_shipped_probe_keys_load_without_an_unsupported_error() {
     let source = "
 model_list:
@@ -295,8 +314,8 @@ model_list:
 }
 
 #[rstest]
-#[case::zero("0", 0.0)]
-#[case::negative("-3.5", -3.5)]
+#[case::zero("0", 0.0_f64)]
+#[case::negative("-3.5", -3.5_f64)]
 fn health_check_timeouts_keep_the_configured_value(#[case] declared: &str, #[case] expected: f64) {
     let source = format!(
         "model_list:\n  - model_name: first\n    model_info: {{health_check_timeout: {declared}}}\n"
@@ -316,13 +335,12 @@ fn replays_the_config_yaml_corpus(
         .file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|name| name.contains("all-keys"));
+    let first = &settings.deployments[0];
     if all_keys {
-        let first = &settings.deployments[0];
         assert_eq!(first.mode.as_deref(), Some("chat"));
         assert_eq!(first.timeout, Some(2.5_f64));
         assert_eq!(first.max_tokens_non_reasoning, Some(8));
     } else {
-        let first = &settings.deployments[0];
         assert_eq!(first.mode.as_deref(), Some("embedding"));
         assert_eq!(first.timeout, Some(1.0_f64));
     }

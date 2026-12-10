@@ -71,12 +71,16 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let RawGeneral {
-            skip_disabled_models,
-            model_groups,
+            skip_disabled_models: configured_skip_disabled,
+            model_groups: configured_model_groups,
         } = self.general_settings;
-        let skip_disabled_models =
-            read(skip_disabled_models, GENERAL_SETTINGS, SKIP_DISABLED_KEY)?.unwrap_or(false);
-        let model_groups = read(model_groups, GENERAL_SETTINGS, MODEL_GROUPS_KEY)?
+        let skip_disabled_models = read(
+            configured_skip_disabled,
+            GENERAL_SETTINGS,
+            SKIP_DISABLED_KEY,
+        )?
+        .unwrap_or(false);
+        let model_groups = read(configured_model_groups, GENERAL_SETTINGS, MODEL_GROUPS_KEY)?
             .map(|groups| groups.into_iter().collect::<BTreeSet<String>>());
         let configured_timeout = betterlite_env::number::<i64>(
             TIMEOUT_VARIABLE,

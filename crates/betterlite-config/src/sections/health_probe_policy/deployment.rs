@@ -19,7 +19,8 @@ const VOICE_KEY: &str = "health_check_voice";
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct RawDeployment {
     // absent and null both leave the deployment with no probe overrides
-    model_info: Option<RawInfo>,
+    #[serde(default)]
+    model_info: RawInfo,
 }
 
 // the probe reads these keys from each deployment's model_info map, under LiteLLM's names
@@ -87,7 +88,7 @@ impl RawDeployment {
             supports_max_tokens,
             reasoning_effort,
             voice,
-        } = self.model_info.unwrap_or_default();
+        } = self.model_info;
         Ok(Deployment {
             mode: read(mode, &base, MODE_KEY)?,
             timeout: read(timeout, &base, TIMEOUT_KEY)?,
@@ -113,7 +114,7 @@ pub(super) fn read<T>(
         return Ok(None);
     };
     match raw {
-        RawValue::Value(value) => Ok(Some(value)),
+        RawValue::Value(declared) => Ok(Some(declared)),
         RawValue::Other(_) => Err(ConfigError::InvalidScalar {
             path: format!("{base}.{key}"),
             value: false,
