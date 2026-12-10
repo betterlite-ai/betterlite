@@ -22,17 +22,12 @@ JsonRow = dict[str, JsonValue]
 Function = Literal["agent", "candidates", "header", "object", "specific_team"]
 UNAUTHORIZED: Final = 401
 ENDPOINT: Final = "p1"
-# the team list columns Prisma declares required, so the query engine reads a NULL column as []
-TEAM_LIST_COLUMNS: Final = ("admins", "members", "models")
 
 
 # LiteLLM's team model rejects a None list, so the fake client hands it [] like the real engine
 def prisma_row(row: JsonRow) -> JsonRow:
-    coerced = dict(row)
-    for column in TEAM_LIST_COLUMNS:
-        if column in coerced and coerced[column] is None:
-            coerced[column] = []
-    return coerced
+    nulls = ("admins", "members", "models")
+    return {key: [] if key in nulls and value is None else value for key, value in row.items()}
 
 
 class Scenario(TypedDict):
@@ -172,11 +167,8 @@ def allowed_teams_of(scenario: Scenario) -> set[str]:
 def handler_of(
     scenario: Scenario, events: list[str], cache: UserApiKeyCache
 ) -> tuple[Client | None, JWTHandler]:
-    client = (
-        None
-        if scenario.get("database") is False
-        else Client(TeamTable(scenario.get("teams"), scenario.get("aliases"), events))
-    )
+    table = TeamTable(scenario.get("teams"), scenario.get("aliases"), events)
+    client = None if scenario.get("database") is False else Client(table)
     handler = JWTHandler()
     handler.update_environment(
         prisma_client=client,
@@ -216,8 +208,7 @@ def failure(status: int, message: str, events: list[str]) -> JsonValue:
         "param": "None",
         "code": str(status),
     }
-    payload: JsonRow = {"error": error_row, "events": JSON.validate_python(events)}
-    return JSON.validate_python(payload)
+    return JSON.validate_python({"error": error_row, "events": JSON.validate_python(events)})
 
 
 async def answered(scenario: Scenario) -> JsonValue:
@@ -300,8 +291,7 @@ async def answered(scenario: Scenario) -> JsonValue:
 
 async def answered_all(input_value: Input) -> JsonValue:
     answers = [await answered(scenario) for scenario in input_value["scenarios"]]
-    result: JsonRow = {"scenarios": answers}
-    return JSON.validate_python(result)
+    return JSON.validate_python({"scenarios": answers})
 
 
 def run(input_value: Input) -> JsonValue:
