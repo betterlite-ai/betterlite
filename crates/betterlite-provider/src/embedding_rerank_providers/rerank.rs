@@ -58,7 +58,7 @@ impl FamilyRerankConfig<'_> {
             RerankConfig::Infinity => Ok(host_rerank::infinity_complete_url(api_base)?),
             RerankConfig::JinaAi => Ok(host_rerank::jina_complete_url(api_base)?),
             RerankConfig::Deepinfra => {
-                deepinfra_rerank::complete_url(api_base, "").map_err(deepinfra_failure)
+                deepinfra_rerank::complete_url(api_base, "").map_err(FamilyError::DeepinfraRerank)
             }
             RerankConfig::Voyage => Ok(voyage_rerank::endpoint(api_base)),
         }
@@ -71,15 +71,11 @@ impl FamilyRerankConfig<'_> {
         model: &str,
     ) -> Result<String, FamilyError> {
         if self.config == RerankConfig::Deepinfra {
-            deepinfra_rerank::complete_url(api_base, model).map_err(deepinfra_failure)
+            deepinfra_rerank::complete_url(api_base, model).map_err(FamilyError::DeepinfraRerank)
         } else {
             self.url(api_base)
         }
     }
-}
-
-fn deepinfra_failure(error: deepinfra_rerank::RerankError) -> FamilyError {
-    FamilyError::DeepinfraRerank(error)
 }
 
 // LiteLLM's DeepInfra transform reads the body and falls back to the supplied response when it cannot.

@@ -1,0 +1,214 @@
+#![cfg(test)]
+
+use super::super::{Compatible, CompatiblePrepared, compatible_prepared};
+use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest};
+use crate::provider::Adapter as _;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
+use rstest::rstest;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
+    let lookup = environment
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime =
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
+    resolved.regional = Some(Arc::new(runtime));
+    resolved
+}
+
+pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let request = serde_json::from_str(body).unwrap();
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let prepared = Compatible::from_slug(slug)
+        .unwrap()
+        .prepare(
+            &operation,
+            deployment,
+            &CatalogCapabilities {
+                chat_models: BTreeSet::new(),
+                text_models: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let PreparedRequest::Compatible(binding) = prepared else {
+        panic!("compatible request")
+    };
+    let PreparedRequest::Chat(chat) = *binding.inner else {
+        panic!("chat request")
+    };
+    *chat
+}
+
+#[rstest]
+#[case::generic("openai_like", "/v1/chat/completions", "gpt-4o")]
+#[case::json("publicai", "/v1/chat/completions", "gpt-4o")]
+#[case::gradient("gradient_ai", "/v1/api/v1/chat/completions", "gpt-4o")]
+#[case::heroku("heroku", "/v1/chat/completions", "gpt-4o")]
+#[case::cometapi("cometapi", "/v1/chat/completions", "gpt-4o")]
+#[case::datarobot("datarobot", "/v1/", "gpt-4o")]
+#[case::clarifai("clarifai", "/v1/chat/completions", "user.app.model")]
+#[case::deepinfra("deepinfra", "/v1/chat/completions", "gpt-4o")]
+#[case::deepseek("deepseek", "/v1/chat/completions", "gpt-4o")]
+#[case::featherless("featherless_ai", "/v1/chat/completions", "gpt-4o")]
+#[case::aiml("aiml", "/v1/chat/completions", "gpt-4o")]
+#[case::baseten("baseten", "/v1/chat/completions", "gpt-4o")]
+#[case::cerebras("cerebras", "/v1/chat/completions", "gpt-4o")]
+#[case::inception("inception", "/v1/chat/completions", "gpt-4o")]
+#[case::hyperbolic("hyperbolic", "/v1/chat/completions", "gpt-4o")]
+#[case::lambda("lambda_ai", "/v1/chat/completions", "gpt-4o")]
+#[tokio::test]
+async fn host_binding_preserves_endpoint_headers_and_body(
+    #[case] slug: &str,
+    #[case] path: &str,
+    #[case] model: &str,
+) {
+    let params = format!(
+        r#"{{"model":"{model}","api_base":"https://mock.test/v1","api_key":"fixture-secret"}}"#
+    );
+    let selected = deployment("", &[], &params);
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2}"#,
+    );
+    assert_eq!(prepared.http.url.path(), path);
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer fixture-secret"
+    );
+    assert!(!format!("{prepared:?}").contains("fixture-secret"));
+    assert_eq!(prepared.client_model.as_deref(), Some("alias"));
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert_eq!(
+        body.get("temperature"),
+        Some(&serde_json::from_str::<Json>("0.2").unwrap())
+    );
+    assert!(body.contains_key("messages"));
+}
+
+#[tokio::test]
+async fn gdc_binding_uses_project_settings_and_replaces_quota_header() {
+    let settings = "model_list:\n- model_name: alias\n  litellm_params:\n    model: gdc/gemini\n    vertex_project: tenant\n    vertex_location: region\n";
+    let selected = deployment(
+        settings,
+        &[],
+        r#"{"model":"gemini","api_base":"https://mock.test","api_key":"fixture-secret"}"#,
+    );
+    let prepared = prepare(
+        "gdc",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"X-Goog-User-Project":"wrong"}}"#,
+    );
+    assert_eq!(
+        prepared.http.url.path(),
+        "/v1/projects/tenant/locations/region/chat/completions"
+    );
+    assert_eq!(
+        prepared.http.headers.get("x-goog-user-project").unwrap(),
+        "projects/tenant"
+    );
+    assert!(!format!("{prepared:?}").contains("fixture-secret"));
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert_eq!(body.get("model"), Some(&Json::Text(String::from("gemini"))));
+    assert!(!body.contains_key("vertex_project"));
+}
+
+#[tokio::test]
+async fn gradient_binding_prefers_global_base() {
+    let selected = deployment(
+        "litellm_settings:\n  api_base: https://global.test\n",
+        &[("GRADIENT_AI_AGENT_ENDPOINT", "https://agent.test")],
+        r#"{"model":"fixture","api_base":"https://context.test","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "gradient_ai",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://global.test/api/v1/chat/completions"
+    );
+}
+
+#[rstest]
+#[case::deepseek("deepseek", "DEEPSEEK_API_KEY", "DEEPSEEK_API_BASE")]
+#[case::featherless("featherless_ai", "FEATHERLESS_AI_API_KEY", "FEATHERLESS_AI_API_BASE")]
+#[case::publicai("publicai", "PUBLICAI_API_KEY", "PUBLICAI_API_BASE")]
+#[case::cerebras("cerebras", "CEREBRAS_API_KEY", "CEREBRAS_API_BASE")]
+#[case::aiml("aiml", "AIML_API_KEY", "AIML_API_BASE")]
+#[tokio::test]
+async fn host_binding_resolves_environment(
+    #[case] slug: &str,
+    #[case] key: &str,
+    #[case] base: &str,
+) {
+    let selected = deployment(
+        "",
+        &[(key, "env-secret"), (base, "https://environment.test")],
+        r#"{"model":"gpt-4o"}"#,
+    );
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(prepared.http.url.host_str(), Some("environment.test"));
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer env-secret"
+    );
+}
+
+#[tokio::test]
+async fn prepared_binding_rejects_wrong_provider_and_unwrapped_requests() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let chat = prepare(
+        "openai_like",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let plain = PreparedRequest::Chat(Box::new(chat));
+    assert!(matches!(
+        compatible_prepared(&plain, ProviderId::Publicai),
+        Err(OperationError::UnsupportedOperation { .. })
+    ));
+    let wrapped = PreparedRequest::Compatible(CompatiblePrepared {
+        provider: ProviderId::OpenaiLike,
+        inner: Box::new(plain),
+    });
+    assert!(matches!(
+        compatible_prepared(&wrapped, ProviderId::Publicai),
+        Err(OperationError::UnsupportedOperation { .. })
+    ));
+    assert!(matches!(
+        compatible_prepared(&wrapped, ProviderId::OpenaiLike).unwrap(),
+        PreparedRequest::Chat(_)
+    ));
+}

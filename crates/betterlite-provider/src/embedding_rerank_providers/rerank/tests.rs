@@ -1,7 +1,9 @@
 #![cfg(test)]
 
+use betterlite_openai::openai_base_config::Headers as OpenAiHeaders;
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::time::Duration;
 
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::embedding_rerank_providers::RerankConfig;
@@ -10,15 +12,15 @@ use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankRe
 use betterlite_openai::deepinfra::rerank::RerankError;
 
 use super::config::map_family_params;
-use super::{FamilyRerankConfig, deepinfra_failure, deepinfra_response};
+use super::{FamilyRerankConfig, deepinfra_response};
 use crate::api::rerank_contracts::{
-    BaseRerankConfig, EnvironmentRequest, HeaderMap, MapCohereRerankParams, Params,
+    BaseRerankConfig, EnvironmentRequest, HeaderMap, Headers, MapCohereRerankParams, Params,
 };
 use crate::embedding_rerank_providers::error::FamilyError;
 
 #[test]
 fn deepinfra_rerank_failure_keeps_its_typed_source() {
-    let failure = deepinfra_failure(RerankError::MissingApiBase);
+    let failure = FamilyError::DeepinfraRerank(RerankError::MissingApiBase);
     assert!(matches!(&failure, FamilyError::DeepinfraRerank(_)));
     assert_eq!(failure.to_string(), RerankError::MissingApiBase.to_string());
     assert_eq!(
@@ -61,9 +63,7 @@ fn deepinfra_response_projects_scores_and_request_identity() {
     assert_eq!(response.results.as_ref().map(Vec::len), Some(1));
     assert_eq!(
         response.hidden_params.get("model"),
-        Some(&betterlite_models::decisions::Json::Text(String::from(
-            "deepinfra/reranker"
-        )))
+        Some(&Json::Text(String::from("deepinfra/reranker")))
     );
 }
 
@@ -79,7 +79,7 @@ fn deepinfra_family_config_resolves_keys_and_errors() {
         host: &host,
         environment: &environment,
     };
-    let empty_headers: crate::api::rerank_contracts::Headers = BTreeMap::new();
+    let empty_headers: Headers = BTreeMap::new();
     let headers = family
         .validate_environment(EnvironmentRequest {
             headers: &empty_headers,
@@ -121,7 +121,7 @@ fn deepinfra_family_config_lists_supported_parameters() {
         [String::from("query"), String::from("documents")]
     );
     let request = Params::from([(String::from("query"), Json::Text(String::from("query")))]);
-    let headers = betterlite_openai::openai_base_config::Headers::new();
+    let headers = OpenAiHeaders::new();
     assert_eq!(
         family
             .transform_rerank_request("reranker", &request, &headers, None)
@@ -132,7 +132,7 @@ fn deepinfra_family_config_lists_supported_parameters() {
 
 #[test]
 fn deepinfra_family_prepare_and_decode_use_leaf_shapes() {
-    let headers = betterlite_openai::openai_base_config::Headers::new();
+    let headers = OpenAiHeaders::new();
     let body = Params::from([(
         String::from("queries"),
         Json::List(vec![Json::Text(String::from("query"))]),
@@ -142,7 +142,7 @@ fn deepinfra_family_prepare_and_decode_use_leaf_shapes() {
         "https://api.deepinfra.com/v1/inference/reranker",
         &headers,
         &body,
-        std::time::Duration::from_secs(5),
+        Duration::from_secs(5),
     )
     .unwrap();
     assert_eq!(

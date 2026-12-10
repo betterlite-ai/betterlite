@@ -8,6 +8,7 @@ use crate::sections::{
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
     openai_like_settings, resource_sdk_settings,
 };
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use secrecy::SecretString;
 
@@ -17,6 +18,7 @@ pub(super) struct Components {
     resource: resource_sdk_settings::Settings,
     agent_hosts: agent_host_settings::Settings,
     gdc: gdc_settings::Settings,
+    gdc_models: BTreeMap<String, gdc_settings::CallSettings>,
     hosted_chat: hosted_chat_settings::Settings,
 }
 
@@ -42,10 +44,42 @@ where
     }
     .convert(lookup)?;
     let (agent_hosts, hosted_chat) = host_components(raw, lookup)?;
+    let (gdc, gdc_models) = gdc_components(model_list, raw, lookup)?;
+    Ok(Components {
+        resource,
+        agent_hosts,
+        gdc,
+        gdc_models,
+        hosted_chat,
+    })
+}
+
+fn gdc_components<L: EnvironmentLookup>(
+    model_list: Vec<RawDeployment>,
+    raw: &RawSettings,
+    lookup: &L,
+) -> Result<
+    (
+        gdc_settings::Settings,
+        BTreeMap<String, gdc_settings::CallSettings>,
+    ),
+    ConfigError,
+> {
     let mut gdc = gdc_settings::Raw::default().convert(lookup)?;
+    let gdc_models = model_list
+        .iter()
+        .filter_map(|deployment| {
+            let model = deployment
+                .litellm_params
+                .model
+                .as_deref()?
+                .strip_prefix("gdc/")?;
+            Some((model.to_owned(), deployment.litellm_params.call.clone()))
+        })
+        .collect();
     gdc.deployments = model_list
         .into_iter()
-        .map(|deployment| deployment.litellm_params)
+        .map(|deployment| deployment.litellm_params.call)
         .collect();
     gdc.global = gdc_settings::GlobalSettings {
         api_base: raw.api_base.clone(),
@@ -55,12 +89,7 @@ where
         vertex_location: raw.vertex_location.clone(),
         vertex_ai_location: raw.vertex_ai_location.clone(),
     };
-    Ok(Components {
-        resource,
-        agent_hosts,
-        gdc,
-        hosted_chat,
-    })
+    Ok((gdc, gdc_models))
 }
 
 fn host_components<L>(
@@ -87,9 +116,7 @@ where
     Ok((agent_hosts, hosted_chat))
 }
 
-fn json_provider_credentials<L>(
-    lookup: &L,
-) -> BTreeMap<betterlite_models::identity::provider_id::ProviderId, JsonProviderCredentials>
+fn json_provider_credentials<L>(lookup: &L) -> BTreeMap<ProviderId, JsonProviderCredentials>
 where
     L: EnvironmentLookup,
 {
@@ -139,6 +166,7 @@ where
         openai_like: openai_like_settings::Raw::default().convert(lookup)?,
         agent_hosts: components.agent_hosts,
         gdc: components.gdc,
+        gdc_models: components.gdc_models,
         host_identity: host_identity_settings::Raw::default().convert(lookup)?,
         hosted_chat: components.hosted_chat,
         deepseek: deepseek_identity::Raw::default().convert(lookup)?,
@@ -158,6 +186,35 @@ where
             .lookup("BYTEZ_API_KEY")
             .filter(|value| !value.is_empty())
             .map(SecretString::from),
+        provider_environment: provider_environment(lookup),
         json_provider_credentials: json_provider_credentials(lookup),
     })
+}
+
+fn provider_environment<L: EnvironmentLookup>(lookup: &L) -> BTreeMap<String, SecretString> {
+    let names = [
+        "BASETEN_API_KEY",
+        "CEREBRAS_API_BASE",
+        "CEREBRAS_API_KEY",
+        "DEEPINFRA_API_BASE",
+        "DEEPINFRA_API_KEY",
+        "EMPOWER_API_BASE",
+        "EMPOWER_API_KEY",
+        "FRIENDLI_API_BASE",
+        "FRIENDLIAI_API_KEY",
+        "FRIENDLI_TOKEN",
+        "GALADRIEL_API_BASE",
+        "GALADRIEL_API_KEY",
+        "GITHUB_API_BASE",
+        "GITHUB_API_KEY",
+    ];
+    names
+        .into_iter()
+        .filter_map(|name| {
+            lookup
+                .lookup(name)
+                .filter(|value| !value.is_empty())
+                .map(|value| (name.to_owned(), SecretString::from(value)))
+        })
+        .collect()
 }

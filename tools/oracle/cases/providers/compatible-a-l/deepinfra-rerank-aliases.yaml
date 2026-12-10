@@ -1,0 +1,31 @@
+kind: http_scenario
+name: deepinfra-rerank-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+env: {"DEEPINFRA_API_BASE": "{{upstream}}/v1/openai", "DEEPINFRA_API_KEY": "oracle-key"}
+steps:
+  - name: alias-0
+    request:
+      method: POST
+      path: /v2/rerank
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: alias-1
+    request:
+      method: POST
+      path: /v1/rerank
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
+    compare: *comparison
+  - name: alias-2
+    request:
+      method: POST
+      path: /rerank
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
+    compare: *comparison

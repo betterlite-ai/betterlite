@@ -25,32 +25,17 @@ pub enum ApiBinding {
 }
 
 pub struct DescriptorProjection<'registry> {
-    registry: &'registry JSONProviderRegistry,
-}
-
-impl<'registry> DescriptorProjection<'registry> {
-    #[must_use]
-    pub const fn new(registry: &'registry JSONProviderRegistry) -> Self {
-        Self { registry }
-    }
+    pub registry: &'registry JSONProviderRegistry,
 }
 
 impl JsonProviderProjection for DescriptorProjection<'_> {
     fn lookup(&self, provider: ProviderId) -> JsonProviderLookup {
-        if json_descriptor(self.registry, provider).is_some() {
+        if self.registry.get(&provider.to_string()).is_some() {
             JsonProviderLookup::Record
         } else {
             JsonProviderLookup::Absent
         }
     }
-}
-
-#[must_use]
-pub fn json_descriptor<'registry>(
-    registry: &'registry JSONProviderRegistry,
-    provider: ProviderId,
-) -> Option<&'registry ProviderDescriptor> {
-    registry.get(&provider.to_string())
 }
 
 #[must_use]
@@ -93,15 +78,15 @@ fn json_binding(
     endpoint: ApiEndpoint,
     registry: &JSONProviderRegistry,
 ) -> Option<ApiBinding> {
-    let descriptor = json_descriptor(registry, provider)?;
-    let endpoint = match endpoint {
+    let descriptor = registry.get(&provider.to_string())?;
+    let path = match endpoint {
         ApiEndpoint::Embeddings => "/v1/embeddings",
         ApiEndpoint::Images => "/v1/images/generations",
         ApiEndpoint::Messages => "/v1/messages",
         ApiEndpoint::Rerank => "/v1/rerank",
         ApiEndpoint::Responses => "/v1/responses",
     };
-    api_supported(descriptor, endpoint).then_some(ApiBinding::JsonProvider(provider))
+    api_supported(descriptor, path).then_some(ApiBinding::JsonProvider(provider))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use super::{ApiBinding, ApiEndpoint, DescriptorProjection, api_binding};
 use betterlite_context::chat_config_selection::json_provider::{
-    JsonProviderLookup, JsonProviderProjection,
+    JsonProviderLookup, JsonProviderProjection as _,
 };
 use betterlite_models::compatible_api_selection::{
     CompatibleApiPolicy, MessagesApiPolicy, ResponsesApiPolicy,
@@ -13,7 +13,9 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 #[test]
 fn compatible_descriptor_projection_marks_only_registered_json_providers() {
     let registry = JSONProviderRegistry::load();
-    let projection = DescriptorProjection::new(&registry);
+    let projection = DescriptorProjection {
+        registry: &registry,
+    };
 
     assert_eq!(
         projection.lookup(ProviderId::Publicai),
@@ -56,3 +58,5 @@ fn compatible_api_bindings_keep_native_and_descriptor_policies_distinct() {
         None,
     );
 }
+
+mod responses;

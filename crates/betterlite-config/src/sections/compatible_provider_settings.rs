@@ -28,7 +28,14 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawDeployment {
     #[serde(default)]
-    litellm_params: gdc_settings::CallSettings,
+    litellm_params: GdcDeployment,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GdcDeployment {
+    model: Option<String>,
+    #[serde(flatten)]
+    call: gdc_settings::CallSettings,
 }
 
 // One struct reads every litellm_settings key the composed leaves need, because serde hands a map to one struct per call.
@@ -66,6 +73,7 @@ pub struct Settings {
     pub openai_like: openai_like_settings::Settings,
     pub agent_hosts: agent_host_settings::Settings,
     pub gdc: gdc_settings::Settings,
+    pub gdc_models: BTreeMap<String, gdc_settings::CallSettings>,
     pub host_identity: host_identity_settings::Settings,
     pub hosted_chat: hosted_chat_settings::Settings,
     pub deepseek: deepseek_identity::Settings,
@@ -75,6 +83,7 @@ pub struct Settings {
     pub gdc_api_base_environment: Option<String>,
     pub gdc_api_key_environment: Option<SecretString>,
     pub bytez_api_key_environment: Option<SecretString>,
+    pub provider_environment: BTreeMap<String, SecretString>,
     pub json_provider_credentials: BTreeMap<ProviderId, JsonProviderCredentials>,
 }
 

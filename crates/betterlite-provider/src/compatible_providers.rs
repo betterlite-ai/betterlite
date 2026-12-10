@@ -3,13 +3,26 @@ use crate::operation::{OperationError, OperationRequest, OperationResult, Reques
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use betterlite_core::compatible_providers_m_z;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
+pub mod auxiliary;
+pub mod bytez;
+mod bytez_reply;
+mod chat;
+pub mod dispatch;
+pub mod error;
 mod execution;
+pub mod fim;
+mod gdc;
+mod parameters;
+mod reply;
+mod selection;
 mod tests;
+mod wire;
 
 use self::execution::cometapi_embedding;
 
@@ -28,6 +41,7 @@ pub struct CompatibleResult {
     pub result: Box<OperationResult>,
 }
 
+#[derive(Debug, Clone)]
 pub struct CompatiblePrepared {
     provider: ProviderId,
     inner: Box<PreparedRequest>,
@@ -67,7 +81,7 @@ impl Adapter for Compatible {
         let supported = NATIVE_SLUGS.contains(&slug)
             || slug == "openai_like"
             || registry.exists(slug)
-            || betterlite_core::compatible_providers_m_z::from_slug(slug).is_some();
+            || compatible_providers_m_z::from_slug(slug).is_some();
         supported.then_some(Self { provider })
     }
 
@@ -77,24 +91,31 @@ impl Adapter for Compatible {
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
-        let effective = self.effective_deployment(deployment)?;
-        match request.kind() {
+        let effective = execution::effective_deployment(self, deployment)?;
+        let mut inner = match request.kind() {
             RequestKind::Embedding(embedding) if self.provider == ProviderId::Cometapi => {
-                let inner = cometapi_embedding(embedding, &effective)?;
-                Ok(PreparedRequest::Compatible(CompatiblePrepared {
-                    provider: self.provider,
-                    inner: Box::new(inner),
-                }))
+                cometapi_embedding(embedding, &effective)?
             }
-            RequestKind::Chat(_) | RequestKind::Stream(_) | RequestKind::Embedding(_) => {
-                let inner = OpenAi.prepare(request, &effective, catalog)?;
-                Ok(PreparedRequest::Compatible(CompatiblePrepared {
-                    provider: self.provider,
-                    inner: Box::new(inner),
-                }))
+            RequestKind::Chat(chat) | RequestKind::Stream(chat) => {
+                chat::prepare(self.provider, chat, &effective, catalog)?
             }
-            RequestKind::Other => Err(unsupported(self.provider, "operation")),
+            RequestKind::Embedding(_) => OpenAi.prepare(request, &effective, catalog)?,
+            RequestKind::Other => {
+                return Err(OperationError::UnsupportedOperation {
+                    provider: self.provider.to_string(),
+                    operation: String::from("operation"),
+                });
+            }
+        };
+        if let PreparedRequest::Embedding(embedding) = &mut inner
+            && let Some(value) = embedding.http.headers.get_mut("authorization")
+        {
+            value.set_sensitive(true);
         }
+        Ok(PreparedRequest::Compatible(CompatiblePrepared {
+            provider: self.provider,
+            inner: Box::new(inner),
+        }))
     }
 
     async fn execute(
@@ -113,13 +134,7 @@ impl Adapter for Compatible {
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         let inner = compatible_prepared(prepared, self.provider)?;
-        OpenAi.decode(inner, upstream)
-    }
-}
-
-impl Compatible {
-    fn effective_deployment(&self, deployment: &Deployment) -> Result<Deployment, OperationError> {
-        execution::effective_deployment(self, deployment)
+        reply::decode(self.provider, inner, upstream)
     }
 }
 
@@ -128,17 +143,16 @@ fn compatible_prepared(
     provider: ProviderId,
 ) -> Result<&PreparedRequest, OperationError> {
     let PreparedRequest::Compatible(inner) = prepared else {
-        return Err(unsupported(provider, "prepared request"));
+        return Err(OperationError::UnsupportedOperation {
+            provider: provider.to_string(),
+            operation: String::from("prepared request"),
+        });
     };
     if inner.provider != provider {
-        return Err(unsupported(provider, "prepared provider"));
+        return Err(OperationError::UnsupportedOperation {
+            provider: provider.to_string(),
+            operation: String::from("prepared provider"),
+        });
     }
     Ok(&inner.inner)
-}
-
-fn unsupported(provider: ProviderId, operation: &str) -> OperationError {
-    OperationError::UnsupportedOperation {
-        provider: provider.to_string(),
-        operation: operation.to_owned(),
-    }
 }

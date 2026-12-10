@@ -3,11 +3,10 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::compatible_provider_settings::{
-    CompatibleIdentity, DEFAULT_COMETAPI_API_BASE, DEFAULT_COMPACTIFAI_API_BASE, Settings,
-};
+use betterlite_config::sections::compatible_provider_settings::{CompatibleIdentity, Settings};
 use betterlite_models::identity::provider_id::ProviderId;
-use secrecy::{ExposeSecret, SecretString};
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 
 fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup = environment
@@ -16,292 +15,175 @@ fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
         .collect::<BTreeMap<_, _>>();
     ConfigLoader { lookup }
         .load(source)
-        .expect("the config loads")
+        .unwrap()
         .sections
         .compatible_provider_settings
 }
 
-const LITELLM_GLOBALS: &str = "\
-litellm_settings:
-  api_base: https://global.example/v1
-  api_key: sk-global
-  openai_like_key: sk-like-global
-  cometapi_key: sk-comet-global
-  gdc_key: sk-gdc-global
-  gdc_api_base: https://gdc.example
-  bytez_key: sk-bytez-global
-";
-
-#[test]
-fn reads_every_litellm_global() {
-    let loaded = settings(LITELLM_GLOBALS, &[]);
-    assert_eq!(
-        loaded.api_base.as_deref(),
-        Some("https://global.example/v1")
-    );
-    assert_eq!(
-        loaded.api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-global")
-    );
-    assert_eq!(
-        loaded
-            .openai_like_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-like-global")
-    );
-    assert_eq!(
-        loaded
-            .cometapi_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-comet-global")
-    );
-    assert_eq!(
-        loaded.gdc_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-gdc-global")
-    );
-    assert_eq!(loaded.gdc_api_base.as_deref(), Some("https://gdc.example"));
-    assert_eq!(
-        loaded.bytez_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-bytez-global")
-    );
-}
-
-#[test]
-fn reads_comet_compactifai_environment_aliases() {
+#[rstest]
+#[case::api_key("api_key", |s| s.api_key.as_ref())]
+#[case::openai_like("openai_like_key", |s| s.openai_like_key.as_ref())]
+#[case::cometapi("cometapi_key", |s| s.cometapi_key.as_ref())]
+#[case::gdc("gdc_key", |s| s.gdc_key.as_ref())]
+#[case::bytez("bytez_key", |s| s.bytez_key.as_ref())]
+fn reads_every_litellm_global(
+    #[case] name: &str,
+    #[case] select: fn(&Settings) -> Option<&SecretString>,
+) {
     let loaded = settings(
-        "",
-        &[
-            ("COMETAPI_KEY", "sk-comet-env"),
-            ("COMETAPI_API_BASE", "https://comet-env.example/v1"),
-            ("COMPACTIFAI_API_KEY", "sk-compact"),
-        ],
+        &format!("litellm_settings:\n  {name}: configured-key\n"),
+        &[],
     );
     assert_eq!(
-        loaded
-            .cometapi_credentials
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-comet-env")
-    );
-    assert_eq!(
-        loaded.cometapi_api_base.as_deref(),
-        Some("https://comet-env.example/v1")
-    );
-    assert_eq!(
-        loaded
-            .host_identity
-            .compactifai_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-compact")
+        select(&loaded).map(SecretString::expose_secret),
+        Some("configured-key")
     );
 }
 
+#[rstest]
+#[case::cometapi("COMETAPI_KEY", |s| s.cometapi_credentials.api_key.as_ref())]
+#[case::compactifai("COMPACTIFAI_API_KEY", |s| s.host_identity.compactifai_api_key.as_ref())]
+#[case::gdc("GDC_API_KEY", |s| s.gdc_api_key_environment.as_ref())]
+#[case::bytez("BYTEZ_API_KEY", |s| s.bytez_api_key_environment.as_ref())]
+#[case::openai_like("OPENAI_LIKE_API_KEY", |s| s.openai_like.api_key.as_ref())]
+#[case::deepseek("DEEPSEEK_API_KEY", |s| s.deepseek.api_key.as_ref())]
+#[case::heroku("HEROKU_API_KEY", |s| s.agent_hosts.heroku_api_key.as_ref())]
+#[case::datarobot("DATAROBOT_API_TOKEN", |s| s.host_identity.datarobot_api_token.as_ref())]
+#[case::inception("INCEPTION_API_KEY", |s| s.agent_hosts.inception_api_key.as_ref())]
+#[case::gradient("GRADIENT_AI_API_KEY", |s| s.agent_hosts.gradient_ai_api_key.as_ref())]
+fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&SecretString>) {
+    let populated = settings("", &[(name, "environment-key")]);
+    assert_eq!(
+        select(&populated).map(SecretString::expose_secret),
+        Some("environment-key")
+    );
+    let empty = settings("", &[(name, "")]);
+    assert!(select(&empty).is_none());
+    let absent = settings("", &[]);
+    assert!(select(&absent).is_none());
+}
+
+#[rstest]
+#[case::cometapi("COMETAPI_API_BASE", |s| s.cometapi_api_base.as_deref())]
+#[case::gdc("GDC_API_BASE", |s| s.gdc_api_base_environment.as_deref())]
+#[case::openai_like("OPENAI_LIKE_API_BASE", |s| s.openai_like.api_base.as_deref())]
+#[case::deepseek("DEEPSEEK_API_BASE", |s| s.deepseek.api_base.as_deref())]
+#[case::heroku("HEROKU_API_BASE", |s| s.agent_hosts.heroku_api_base.as_deref())]
+#[case::datarobot("DATAROBOT_ENDPOINT", |s| s.host_identity.datarobot_endpoint.as_deref())]
+#[case::inception("INCEPTION_API_BASE", |s| s.agent_hosts.inception_api_base.as_deref())]
+#[case::gradient("GRADIENT_AI_AGENT_ENDPOINT", |s| s.agent_hosts.gradient_ai_agent_endpoint.as_deref())]
+fn reads_base_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&str>) {
+    let populated = settings("", &[(name, "https://environment.example")]);
+    assert_eq!(select(&populated), Some("https://environment.example"));
+    let empty = settings("", &[(name, "")]);
+    assert!(select(&empty).is_none());
+}
+
+#[rstest]
+#[case::cometapi(CompatibleIdentity::Cometapi, "cometapi_key", "COMETAPI_KEY")]
+#[case::gdc(CompatibleIdentity::Gdc, "gdc_key", "GDC_API_KEY")]
+#[case::bytez(CompatibleIdentity::Bytez, "bytez_key", "BYTEZ_API_KEY")]
+fn dispatcher_key_precedence(
+    #[case] identity: CompatibleIdentity,
+    #[case] global: &str,
+    #[case] alias: &str,
+) {
+    let configured = settings(
+        &format!("litellm_settings:\n  {global}: configured-key\n  api_key: global-key\n"),
+        &[(alias, "environment-key")],
+    );
+    let explicit = SecretString::from(String::from("explicit-key"));
+    let (_, explicit_key) = configured.resolve_identity(identity, None, Some(&explicit));
+    assert_eq!(
+        explicit_key.as_ref().map(SecretString::expose_secret),
+        Some("explicit-key")
+    );
+    let (_, configured_key) = configured.resolve_identity(identity, None, None);
+    assert_eq!(
+        configured_key.as_ref().map(SecretString::expose_secret),
+        Some("configured-key")
+    );
+    let environment = settings(
+        "litellm_settings:\n  api_key: global-key\n",
+        &[(alias, "environment-key")],
+    );
+    let (_, environment_key) = environment.resolve_identity(identity, None, None);
+    assert_eq!(
+        environment_key.as_ref().map(SecretString::expose_secret),
+        Some("environment-key")
+    );
+    let fallback = settings("litellm_settings:\n  api_key: global-key\n", &[]);
+    let (_, global_key) = fallback.resolve_identity(identity, None, None);
+    assert_eq!(
+        global_key.as_ref().map(SecretString::expose_secret),
+        Some("global-key")
+    );
+    let (_, absent) = settings("", &[]).resolve_identity(identity, None, None);
+    assert!(absent.is_none());
+}
+
 #[test]
-fn reads_gdc_and_bytez_environment_aliases() {
+fn compactifai_follows_the_dispatcher_chain() {
     let loaded = settings(
-        "",
-        &[
-            ("GDC_API_KEY", "sk-gdc-env"),
-            ("GDC_API_BASE", "https://gdc-env.example"),
-            ("BYTEZ_API_KEY", "sk-bytez-env"),
-        ],
+        "litellm_settings:\n  api_key: global-key\n",
+        &[("COMPACTIFAI_API_KEY", "environment-key")],
     );
-    assert_eq!(
-        loaded
-            .gdc_api_key_environment
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-gdc-env")
+    let explicit = SecretString::from(String::from("explicit-key"));
+    let (base, key) = loaded.resolve_identity(
+        CompatibleIdentity::Compactifai,
+        Some("https://explicit.example"),
+        Some(&explicit),
     );
+    assert_eq!(base.as_deref(), Some("https://explicit.example"));
     assert_eq!(
-        loaded.gdc_api_base_environment.as_deref(),
-        Some("https://gdc-env.example")
+        key.as_ref().map(SecretString::expose_secret),
+        Some("explicit-key")
     );
+    let (default_base, environment_key) =
+        loaded.resolve_identity(CompatibleIdentity::Compactifai, None, None);
+    assert_eq!(default_base.as_deref(), Some("https://api.compactif.ai/v1"));
     assert_eq!(
-        loaded
-            .bytez_api_key_environment
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-bytez-env")
+        environment_key.as_ref().map(SecretString::expose_secret),
+        Some("environment-key")
+    );
+    let fallback = settings("litellm_settings:\n  api_key: global-key\n", &[]);
+    let (_, global_key) = fallback.resolve_identity(CompatibleIdentity::Compactifai, None, None);
+    assert_eq!(
+        global_key.as_ref().map(SecretString::expose_secret),
+        Some("global-key")
     );
 }
 
-#[test]
-fn reads_openai_like_environment_aliases() {
+#[rstest]
+#[case::cometapi(
+    CompatibleIdentity::Cometapi,
+    "api_base",
+    "COMETAPI_API_BASE",
+    Some("https://api.cometapi.com/v1")
+)]
+#[case::gdc(CompatibleIdentity::Gdc, "gdc_api_base", "GDC_API_BASE", None)]
+fn dispatcher_base_precedence(
+    #[case] identity: CompatibleIdentity,
+    #[case] global: &str,
+    #[case] alias: &str,
+    #[case] default_base: Option<&str>,
+) {
     let loaded = settings(
-        "",
-        &[
-            ("OPENAI_LIKE_API_BASE", "https://like-env.example/v1"),
-            ("OPENAI_LIKE_API_KEY", "sk-like-env"),
-        ],
+        &format!("litellm_settings:\n  {global}: https://global.example\n"),
+        &[(alias, "https://environment.example")],
     );
+    let (explicit, _) = loaded.resolve_identity(identity, Some("https://explicit.example"), None);
+    assert_eq!(explicit.as_deref(), Some("https://explicit.example"));
+    let (configured, _) = loaded.resolve_identity(identity, None, None);
+    assert_eq!(configured.as_deref(), Some("https://global.example"));
+    let environment = settings("", &[(alias, "https://environment.example")]);
+    let (environment_base, _) = environment.resolve_identity(identity, None, None);
     assert_eq!(
-        loaded.openai_like.api_base.as_deref(),
-        Some("https://like-env.example/v1")
+        environment_base.as_deref(),
+        Some("https://environment.example")
     );
-    assert_eq!(
-        loaded
-            .openai_like
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-like-env")
-    );
-}
-
-#[test]
-fn reads_deepseek_and_heroku_aliases() {
-    let loaded = settings(
-        "",
-        &[
-            ("DEEPSEEK_API_BASE", "https://deepseek.test/v1"),
-            ("DEEPSEEK_API_KEY", "sk-deepseek"),
-            ("HEROKU_API_BASE", "https://heroku.test/v1"),
-            ("HEROKU_API_KEY", "sk-heroku"),
-        ],
-    );
-    assert_eq!(
-        loaded.deepseek.api_base.as_deref(),
-        Some("https://deepseek.test/v1")
-    );
-    assert_eq!(
-        loaded
-            .deepseek
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-deepseek")
-    );
-    assert_eq!(
-        loaded.agent_hosts.heroku_api_base.as_deref(),
-        Some("https://heroku.test/v1")
-    );
-    assert_eq!(
-        loaded
-            .agent_hosts
-            .heroku_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-heroku")
-    );
-}
-
-#[test]
-fn reads_datarobot_and_inception_aliases() {
-    let loaded = settings(
-        "",
-        &[
-            ("DATAROBOT_ENDPOINT", "https://datarobot.test/v1"),
-            ("DATAROBOT_API_TOKEN", "sk-datarobot"),
-            ("INCEPTION_API_BASE", "https://inception.test/v1"),
-            ("INCEPTION_API_KEY", "sk-inception"),
-        ],
-    );
-    assert_eq!(
-        loaded.host_identity.datarobot_endpoint.as_deref(),
-        Some("https://datarobot.test/v1")
-    );
-    assert_eq!(
-        loaded
-            .host_identity
-            .datarobot_api_token
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-datarobot")
-    );
-    assert_eq!(
-        loaded.agent_hosts.inception_api_base.as_deref(),
-        Some("https://inception.test/v1")
-    );
-    assert_eq!(
-        loaded
-            .agent_hosts
-            .inception_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-inception")
-    );
-}
-
-#[test]
-fn resolves_json_descriptor_environment_fields() {
-    let loaded = settings(
-        "",
-        &[
-            ("PUBLICAI_API_BASE", "https://publicai.test/v1"),
-            ("PUBLICAI_API_KEY", "sk-publicai"),
-        ],
-    );
-    let (api_base, api_key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
-    assert_eq!(api_base.as_deref(), Some("https://publicai.test/v1"));
-    assert_eq!(
-        api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-publicai")
-    );
-}
-
-#[test]
-fn empty_environment_values_count_as_unset() {
-    let loaded = settings(
-        "",
-        &[
-            ("COMETAPI_KEY", ""),
-            ("COMETAPI_API_BASE", ""),
-            ("COMPACTIFAI_API_KEY", ""),
-            ("GDC_API_KEY", ""),
-            ("GDC_API_BASE", ""),
-            ("BYTEZ_API_KEY", ""),
-        ],
-    );
-    assert!(loaded.cometapi_credentials.api_key.is_none());
-    assert!(loaded.cometapi_api_base.is_none());
-    assert!(loaded.host_identity.compactifai_api_key.is_none());
-    assert!(loaded.gdc_api_key_environment.is_none());
-    assert!(loaded.gdc_api_base_environment.is_none());
-    assert!(loaded.bytez_api_key_environment.is_none());
-}
-
-#[test]
-fn cometapi_follows_the_dispatcher_chain() {
-    let loaded = settings(LITELLM_GLOBALS, &[("COMETAPI_KEY", "sk-comet-env")]);
-    let (global_base, global_key) =
-        loaded.resolve_identity(CompatibleIdentity::Cometapi, None, None);
-    assert_eq!(global_base.as_deref(), Some("https://global.example/v1"));
-    assert_eq!(
-        global_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-comet-global")
-    );
-
-    let (explicit_base, explicit_key) = loaded.resolve_identity(
-        CompatibleIdentity::Cometapi,
-        Some("https://explicit.example/v1"),
-        Some(&SecretString::from(String::from("sk-explicit"))),
-    );
-    assert_eq!(
-        explicit_base.as_deref(),
-        Some("https://explicit.example/v1")
-    );
-    assert_eq!(
-        explicit_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-explicit")
-    );
-
-    let (environment_base, environment_key) = settings("", &[("COMETAPI_KEY", "sk-comet-env")])
-        .resolve_identity(CompatibleIdentity::Cometapi, None, None);
-    assert_eq!(environment_base.as_deref(), Some(DEFAULT_COMETAPI_API_BASE));
-    assert_eq!(
-        environment_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-comet-env")
-    );
-
-    let (default_base, default_key) =
-        settings("", &[]).resolve_identity(CompatibleIdentity::Cometapi, None, None);
-    assert_eq!(default_base.as_deref(), Some(DEFAULT_COMETAPI_API_BASE));
-    assert!(default_key.is_none());
+    let (absent, _) = settings("", &[]).resolve_identity(identity, None, None);
+    assert_eq!(absent.as_deref(), default_base);
 }
 
 #[test]
@@ -310,154 +192,36 @@ fn cometapi_ignores_the_image_only_aliases() {
         "",
         &[
             ("COMETAPI_BASE_URL", "https://image.example"),
-            ("COMETAPI_API_KEY", "sk-image"),
+            ("COMETAPI_API_KEY", "image-key"),
         ],
     );
-    let (base, api_key) = loaded.resolve_identity(CompatibleIdentity::Cometapi, None, None);
-    assert_eq!(base.as_deref(), Some(DEFAULT_COMETAPI_API_BASE));
-    assert!(api_key.is_none());
+    let (base, key) = loaded.resolve_identity(CompatibleIdentity::Cometapi, None, None);
+    assert_eq!(base.as_deref(), Some("https://api.cometapi.com/v1"));
+    assert!(key.is_none());
 }
 
 #[test]
-fn cometapi_litellm_api_key_comes_last() {
-    let loaded = settings("litellm_settings:\n  api_key: sk-global\n", &[]);
-    let (_, api_key) = loaded.resolve_identity(CompatibleIdentity::Cometapi, None, None);
-    assert_eq!(
-        api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-global")
-    );
-}
-
-#[test]
-fn compactifai_follows_the_dispatcher_chain() {
+fn resolves_json_descriptor_environment_fields() {
     let loaded = settings(
-        LITELLM_GLOBALS,
-        &[("COMPACTIFAI_API_KEY", "sk-compact-env")],
-    );
-    let (environment_base, environment_key) =
-        loaded.resolve_identity(CompatibleIdentity::Compactifai, None, None);
-    assert_eq!(
-        environment_base.as_deref(),
-        Some(DEFAULT_COMPACTIFAI_API_BASE)
-    );
-    assert_eq!(
-        environment_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-compact-env")
-    );
-
-    let (explicit_base, explicit_key) = loaded.resolve_identity(
-        CompatibleIdentity::Compactifai,
-        Some("https://explicit.example/v1"),
-        None,
-    );
-    assert_eq!(
-        explicit_base.as_deref(),
-        Some("https://explicit.example/v1")
-    );
-    assert_eq!(
-        explicit_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-compact-env")
-    );
-
-    let (_, global_key) = settings("litellm_settings:\n  api_key: sk-global\n", &[])
-        .resolve_identity(CompatibleIdentity::Compactifai, None, None);
-    assert_eq!(
-        global_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-global")
-    );
-}
-
-#[test]
-fn gdc_follows_the_dispatcher_chain() {
-    let loaded = settings(
-        LITELLM_GLOBALS,
-        &[
-            ("GDC_API_KEY", "sk-gdc-env"),
-            ("GDC_API_BASE", "https://gdc-env.example"),
-        ],
-    );
-    let (configured_base, configured_key) =
-        loaded.resolve_identity(CompatibleIdentity::Gdc, None, None);
-    assert_eq!(configured_base.as_deref(), Some("https://gdc.example"));
-    assert_eq!(
-        configured_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-gdc-global")
-    );
-
-    let (environment_base, environment_key) = settings(
         "",
         &[
-            ("GDC_API_KEY", "sk-gdc-env"),
-            ("GDC_API_BASE", "https://gdc-env.example"),
+            ("PUBLICAI_API_BASE", "https://publicai.test/v1"),
+            ("PUBLICAI_API_KEY", "environment-key"),
         ],
-    )
-    .resolve_identity(CompatibleIdentity::Gdc, None, None);
-    assert_eq!(environment_base.as_deref(), Some("https://gdc-env.example"));
+    );
+    let (base, key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
+    assert_eq!(base.as_deref(), Some("https://publicai.test/v1"));
     assert_eq!(
-        environment_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-gdc-env")
+        key.as_ref().map(SecretString::expose_secret),
+        Some("environment-key")
     );
-
-    let (keyless_base, global_key) = settings("litellm_settings:\n  api_key: sk-global\n", &[])
-        .resolve_identity(CompatibleIdentity::Gdc, None, None);
-    assert_eq!(keyless_base, None);
-    assert_eq!(
-        global_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-global")
-    );
-}
-
-#[test]
-fn bytez_uses_the_configured_key_before_the_global_key() {
-    let loaded = settings(
-        "litellm_settings:\n  bytez_key: sk-bytez\n  api_key: sk-global\n",
-        &[],
-    );
-    let (_, configured_key) = loaded.resolve_identity(CompatibleIdentity::Bytez, None, None);
-    assert_eq!(
-        configured_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-bytez")
-    );
-}
-
-#[test]
-fn bytez_uses_the_environment_key_before_the_global_key() {
-    let loaded = settings(
-        "litellm_settings:\n  api_key: sk-global\n",
-        &[("BYTEZ_API_KEY", "sk-env")],
-    );
-    let (_, environment_key) = loaded.resolve_identity(CompatibleIdentity::Bytez, None, None);
-    assert_eq!(
-        environment_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-env")
-    );
-}
-
-#[test]
-fn bytez_uses_global_key_as_its_last_fallback() {
-    let loaded = settings("litellm_settings:\n  api_key: sk-global\n", &[]);
-    let (_, global_key) = loaded.resolve_identity(CompatibleIdentity::Bytez, None, None);
-    assert_eq!(
-        global_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("sk-global")
-    );
-}
-
-#[test]
-fn bytez_without_a_configured_key_has_no_fallback() {
-    let loaded = settings("", &[]);
-    let (_, api_key) = loaded.resolve_identity(CompatibleIdentity::Bytez, None, None);
-    assert!(api_key.is_none());
 }
 
 #[test]
 fn gradient_reads_the_global_base_before_the_context_base() {
     let loaded = settings(
         "litellm_settings:\n  api_base: https://global.example/v1\n",
-        &[
-            ("GRADIENT_AI_AGENT_ENDPOINT", "https://agent.example"),
-            ("GRADIENT_AI_API_KEY", "sk-gradient"),
-        ],
+        &[("GRADIENT_AI_AGENT_ENDPOINT", "https://agent.example")],
     );
     assert_eq!(
         loaded.api_base.as_deref(),
@@ -467,48 +231,21 @@ fn gradient_reads_the_global_base_before_the_context_base() {
         loaded.agent_hosts.gradient_ai_agent_endpoint.as_deref(),
         Some("https://agent.example")
     );
-    assert_eq!(
-        loaded
-            .agent_hosts
-            .gradient_ai_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("sk-gradient")
-    );
 }
 
 #[test]
 fn gdc_reads_the_project_settings_of_its_own_section() {
-    let source = "\
-model_list:
-  - model_name: gdc-gemini
-    litellm_params:
-      model: gdc/gemini-2.0-flash
-      vertex_project: call-project
-      vertex_location: call-location
-litellm_settings:
-  vertex_project: global-project
-  vertex_location: global-location
-";
+    let source = "model_list:\n  - model_name: gdc-gemini\n    litellm_params:\n      model: gdc/gemini-2.0-flash\n      vertex_project: call-project\n      vertex_location: call-location\nlitellm_settings:\n  vertex_project: global-project\n  vertex_location: global-location\n";
     let loaded = settings(source, &[]);
-    assert_eq!(
-        loaded
-            .gdc
-            .deployments
-            .first()
-            .and_then(|call| call.vertex_project.as_deref()),
-        Some("call-project")
-    );
+    let call = loaded.gdc.deployments.first().unwrap();
+    assert_eq!(call.vertex_project.as_deref(), Some("call-project"));
+    assert_eq!(call.vertex_location.as_deref(), Some("call-location"));
     assert_eq!(
         loaded.gdc.global.vertex_project.as_deref(),
         Some("global-project")
     );
     assert_eq!(
-        loaded
-            .gdc
-            .deployments
-            .first()
-            .and_then(|call| call.vertex_location.as_deref()),
-        Some("call-location")
+        loaded.gdc.global.vertex_location.as_deref(),
+        Some("global-location")
     );
 }
