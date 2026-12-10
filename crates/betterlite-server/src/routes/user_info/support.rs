@@ -85,15 +85,11 @@ pub(super) fn route_inputs(
         return Err(unauthenticated());
     };
     let source_key = context.principal.source_key.0;
-    let default_auth = match default_management_auth(source_key.as_ref()) {
-        Ok(auth) => auth,
-        Err(error) => return Err(validation_error(&error.to_string())),
-    };
+    let default_auth = default_management_auth(source_key.as_ref())
+        .map_err(|error| validation_error(&error.to_string()))?;
     let auth = source_key.clone().unwrap_or_else(|| default_auth.clone());
-    let request = match user_info_request(decoded_user_id(raw), &auth, server) {
-        Ok(request) => request,
-        Err(error) => return Err(failure(server, &error).error),
-    };
+    let request = user_info_request(decoded_user_id(raw), &auth, server)
+        .map_err(|error| failure(server, &error).error)?;
     Ok(RouteInputs {
         source_key,
         default_auth,
