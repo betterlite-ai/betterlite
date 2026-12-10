@@ -5,11 +5,10 @@ config: |-
     - model_name: gpt-image-1
       litellm_params:
         model: openai/gpt-image-1
-        api_base: "{{upstream}}/gpt-image/v1"
+        api_base: "{{upstream}}"
         api_key: sk-upstream
   general_settings:
     master_key: sk-test
-    disable_model_info_refresh: true
   router_settings:
     num_retries: 0
 env: {}

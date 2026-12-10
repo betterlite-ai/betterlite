@@ -5,31 +5,30 @@ config: |-
     - model_name: body
       litellm_params:
         model: openai/dall-e-2
-        api_base: "{{upstream}}/body/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-body
     - model_name: path
       litellm_params:
         model: openai/dall-e-3
-        api_base: "{{upstream}}/path/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-path
     - model_name: config
       litellm_params:
         model: openai/gpt-image-1
-        api_base: "{{upstream}}/config/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-config
     - model_name: complete
       litellm_params:
         model: openai/dall-e-2
-        api_base: "{{upstream}}/complete/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-complete
     - model_name: image-model
       litellm_params:
         model: openai/dall-e-2
-        api_base: "{{upstream}}/alias/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-alias
   general_settings:
     master_key: sk-test
-    disable_model_info_refresh: true
     image_generation_model: config
     completion_model: complete
   litellm_settings:

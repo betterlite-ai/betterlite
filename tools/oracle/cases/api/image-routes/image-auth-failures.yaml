@@ -5,16 +5,15 @@ config: |-
     - model_name: image-model
       litellm_params:
         model: openai/dall-e-2
-        api_base: "{{upstream}}/auth/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-image-model
     - model_name: gpt-image-1
       litellm_params:
         model: openai/gpt-image-1
-        api_base: "{{upstream}}/auth-image/v1"
-        api_key: sk-upstream
+        api_base: "{{upstream}}"
+        api_key: sk-gpt-image
   general_settings:
     master_key: sk-test
-    disable_model_info_refresh: true
   router_settings:
     num_retries: 0
 env: {}
