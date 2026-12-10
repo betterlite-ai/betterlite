@@ -20,7 +20,6 @@ use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
-use crate::routes::organization_members::{MEMBER_ADD, MEMBER_DELETE, MEMBER_UPDATE};
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 
@@ -144,7 +143,6 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
-        || [MEMBER_ADD, MEMBER_UPDATE, MEMBER_DELETE].contains(&route)
         || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
@@ -163,10 +161,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
         || MODEL_DEPRECATION_ROUTES.contains(&route)
-        || [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
-        // LiteLLM's route tables carry the organization info and delete paths only in ORG_ADMIN_ONLY_ROUTES
-        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
-        || route_matches_pattern(&RouteValue::Text(route), ORGANIZATION_V2_PATCH_PATTERN)
+        || organization_route(route)
         || route == CALLBACK_LOGS_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
@@ -185,6 +180,14 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         return Err(RouteMatchError::Unrecognized);
     }
     Ok(())
+}
+
+// The organization routes the dashboard pages call: activity and create, B828's member writes and
+// the info and delete paths LiteLLM lists in ORG_ADMIN_ONLY_ROUTES, plus B2342's v2 template.
+fn organization_route(route: &str) -> bool {
+    [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
+        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
+        || route_matches_pattern(&RouteValue::Text(route), ORGANIZATION_V2_PATCH_PATTERN)
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
