@@ -2,6 +2,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use crate::user_bulk_delete::audit::user_row_dump;
 use crate::user_update::effects::{UserUpdateAudit, UserUpdateEffects};
+use crate::user_update::error::UserUpdateError;
 
 // The row a successful write returned, and whether it came back as a bare model.
 pub struct WrittenUser<'written> {
@@ -16,29 +17,27 @@ enum BeforeAudit {
     Value(String),
 }
 
-// _schedule_user_update_audit_log: reread the row and hand the sink a future; every failure warns.
+// _schedule_user_update_audit_log: reread the row and hand the sink a future.
 pub async fn schedule_update_audit(
     effects: &dyn UserUpdateEffects,
     existing: Option<&LiteLLMUserTable>,
     written: &WrittenUser<'_>,
     changed_by: Option<&str>,
-) {
+) -> Result<(), UserUpdateError> {
     if written.bare_model {
-        // LiteLLM indexes the bare insert model and raises; betterlite names the same failure and continues.
-        tracing::warn!(
-            user_id = written.user_id,
-            "Failed to create audit log for user: the insert response is a bare model"
-        );
-        return;
+        // LiteLLM's warning subscripts the bare insert row and raises, so the route answers 400.
+        return Err(UserUpdateError::Plain(String::from(
+            "the inserted row cannot be audited",
+        )));
     }
     let Some(updated) = reread_for_audit(effects, written.user_id).await else {
-        return;
+        return Ok(());
     };
     let Some(after_value) = dump_for_audit(&updated, written.user_id) else {
-        return;
+        return Ok(());
     };
     let before_value = match before_for_audit(existing) {
-        BeforeAudit::Stop => return,
+        BeforeAudit::Stop => return Ok(()),
         BeforeAudit::Missing => None,
         BeforeAudit::Value(dump) => Some(dump),
     };
@@ -49,6 +48,7 @@ pub async fn schedule_update_audit(
         before_value,
         after_value,
     );
+    Ok(())
 }
 
 // A missing row skips the audit silently; a failed read warns and skips it.

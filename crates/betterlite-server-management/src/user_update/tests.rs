@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_user_writes::KeyUserWriteError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -14,9 +15,9 @@ use tokio_postgres::NoTls;
 
 use self::support::{admin, execute, parse, postgres_effects};
 use crate::key_create_caller::CreateCaller;
+use crate::key_patch_fields::error::KeyPatchError;
 use crate::user_update::effects::UserUpdateEffects;
-use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::store::WriteFieldsError;
+use crate::user_update::error::UserUpdateError;
 
 mod after;
 mod authz;
@@ -101,13 +102,6 @@ fn nested_row(response: &JsonData) -> &BTreeMap<String, JsonData> {
     data
 }
 
-fn bare_row(response: &JsonData) -> &BTreeMap<String, JsonData> {
-    let JsonData::Object(fields) = response else {
-        panic!("the response is the bare row");
-    };
-    fields
-}
-
 fn assert_prisma_relations(fields: &BTreeMap<String, JsonData>) {
     for name in PRISMA_RELATIONS {
         assert_eq!(
@@ -120,6 +114,7 @@ fn assert_prisma_relations(fields: &BTreeMap<String, JsonData>) {
 
 struct StoredUser {
     alias: Option<String>,
+    password: Option<String>,
     max_budget: Option<String>,
     object_permission_id: Option<String>,
     metadata: Option<String>,
@@ -130,7 +125,7 @@ async fn stored_user(pool: &Pool, user_id: &str) -> StoredUser {
     let client = pool.get().await.expect("a connection");
     let row = client
         .query_opt(
-            r#"SELECT "user_alias", "max_budget"::text, "object_permission_id", "metadata"::text, "max_parallel_requests"::text FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
+            r#"SELECT "user_alias", "password", "max_budget"::text, "object_permission_id", "metadata"::text, "max_parallel_requests"::text FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
             &[&user_id],
         )
         .await
@@ -138,6 +133,7 @@ async fn stored_user(pool: &Pool, user_id: &str) -> StoredUser {
         .expect("the user row");
     StoredUser {
         alias: row.get("user_alias"),
+        password: row.get("password"),
         max_budget: row.get("max_budget"),
         object_permission_id: row.get("object_permission_id"),
         metadata: row.get("metadata"),
@@ -299,16 +295,20 @@ async fn pinned_reserved_metadata_rejected(
     let failure = execute(&reserved, caller, config, None, effects)
         .await
         .expect_err("the reserved metadata field is rejected before the write");
-    let UserUpdateError::Http { status, detail } = failure else {
-        panic!("expected an HTTPException");
+    let UserUpdateError::KeyPatch(error) = &failure else {
+        panic!("the reserved metadata field is a key-patch failure");
     };
-    assert_eq!(status, 400);
+    assert!(matches!(
+        error.as_ref(),
+        KeyPatchError::ImmutableMetadata { field } if field.as_str() == "service_account_id"
+    ));
+    let exception = failure.route_exception();
     assert_eq!(
-        detail,
-        UpdateDetail::Text(String::from(
-            "service_account_id is immutable once set and cannot be changed via update."
-        ))
+        exception.message,
+        "service_account_id is immutable once set and cannot be changed via update."
     );
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.code, "400");
     let untouched = stored_user(pool, "u-2").await;
     assert!(
         untouched
@@ -326,29 +326,27 @@ async fn pinned_email_insert(
     effects: &dyn UserUpdateEffects,
 ) {
     let secret = parse(r#"{"user_email":"secret-new@example.com","password":"N3w!Passw0rd"}"#);
-    let secret_response = execute(&secret, caller, config, None, effects)
+    let secret_failure = execute(&secret, caller, config, None, effects)
         .await
-        .expect("the missing email inserts a user with a password");
-    let secret_row = bare_row(&secret_response);
-    assert_prisma_relations(secret_row);
+        .expect_err("the inserted row cannot be audited, so the insert answers 400");
+    assert!(audit_failure(&secret_failure));
+    let secret_id = user_id_by_email(pool, "secret-new@example.com").await;
     assert_eq!(
-        secret_row.get("password"),
-        Some(&JsonData::Null),
-        "the stored password hash is not returned"
+        secret_id, "00000000-0000-4000-8000-000000000002",
+        "the insert uses the id its constructor generates"
     );
-    delete_user(pool, "00000000-0000-4000-8000-000000000002").await;
+    assert_eq!(
+        stored_user(pool, &secret_id).await.password.as_deref(),
+        Some("hashed"),
+        "the requested password was hashed before the insert"
+    );
+    delete_user(pool, &secret_id).await;
 
     let insert = parse(r#"{"user_email":"brand-new@example.com","user_alias":"New"}"#);
-    let response = execute(&insert, caller, config, None, effects)
+    let failure = execute(&insert, caller, config, None, effects)
         .await
-        .expect("the missing email inserts a user");
-    let row = bare_row(&response);
-    assert_prisma_relations(row);
-    assert_eq!(
-        row.get("password"),
-        Some(&JsonData::Null),
-        "the bare row keeps a null password"
-    );
+        .expect_err("the inserted row cannot be audited, so the insert answers 400");
+    assert!(audit_failure(&failure));
     let inserted = user_id_by_email(pool, "brand-new@example.com").await;
     assert_eq!(
         inserted, "00000000-0000-4000-8000-000000000002",
@@ -358,6 +356,13 @@ async fn pinned_email_insert(
         stored_user(pool, &inserted).await.alias.as_deref(),
         Some("New")
     );
+}
+
+fn audit_failure(failure: &UserUpdateError) -> bool {
+    matches!(
+        failure,
+        UserUpdateError::Plain(message) if message.as_str() == "the inserted row cannot be audited"
+    )
 }
 
 #[tokio::test]
@@ -375,12 +380,12 @@ async fn postgres_failure_effects() {
     let failure = execute(&update, &caller, &config, None, &effects)
         .await
         .expect_err("the user write overflows the pinned column");
-    let UserUpdateError::WriteFields(error) = failure else {
-        panic!("the overflowed column is a row-mapping failure");
+    let UserUpdateError::UserWrite(error) = &failure else {
+        panic!("the overflowing column fails the user write");
     };
     assert!(
-        matches!(error.as_ref(), WriteFieldsError::Column { field } if *field == "max_parallel_requests"),
-        "the overflowing column is named"
+        matches!(error.as_ref(), KeyUserWriteError::Database { .. }),
+        "the pinned int4 column rejects the value the column mapping accepts"
     );
 
     assert_eq!(

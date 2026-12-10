@@ -8,7 +8,7 @@ use crate::user_update::error::UserUpdateError;
 
 use super::{AfterWrite, Written};
 
-// The source's post-write sequence: revocation and audit warn, spend and eviction surface, cache deletes warn.
+// The source's post-write sequence: revocation and cache deletes warn; the rest surfaces.
 pub(super) async fn after_write(
     written: Written,
     context: &AfterWrite<'_>,
@@ -27,7 +27,7 @@ pub(super) async fn after_write(
         },
         changed_by,
     )
-    .await;
+    .await?;
     if context.values.contains_key("spend") {
         context.effects.invalidate_spend(&written.user_id).await?;
     }
@@ -38,7 +38,9 @@ pub(super) async fn after_write(
         context.effects.evict_user(&written.user_id).await?;
     }
     invalidate_entitlements(&written, context).await;
-    Ok(strip_written_response(written))
+    let mut response = written.response;
+    strip_password_from_response(&mut response);
+    Ok(response)
 }
 
 async fn revoke_after_password(written: &Written, context: &AfterWrite<'_>) {
@@ -83,12 +85,4 @@ async fn invalidate_entitlements(written: &Written, context: &AfterWrite<'_>) {
             );
         }
     }
-}
-
-fn strip_written_response(written: Written) -> JsonData {
-    let mut response = written.response;
-    if !written.bare_model {
-        strip_password_from_response(&mut response);
-    }
-    response
 }

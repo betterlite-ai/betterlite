@@ -8,6 +8,7 @@ use crate::user_update::effects::UserUpdateEffects as _;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
 use crate::user_update::tests::fixtures::{Scripted, Step, UpsertedPermission};
 
+use super::audit_failure;
 use super::support::{admin, json, postgres_effects, row, run};
 
 fn http_failure(failure: UserUpdateError) -> (u16, UpdateDetail) {
@@ -60,16 +61,18 @@ async fn empty_selectors_rejected_by_helper() {
 
 async fn empty_id_falls_back_to_email() {
     let fallback = Scripted::connected();
-    run(
+    let failure = run(
         r#"{"user_id":"","user_email":"x@example.com"}"#,
         &admin(),
         &fallback,
     )
     .await
-    .expect("an empty id falls back to the email selector");
+    .expect_err("the missing email inserts, and the inserted row cannot be audited");
+    assert!(audit_failure(&failure));
     let selected = first_selector(&fallback).expect("the lookup ran");
     assert_eq!(selected.0, None);
     assert_eq!(selected.1, Some(String::from("x@example.com")));
+    assert!(fallback.executed("insert"));
 }
 
 fn first_selector(effects: &Scripted) -> Option<(Option<String>, Option<String>)> {
@@ -273,13 +276,14 @@ async fn email_first_match_only() {
 #[tokio::test]
 async fn email_missing_insert() {
     let effects = Scripted::connected();
-    run(
+    let failure = run(
         r#"{"user_email":"new@example.com","user_alias":"N"}"#,
         &admin(),
         &effects,
     )
     .await
-    .expect("a missing email inserts a user");
+    .expect_err("a missing email inserts a user, and the inserted row cannot be audited");
+    assert!(audit_failure(&failure));
 
     assert!(effects.executed("insert"));
     assert!(!effects.executed("update"));
@@ -299,13 +303,14 @@ async fn email_race_second_read() {
     let mut effects = Scripted::connected();
     effects.rows = vec![row(r#"{"user_id":"u-1","user_email":"race@example.com"}"#)];
     effects.second_read = Some(Vec::new());
-    run(
+    let failure = run(
         r#"{"user_email":"race@example.com","user_alias":"A"}"#,
         &admin(),
         &effects,
     )
     .await
-    .expect("the second read's empty result inserts a new user");
+    .expect_err("the second read's empty result inserts, and the inserted row cannot be audited");
+    assert!(audit_failure(&failure));
 
     assert!(effects.executed("insert"));
     assert!(!effects.executed("update"));

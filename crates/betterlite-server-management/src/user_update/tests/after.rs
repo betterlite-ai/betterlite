@@ -177,9 +177,22 @@ fn audit_record(effects: &Scripted) -> Option<(String, Option<String>, Option<St
 #[tokio::test]
 async fn email_insert_audit_warning() {
     let effects = Scripted::connected();
-    run(r#"{"user_email":"audit@example.com"}"#, &admin(), &effects)
+    // LiteLLM's warning call subscripts the bare insert row and raises, so the route answers 400.
+    let failure = run(r#"{"user_email":"audit@example.com"}"#, &admin(), &effects)
         .await
-        .expect("the bare insert response warns instead of raising");
+        .expect_err("the bare insert row fails the audit step instead of scheduling it");
+    assert!(matches!(
+        &failure,
+        UserUpdateError::Plain(message) if message.as_str() == "the inserted row cannot be audited"
+    ));
+    let exception = failure.route_exception();
+    assert_eq!(
+        exception.message,
+        "Authentication Error, the inserted row cannot be audited"
+    );
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param, Some(String::from("None")));
+    assert_eq!(exception.code, "400");
 
     assert!(effects.executed("insert"));
     assert!(!effects.executed("reread"));
@@ -379,7 +392,7 @@ async fn entitlement_failure_continues() {
 #[tokio::test]
 async fn response_password_shapes() {
     nested_dict_response_strips_password().await;
-    bare_insert_response_keeps_password().await;
+    bare_insert_response_is_never_returned().await;
 }
 
 async fn nested_dict_response_strips_password() {
@@ -415,7 +428,7 @@ async fn nested_dict_response_strips_password() {
     );
 }
 
-async fn bare_insert_response_keeps_password() {
+async fn bare_insert_response_is_never_returned() {
     let mut bare = Scripted::connected();
     let mut inserted = BTreeMap::new();
     inserted.insert(
@@ -427,18 +440,17 @@ async fn bare_insert_response_keeps_password() {
         JsonData::String(String::from("hashed")),
     );
     bare.insert_response = Some(JsonData::Object(inserted));
-    let returned = run(
+    let failure = run(
         r#"{"user_email":"bare@example.com","password":"N3w!Passw0rd"}"#,
         &admin(),
         &bare,
     )
     .await
-    .expect("the insert succeeds");
-    // LiteLLM's stripper only handles the dict response; the real inserted row never serializes its password
-    let JsonData::Object(fields) = returned else {
-        panic!("the bare response is an object");
-    };
-    assert!(fields.contains_key("password"));
+    .expect_err("the bare insert row fails the audit step and never reaches the caller");
+    assert!(matches!(
+        &failure,
+        UserUpdateError::Plain(message) if message.as_str() == "the inserted row cannot be audited"
+    ));
 }
 
 #[tokio::test]

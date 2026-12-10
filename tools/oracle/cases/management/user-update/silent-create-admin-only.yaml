@@ -1,4 +1,5 @@
-# An unknown selector is a 404 for non-admins; the admin's same request creates the user.
+# An unknown selector is a 404 for non-admins; for an admin the same request inserts the user, then
+# fails the audit step like the source, so both sides answer 400.
 name: user-update-silent-create-admin-only
 config: |
   general_settings:
@@ -41,9 +42,5 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - pointer: /user_id
-          why: each server generates its own new UUID
-        - pointer: /created_at
-          why: each server stamps the row with its own clock
-        - pointer: /updated_at
-          why: each server stamps the row with its own clock
+        - pointer: /error/message
+          why: betterlite writes its own wording for the audit failure after the insert
