@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use rstest::rstest;
 
 use super::AgentWriteError;
+use crate::agent_endpoints::agent_writes::card::AgentCardMergeError;
 use crate::agent_endpoints::agent_writes::registry::AgentWriteRegistryError;
 use crate::agent_endpoints::identity_admin::error::{Detail, IdentityAdminError};
 use crate::agent_persistence::error::AgentPersistenceError;
@@ -117,6 +118,15 @@ async fn the_database_and_payload_failures_answer_their_statuses() {
 }
 
 #[tokio::test]
+async fn a_card_convert_failure_answers_500_with_its_text() {
+    let source = serde_json::from_str::<u32>("not a number").unwrap_err();
+    let error = AgentWriteError::Card(AgentCardMergeError::Convert(source));
+    let (status, body) = answer(error).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(detail(&body), "the agent card could not be converted");
+}
+
+#[tokio::test]
 async fn only_the_failures_inside_the_route_body_are_unexpected() {
     assert!(
         !AgentWriteError::Persistence(AgentPersistenceError::Conflict("taken")).is_unexpected()
@@ -135,6 +145,12 @@ async fn only_the_failures_inside_the_route_body_are_unexpected() {
     );
     assert!(!AgentWriteError::PayloadTooLarge.is_unexpected());
     assert!(!AgentWriteError::UnreadableCaller.is_unexpected());
+    assert!(
+        !AgentWriteError::NoDatabase {
+            detail: "Prisma client not initialized",
+        }
+        .is_unexpected()
+    );
     assert!(
         AgentWriteError::Persistence(AgentPersistenceError::Database(DbError::NoDbConnected))
             .is_unexpected()
