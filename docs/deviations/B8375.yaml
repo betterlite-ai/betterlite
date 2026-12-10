@@ -1,0 +1,21 @@
+task: B8375
+deviations:
+  - what: "`--log_config`, `--use_queue`, `--test_async` and `--num_requests` are accepted and ignored with a warning naming the flag."
+    why: "They configure uvicorn logging or Python test loops that betterlite does not run; refusing them would break existing launch scripts."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L802-L806
+  - what: Flag names keep LiteLLM's underscores, which clap would otherwise turn into dashes.
+    why: Deployments pass these exact names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L710-L714
+  - what: "With LITELLM_CONFIG_BUCKET_NAME set and neither CONFIG_FILE_PATH nor --config given, PythonHooks has no config path, so an s3:// or gcs:// hook module is refused at load."
+    why: LiteLLM passes the WORKER_CONFIG JSON text as config_file_path in that case. That text is no path and only gets the remote module past the provenance check by accident, so betterlite keeps B8042's refusal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1299-L1313
+  - what: "`--limit_concurrency` is range-checked and dropped; it never reaches the uvicorn settings."
+    why: "LiteLLM hands it to uvicorn, which returns 503 after the limit. The server settings betterlite builds (B4176) carry no concurrency limit yet, so refusing an invalid value beats silently accepting one a server would never apply."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1520-L1522
+  - what: "`--ssl_certfile_path` and `--ssl_keyfile_path` are accepted, announced and turn TLS on in the launch plan, but the file paths reach neither the uvicorn settings nor the alternate launchers."
+    why: "LiteLLM passes ssl_keyfile and ssl_certfile to uvicorn and certfile and keyfile to gunicorn. The settings and lifespan types betterlite's server reads carry only an enabled flag and ciphers, so the handshake has no files to load until those types grow the paths (B8613)."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1529-L1534
+  - what: "`--run_gunicorn`, `--run_hypercorn` and `--run_granian` fail with WorkerLaunchError::UnsupportedRuntime when `--num_workers` is above 1."
+    why: "LiteLLM starts gunicorn with num_workers workers. The native runtime does not fork worker processes yet, and failing loudly beats serving one worker under a flag that promised several."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1549-L1556
+kept_bugs: []
