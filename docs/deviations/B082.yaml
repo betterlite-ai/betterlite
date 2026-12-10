@@ -26,16 +26,16 @@ deviations:
       task's edit_upload_rejections requires the handler detail for plain string uploads.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L313-L318
   - what: >-
-      A non-object JSON body on the generation route, such as [1, 2, 3], answers 500 internal_server_error with
-      param null, code "500" and x-litellm-call-id. LiteLLM's auth dependency treats the parsed body as an object,
-      raises AttributeError on a list, and raises again inside its auth error handler, so the client receives the
-      generic 500 envelope without param, code or call-id, and LiteLLM closes the connection.
+      A JSON array body on the generation route sent as application/json, such as [1, 2, 3], answers B1100's 400
+      invalid_request_error with param request_body and code "400". LiteLLM's auth dependency treats the parsed
+      body as an object, raises AttributeError on a list, and raises again inside its auth error handler, so the
+      client receives the generic 500 envelope without param, code or call-id, and LiteLLM closes the connection.
     why: >-
-      LiteLLM logs the failure as an internal bug (proxy_server.py L2058-L2060) and no working client can rely on a
-      missing error code or a closed connection; the DoD requires the standard envelope, which the route's
-      decode_image_routes and shared error helpers produce. The oracle case runs this step last and compares status
-      and error.type only, so the closed connection cannot break a later request and the fields LiteLLM's crash
-      drops are ignored there.
+      The shared auth-time body decoder B1100 rejects a JSON body that is not an object before any route runs, as
+      B3620 and B3626 record for their routes, and body decoding is out of this task's scope. The oracle case sends
+      the array under application/x-protobuf instead: both proxies' auth reads turn a non-object binary body into
+      an empty object, the array reaches each handler's own JSON parse, and the compared 500 envelope is the one
+      the DoD names (internal_server_error, param null, code "500", x-litellm-call-id).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L221
 kept_bugs:
   - what: >-
