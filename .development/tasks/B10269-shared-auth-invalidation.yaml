@@ -44,6 +44,8 @@ scope:
   - "crates/betterlite-server/src/routes/team_delete.rs"
   - "crates/betterlite-server/src/routes/team_create.rs"
   - crates/betterlite-server/src/state/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
   - crates/betterlite-server/src/state/auth_key_lookup/**
   - crates/betterlite-server/src/state/central_auth_checks/build/stores.rs
   - crates/betterlite-server/src/routes/key_block/**
