@@ -82,7 +82,7 @@ dod:
     proof: [cli-tests, oracle, helper-python]
   - text: The port checks, NUM_WORKERS, the prepared multiprocess folder in run_proxy's env map, the metrics process and the chosen launcher follow run_server.
     proof: [cli-tests, oracle, helper-python]
-  - text: LifespanInputs gets one PythonHooks built from CONFIG_FILE_PATH, else --config, as python_hooks and, through PyStartupHooks over the same Arc, as startup_hooks.
+  - text: LifespanInputs gets one PythonHooks built from CONFIG_FILE_PATH, else --config, as python_hooks and, through PyStartupHooks over the same Arc, as startup_hooks. The startup, shutdown and serve parts come from the CLI root's caller, and main.rs keeps its current serve path until B8613 builds the production parts.
     proof: [cli-tests]
 checks:
   optional: []
@@ -116,6 +116,7 @@ out_of_scope:
   - "Database URL settings, TLS, token auth, migrations and recovery: B710, B711, B712, B051, B717."
   - "The proxy startup and shutdown order after launch: B8374."
   - "The PythonHooks service and the PyStartupHooks adapter: B165 and B8587."
+  - "Production StartupSteps, ShutdownSteps and ProxyServe, and switching main.rs to the CLI root: B8613."
   - "_drop_script_dir_from_sys_path, load_dotenv and json_logs import side effects: Python import machinery; not built."
 pitfalls:
   - The database block runs before the port fallback, so skip_server_startup still runs migrations and the port and metrics checks.
