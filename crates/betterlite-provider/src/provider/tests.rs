@@ -25,6 +25,7 @@ use crate::bedrock_dispatch_contract::Bedrock;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
