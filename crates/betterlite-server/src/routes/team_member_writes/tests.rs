@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
@@ -14,6 +15,20 @@ use super::respond::respond_error;
 use super::service::AddWiring;
 use crate::management_effects::fixtures::harness::actor_auth;
 use crate::routes::tests::state_for;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
+
+#[test]
+fn member_writes_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    let shared = Slot::invalidation(&state).expect("the slot composes");
+    let engine = build(&state);
+    let invalidation = engine
+        .invalidation
+        .as_ref()
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(invalidation, &shared));
+}
 
 // a wrong-typed available_teams setting is a defect, not an absent setting: the add answers the generic 500
 #[tokio::test]

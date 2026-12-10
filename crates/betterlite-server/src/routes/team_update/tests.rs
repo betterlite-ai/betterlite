@@ -32,12 +32,26 @@ use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
 
 const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;
 
 const MOVE: &[u8] = br#"{"team_id":"team-a","organization_id":"org-1"}"#;
 
 const MOVE_NULL_TEAM: &[u8] = br#"{"team_id":"team-null","organization_id":"org-1"}"#;
+
+#[test]
+fn update_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    let shared = Slot::invalidation(&state).expect("the slot composes");
+    let route = TeamUpdateRouteState::build(&state);
+    let invalidation = route
+        .invalidation
+        .as_ref()
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(invalidation, &shared));
+}
 
 fn seed(org_models: &str) -> String {
     format!(

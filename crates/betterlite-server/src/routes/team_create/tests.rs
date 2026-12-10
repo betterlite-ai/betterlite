@@ -45,6 +45,8 @@ use tower::ServiceExt as _;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::budget::{TeamBudgetSelection, TeamBudgetWrites, budget_write_error};
 use super::{actor_name, new_team, respond, routes};
@@ -72,12 +74,16 @@ async fn text_of(response: Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-#[tokio::test]
-async fn engine_builds_the_local_invalidation_stack() {
-    let state = state_for(&empty_config());
+#[test]
+fn create_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    let shared = Slot::invalidation(&state).expect("the slot composes");
     let engine = super::engine::build(&state);
-    assert!(engine.invalidation.is_some());
-    assert!(engine.audit.is_none(), "the empty config has no database");
+    let invalidation = engine
+        .invalidation
+        .as_ref()
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(invalidation, &shared));
 }
 
 #[tokio::test]
