@@ -87,14 +87,35 @@ async fn native_license_checks_and_paid_tier_quotas_are_absent_the_mit_behavior_
 
 use super::fixtures::postgres::Database;
 use super::member::MemberWrite;
-use super::postgres::PostgresSlot;
-use super::{LOCK_KEY, Mutation, SlotBackend as _, SlotError};
+use super::postgres::{Pinned, PostgresSlot};
+use super::{LOCK_KEY, Mutation, SlotBackend as _, SlotError, SlotTransaction as _};
 use betterlite_db::model_secrets::PreparedModel;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use rstest::rstest;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::timeout;
+
+#[rstest]
+#[case::advisory(false)]
+#[case::row(true)]
+#[tokio::test]
+async fn lock_errors_are_propagated(#[case] row_lock: bool) {
+    let db = Database::new().await;
+    let mut session = db.store.session().await.unwrap();
+    let transaction = session.transaction().await.unwrap();
+    transaction.batch_execute("SELECT 1 / 0").await.unwrap_err();
+    let pinned = Pinned {
+        transaction: &transaction,
+    };
+    let outcome = if row_lock {
+        pinned.row_lock("router-1").await
+    } else {
+        pinned.advisory_lock().await
+    };
+    assert!(matches!(outcome, Err(SlotError::Database(_))));
+    transaction.rollback().await.unwrap();
+}
 
 #[rstest]
 #[case::missing_team(Scenario::MissingTeam, 403, "team")]

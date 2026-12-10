@@ -54,27 +54,31 @@ pub struct Pinned<'transaction, 'session> {
     pub transaction: &'transaction Transaction<'session>,
 }
 
+impl Pinned<'_, '_> {
+    async fn acquire(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<(), SlotError> {
+        self.transaction
+            .execute(sql, params)
+            .await
+            .map(|_rows| ())
+            .map_err(|error| SlotError::Database(backend(error)))
+    }
+}
+
 #[async_trait]
 impl SlotTransaction for Pinned<'_, '_> {
     async fn advisory_lock(&self) -> Result<(), SlotError> {
-        self.transaction
-            .query(
-                "SELECT 1 AS locked FROM pg_advisory_xact_lock($1)",
-                &[&LOCK_KEY],
-            )
-            .await
-            .map_err(backend)?;
-        Ok(())
+        self.acquire(
+            "SELECT 1 AS locked FROM pg_advisory_xact_lock($1)",
+            &[&LOCK_KEY],
+        )
+        .await
     }
     async fn row_lock(&self, model_id: &str) -> Result<(), SlotError> {
-        self.transaction
-            .query(
-                "SELECT model_id FROM \"LiteLLM_ProxyModelTable\" WHERE model_id = $1 FOR UPDATE",
-                &[&model_id],
-            )
-            .await
-            .map_err(backend)?;
-        Ok(())
+        self.acquire(
+            "SELECT model_id FROM \"LiteLLM_ProxyModelTable\" WHERE model_id = $1 FOR UPDATE",
+            &[&model_id],
+        )
+        .await
     }
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, SlotError> {
         let row = self.transaction.query_opt(
