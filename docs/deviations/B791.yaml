@@ -40,6 +40,17 @@ deviations:
       B8481's file, which this task may not change. The route's own cache starts empty, so counts
       settled by a limiter without settlement are not visible until that change lands.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L992-L998
+  - what: >-
+      Neither route emits a management success or failure span. The wrapper receives no span transport,
+      because B110's app::callbacks::telemetry composition is not built yet, so a setup whose
+      management tracing logger is configured loses the endpoint span LiteLLM stamps and ends.
+    why: >-
+      The production transport is B110's adapter over B3858's hooks, built over the one configured
+      OTEL logger; building a second lifecycle inside the route would split from that logger, and
+      ServerState has no tracing slot to carry it. The route already passes the caller's parent span,
+      the function name and the projection result, so the span is emitted once B110 supplies the
+      transport and the route is handed it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L669-L752
 kept_bugs:
   - what: >-
       disable_master_key_return only hides the master key when the setting is the literal boolean
