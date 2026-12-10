@@ -109,6 +109,7 @@ pub(crate) fn policy_with_timeout(seconds: u64) -> ProbePolicy {
         max_tokens_reasoning: None,
         timeout: Duration::from_secs(seconds),
         prompt: "test from litellm".to_owned(),
+        deployments: Vec::new(),
     }
 }
 
