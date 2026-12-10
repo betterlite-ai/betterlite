@@ -265,7 +265,7 @@ async fn metadata_replaces_non_object() {
     };
     let fake = FakeEffects {
         connected: true,
-        stored: Some(json(r#"[1,2,3]"#)),
+        stored: Some(json("[1,2,3]")),
         ..FakeEffects::default()
     };
     let request = patch(r#"{"metadata":{"x":1}}"#);
