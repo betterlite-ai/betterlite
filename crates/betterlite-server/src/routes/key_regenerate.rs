@@ -14,6 +14,7 @@ mod reset;
 mod reset_errors;
 mod run;
 mod scheduler;
+mod tests;
 mod wiring;
 
 #[cfg_attr(test, mutants::skip)]
