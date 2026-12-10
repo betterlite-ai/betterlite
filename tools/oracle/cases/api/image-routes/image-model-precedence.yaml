@@ -1,0 +1,109 @@
+kind: http_scenario
+name: image-model-precedence
+config: |-
+  model_list:
+    - model_name: body
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-body
+    - model_name: path
+      litellm_params:
+        model: openai/dall-e-3
+        api_base: "{{upstream}}"
+        api_key: sk-path
+    - model_name: config
+      litellm_params:
+        model: openai/gpt-image-1
+        api_base: "{{upstream}}"
+        api_key: sk-config
+    - model_name: complete
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-complete
+    - model_name: image-model
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-alias
+  general_settings:
+    master_key: sk-test
+    image_generation_model: config
+    completion_model: complete
+  litellm_settings:
+    model_alias_map:
+      config: image-model
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generation-path-beats-the-configured-default
+    request:
+      method: POST
+      path: /openai/deployments/path/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: body, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: generation-config-default-then-the-alias-map
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: body, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: edit-completion-model-beats-the-body-model
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: body}
+          - {name: prompt, text: change}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: edit-completion-model-beats-the-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/path/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: change}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

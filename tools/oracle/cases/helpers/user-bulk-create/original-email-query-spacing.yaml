@@ -1,0 +1,31 @@
+{
+  "kind": "helper",
+  "name": "original-email-query-spacing",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "new",
+          "user_email": " A@X "
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [
+        {
+          "user_id": "old",
+          "user_email": "a@x"
+        }
+      ],
+      "teams": [],
+      "failures": {},
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
