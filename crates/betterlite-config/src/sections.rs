@@ -482,6 +482,7 @@ use crate::api::responses_poll_state;
 use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::search_settings;
 use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
@@ -569,6 +570,7 @@ macro_rules! sections {
 }
 
 sections! {
+    search_settings,
     access_windows, adaptive_classification, admission_control, agent_host_settings, agent_routes, agent_search, agent_tracing,
     aim_inspection, aiohttp_transport_toggle, akto_mirroring, alert_settings,
     alice_conduct_decisions, anthropic_beta_config, anthropic_capability_catalog,

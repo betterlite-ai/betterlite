@@ -4,6 +4,7 @@ pub(super) mod ports;
 mod redis;
 use self::ports::Ports;
 use super::{ParentRoutes, SettingsState};
+use crate::search_settings_routes::state::SearchState;
 use crate::{
     coordination_redis_routes::state::CoordinationRedisRoutesState,
     signup_defaults_routes::testing::{Fixture, support::state},
@@ -56,6 +57,14 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             config: Arc::clone(&signup.config),
             cache_is_redis: false,
             environment: Arc::new(BTreeMap::new()),
+        },
+        search: SearchState {
+            config: Arc::clone(&signup.config),
+            database: signup.database.clone(),
+            runtime: Arc::clone(&signup.runtime),
+            audit: Arc::clone(&signup.audit),
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(10))),
+            reinitialize: Arc::<Ports>::clone(&ports),
         },
         signup,
         allowed_ips: AllowedIpState {

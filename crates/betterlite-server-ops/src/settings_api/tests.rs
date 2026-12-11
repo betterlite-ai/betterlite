@@ -15,6 +15,12 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]
+#[case::semantic_GET("GET", "/get/mcp_semantic_filter_settings")]
+#[case::semantic_PATCH("PATCH", "/update/mcp_semantic_filter_settings")]
+#[case::websearch_GET("GET", "/get/websearch_interception_settings")]
+#[case::websearch_PATCH("PATCH", "/update/websearch_interception_settings")]
+#[case::toolsearch_GET("GET", "/get/mcp_tool_search_settings")]
+#[case::toolsearch_PATCH("PATCH", "/update/mcp_tool_search_settings")]
 #[case::discount_update("PATCH", "/config/cost_discount_config")]
 #[case::margin_read("GET", "/config/cost_margin_config")]
 #[case::unpriced_update("PATCH", "/config/block_requests_for_models_without_pricing")]
