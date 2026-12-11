@@ -1,20 +1,19 @@
-use std::future::Future;
 use std::str;
 use std::time::Duration;
 
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_core::api::studio_bindings::StudioBindingError;
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::operation::image_generation::ImageGenerationResult;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::vertex_errors::map_vertex_exception;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use http::Method;
 use http::header::HeaderMap;
 use indexmap::IndexMap;
@@ -27,23 +26,6 @@ use self::transcription::audio_body;
 
 mod image;
 mod transcription;
-
-// B173's pooled client in production and a scripted answer in tests.
-pub trait StudioMediaTransport: Send + Sync {
-    fn send(
-        &self,
-        request: OutboundRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
-
-impl StudioMediaTransport for ProxiedClient {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        self.send_following(request)
-            .await?
-            .buffered(self.limits.body_bytes)
-            .await
-    }
-}
 
 // A failed Studio media call, as the mounted route answers it: the status and the carried text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +112,7 @@ pub async fn generate_image<Transport>(
     input: &StudioImageInput<'_>,
 ) -> Result<ImageGenerationResult, StudioFailure>
 where
-    Transport: StudioMediaTransport,
+    Transport: TranscriptionTransport,
 {
     let call = image::image_call(settings, input)?;
     let response = send_call(
@@ -168,7 +150,7 @@ pub async fn transcribe<Transport>(
     input: &StudioTranscriptionInput<'_>,
 ) -> Result<StudioTranscriptionReply, StudioFailure>
 where
-    Transport: StudioMediaTransport,
+    Transport: TranscriptionTransport,
 {
     let call = transcription::transcription_call(settings, input)?;
     let body = audio_body(&call)?;
@@ -185,7 +167,7 @@ async fn send_call<'header, Transport, Headers>(
     deadline: Duration,
 ) -> Result<UpstreamResponse, StudioFailure>
 where
-    Transport: StudioMediaTransport,
+    Transport: TranscriptionTransport,
     Headers: IntoIterator<Item = (&'header String, &'header SecretString)>,
 {
     let request = outbound_request(

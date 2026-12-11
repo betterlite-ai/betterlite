@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_core::api::studio_bindings::StudioBindingError;
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,

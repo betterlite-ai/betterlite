@@ -13,6 +13,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::studio_image_generation::settings::DEFAULT_API_BASE as IMAGE_DEFAULT_BASE;
 use http::header::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
@@ -21,10 +22,10 @@ use serde_json::Number;
 
 use crate::studio_dispatch::MODEL_PREFIX;
 
-use super::super::media::{self, StudioMediaTransport};
+use super::super::media;
 use super::{Capture, REJECTED_KEY_REPLY, audio, header, json_body, secret};
 
-impl StudioMediaTransport for Capture {
+impl TranscriptionTransport for Capture {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
         self.reply(request)
     }

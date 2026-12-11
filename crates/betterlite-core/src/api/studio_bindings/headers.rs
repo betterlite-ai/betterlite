@@ -1,13 +1,12 @@
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::StudioBindingError;
+use super::error::StudioBindingError;
 
 // The one header the Studio leaves fill with the API key; the transport must not print it.
 const CREDENTIAL_HEADERS: [&str; 1] = ["x-goog-api-key"];
 
 // The transport's map over a leaf's headers; a credential header is marked sensitive so no client or log writes it out.
-#[must_use]
 pub fn header_map<'header, Entries>(headers: Entries) -> Result<HeaderMap, StudioBindingError>
 where
     Entries: IntoIterator<Item = (&'header String, &'header SecretString)>,

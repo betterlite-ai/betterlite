@@ -3,7 +3,7 @@ use std::fmt::Display;
 
 use betterlite_config::sections::studio_identity::DEFAULT_API_BASE as STUDIO_API_BASE;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
-use betterlite_core::api::studio_bindings::StudioBindingError;
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, NativeImageCall, StudioImageEdit as _,
     StudioImageGeneration as _,

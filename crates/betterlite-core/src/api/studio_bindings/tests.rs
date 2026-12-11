@@ -68,30 +68,10 @@ fn an_edit_reads_every_image_through_the_injected_mime_reader() {
         api_base: None,
     };
     let call = Edit.edit(&request).unwrap();
-    assert_eq!(
-        call.headers
-            .get("image/0")
-            .map(|value| value.expose_secret().as_str()),
-        Some("image/png")
-    );
-    assert_eq!(
-        call.headers
-            .get("image/1")
-            .map(|value| value.expose_secret().as_str()),
-        Some("image/jpeg")
-    );
-    assert_eq!(
-        call.headers
-            .get("image/2")
-            .map(|value| value.expose_secret().as_str()),
-        Some("image/gif")
-    );
-    assert_eq!(
-        call.headers
-            .get("image/3")
-            .map(|value| value.expose_secret().as_str()),
-        Some("image/png")
-    );
+    assert_eq!(call.headers["image/0"].expose_secret(), "image/png");
+    assert_eq!(call.headers["image/1"].expose_secret(), "image/jpeg");
+    assert_eq!(call.headers["image/2"].expose_secret(), "image/gif");
+    assert_eq!(call.headers["image/3"].expose_secret(), "image/png");
 }
 
 #[test]

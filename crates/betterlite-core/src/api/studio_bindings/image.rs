@@ -6,7 +6,7 @@ use secrecy::SecretString;
 
 use crate::api::image_input_options::mime::mime_for_image_type;
 
-use super::StudioBindingError;
+use super::error::StudioBindingError;
 
 pub type ImageParams = Object;
 

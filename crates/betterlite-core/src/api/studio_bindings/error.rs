@@ -20,7 +20,7 @@ impl UnbuiltOperation {
 
     // The answer a deferred operation gives, the way an uninstalled catalog family answers Unavailable.
     #[must_use]
-    pub fn error(self) -> StudioBindingError {
+    pub const fn error(self) -> StudioBindingError {
         StudioBindingError::NotBuilt {
             operation: self.name(),
         }

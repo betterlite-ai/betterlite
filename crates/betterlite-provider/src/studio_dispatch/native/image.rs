@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_core::api::studio_bindings::StudioBindingError;
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, MimeOf, NativeImageCall, StudioImageEdit,
     StudioImageGeneration,
