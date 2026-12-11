@@ -103,6 +103,7 @@ fn mapped_parameters(
         settings: context.settings,
         reasoning: &context.reasoning,
         listed: &listed,
+        supported: &supported,
     })?;
     optional.extend(listed.provider_fields.clone());
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
