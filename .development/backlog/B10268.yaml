@@ -1,13 +1,13 @@
 id: B10268
 milestone: R2 bug fixes
 title: One answer for NULL list columns in a stored team row
-status: todo
+status: done
 depends_on: []
 file: tasks/B10268-null-team-list-columns.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3985

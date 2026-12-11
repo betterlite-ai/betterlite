@@ -1,0 +1,138 @@
+id: B10278
+title: A deployment's request params from litellm_params reach the gateway chat call
+description: >-
+  LiteLLM merges a deployment's litellm_params into the call it makes for that deployment, and the request's own kwargs
+  win key by key (Router._acompletion builds the call from the deployment's litellm_params and the request kwargs;
+  _deployment_params_with_request_reasoning_override, router.py L2461-L2490, runs first). So `temperature: 0.2` and
+  `max_tokens: 50` on a deployment reach the provider unless the client sends its own, and they pass the same
+  supported-params and drop_params handling as a client's value. B10277 builds this for reasoning_effort on the gateway
+  chat route: the config section `deployment_request_params` with `DeploymentRequestParams`, and
+  ChatDeployment.request_params, which ChatExecutor applies before its parameter mapping when the request lacks the key.
+  Every other request param still never reaches the provider on that route.
+
+
+  Extend that mechanism, no second one. DeploymentRequestParams gains the other OpenAI chat request params LiteLLM would
+  merge: temperature, top_p, n, stop, max_tokens, max_completion_tokens, presence_penalty, frequency_penalty, logit_bias,
+  user, response_format, seed, tools, tool_choice, parallel_tool_calls, logprobs, top_logprobs, modalities, prediction,
+  audio, functions, function_call, thinking, web_search_options, service_tier, prompt_cache_key, prompt_cache_retention,
+  safety_identifier, verbosity, store and metadata (OPENAI_CHAT_COMPLETION_PARAMS in
+  crates/betterlite-context/src/non_default_params/names.rs, without the connection keys ChatDeployment already types and
+  without stream and stream_options). Numbers go through crate::resolve's resolve_number, strings through
+  resolve_string, and structured values (stop, logit_bias, response_format, tools, tool_choice, prediction, audio,
+  functions, function_call, thinking, web_search_options, metadata) stay Json; null and absent are None, and a wrong type
+  is a ConfigError naming the path. ChatExecutor fills each key the request doesn't set from the deployment, in the same
+  place and the same way it fills reasoning_effort, and the request keeps every key it sets.
+
+
+  thinking on a deployment brings back the reasoning override B10277 could skip: when the request sets its own
+  reasoning_effort, LiteLLM drops the deployment's thinking, the effort inside its reasoning and output_config carriers
+  and the effort keys in its extra_body before the merge. That logic is params_with_reasoning_override in
+  crates/betterlite-router/src/routing_groups/params.rs, and betterlite-openai can't depend on betterlite-router (the
+  router depends on it). Move the function and its pop_effort_from_nested_carrier helper, which need only JSON maps,
+  down to crates/betterlite-context/src/reasoning_override.rs (both crates already depend on betterlite-context; the
+  skeleton has created that empty module and its pub mod line, so leave lib.rs alone), call it from routing_groups/params.rs and from ChatExecutor's merge, and make
+  crates/betterlite-router/src/complexity_placement/params_on_request.rs call the moved helper instead of its own
+  pop_effort_from_nested_carrier.
+
+
+  What the loader accepts today for a plain openai/ deployment, checked at origin/main: temperature, top_p, max_tokens
+  and metadata are already claimed for every deployment by sections/anthropic_option_primitives.rs,
+  anthropic_completion.rs and bedrock_converse_options.rs, and seed by bedrock_other_image_models.rs, so they load but
+  nothing applies them on this route. Two are claimed with a type that breaks an OpenAI deployment:
+  sections/bedrock_legacy_models/values.rs reads litellm_params.presence_penalty as a map (families.rs's Penalty) and
+  stop as a list of strings, so `presence_penalty: 0.5` or `stop: "END"` on an openai deployment stops loading with a
+  type error. Make those two fields accept the OpenAI shapes too (a number; a string), keeping what the Bedrock legacy
+  families do with their own shape. Every other key in the list above is unclaimed today. Claiming a key in two views is
+  fine; both must accept the same values.
+
+
+  Tests: `sections::deployment_request_params::tests` for every key with its type, null, a wrong type naming the path,
+  and an openai deployment with every key loading through `ConfigLoader::load` without an error;
+  `sections::bedrock_legacy_models::tests` for a numeric presence_penalty and a string stop on an openai deployment; and
+  betterlite-openai chat tests that a deployment's temperature and max_tokens reach the upstream body when the request
+  has none, the request's own temperature wins while the deployment's max_tokens still applies, a param the model
+  doesn't support goes through drop_params like a client's, and a request with its own reasoning_effort drops the
+  deployment's thinking. Move the override's router tests with it into reasoning_override's tests. The oracle cases tools/oracle/cases/chat/deployment-request-params.yaml
+  and deployment-request-params-override.yaml use an openai/gpt-4o deployment with `temperature: 0.2` and
+  `max_tokens: 50`, the second request sending `temperature: 0.9`, and compare the upstream body; copy the shape of
+  tools/oracle/cases/chat/openai-extra-param.yaml. Add config_yaml corpus seeds named deployment-request-params-all-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/deployment_request_params.rs
+    - crates/betterlite-config/src/sections/deployment_request_params/**
+    - crates/betterlite-config/src/sections/bedrock_legacy_models.rs
+    - crates/betterlite-config/src/sections/bedrock_legacy_models/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/deployment-request-params-all-*"
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/**
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-context/src/reasoning_override.rs
+    - crates/betterlite-context/src/reasoning_override/**
+    - crates/betterlite-router/src/routing_groups/params.rs
+    - crates/betterlite-router/src/routing_groups/tests.rs
+    - crates/betterlite-router/src/routing_groups/tests/**
+    - crates/betterlite-router/src/complexity_placement/params_on_request.rs
+    - tools/oracle/cases/chat/deployment-request-params.yaml
+    - tools/oracle/cases/chat/deployment-request-params-override.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2461-L2490
+    why: The deployment's params under the request's, with the reasoning override first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L522
+    why: LiteLLM_Params allows extra keys, so any request param can sit on a deployment.
+dod:
+  - text: The deployment_request_params section claims every listed request param with its type, null and absent are None, and a wrong type stops loading with an error naming the path.
+    proof: [config-tests]
+  - text: An openai deployment with a numeric presence_penalty and a string stop loads, and the Bedrock legacy families keep their own shapes.
+    proof: [bedrock-legacy-tests]
+  - text: On the gateway chat route each deployment param the request doesn't set reaches the provider through the same mapping as a client's, and the request's own keys win.
+    proof: [chat-tests, oracle]
+  - text: A request with its own reasoning_effort drops the deployment's thinking and effort carriers on the chat route, through the one reasoning override now in betterlite-context that the router also calls.
+    proof: [chat-tests, override-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-tests
+      why: a request param claim, its type or its error path is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::deployment_request_params::/) - test(replays_the_config_yaml_corpus)'
+    - id: bedrock-legacy-tests
+      why: the Bedrock legacy view still refuses OpenAI-shaped presence_penalty or stop, or lost its own shapes
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::bedrock_legacy_models::/) - test(replays_the_config_yaml_corpus)'
+    - id: chat-tests
+      why: a deployment param is not applied, overrides the request, or skips the parameter mapping
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/)'
+    - id: override-tests
+      why: the moved reasoning override changed, or the router no longer uses it
+      run: >-
+        cargo nextest run --locked -p betterlite-context -p betterlite-router --no-tests=fail
+        -E 'test(/^reasoning_override::/) | test(/^routing_groups::/) | test(/^complexity_placement::/)'
+    - id: config-corpus
+      why: the new deployment-request-params-all config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/deployment-request-params-all-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases:
+  - tools/oracle/cases/chat/deployment-request-params.yaml
+  - tools/oracle/cases/chat/deployment-request-params-override.yaml
+deviations: []
+out_of_scope:
+  - "stream and stream_options on a deployment: they change the route's answer shape, not one provider param."
+  - "The connection keys (api_base, api_key, api_version, timeout, max_retries, organization, extra_headers), which ChatDeployment and other sections already type."
+  - "Picking the chat deployment from the live router: B9946."
+pitfalls:
+  - The merge is per key, so a request that sets temperature still takes the deployment's max_tokens.
+  - Apply the deployment values before drop_params and the supported-params check; a value added after them skips LiteLLM's drop.
+  - anthropic_option_primitives and the Bedrock sections also read temperature and max_tokens for their providers; leave their settings alone and only make sure every view accepts the same values.
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
