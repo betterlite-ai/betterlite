@@ -533,6 +533,17 @@ async fn accessors_share_the_one_installation() {
     assert_composition_fields_share_slot(&state);
 }
 
+async fn evict_member_budget(state: &Arc<ServerState>) {
+    let invalidation = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the slot hands out its writer");
+    let inflight = MembershipInflight::<()>::default();
+    invalidation
+        .invalidate_team_member_spend(&inflight, "member-owner", "team-red", None)
+        .await
+        .expect("the eviction reaches the shared cache");
+}
+
 // A budget reset evicts the membership the central checks read, not a cache of the route's own.
 #[tokio::test]
 async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
@@ -562,14 +573,7 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
         .expect("the member exists");
     assert_eq!(budget_of(&warmed), Some(Decimal::new(10, 0)));
     update_member_budget(&fixture, "20.0").await;
-    let invalidation = Slot::composed(&state.auth_key_lookup)
-        .map(|composed| Arc::clone(&composed.invalidation))
-        .expect("the slot hands out its writer");
-    let inflight = MembershipInflight::<()>::default();
-    invalidation
-        .invalidate_team_member_spend(&inflight, "member-owner", "team-red", None)
-        .await
-        .expect("the eviction reaches the shared cache");
+    evict_member_budget(&state).await;
     let reset = memberships
         .team_membership("member-owner", "team-red")
         .await
