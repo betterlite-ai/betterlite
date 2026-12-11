@@ -2,7 +2,7 @@ id: B10281
 milestone: R2 bug fixes
 title: Server routes share one audit sink
 status: todo
-depends_on: [B10269, B775]
+depends_on: [B10269, B775, B1222]
 file: tasks/B10281-shared-audit-sink.yaml
 covers: []
 parent: null

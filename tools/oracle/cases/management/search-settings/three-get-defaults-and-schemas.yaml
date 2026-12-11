@@ -1,0 +1,40 @@
+{
+  "kind": "helper",
+  "name": "search-settings-three-get-defaults-and-schemas",
+  "call": {
+    "b1663": {
+      "kind": "Semantic",
+      "body": null,
+      "config": {},
+      "connected": true,
+      "active": false,
+      "admin": true
+    }
+  },
+  "calls": [
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": null,
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
