@@ -39,6 +39,9 @@ description: >-
   operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/image_routes/generation.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production.rs"
+    - "crates/betterlite-provider/src/operation/tests.rs"
     - crates/betterlite-server/src/server/chat_setup/provider_call/**
     - crates/betterlite-server/src/server/chat_setup/provider_call.rs
     - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
