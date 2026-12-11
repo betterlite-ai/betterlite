@@ -19,8 +19,6 @@ use crate::user_delete::hook::CreatedUserDirectory;
 use crate::user_delete::session::UserDeleteSession;
 
 const ORG_ADMIN_ROLE: &str = "org_admin";
-// Prisma hands LiteLLM an empty list for a NULL admins, members or models column, so the decoder sees one too
-const PRISMA_TEAM_LISTS: [&str; 3] = ["admins", "members", "models"];
 
 const ORG_ADMIN_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_OrganizationMembership" AS entry WHERE entry."user_id" = $1 AND entry."user_role" = $2"#;
 const TARGET_ORGS_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_OrganizationMembership" AS entry WHERE entry."user_id" = ANY($1::TEXT[])"#;
@@ -109,23 +107,12 @@ fn decode_token_row(text: &str) -> Result<LiteLLMVerificationToken, TokenDecodeE
     decode_mapping(fields)
 }
 
-fn fill_prisma_team_lists(record: &mut TeamRecord) {
-    for column in PRISMA_TEAM_LISTS {
-        if matches!(record.fields.get(column), Some(JsonData::Null)) {
-            record
-                .fields
-                .insert(String::from(column), JsonData::Array(Vec::new()));
-        }
-    }
-}
-
 fn decode_team_rows(texts: &[String]) -> Result<Vec<LiteLLMTeamTable>, UserDeleteError> {
     let mut teams = Vec::with_capacity(texts.len());
     for text in texts {
-        let Some(mut record) = TeamRecord::parse(text.as_bytes())? else {
+        let Some(record) = TeamRecord::parse(text.as_bytes())? else {
             continue;
         };
-        fill_prisma_team_lists(&mut record);
         let Some(team) = decode_team_record(Some(&record))? else {
             continue;
         };
