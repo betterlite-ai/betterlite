@@ -154,3 +154,10 @@ path = "fuzz_targets/search_settings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "caching_requests_query"
+path = "fuzz_targets/caching_requests_query.rs"
+test = false
+doc = false
+bench = false
