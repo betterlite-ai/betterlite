@@ -80,13 +80,14 @@ impl Gateway {
             }
             thread::park_timeout(Duration::from_millis(250));
         };
-        let log = fs::read_to_string(&self.log_path).map_err(|source| OracleError::ProcessLog {
-            path: self.log_path.clone(),
-            source,
-        })?;
+        let text =
+            fs::read_to_string(&self.log_path).map_err(|source| OracleError::ProcessLog {
+                path: self.log_path.clone(),
+                source,
+            })?;
         // the log is in a temporary folder that CI does not keep, so the error carries its last lines
-        let skipped = log.lines().count().saturating_sub(40);
-        let log = log.lines().skip(skipped).collect::<Vec<_>>().join("\n");
+        let skipped = text.lines().count().saturating_sub(40);
+        let log = text.lines().skip(skipped).collect::<Vec<_>>().join("\n");
         Err(OracleError::ProcessExited { status, log })
     }
 
