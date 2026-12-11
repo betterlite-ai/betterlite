@@ -1,5 +1,16 @@
 #![cfg(test)]
 
+use crate::key_management::error::CaughtFailure;
+use crate::key_management::error::DetailValue;
+use crate::key_patch_fields::fixtures::database::TestDatabase;
+use crate::key_regenerate::tests::log_capture::capture;
+use crate::key_update_write::error::UpdateError;
+use crate::key_update_write::fixtures::harness::Harness;
+use betterlite_server_base::key_fields::shared::hash_token_if_needed;
+use betterlite_server_base::team_access::error::TeamAccessError;
+use secrecy::SecretString;
+use std::collections::BTreeSet;
+
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::key_fields::decode::decode_key_request;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
@@ -7,6 +18,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::request;
+use betterlite_auth::auth_identity::records::Principal;
 
 #[rstest]
 #[case::absent(r#"{"key":"stored-hash"}"#, None)]
@@ -63,7 +75,7 @@ fn bulk_admission(
     #[case] status: u16,
 ) {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -80,7 +92,7 @@ fn bulk_admission(
 #[test]
 fn bulk_exactly_500() {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -97,13 +109,13 @@ use super::error::BulkError;
 use super::{Batch, bulk_update_keys, team::bulk_update_team_keys};
 use betterlite_server_base::key_fields::bulk::BulkUpdateTeamKeysRequest;
 use chrono::Utc;
-use fixtures::{Runtime, principal};
+use fixtures::Runtime;
 use secrecy::ExposeSecret as _;
 
 #[tokio::test]
 async fn bulk_mixed_success() {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -151,7 +163,7 @@ async fn bulk_mixed_success() {
 #[tokio::test]
 async fn result_order() {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -160,9 +172,10 @@ async fn result_order() {
         now: Utc::now(),
     };
     let response = bulk_update_keys(
-        &input(
-            r#"{"keys":[{"key":"fail-a"},{"key":"z"},{"key":"fail-b"},{"key":"a"},{"key":"z"}]}"#,
-        ),
+        &decode_key_request(
+            br#"{"keys":[{"key":"fail-a"},{"key":"z"},{"key":"fail-b"},{"key":"a"},{"key":"z"}]}"#,
+        )
+        .unwrap(),
         &batch,
     )
     .await
@@ -198,7 +211,7 @@ async fn result_order() {
 
 #[test]
 fn duplicate_selection() {
-    let hash = betterlite_server_base::key_fields::shared::hash_token_if_needed("sk-secret");
+    let hash = hash_token_if_needed("sk-secret");
     let ids = vec![
         String::from("sk-secret"),
         hash,
@@ -209,7 +222,7 @@ fn duplicate_selection() {
     assert_eq!(
         unique
             .iter()
-            .map(ExposeSecret::expose_secret)
+            .map(|key| key.expose_secret())
             .collect::<Vec<_>>(),
         ["sk-secret", "other"]
     );
@@ -231,7 +244,7 @@ fn team_selection_required(#[case] document: &str) {
 async fn non_admin_selection_denied() {
     let mut runtime = Runtime::default();
     runtime.deny = true;
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -239,9 +252,12 @@ async fn non_admin_selection_denied() {
         database: true,
         now: Utc::now(),
     };
-    let data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
-    ))
+    let data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
     assert!(matches!(error, BulkError::Http { status: 403, .. }));
@@ -257,7 +273,7 @@ async fn team_failure_uses_snapshot() {
     runtime.rows = vec![fixtures::stored(
         r#"{"token":"fail","team_id":"t","key_alias":"before","organization_id":"org","policies":["p"],"aliases":"{\"alias\":\"model\"}"}"#,
     )];
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -265,9 +281,12 @@ async fn team_failure_uses_snapshot() {
         database: true,
         now: Utc::now(),
     };
-    let data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","key_ids":["fail","missing","fail"],"update_fields":{"tags":[]}}"#,
-    ))
+    let data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","key_ids":["fail","missing","fail"],"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     let response = bulk_update_team_keys(&data, &batch).await.unwrap();
     assert_eq!(response.total_requested, 2);
@@ -306,7 +325,7 @@ async fn team_failure_uses_snapshot() {
 async fn failure_refetch_swallowed() {
     let mut runtime = Runtime::default();
     runtime.refetch_error = true;
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -326,11 +345,11 @@ async fn failure_refetch_swallowed() {
 
 #[tokio::test]
 async fn partial_db_failure() {
-    let mut harness = crate::key_update_write::fixtures::harness::Harness::new().await;
+    let mut harness = Harness::new().await;
     harness.existing = None;
     harness.database.execute(r#"ALTER TABLE "LiteLLM_VerificationToken" ADD CONSTRAINT reject_budget CHECK (max_budget IS DISTINCT FROM 13)"#,&[]).await;
     let runtime = fixtures::PostgresRuntime(harness);
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -352,18 +371,18 @@ async fn partial_db_failure() {
     let budget: Decimal =
         serde_json::from_str(&serde_json::to_string(failed.0.get("max_budget").unwrap()).unwrap())
             .unwrap();
-    assert_eq!(budget, Decimal::from(10));
+    assert_eq!(budget, Decimal::from(10_u32));
     let final_row = runtime.0.database.key_row("stored-hash").await.unwrap();
     let final_budget: Decimal =
         serde_json::from_str(&serde_json::to_string(final_row.get("max_budget").unwrap()).unwrap())
             .unwrap();
-    assert_eq!(final_budget, Decimal::from(20));
+    assert_eq!(final_budget, Decimal::from(20_u32));
     runtime.0.database.close().await;
 }
 
 #[tokio::test]
 async fn team_all_active() {
-    let database = crate::key_patch_fields::fixtures::database::TestDatabase::start().await;
+    let database = TestDatabase::start().await;
     database
         .execute(
             r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN blocked BOOLEAN"#,
@@ -400,14 +419,11 @@ async fn team_all_active() {
     )
     .await
     .unwrap();
-    let names: std::collections::BTreeSet<&str> = explicit
+    let names: BTreeSet<&str> = explicit
         .iter()
         .map(|row| row.row.token.as_ref().unwrap().expose_secret())
         .collect();
-    assert_eq!(
-        names,
-        std::collections::BTreeSet::from(["blocked", "equal", "expired"])
-    );
+    assert_eq!(names, BTreeSet::from(["blocked", "equal", "expired"]));
     database.close().await;
 }
 
@@ -419,7 +435,7 @@ async fn team_all_active() {
 async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
     let mut runtime = Runtime::default();
     runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#)];
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -427,9 +443,10 @@ async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
         database: true,
         now: Utc::now(),
     };
-    let mut data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","key_ids":["same"],"update_fields":{"tags":[]}}"#,
-    ))
+    let mut data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(br#"{"team_id":"t","key_ids":["same"],"update_fields":{"tags":[]}}"#)
+            .unwrap(),
+    )
     .unwrap();
     data.key_ids = Some(vec![String::from("same"); count]);
     let outcome = bulk_update_team_keys(&data, &batch).await;
@@ -448,7 +465,7 @@ async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
 async fn team_all_over_limit() {
     let mut runtime = Runtime::default();
     runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 501];
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -456,9 +473,12 @@ async fn team_all_over_limit() {
         database: true,
         now: Utc::now(),
     };
-    let data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
-    ))
+    let data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
     assert!(matches!(error, BulkError::Http { status: 400, .. }));
@@ -466,48 +486,45 @@ async fn team_all_over_limit() {
 }
 
 #[rstest]
-#[case::http_dict(crate::key_management::error::DetailValue::Error(String::from("detail")))]
-#[case::http_string(crate::key_management::error::DetailValue::Text(String::from("detail")))]
-fn failure_http_detail(#[case] detail: crate::key_management::error::DetailValue) {
-    let error = BulkError::from(crate::key_update_write::error::UpdateError::Http {
+#[case::http_dict(DetailValue::Error(String::from("detail")))]
+#[case::http_string(DetailValue::Text(String::from("detail")))]
+fn failure_http_detail(#[case] detail: DetailValue) {
+    let error = BulkError::from(UpdateError::Http {
         status: 400,
         detail,
     });
-    let failed = super::failure::failed(secrecy::SecretString::from("key"), &error, None);
+    let failed = super::failure::failed(SecretString::from("key"), &error, None);
     assert_eq!(failed.failed_reason, "detail");
     assert!(failed.key_info.is_none());
 }
 
 #[test]
 fn failure_proxy_message() {
-    let access = betterlite_server_base::team_access::error::TeamAccessError::NotTeamMember {
+    let access = TeamAccessError::NotTeamMember {
         team_id: String::from("t"),
         route: String::from("/key/update"),
     };
     let proxy = access.proxy_exception().unwrap();
     let message = proxy.message.clone();
-    let failure = crate::key_management::error::CaughtFailure::Proxy(Box::new(proxy));
-    let error = BulkError::from(crate::key_update_write::error::UpdateError::Validation(
-        failure,
-    ));
-    let failed = super::failure::failed(secrecy::SecretString::from(""), &error, None);
+    let failure = CaughtFailure::Proxy(Box::new(proxy));
+    let error = BulkError::from(UpdateError::Validation(failure));
+    let failed = super::failure::failed(SecretString::from(""), &error, None);
     assert_eq!(failed.failed_reason, message);
 }
 
 #[test]
 fn bulk_logs_redacted() {
-    let (capture, _guard) =
-        crate::key_regenerate::tests::log_capture::capture(tracing::Level::ERROR);
+    let (captured, _guard) = capture(tracing::Level::ERROR);
     let key = "sk-very-secret-credential";
-    let hash = betterlite_server_base::key_fields::shared::hash_token_if_needed(key);
-    let detail = crate::key_management::error::DetailValue::Error(format!("rejected {key} {hash}"));
-    let error = BulkError::from(crate::key_update_write::error::UpdateError::Http {
+    let hash = hash_token_if_needed(key);
+    let detail = DetailValue::Error(format!("rejected {key} {hash}"));
+    let error = BulkError::from(UpdateError::Http {
         status: 400,
         detail,
     });
-    let failure = super::failure::failed(secrecy::SecretString::from(key), &error, None);
+    let failure = super::failure::failed(SecretString::from(key), &error, None);
     assert_eq!(failure.failed_reason, "rejected [redacted] [redacted]");
-    let text = capture.contents();
+    let text = captured.contents();
     assert!(text.contains("a bulk key update failed"));
     assert!(!text.contains(key));
     assert!(!text.contains(&hash));
@@ -517,7 +534,7 @@ fn bulk_logs_redacted() {
 #[tokio::test]
 async fn passthrough_before_empty() {
     let runtime = Runtime::default();
-    let mut identity = principal();
+    let mut identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     identity.roles.clear();
     let batch = Batch {
         runtime: &runtime,
@@ -538,7 +555,7 @@ async fn passthrough_before_empty() {
 #[tokio::test]
 async fn empty_team_still_authorizes() {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -546,9 +563,12 @@ async fn empty_team_still_authorizes() {
         database: true,
         now: Utc::now(),
     };
-    let data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
-    ))
+    let data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
     assert!(matches!(error, BulkError::Http { status: 404, .. }));
@@ -560,7 +580,7 @@ async fn empty_team_still_authorizes() {
 
 #[tokio::test]
 async fn native_executor_ports() {
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     fixtures::native::exercise(&identity).await;
 }
 
@@ -568,7 +588,7 @@ async fn native_executor_ports() {
 async fn team_all_exactly_500() {
     let mut runtime = Runtime::default();
     runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 500];
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -576,9 +596,12 @@ async fn team_all_exactly_500() {
         database: true,
         now: Utc::now(),
     };
-    let data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
-    ))
+    let data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     let response = bulk_update_team_keys(&data, &batch).await.unwrap();
     assert_eq!(response.total_requested, 500);
@@ -601,7 +624,7 @@ async fn team_all_exactly_500() {
 #[tokio::test]
 async fn team_admission_order(#[case] database: bool, #[case] team_id: &str, #[case] status: u16) {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,
@@ -609,9 +632,12 @@ async fn team_admission_order(#[case] database: bool, #[case] team_id: &str, #[c
         database,
         now: Utc::now(),
     };
-    let mut data = BulkUpdateTeamKeysRequest::read(&input(
-        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
-    ))
+    let mut data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
     .unwrap();
     data.team_id = team_id.to_owned();
     let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
@@ -621,7 +647,7 @@ async fn team_admission_order(#[case] database: bool, #[case] team_id: &str, #[c
 
 #[tokio::test]
 async fn team_scan_caps_at_501() {
-    let database = crate::key_patch_fields::fixtures::database::TestDatabase::start().await;
+    let database = TestDatabase::start().await;
     database
         .execute(
             r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN blocked BOOLEAN"#,
@@ -667,7 +693,7 @@ async fn team_scan_caps_at_501() {
 #[tokio::test]
 async fn team_input_limit_even_all() {
     let runtime = Runtime::default();
-    let identity = principal();
+    let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
         principal: &identity,

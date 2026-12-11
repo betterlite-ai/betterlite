@@ -15,7 +15,7 @@ pub enum BulkError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(transparent)]
-    Update(#[source] Box<UpdateError>),
+    Update(Box<UpdateError>),
     #[error(transparent)]
     Guard(#[from] ManagementGuardError),
     #[error("batch count cannot be represented")]

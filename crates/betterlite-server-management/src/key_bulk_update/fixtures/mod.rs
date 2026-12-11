@@ -3,8 +3,8 @@ use super::super::{
 };
 use crate::key_patch_fields::Row;
 use async_trait::async_trait;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_repository::decode::decode_mapping;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -83,9 +83,7 @@ impl BulkRuntime for Runtime {
     }
 }
 
-pub(super) fn principal() -> Principal {
-    serde_json::from_str(r#"{"principal_type":"human","subject":"actor","auth_method":"api_key","roles":["platform_admin"]}"#).unwrap()
-}
+pub(super) const PRINCIPAL: &str = r#"{"principal_type":"human","subject":"actor","auth_method":"api_key","roles":["platform_admin"]}"#;
 
 mod postgres;
 pub(super) use postgres::PostgresRuntime;
@@ -93,6 +91,6 @@ pub(super) mod native;
 
 pub(super) fn stored(document: &str) -> StoredKey {
     let snapshot: Row = serde_json::from_str(document).unwrap();
-    let row = betterlite_db::key_repository::decode::decode_mapping(snapshot.clone()).unwrap();
+    let row = decode_mapping(snapshot.clone()).unwrap();
     StoredKey { row, snapshot }
 }
