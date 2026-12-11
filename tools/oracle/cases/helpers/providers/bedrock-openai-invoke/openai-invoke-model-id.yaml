@@ -1,0 +1,323 @@
+{
+  "kind": "helper",
+  "name": "openai-invoke-model-id",
+  "call": {
+    "bedrock_openai_invoke": {
+      "catalog": [],
+      "action": "url",
+      "surface": "invoke",
+      "model": "bedrock/openai/model",
+      "base": null,
+      "options": {
+        "aws_bedrock_runtime_endpoint": "https://proxy.test"
+      },
+      "requested": {},
+      "stream": false,
+      "mode": "sync",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "headers": {},
+      "api_key": null,
+      "bearer": null,
+      "fields": null,
+      "metadata": {},
+      "global_drop": false,
+      "drop_params": false,
+      "replace_tokens": false,
+      "supports_reasoning": true,
+      "data_urls": {}
+    }
+  },
+  "calls": [
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "bedrock/openai/model",
+        "base": "https://api.test/",
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": true,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "openai/model",
+        "base": null,
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "openai/model",
+        "base": "https://api.test/",
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": true,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "bedrock/openai/invoke/model",
+        "base": null,
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "bedrock/openai/invoke/model",
+        "base": "https://api.test/",
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": true,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "other/model",
+        "base": null,
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "other/model",
+        "base": "https://api.test/",
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": true,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "bedrock/openai/arn:aws:bedrock:eu-west-1:123:imported-model/abc",
+        "base": null,
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "url",
+        "surface": "invoke",
+        "model": "bedrock/openai/arn:aws:bedrock:eu-west-1:123:imported-model/abc",
+        "base": "https://api.test/",
+        "options": {
+          "aws_bedrock_runtime_endpoint": "https://proxy.test"
+        },
+        "requested": {},
+        "stream": true,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    }
+  ],
+  "env": {
+    "AWS_REGION_NAME": "us-west-2",
+    "AWS_EC2_METADATA_DISABLED": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}
