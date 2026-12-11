@@ -11,6 +11,9 @@ use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::identity_grants::records::UserQuery;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_db_teams::ResolvedTeam;
+use betterlite_auth::jwt_key_resolution::ports::{
+    KeyCreator as _, MappingCache as _, MappingWrite as _, NewKey, NewMapping,
+};
 use betterlite_auth::jwt_provisioning::objects::ObjectRequest;
 use betterlite_auth::jwt_team_authorization::managed::Delegation;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
@@ -264,4 +267,94 @@ async fn production_admin_header_attaches_cached_team() {
         attached.team.fields.base.team_alias.as_deref(),
         Some("Tenant")
     );
+}
+
+#[tokio::test]
+async fn production_key_resolution_installs_database_services() {
+    let mut config = empty_config();
+    config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
+    config
+        .sections
+        .jwt_settings
+        .virtual_keys
+        .virtual_key_claim_field = Some(String::from("sub"));
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/test"));
+    let state = state_for(&config);
+    state.jwt_auth.install(&state).await.unwrap();
+    let services = state
+        .jwt_key_resolution
+        .services
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert!(services.source.is_some());
+    services
+        .cache
+        .set("mapping-key", "mapping-value", 60.0)
+        .await
+        .unwrap();
+    assert_eq!(
+        services.cache.get("mapping-key").await.as_deref(),
+        Some("mapping-value")
+    );
+    services.cache.delete("mapping-key").await.unwrap();
+    assert!(services.cache.get("mapping-key").await.is_none());
+}
+
+#[tokio::test]
+async fn production_key_resolution_keeps_unconfigured_writes_failing() {
+    let mut config = empty_config();
+    config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
+    config
+        .sections
+        .jwt_settings
+        .virtual_keys
+        .virtual_key_claim_field = Some(String::from("sub"));
+    let state = state_for(&config);
+    state.jwt_auth.install(&state).await.unwrap();
+    let services = state
+        .jwt_key_resolution
+        .services
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert!(services.source.is_none());
+    let key_error = services
+        .keys
+        .create(NewKey {
+            team_id: None,
+            user_id: Some("mapping-user"),
+            organization_id: None,
+            agent_id: None,
+            metadata_claim_field: "sub",
+            metadata_claim_value: "mapping-user",
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        format!("{key_error}"),
+        "JWT auto-registration needs a database"
+    );
+    let mapping_error = services
+        .mappings
+        .create(NewMapping {
+            jwt_issuer: "",
+            jwt_claim_name: "sub",
+            jwt_claim_value: "mapping-user",
+            token: "mapping-hash",
+            created_by: "mapping-user",
+            updated_by: "mapping-user",
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mapping_error.message, "No connected db.");
+    let delete_error = services
+        .mappings
+        .delete_key("mapping-hash")
+        .await
+        .unwrap_err();
+    assert_eq!(delete_error.message, "No connected db.");
 }
