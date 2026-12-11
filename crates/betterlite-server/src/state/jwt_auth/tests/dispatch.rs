@@ -219,3 +219,66 @@ async fn production_jwt_projects_reuse_the_central_cache() {
         .unwrap();
     assert_eq!(row, project);
 }
+
+const DATABASE_URL: &str = "postgresql://localhost:1/test";
+
+#[tokio::test]
+async fn database_composition_installs_the_managed_agent_lookup() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
+    let state = state_for(&config);
+    let mut ports = Ports::default();
+    complete(&state, &mut ports).unwrap();
+    assert!(ports.agents.is_some());
+}
+
+#[tokio::test]
+async fn composition_without_a_database_installs_no_managed_agent_lookup() {
+    let state = state_for(&empty_config());
+    let mut ports = Ports::default();
+    complete(&state, &mut ports).unwrap();
+    assert!(ports.agents.is_none());
+}
+
+#[tokio::test]
+async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
+    let body = format!("{{\"keys\":[{}]}}", include_str!("../fixtures/key.json"));
+    let jwks = serve(
+        reply("200 OK", &[("content-type", "application/json")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut config = empty_config();
+    config.sections.jwt_verification.audience = Some(String::from("litellm-proxy"));
+    config.sections.jwt_keys.public_key_url = Some(format!("http://{}/jwks", jwks.address));
+    config.sections.jwt_team_authorization.enforce_rbac = false;
+    config.sections.jwt_settings.scopes.team_model_access = false;
+    config.sections.jwt_settings.teams.team_id_jwt_field = None;
+    config.sections.jwt_settings.claims.user_id_jwt_field = None;
+    config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
+    let state = state_for(&config);
+    state.jwt_auth.install(&state).await.unwrap();
+    assert!(state.auth_backend_dispatch.ports().agents.is_some());
+    let request = RequestContext {
+        route: "/v1/chat/completions",
+        method: Some("POST"),
+        headers: &IndexMap::new(),
+        query: &BTreeMap::new(),
+        body: &serde_json::from_str(r#"{"model":"gpt-4"}"#).unwrap(),
+    };
+    let Outcome::Authenticated(auth) = dispatch_jwt(
+        JwtDispatch {
+            token: SecretString::from(include_str!("../fixtures/token.txt")),
+            request,
+            database: true,
+        },
+        &state.auth_backend_dispatch.ports(),
+        &state.auth_backend_dispatch.settings,
+    )
+    .await
+    .unwrap();
+    let view: AuthView = serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
+    assert_eq!(view.user_role, "internal_user");
+    assert_eq!(view.jwt_claims.sub, "user-1");
+    jwks.finish().unwrap();
+}

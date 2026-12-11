@@ -8,6 +8,7 @@ use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::build::tracker;
 use crate::state::end_user_identity::{production_cache, production_end_users, user_lookup};
+use betterlite_auth::agent_store::cache::ManagementObjectCache;
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -33,16 +34,20 @@ pub(crate) struct Built {
     pub memberships: Arc<MembershipLookup>,
     pub teams: Arc<TeamLookup>,
     pub central: Arc<CentralPorts>,
+    pub store: Option<Arc<PostgresStore>>,
+    pub cache: Option<Arc<dyn ManagementObjectCache>>,
 }
 
 pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>> {
     let store = cli_writer_store(state);
+    let agent_client = store.clone();
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
     let cache = Slot::composed(&state.auth_key_lookup)
         .map(|ports| Arc::clone(&ports.cache))
         .or_else(|| production_cache(&settings.cache))
         .ok_or_else(|| errors::missing("JWT auth cache could not be built"))?;
+    let agent_cache: Arc<dyn ManagementObjectCache> = Arc::<GatewayCache>::clone(&cache);
     let users = user_lookup(store.as_ref(), &cache, settings, tasks)
         .ok_or_else(|| errors::missing("JWT user lookup could not be built"))?;
     let central = state
@@ -70,6 +75,8 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         memberships,
         teams,
         central,
+        store: agent_client,
+        cache: Some(agent_cache),
     })
 }
 

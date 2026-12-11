@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::budget_services::BudgetServices;
 use crate::state::ServerState;
+use crate::state::auth_backend_dispatch::StoreAgentIdentity;
 use crate::state::jwt_provisioning::build::build;
 use async_trait::async_trait;
 use betterlite_auth::auth_backend_dispatch::errors;
@@ -32,6 +33,14 @@ pub(super) fn complete(
     ports: &mut Ports,
 ) -> Result<(), Box<AuthFailure>> {
     let built = build(state)?;
+    if state.auth_backend_dispatch.database {
+        ports.agents.get_or_insert_with(|| {
+            Arc::new(StoreAgentIdentity {
+                client: built.store.clone(),
+                cache: built.cache.clone(),
+            })
+        });
+    }
     ports.models.get_or_insert_with(|| {
         Arc::new(Models {
             resolver: Arc::clone(&state.auth_request_models.resolver),
