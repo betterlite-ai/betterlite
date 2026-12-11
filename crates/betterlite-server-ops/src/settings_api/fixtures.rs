@@ -3,6 +3,8 @@
 pub(super) mod ports;
 mod redis;
 use self::ports::Ports;
+use crate::prompt_cache_routes::fixtures::{Mode, routes as prompt_cache_routes};
+
 use super::{ParentRoutes, SettingsState};
 use crate::search_settings_routes::state::SearchState;
 use crate::vault_config_routes::tests::fixtures::Fixture as VaultFixture;
@@ -42,6 +44,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     let (ui, theme, banner) = management(&ports);
     let (allowed_ips, sso) = access(&ports);
     SettingsState {
+        prompt_cache: prompt_cache_routes(Mode::Ready),
         parent: ParentRoutes {
             estimates: Router::new().route("/cost/estimate", post(|| async { "estimates" })),
             compliance: Router::new()
