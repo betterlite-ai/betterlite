@@ -9,7 +9,7 @@ use crate::key_update_write::fixtures::harness::Harness;
 use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use secrecy::SecretString;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::future::pending;
 use std::sync::Mutex;
@@ -337,10 +337,12 @@ async fn partial_db_failure() {
     let budget: Decimal =
         serde_json::from_str(&serde_json::to_string(&failed.0["max_budget"]).unwrap()).unwrap();
     assert_eq!(budget, Decimal::from(10_u32));
+    assert_eq!(failed.0["metadata"], JsonData::Object(BTreeMap::new()));
     let final_row = runtime.0.database.key_row("stored-hash").await.unwrap();
     let final_budget: Decimal =
         serde_json::from_str(&serde_json::to_string(&final_row["max_budget"]).unwrap()).unwrap();
     assert_eq!(final_budget, Decimal::from(20_u32));
+    assert_eq!(final_row["metadata"], JsonData::Object(BTreeMap::new()));
     runtime.0.database.close().await;
 }
 
