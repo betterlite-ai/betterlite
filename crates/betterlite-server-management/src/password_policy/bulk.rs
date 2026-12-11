@@ -45,7 +45,7 @@ pub async fn validate_passwords_bulk(
         .buffered(MAX_CONCURRENT_LOOKUPS)
         .collect()
         .await;
-    let mut screened = verdicts
+    let screened = verdicts
         .iter_mut()
         .filter(|verdict| verdict.error.is_none());
     for (verdict, is_breached) in screened.zip(breached) {
