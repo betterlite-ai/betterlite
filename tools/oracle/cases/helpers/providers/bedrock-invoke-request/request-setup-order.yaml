@@ -73,6 +73,26 @@
                 }
               ],
               "litellm_params": {
+                "custom_prompt_dict": 0
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "ai21.j2",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "litellm_params": {
                 "custom_prompt_dict": null
               }
             }

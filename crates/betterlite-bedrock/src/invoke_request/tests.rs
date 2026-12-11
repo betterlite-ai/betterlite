@@ -65,6 +65,7 @@ fn request_setup_order() {
     // A falsey custom_prompt_dict counts as absent, so the provider's own conversion runs.
     for params in [
         r#"{"custom_prompt_dict":{}}"#,
+        r#"{"custom_prompt_dict":0}"#,
         r#"{"custom_prompt_dict":null}"#,
         "{}",
     ] {
