@@ -142,8 +142,8 @@ pub enum OracleError {
     ProcessSpawn(#[source] io::Error),
     #[error("cannot synchronize LiteLLM environment: {0}")]
     ProcessSync(#[source] io::Error),
-    #[error("gateway exited before readiness: {0}")]
-    ProcessExited(ExitStatus),
+    #[error("gateway exited before readiness: {status}; the end of its log:\n{log}")]
+    ProcessExited { status: ExitStatus, log: String },
     #[error("gateway did not become ready within 120 seconds")]
     ProcessTimeout,
     #[error("gateway request failed while waiting for readiness: {source}")]
