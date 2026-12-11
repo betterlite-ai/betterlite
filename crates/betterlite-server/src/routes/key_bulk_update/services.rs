@@ -28,8 +28,7 @@ pub(super) fn resolve(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
 ) -> Result<Services, BulkError> {
-    let unavailable = UNAVAILABLE;
-    let store = cli_writer_store(state).ok_or(unavailable)?;
+    let store = cli_writer_store(state).ok_or(UNAVAILABLE)?;
     let central = state
         .virtual_key_auth
         .central_ports

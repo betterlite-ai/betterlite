@@ -41,25 +41,26 @@ use betterlite_server_management::{
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
 
+type RequestParts = (
+    Option<Extension<AuthContext>>,
+    Extension<TaskTracker>,
+    OriginalUri,
+    HeaderMap,
+    Option<Extension<Arc<KeyHooks>>>,
+    Option<Extension<Arc<dyn UpdatedDelivery>>>,
+);
+
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn handle(
     State(state): State<Arc<ServerState>>,
-    (context, Extension(tasks), OriginalUri(uri), headers, hooks, delivery): (
-        Option<Extension<AuthContext>>,
-        Extension<TaskTracker>,
-        OriginalUri,
-        HeaderMap,
-        Option<Extension<Arc<KeyHooks>>>,
-        Option<Extension<Arc<dyn UpdatedDelivery>>>,
-    ),
+    (context, Extension(tasks), OriginalUri(uri), headers, hooks, delivery): RequestParts,
     body: Bytes,
 ) -> Response {
     let Some(Extension(identity)) = context else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    let auth = match default_management_auth(identity.principal.source_key.0.as_ref()) {
-        Ok(auth) => auth,
-        Err(_) => return authentication_error(&AuthenticationFailure::Missing),
+    let Ok(auth) = default_management_auth(identity.principal.source_key.0.as_ref()) else {
+        return authentication_error(&AuthenticationFailure::Missing);
     };
     let value = match decode_key_request(&body) {
         Ok(value) => value,

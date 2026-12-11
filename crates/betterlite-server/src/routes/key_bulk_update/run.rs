@@ -1,4 +1,5 @@
 use super::{
+    effects,
     policy::Policy,
     services::{self, Services},
 };
@@ -170,7 +171,7 @@ impl Executor<'_> {
                 context: &model_context,
             },
         };
-        self.with_models(deps, &teams).await
+        effects::with_models(self, deps, &teams).await
     }
 
     #[cfg_attr(test, mutants::skip)]

@@ -25,104 +25,104 @@ use betterlite_server_management::{
     },
 };
 use std::sync::Arc;
-impl Executor<'_> {
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) async fn with_models(
-        &self,
-        deps: &PatchDeps<'_>,
-        teams: &TeamServices<'_>,
-    ) -> Result<BulkUpdateKeyResponse, BulkError> {
-        let models = ModelRepository::new(
-            deps.client,
-            redis_config_change_publisher(None),
-            None,
-            StoredCipher {
-                settings: self.state.config.general_settings.cipher.clone(),
-                nonces: OsNonces,
-                diagnostics: TracingDiagnostics,
-            },
-        );
-        let deployments =
-            DeploymentSet::from_config(&self.state.config).map_err(|_source| UNAVAILABLE)?;
-        self.with_writes(deps, teams, (&models, &deployments)).await
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    async fn with_writes(
-        &self,
-        deps: &PatchDeps<'_>,
-        teams: &TeamServices<'_>,
-        models: (&ModelRepository<'_>, &DeploymentSet),
-    ) -> Result<BulkUpdateKeyResponse, BulkError> {
-        let cipher = StoredCipher {
-            settings: self.state.config.general_settings.cipher.clone(),
+#[cfg_attr(test, mutants::skip)]
+pub(super) async fn with_models(
+    executor: &Executor<'_>,
+    deps: &PatchDeps<'_>,
+    teams: &TeamServices<'_>,
+) -> Result<BulkUpdateKeyResponse, BulkError> {
+    let models = ModelRepository::new(
+        deps.client,
+        redis_config_change_publisher(None),
+        None,
+        StoredCipher {
+            settings: executor.state.config.general_settings.cipher.clone(),
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
-        };
-        let jitter = SystemJitter::try_new().map_err(|_source| UNAVAILABLE)?;
-        let writes = WritePorts {
-            clock: &SystemWriteClock,
-            jitter: &jitter,
-            pause: &TokioPause,
-            sink: &Diagnostics,
-        };
-        let composed = Slot::composed(&self.state.auth_key_lookup).ok_or(UNAVAILABLE)?;
-        let publish = PublishTasks::default();
-        self.with_effects(
-            deps,
-            teams,
-            (&cipher, &writes, &publish),
-            (models, composed.invalidation.as_ref()),
-        )
-        .await
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    async fn with_effects(
-        &self,
-        deps: &PatchDeps<'_>,
-        teams: &TeamServices<'_>,
-        ports: EffectPorts<'_>,
-        views: EffectViews<'_>,
-    ) -> Result<BulkUpdateKeyResponse, BulkError> {
-        let groups = PostgresKeyMembership {
-            client: deps.client,
-        };
-        let events = SupervisedUpdateEvents {
-            tasks: self.call.tasks,
-            delivery: Arc::clone(self.call.delivery),
-        };
-        let effects = ServerEffects {
-            store: &self.services.store,
-            writes: ports.1,
-            cipher: ports.0,
-            clock: KeyClock {
-                now: deps.clocks.reset_now,
-                reset: deps.reset,
-                database: deps.timezones,
-            },
-            flags: FeatureFlags {
-                otel_v2_enabled: false,
-            },
-            models: Some(views.0.0),
-            configured: Some(&views.0.1.catalog),
-            registry: &[],
-            invalidation: views.1,
-            tasks: ports.2,
-            endpoint: None::<&Arc<RedisAuthPubSub>>,
-            groups: &groups,
-            group_cache: views.1,
-            events: &events,
-        };
-        self.with_runtime(deps, teams, &effects).await
-    }
+        },
+    );
+    let deployments =
+        DeploymentSet::from_config(&executor.state.config).map_err(|_source| UNAVAILABLE)?;
+    with_writes(executor, deps, teams, (&models, &deployments)).await
 }
-type EffectPorts<'a> = (
-    &'a StoredCipher<OsNonces, TracingDiagnostics>,
-    &'a WritePorts<'a>,
-    &'a PublishTasks,
+
+#[cfg_attr(test, mutants::skip)]
+async fn with_writes(
+    executor: &Executor<'_>,
+    deps: &PatchDeps<'_>,
+    teams: &TeamServices<'_>,
+    models: (&ModelRepository<'_>, &DeploymentSet),
+) -> Result<BulkUpdateKeyResponse, BulkError> {
+    let cipher = StoredCipher {
+        settings: executor.state.config.general_settings.cipher.clone(),
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    };
+    let jitter = SystemJitter::try_new().map_err(|_source| UNAVAILABLE)?;
+    let writes = WritePorts {
+        clock: &SystemWriteClock,
+        jitter: &jitter,
+        pause: &TokioPause,
+        sink: &Diagnostics,
+    };
+    let composed = Slot::composed(&executor.state.auth_key_lookup).ok_or(UNAVAILABLE)?;
+    let publish = PublishTasks::default();
+    with_effects(
+        executor,
+        deps,
+        teams,
+        (&cipher, &writes, &publish),
+        (models, composed.invalidation.as_ref()),
+    )
+    .await
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn with_effects(
+    executor: &Executor<'_>,
+    deps: &PatchDeps<'_>,
+    teams: &TeamServices<'_>,
+    ports: EffectPorts<'_>,
+    views: EffectViews<'_>,
+) -> Result<BulkUpdateKeyResponse, BulkError> {
+    let groups = PostgresKeyMembership {
+        client: deps.client,
+    };
+    let events = SupervisedUpdateEvents {
+        tasks: executor.call.tasks,
+        delivery: Arc::clone(executor.call.delivery),
+    };
+    let effects = ServerEffects {
+        store: &executor.services.store,
+        writes: ports.1,
+        cipher: ports.0,
+        clock: KeyClock {
+            now: deps.clocks.reset_now,
+            reset: deps.reset,
+            database: deps.timezones,
+        },
+        flags: FeatureFlags {
+            otel_v2_enabled: false,
+        },
+        models: Some(views.0.0),
+        configured: Some(&views.0.1.catalog),
+        registry: &[],
+        invalidation: views.1,
+        tasks: ports.2,
+        endpoint: None::<&Arc<RedisAuthPubSub>>,
+        groups: &groups,
+        group_cache: views.1,
+        events: &events,
+    };
+    executor.with_runtime(deps, teams, &effects).await
+}
+
+type EffectPorts<'effects> = (
+    &'effects StoredCipher<OsNonces, TracingDiagnostics>,
+    &'effects WritePorts<'effects>,
+    &'effects PublishTasks,
 );
-type EffectViews<'a> = (
-    (&'a ModelRepository<'a>, &'a DeploymentSet),
-    &'a AuthInvalidation,
+type EffectViews<'effects> = (
+    (&'effects ModelRepository<'effects>, &'effects DeploymentSet),
+    &'effects AuthInvalidation,
 );

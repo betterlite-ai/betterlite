@@ -43,8 +43,8 @@ impl PermissionGrants for Policy<'_> {
         &self,
         permission: &mut JsonData,
         team: Option<&TeamFields>,
-        admin: bool,
-        existing: Option<&ObjectPermissionGrants>,
+        is_proxy_admin: bool,
+        existing_key_permission: Option<&ObjectPermissionGrants>,
     ) -> Result<(), CaughtFailure> {
         let reads = GrantReads {
             client: Some(self.client),
@@ -52,27 +52,33 @@ impl PermissionGrants for Policy<'_> {
             rows: Some(self.rows),
             unified: None,
         };
-        validate_key_servers(Some(permission), team, reads, admin, existing)
-            .await
-            .map_err(|error| match error {
-                KeyServersError::Denied(denial) => grant_failure(GateError::Denied(denial)),
-                KeyServersError::Requested(_)
-                | KeyServersError::TeamRead(_)
-                | KeyServersError::Resolve(_)
-                | KeyServersError::Cleanup(_)
-                | KeyServersError::Grandfather(_) => exception(error.to_string()),
-            })
+        validate_key_servers(
+            Some(permission),
+            team,
+            reads,
+            is_proxy_admin,
+            existing_key_permission,
+        )
+        .await
+        .map_err(|error| match error {
+            KeyServersError::Denied(denial) => grant_failure(GateError::Denied(denial)),
+            KeyServersError::Requested(_)
+            | KeyServersError::TeamRead(_)
+            | KeyServersError::Resolve(_)
+            | KeyServersError::Cleanup(_)
+            | KeyServersError::Grandfather(_) => exception(error.to_string()),
+        })
     }
     async fn validate_grant(
         &self,
         grant: Grant,
         permission: Option<&JsonData>,
         team: Option<&TeamFields>,
-        admin: bool,
+        is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
         let outcome = match grant {
-            Grant::SearchTools => validate_search_tools(permission, team, admin),
-            Grant::VectorStores => validate_vector_stores(permission, team, admin),
+            Grant::SearchTools => validate_search_tools(permission, team, is_proxy_admin),
+            Grant::VectorStores => validate_vector_stores(permission, team, is_proxy_admin),
         };
         outcome.map_err(grant_failure)
     }
