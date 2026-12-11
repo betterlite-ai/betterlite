@@ -9,7 +9,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
@@ -25,6 +25,8 @@ use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, T
 use http::{HeaderMap, HeaderName, HeaderValue};
 use jiff::Timestamp;
 use uuid::Uuid;
+
+use crate::studio_dispatch::MODEL_PREFIX;
 
 use super::body;
 use super::error::{envelope, warn_rejection};
@@ -48,18 +50,19 @@ where
         serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
-    let optional_params = mapped_options(
-        &non_default,
-        &request.model,
-        settings,
-        runtime.catalog.as_ref(),
-    )?;
-    let litellm_params: Object =
+    // the server marks a gemini/ deployment with that prefix, and LiteLLM's get_llm_provider strips it
+    let (model, capability_provider) = match request.model.strip_prefix(MODEL_PREFIX) {
+        Some(model) => (model, VertexCapabilityProvider::Gemini),
+        None => (request.model.as_str(), provider(request.entry)),
+    };
+    let optional_params = mapped_options(&non_default, model, settings, runtime.catalog.as_ref())?;
+    let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
+    litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
     let extra_headers = BTreeMap::new();
     let call = GeminiCall {
-        provider: provider(request.entry),
-        model: &request.model,
+        provider: capability_provider,
+        model,
         messages: &messages,
         optional_params: &optional_params,
         litellm_params: &litellm_params,
