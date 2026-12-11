@@ -15,6 +15,7 @@ use betterlite_server_spend::cost_settings_routes::port as cost;
 use rstest::rstest;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    slice,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -147,7 +148,10 @@ async fn shared_reload_preserves_values_and_effects(#[case] enabled: bool) {
     ips::ConfigOverlayPort::save_config(&ip, shared.config.clone())
         .await
         .unwrap();
-    assert_eq!(*effects.ips.lock().unwrap(), [shared.config.clone()]);
+    assert_eq!(
+        effects.ips.lock().unwrap().as_slice(),
+        slice::from_ref(&shared.config)
+    );
     let reload = ReloadOverlay(Arc::<Fixture>::clone(&shared));
     sso::ConfigOverlayPort::reload_config(&reload)
         .await
