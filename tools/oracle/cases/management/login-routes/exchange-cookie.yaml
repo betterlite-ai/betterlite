@@ -1,8 +1,17 @@
 kind: http_scenario
 name: login-routes-exchange-cookie
-config: "model_list: []\ngeneral_settings:\n  master_key: oracle-master\n  control_plane_url:\
-  \ https://cp.example\n  password_policy_check_breached_passwords: false\n  database_url:\
-  \ \"{{postgres}}\"\n  coordination_redis:\n    url: \"{{redis}}\"\n"
+# The fixture database ships the pinned schema before the gateway boots, exactly as the
+# simple-case fixture does, so LiteLLM must not run its migration resolver against it.
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+    control_plane_url: https://cp.example
+    password_policy_check_breached_passwords: false
+    disable_prisma_schema_update: true
+    database_url: "{{postgres}}"
+    coordination_redis:
+      url: "{{redis}}"
 env:
   UI_USERNAME: admin
   UI_PASSWORD: master
