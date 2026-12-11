@@ -1,0 +1,8 @@
+model_list:
+  - model_name: bad-model
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: k
+      mock_timeout: True
+      timeout: 60
+      rpm: 1000

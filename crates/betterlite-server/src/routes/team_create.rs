@@ -204,7 +204,7 @@ async fn finish(
     );
     let backend = PostgresTeamCreate {
         store: parts.store.as_ref(),
-        cache: run.engine.invalidation.as_ref(),
+        cache: run.engine.invalidation.as_deref(),
         member_settings: &run.engine.member_settings,
         member_params: run.engine.member_params.as_ref(),
         member_budget: selection,
