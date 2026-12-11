@@ -1,7 +1,6 @@
 import asyncio
 from logging import WARNING, Handler, LogRecord, Logger, getLogger
 from typing import Final, Literal
-from unittest.mock import patch
 
 from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException
 from litellm.proxy.auth import handle_jwt
@@ -113,12 +112,13 @@ class Resolve:
         logging = ProxyLogging(user_api_key_cache=cache)
         logger: Logger = getLogger(PROXY_LOGGER)
         logger.addHandler(self.warnings)
+        # each helper call runs in its own process, so the loader assignment needs no restore
+        handle_jwt.get_user_object = self.absent_user
         try:
-            with patch.object(handle_jwt, "get_user_object", self.absent_user):
-                if self.input.get("mode", "compose") == "resolve_identity":
-                    payload = await self.resolved(handler, cache, logging)
-                else:
-                    payload = await self.composed(handler, cache, logging)
+            if self.input.get("mode", "compose") == "resolve_identity":
+                payload = await self.resolved(handler, cache, logging)
+            else:
+                payload = await self.composed(handler, cache, logging)
         finally:
             logger.removeHandler(self.warnings)
         return payload
