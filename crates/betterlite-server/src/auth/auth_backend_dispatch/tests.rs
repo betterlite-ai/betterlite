@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::agent_identity::error::AgentIdentityError;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend as JwtBackend, AuthError, AuthenticatedKey, BACKEND_MISSING, Ports, RequestContext,
+    AuthBackend as JwtBackend, AuthError, AuthenticatedKey, Ports, RequestContext,
 };
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -107,7 +107,10 @@ async fn jwt_without_license() {
     let StageFailure::Credential(CredentialStage::BackendDispatch, exception) = failure else {
         panic!("the backend-dispatch stage owns the failure");
     };
-    assert_eq!(exception.message, BACKEND_MISSING);
+    assert_eq!(
+        exception.message,
+        "general_settings.enable_jwt_auth is set but no JWT verifier was configured"
+    );
     assert_eq!(exception.error_type, "internal_server_error");
     assert_eq!(exception.code, "500");
     assert_eq!(exception.param, None);

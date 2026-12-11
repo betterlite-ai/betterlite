@@ -141,7 +141,7 @@ fn tenant_result() -> BuilderResult {
         end_user_id: None,
         token: SecretString::from("resolved-key".to_owned()),
         team_membership: None,
-        claims: serde_json::from_str("{}").unwrap(),
+        claims: serde_json::from_str(r#"{"sub":"user-1"}"#).unwrap(),
         agent_id: None,
         managed: None,
     }

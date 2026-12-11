@@ -41,6 +41,11 @@ impl Slot {
         if self.installed.load(Ordering::Acquire) {
             return Ok(());
         }
+        // a backend another composition installed is the dispatch's answer, and this slot leaves it alone
+        if state.auth_backend_dispatch.ports().backend.is_some() {
+            self.installed.store(true, Ordering::Release);
+            return Ok(());
+        }
         let ports = compose(state)?;
         state
             .auth_backend_dispatch
