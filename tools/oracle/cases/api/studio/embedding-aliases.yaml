@@ -1,0 +1,87 @@
+kind: http_scenario
+name: studio-embedding-aliases
+config: |-
+  model_list:
+    - model_name: studio-embed
+      litellm_params:
+        model: gemini/text-embedding-004
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+steps:
+  - name: v1-embeddings
+    request:
+      method: POST
+      path: /v1/embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-v1}
+      body:
+        model: studio-embed
+        input: [hello, world]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+            - {values: [0.3, 0.4]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: embeddings-alias
+    request:
+      method: POST
+      path: /embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-alias}
+      body:
+        model: studio-embed
+        input: [hello, world]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+            - {values: [0.3, 0.4]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: engines-route
+    request:
+      method: POST
+      path: /engines/studio-embed/embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-engines}
+      body:
+        model: studio-embed
+        input: [hello, world]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+            - {values: [0.3, 0.4]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: deployments-route
+    request:
+      method: POST
+      path: /openai/deployments/studio-embed/embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-deployments}
+      body:
+        model: studio-embed
+        input: [hello, world]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+            - {values: [0.3, 0.4]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]

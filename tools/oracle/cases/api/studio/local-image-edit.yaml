@@ -1,0 +1,23 @@
+kind: helper
+name: studio-local-image-edit
+call:
+  b035:
+    op: image_edit
+    environment: {gemini_api_key: studio-key}
+    model: gemini-2.5-flash-image
+    prompt: add a hat
+    image: "89504e470d0a1a0a"
+calls:
+  - b035:
+      op: image_edit
+      environment: {gemini_api_key: studio-key}
+      model: gemini-2.5-flash-image
+      prompt: brighten the sky
+      image: "ffd8ffe000104a4649460001"
+  - b035:
+      op: image_edit
+      environment: {gemini_api_key: studio-key}
+      model: gemini-2.5-flash-image
+      image: "89504e470d0a1a0a"
+env: {}
+compare: {ignore: []}
