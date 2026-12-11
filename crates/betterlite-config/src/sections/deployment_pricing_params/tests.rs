@@ -162,6 +162,19 @@ fn a_radix_price_names_its_path() {
 }
 
 #[test]
+fn a_leading_zero_integer_reads_as_decimal_text() {
+    let source = "\
+model_list:
+  - model_name: leading-zero
+    litellm_params:
+      model: openai/leading-zero
+      cost_per_second: 010
+";
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(loaded.deployments[0].per_second, Some(money("10")));
+}
+
+#[test]
 fn a_tiered_pricing_table_is_kept_with_every_tier() {
     let source = "\
 model_list:
