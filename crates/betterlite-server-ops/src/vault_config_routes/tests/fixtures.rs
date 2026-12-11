@@ -58,11 +58,13 @@ pub(crate) struct Store {
 impl ConfigOverrideStore for Store {
     async fn upsert_config_override(
         &self,
-        kind: &str,
-        value: &str,
+        config_type: &str,
+        config_value: &str,
     ) -> Result<(), ConfigOverrideStoreError> {
-        assert_eq!(kind, "hashicorp_vault");
-        *self.row.lock().unwrap() = Some(serde_json::from_str(value).unwrap());
+        if config_type != "hashicorp_vault" {
+            return Err(ConfigOverrideStoreError::Table(TableError::MissingRow));
+        }
+        *self.row.lock().unwrap() = Some(serde_json::from_str(config_value).unwrap());
         Ok(())
     }
 }
@@ -108,7 +110,7 @@ impl HttpExchange for Exchange {
         })
     }
     fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        panic!("async probe must not block")
+        Err(HttpError::BlockingInAsyncRuntime)
     }
 }
 pub(crate) struct Control {
@@ -129,15 +131,19 @@ impl SecretManagerSelection for Control {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        assert_eq!(kind, KeyManagementSystem::HashicorpVault);
+        if kind != KeyManagementSystem::HashicorpVault {
+            return Err(SecretManagerInitError {
+                message: "unexpected manager".to_owned(),
+            });
+        }
         let transport = VaultHttpTransport {
             exchange: Arc::<Exchange>::clone(&self.exchange),
             tls: TlsVerification::Enabled,
         };
         let client =
             HashicorpSecretManager::new(&environment.values, transport, Arc::new(Instant::now))
-                .map_err(|_| SecretManagerInitError {
-                    message: "secret initialization detail".to_owned(),
+                .map_err(|source| SecretManagerInitError {
+                    message: format!("secret initialization detail: {source}"),
                 })?;
         self.client = Some(Arc::new(client));
         Ok(())
@@ -226,7 +232,7 @@ pub(crate) async fn request(
         .await
         .unwrap();
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let reply: JsonValue = serde_json::from_slice(&bytes).unwrap();
     if status == 200 && method != "GET" {
         assert_eq!(reply["status"], "success");

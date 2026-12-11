@@ -29,5 +29,7 @@ pub fn router(state: VaultState) -> Router {
     ] {
         routes = routes.route(path, on(method, handle).layer(Extension(action)));
     }
-    routes.layer(DefaultBodyLimit::max(65536)).with_state(state)
+    routes
+        .layer(DefaultBodyLimit::max(0x0001_0000))
+        .with_state(state)
 }

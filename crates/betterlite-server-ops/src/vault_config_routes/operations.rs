@@ -89,27 +89,28 @@ pub(super) async fn save(
 pub(super) async fn delete(state: &VaultState, actor: &Actor) -> Result<Success, RouteError> {
     let database = state.database.as_ref().ok_or(RouteError::NoDatabase)?;
     let row = database.read().await?;
-    let before = match row.as_ref().filter(|value| !value.is_null()) {
-        Some(stored) => decode_stored_override(stored, KIND)
-            .ok()
-            .map(|values| decrypt_env(&values, &state.cipher)),
-        None => None,
-    };
+    let before = row
+        .as_ref()
+        .filter(|value| !value.is_null())
+        .and_then(|stored| {
+            decode_stored_override(stored, KIND)
+                .ok()
+                .map(|values| decrypt_env(&values, &state.cipher))
+        });
     let deleted = database.delete().await?;
-    {
-        let mut runtime = state.runtime.lock().unwrap_or_else(PoisonError::into_inner);
-        let snapshot = runtime.environment.snapshot();
-        let Runtime {
-            environment,
-            marker,
-            control,
-        } = &mut *runtime;
-        let mut bridge = ControlBridge {
-            control: control.as_mut(),
-            environment: &snapshot,
-        };
-        clear_hashicorp_vault_state(environment, marker, &mut bridge);
-    }
+    let mut runtime = state.runtime.lock().unwrap_or_else(PoisonError::into_inner);
+    let snapshot = runtime.environment.snapshot();
+    let Runtime {
+        environment,
+        marker,
+        control,
+    } = &mut *runtime;
+    let mut bridge = ControlBridge {
+        control: control.as_mut(),
+        environment: &snapshot,
+    };
+    clear_hashicorp_vault_state(environment, marker, &mut bridge);
+    drop(runtime);
     if deleted {
         audit(state, actor, AuditAction::Deleted, before.as_ref(), None);
     }
@@ -172,8 +173,10 @@ fn initialize(state: &VaultState, values: &Object) -> Result<(), RouteError> {
         runtime
             .environment
             .apply(&project_environment(KIND, &previous));
+        drop(runtime);
         return Err(RouteError::Initialize(source));
     }
+    drop(runtime);
     Ok(())
 }
 

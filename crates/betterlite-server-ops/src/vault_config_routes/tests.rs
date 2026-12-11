@@ -34,6 +34,23 @@ async fn merge_encrypt_mask_and_audit() {
         .0,
         200
     );
+    assert_saved_state(&fixture);
+    let (_, read) = request(&app, "GET", PATH, "").await;
+    assert_eq!(read["config_type"], "hashicorp_vault");
+    assert_eq!(read["values"]["vault_addr"], "https://vault");
+    assert_ne!(read["values"]["vault_token"], "secret-token");
+    assert_eq!(read["values"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        read["field_schema"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        13
+    );
+    assert_update_audits(&fixture);
+}
+
+fn assert_saved_state(fixture: &Fixture) {
     let stored = fixture.store.row.lock().unwrap().clone().unwrap();
     assert!(!stored.to_string().contains("secret-token"));
     assert!(!stored.to_string().contains("https://vault"));
@@ -49,18 +66,9 @@ async fn merge_encrypt_mask_and_audit() {
             .vault_last_config,
         Some(stored)
     );
-    let (_, read) = request(&app, "GET", PATH, "").await;
-    assert_eq!(read["config_type"], "hashicorp_vault");
-    assert_eq!(read["values"]["vault_addr"], "https://vault");
-    assert_ne!(read["values"]["vault_token"], "secret-token");
-    assert_eq!(read["values"].as_object().unwrap().len(), 2);
-    assert_eq!(
-        read["field_schema"]["properties"]
-            .as_object()
-            .unwrap()
-            .len(),
-        13
-    );
+}
+
+fn assert_update_audits(fixture: &Fixture) {
     let audits = fixture.audit.0.lock().unwrap();
     assert_eq!(audits.len(), 2);
     assert_eq!(audits[0].action, AuditAction::Created);
@@ -74,6 +82,7 @@ async fn merge_encrypt_mask_and_audit() {
             .to_string()
             .contains("secret-token")
     );
+    drop(audits);
 }
 
 #[rstest]
@@ -105,6 +114,7 @@ async fn stored_presence_controls_fallback(
                 .to_string()
                 .contains("vault_token")
         );
+        drop(audits);
     } else {
         assert!(fixture.audit.0.lock().unwrap().is_empty());
     }
@@ -211,6 +221,7 @@ async fn delete_twice_clears_and_audits_once() {
     let runtime = fixture.state.runtime.lock().unwrap();
     assert!(runtime.marker.vault_last_config.is_none());
     assert!(runtime.control.vault_client().is_none());
+    drop(runtime);
     let audits = fixture.audit.0.lock().unwrap();
     assert_eq!(audits.len(), 2);
     assert_eq!(audits[1].action, AuditAction::Deleted);
@@ -218,6 +229,7 @@ async fn delete_twice_clears_and_audits_once() {
         audits[1].before_value,
         Some(JsonValue::String(r#"{"config":{}}"#.to_owned()))
     );
+    drop(audits);
 }
 
 #[tokio::test]
@@ -235,7 +247,8 @@ async fn active_probe_uses_login_namespace() {
             "HCP_VAULT_TOKEN".to_owned(),
             Some("changed-token".to_owned()),
         );
-    }
+        drop(runtime)
+    };
     assert_eq!(
         request(&app, "POST", PROBE_PATH, r#"{"url":"https://attacker"}"#)
             .await
@@ -256,6 +269,7 @@ async fn active_probe_uses_login_namespace() {
     assert_eq!(calls[0].max_response_bytes, MAX_RESPONSE_BYTES);
     assert_eq!(calls[0].tls, TlsVerification::Enabled);
     assert!(calls[0].certificate.is_none());
+    drop(calls);
 }
 
 #[rstest]
@@ -286,13 +300,13 @@ async fn request_body_is_bounded() {
         .oneshot(
             Request::post(PATH)
                 .extension(master_caller())
-                .body(Body::from(vec![b' '; 65537]))
+                .body(Body::from(vec![b' '; 0x0001_0001]))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 413);
-    drop(to_bytes(response.into_body(), 65536).await.unwrap());
+    drop(to_bytes(response.into_body(), 0x0001_0000).await.unwrap());
 }
 
 #[rstest]
