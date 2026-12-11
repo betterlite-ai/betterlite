@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_prompts::arguments::json::{Json, Object};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::error::{StudioBindingError, UnbuiltOperation};
@@ -25,7 +26,7 @@ impl StudioImageEdit for Edit {
     ) -> Result<NativeImageCall, StudioBindingError> {
         let mut headers = BTreeMap::new();
         for (index, image) in request.images.iter().enumerate() {
-            headers.insert(format!("image/{index}"), mime_of(image).to_owned());
+            headers.insert(format!("image/{index}"), SecretString::from(mime_of(image)));
         }
         Ok(NativeImageCall {
             url: request.model.clone(),
@@ -68,19 +69,27 @@ fn an_edit_reads_every_image_through_the_injected_mime_reader() {
     };
     let call = Edit.edit(&request).unwrap();
     assert_eq!(
-        call.headers.get("image/0").map(String::as_str),
+        call.headers
+            .get("image/0")
+            .map(|value| value.expose_secret().as_str()),
         Some("image/png")
     );
     assert_eq!(
-        call.headers.get("image/1").map(String::as_str),
+        call.headers
+            .get("image/1")
+            .map(|value| value.expose_secret().as_str()),
         Some("image/jpeg")
     );
     assert_eq!(
-        call.headers.get("image/2").map(String::as_str),
+        call.headers
+            .get("image/2")
+            .map(|value| value.expose_secret().as_str()),
         Some("image/gif")
     );
     assert_eq!(
-        call.headers.get("image/3").map(String::as_str),
+        call.headers
+            .get("image/3")
+            .map(|value| value.expose_secret().as_str()),
         Some("image/png")
     );
 }

@@ -20,7 +20,6 @@ use betterlite_provider::studio_dispatch::native::transcription::{
 };
 use betterlite_vertex::studio_image_generation::settings::DEFAULT_API_BASE;
 use betterlite_vertex::studio_image_generation::settings::Settings as ImageSettings;
-use betterlite_vertex::studio_interactions::credentials::RequestHeaders;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -134,7 +133,8 @@ fn image_call(result: Result<NativeImageCall, StudioBindingError>) -> HelperResu
     let call = result.map_err(|error| studio_error("ValueError", &error))?;
     let body =
         serde_json::from_slice(&call.body).map_err(|error| studio_error("ConfigError", &error))?;
-    Ok(json!({ "url": call.url, "headers": call.headers, "body": body }))
+    let headers = rendered_headers(&call.headers);
+    Ok(json!({ "url": call.url, "headers": headers, "body": body }))
 }
 
 fn transcribe(case: &TranscriptionCase) -> HelperResult {
@@ -178,9 +178,12 @@ fn body_of(call: &TranscriptionCall) -> Result<Value, Box<HelperError>> {
 }
 
 // The wire headers of a Studio request, with each secret exposed as the text the request carries.
-fn rendered_headers(headers: &RequestHeaders) -> BTreeMap<String, String> {
+fn rendered_headers<'header, I>(headers: I) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = (&'header String, &'header SecretString)>,
+{
     headers
-        .iter()
+        .into_iter()
         .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
         .collect()
 }

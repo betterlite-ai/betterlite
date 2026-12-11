@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_core::api::studio_bindings::StudioBindingError;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,
 };
@@ -454,11 +455,15 @@ fn image_generation_prefers_the_call_key_over_the_gemini_environment_key() {
         "https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict"
     );
     assert_eq!(
-        call.headers.get("x-goog-api-key").map(String::as_str),
+        call.headers
+            .get("x-goog-api-key")
+            .map(|value| value.expose_secret().as_str()),
         Some("call-key")
     );
     assert_eq!(
-        call.headers.get("Content-Type").map(String::as_str),
+        call.headers
+            .get("Content-Type")
+            .map(|value| value.expose_secret().as_str()),
         Some("application/json")
     );
     let body: StudioObject = serde_json::from_slice(&call.body).unwrap();
@@ -472,7 +477,9 @@ fn image_generation_falls_back_to_the_gemini_environment_key() {
     };
     let call = adapter.generate(&generation_request(None)).unwrap();
     assert_eq!(
-        call.headers.get("x-goog-api-key").map(String::as_str),
+        call.headers
+            .get("x-goog-api-key")
+            .map(|value| value.expose_secret().as_str()),
         Some("environment-key")
     );
 }
@@ -484,6 +491,31 @@ fn image_generation_without_any_key_names_the_missing_environment_variable() {
     };
     let error = adapter.generate(&generation_request(None)).unwrap_err();
     assert_eq!(error.to_string(), "GEMINI_API_KEY is not set");
+}
+
+// The transport's map marks the key it carries, and the Content-Type beside it stays printable.
+#[test]
+fn the_image_transport_map_marks_the_studio_key_sensitive() {
+    let adapter = GeminiImages {
+        settings: image_settings(Some("studio-key")),
+    };
+    let call = adapter.generate(&generation_request(None)).unwrap();
+    let headers = call.header_map().unwrap();
+    assert!(headers.get("x-goog-api-key").unwrap().is_sensitive());
+    assert!(!headers.get("Content-Type").unwrap().is_sensitive());
+}
+
+// A leaf failure keeps its own credential type and message, so a caller can still tell it from a body failure.
+#[test]
+fn an_image_credential_failure_stays_a_typed_binding_error() {
+    let adapter = GeminiImages {
+        settings: image_settings(None),
+    };
+    let error = adapter.generate(&generation_request(None)).unwrap_err();
+    let StudioBindingError::Credential { source } = error else {
+        panic!("a missing Studio key must stay a credential error");
+    };
+    assert_eq!(source.to_string(), "GEMINI_API_KEY is not set");
 }
 
 #[test]
@@ -505,7 +537,9 @@ fn image_edits_read_their_mime_through_the_core_injection() {
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
     );
     assert_eq!(
-        call.headers.get("x-goog-api-key").map(String::as_str),
+        call.headers
+            .get("x-goog-api-key")
+            .map(|value| value.expose_secret().as_str()),
         Some("studio-key")
     );
     let body = String::from_utf8(call.body).unwrap();
