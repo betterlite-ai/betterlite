@@ -24,7 +24,9 @@ use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest, EncodingFor
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonObject};
 use betterlite_prompts::arguments::json::{Json, Object as StudioObject};
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
-use betterlite_vertex::studio_image_generation::settings::Settings as ImageSettings;
+use betterlite_vertex::studio_image_generation::settings::{
+    DEFAULT_API_BASE, Settings as ImageSettings,
+};
 use betterlite_vertex::studio_interactions::credentials::StudioParams;
 use betterlite_vertex::studio_interactions::urls::Lifecycle;
 use http::HeaderMap;
@@ -397,7 +399,7 @@ fn the_embedding_prepare_is_wired_into_the_gemini_adapter() {
 fn image_settings(environment_key: Option<&str>) -> ImageSettings {
     ImageSettings {
         gemini_api_key: environment_key.map(secret),
-        ..ImageSettings::default()
+        api_base: String::from(DEFAULT_API_BASE),
     }
 }
 

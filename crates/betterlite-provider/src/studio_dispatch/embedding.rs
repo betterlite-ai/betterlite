@@ -83,8 +83,7 @@ pub(super) fn prepare(
     })
 }
 
-// LiteLLM accepts only dimensions, pops encoding_format "float" as a no-op, and rejects the rest
-// unless litellm.drop_params is on, which drops them instead.
+// LiteLLM accepts only dimensions, pops encoding_format "float", and rejects the rest unless drop_params drops it.
 fn unsupported_params(
     operation: &EmbeddingOperation,
     deployment: &Deployment,

@@ -12,7 +12,7 @@ use betterlite_vertex::studio_image_edit::request::{EditImages, transform_image_
 use betterlite_vertex::studio_image_edit::url as edit_url;
 use betterlite_vertex::studio_image_generation::environment::validate_environment;
 use betterlite_vertex::studio_image_generation::options as generation_options;
-use betterlite_vertex::studio_image_generation::request::transform_image_generation_request;
+use betterlite_vertex::studio_image_generation::request::transform_image_generation_request; // ast-grep-ignore: no-long-names
 use betterlite_vertex::studio_image_generation::settings::Settings;
 use betterlite_vertex::studio_image_generation::url as generation_url;
 use betterlite_vertex::vertex_gemini_edit::request::GeminiEditFile;
@@ -40,6 +40,7 @@ impl StudioImageGeneration for GeminiImages {
             &request.model,
             request.image_size_support,
         ))?;
+        // ast-grep-ignore: no-long-names
         let body = adapter(transform_image_generation_request(
             &request.model,
             &request.prompt,

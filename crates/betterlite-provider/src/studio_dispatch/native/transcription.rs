@@ -17,8 +17,7 @@ use betterlite_vertex::studio_transcription::{
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-// B1366's transcription over B1122's execution steps: LiteLLM's parameter map, environment, URL and
-// interaction body.
+// B1366's transcription over B1122's execution steps: parameter map, environment, URL and body.
 #[derive(Clone, Debug, Default)]
 pub struct GeminiTranscription {
     pub settings: Settings,

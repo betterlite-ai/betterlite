@@ -1,3 +1,2 @@
-// B087 installs the Gemini file arm and B1067 File Search; until then each operation answers with
-// its own name, the way an uninstalled catalog family answers Unavailable.
+// B087 installs the Gemini file arm and B1067 File Search; each operation answers by its own name.
 pub use betterlite_core::api::studio_bindings::error::{StudioBindingError, UnbuiltOperation};

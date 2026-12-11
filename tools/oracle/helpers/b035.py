@@ -1,7 +1,6 @@
 import json
 import os
 from collections.abc import Callable
-from io import BytesIO
 from typing import Final, Literal, Never, NotRequired, Protocol, TypeAlias, TypedDict, runtime_checkable
 
 import litellm
@@ -63,7 +62,7 @@ class EditConfig(Protocol):
             bytes,
             dict[str, JsonValue],
             dict[str, JsonValue],
-            dict[str, str],
+            dict[str, JsonValue],
         ],
         tuple[dict[str, JsonValue], list[JsonValue]],
     ]
@@ -164,16 +163,12 @@ def apply_environment(environment: Environment) -> None:
         os.environ["GEMINI_API_BASE"] = environment["gemini_api_base"]
 
 
-def given_options(call: GenerationInput | EditInput | TranscriptionInput) -> JsonObject:
-    options = call.get("options")
-    return {} if options is None else options
-
-
 def generation_value(call: GenerationInput) -> JsonValue:
     apply_environment(call["environment"])
     api_key = call.get("api_key")
     api_base = call.get("api_base")
-    params = given_options(call)
+    given = call.get("options")
+    params: JsonObject = {} if given is None else given
     headers = GENERATION.validate_environment({}, call["model"], [], {}, {}, api_key, api_base)
     mapped = GENERATION.map_openai_params(params, {}, call["model"], DROP_PARAMS)
     body = GENERATION.transform_image_generation_request(
@@ -187,8 +182,9 @@ def edit_value(call: EditInput) -> JsonValue:
     apply_environment(call["environment"])
     api_key = call.get("api_key")
     api_base = call.get("api_base")
-    params = given_options(call)
-    image = BytesIO(bytes.fromhex(call["image"]))
+    given = call.get("options")
+    params: JsonObject = {} if given is None else given
+    image = bytes.fromhex(call["image"])
     headers = EDIT.validate_environment({}, call["model"], api_key, {}, api_base)
     mapped = EDIT.map_openai_params(params, call["model"], DROP_PARAMS)
     body, _files = EDIT.transform_image_edit_request(
@@ -202,7 +198,8 @@ def transcription_value(call: TranscriptionInput) -> JsonValue:
     apply_environment(call["environment"])
     api_key = call.get("api_key")
     api_base = call.get("api_base")
-    params = given_options(call)
+    given = call.get("options")
+    params: JsonObject = {} if given is None else given
     audio = (call["filename"], bytes.fromhex(call["audio"]))
     headers = TRANSCRIPTION.validate_environment({}, call["model"], [], params, {}, api_key, api_base)
     url = TRANSCRIPTION.get_complete_url(api_base, api_key, call["model"], params, {}, None)
