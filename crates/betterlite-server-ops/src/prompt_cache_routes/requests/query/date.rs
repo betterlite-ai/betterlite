@@ -1,7 +1,7 @@
 use betterlite_server_base::json_body::BodyError;
 use chrono::{DateTime, Utc};
 use speedate::{Date, DateTime as ParsedDateTime, DateTimeConfig, TimeConfig};
-// speedate's public type retains its upstream name; use a shorter local name.
+
 // ast-grep-ignore: no-long-names
 use speedate::MicrosecondsPrecisionOverflowBehavior as PrecisionOverflow;
 
