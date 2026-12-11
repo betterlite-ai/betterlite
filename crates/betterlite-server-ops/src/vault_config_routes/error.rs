@@ -1,5 +1,6 @@
 use axum::{
     Json,
+    extract::rejection::BytesRejection,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -7,7 +8,7 @@ use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_secret_managers::{
     secret_read_dispatch::http_transport::HttpError, vault::error::VaultError,
 };
-use betterlite_server_base::json_body::BodyError;
+use betterlite_server_base::{error_body::unauthenticated, json_body::BodyError};
 use betterlite_server_management::{
     config_override_support::{
         decode::{OverrideDecodeError, StoredOverrideError},
@@ -21,6 +22,10 @@ use std::fmt;
 
 #[derive(thiserror::Error)]
 pub(super) enum RouteError {
+    #[error("Authentication is required")]
+    Unauthenticated,
+    #[error("Unable to read the request body")]
+    Body(#[from] BytesRejection),
     #[error("Only admin users can {0}")]
     Forbidden(&'static str),
     #[error("Database not connected. Please connect a database.")]
@@ -60,11 +65,14 @@ struct Detail {
 }
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
-        let status = match &self {
+        let detail = self.to_string();
+        let status = match self {
+            Self::Unauthenticated => return unauthenticated(),
+            Self::Body(error) => return error.into_response(),
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Address | Self::Authentication | Self::NotVault => StatusCode::BAD_REQUEST,
             Self::Login(_) | Self::Probe(_) | Self::ProbeStatus => StatusCode::BAD_GATEWAY,
-            Self::Decode(error) => return validation_error(error).into_response(),
+            Self::Decode(error) => return validation_error(&error).into_response(),
             Self::NoDatabase | Self::Initialize(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Stored(_)
             | Self::Database(_)
@@ -80,13 +88,7 @@ impl IntoResponse for RouteError {
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
             }
         };
-        (
-            status,
-            Json(Detail {
-                detail: self.to_string(),
-            }),
-        )
-            .into_response()
+        (status, Json(Detail { detail })).into_response()
     }
 }
 

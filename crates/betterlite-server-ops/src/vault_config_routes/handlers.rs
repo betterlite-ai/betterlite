@@ -1,94 +1,89 @@
 use super::{
     error::RouteError,
-    operations::{self, Actor},
+    operations::{self, Actor, Success},
     probe::test_connection,
     state::VaultState,
 };
 use axum::{
     Json,
     body::Bytes,
-    extract::{Extension, State},
+    extract::{Extension, FromRequest as _, Request, State},
     http::HeaderMap,
-    response::{IntoResponse as _, Response},
 };
 use betterlite_auth::auth_identity::{records::Principal, roles::Role};
+use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::{
-    auth_context::AuthContext, error_body::unauthenticated,
-    management_guards::caller::caller_has_admin_view,
+    auth_context::AuthContext, management_guards::caller::caller_has_admin_view,
 };
 use betterlite_server_management::{
-    config_override_support::{decode::decode_config_override, models::OverrideKind},
+    config_override_support::{
+        decode::decode_config_override,
+        models::{ConfigOverrideSettingsResponse, OverrideKind},
+    },
     sso_settings_routes::state::audit_caller_identity,
 };
 
-pub(super) async fn read(
-    State(state): State<VaultState>,
-    caller: Option<Extension<AuthContext>>,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    if !caller_has_admin_view(&context.principal) {
-        return RouteError::Forbidden("view config overrides").into_response();
-    }
-    match operations::read(&state).await {
-        Ok(reply) => Json(reply).into_response(),
-        Err(error) => error.into_response(),
-    }
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Read,
+    Save,
+    Delete,
+    Probe,
 }
 
-pub(super) async fn save(
-    State(state): State<VaultState>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    let values = match decode_config_override(&body, OverrideKind::HashicorpVault) {
-        Ok(decoded) => decoded.values,
-        Err(error) => return RouteError::Decode(error).into_response(),
-    };
-    if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden("update config overrides").into_response();
-    }
-    match operations::save(&state, values, &actor(&context.principal, &headers)).await {
-        Ok(reply) => Json(reply).into_response(),
-        Err(error) => error.into_response(),
-    }
+enum Command {
+    Read,
+    Save(Object),
+    Delete,
+    Probe,
 }
 
-pub(super) async fn delete(
-    State(state): State<VaultState>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden("delete config overrides").into_response();
-    }
-    match operations::delete(&state, &actor(&context.principal, &headers)).await {
-        Ok(reply) => Json(reply).into_response(),
-        Err(error) => error.into_response(),
-    }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum Reply {
+    Settings(ConfigOverrideSettingsResponse),
+    Success(Success),
 }
 
-pub(super) async fn probe(
+pub(super) async fn handle(
     State(state): State<VaultState>,
+    Extension(action): Extension<Action>,
     caller: Option<Extension<AuthContext>>,
-) -> Response {
+    request: Request,
+) -> Result<Json<Reply>, RouteError> {
     let Some(Extension(context)) = caller else {
-        return unauthenticated();
+        return Err(RouteError::Unauthenticated);
     };
-    if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden("test Vault connection").into_response();
+    let actor = actor(&context.principal, request.headers());
+    let command = decode(action, request).await?;
+    let permitted = match action {
+        Action::Read => caller_has_admin_view(&context.principal),
+        Action::Save | Action::Delete | Action::Probe => {
+            context.principal.roles.contains(&Role::PlatformAdmin)
+        }
+    };
+    if !permitted {
+        return Err(RouteError::Forbidden("access these Vault settings"));
     }
-    match test_connection(&state).await {
-        Ok(reply) => Json(reply).into_response(),
-        Err(error) => error.into_response(),
+    let reply = match command {
+        Command::Read => Reply::Settings(operations::read(&state).await?),
+        Command::Save(values) => Reply::Success(operations::save(&state, values, &actor).await?),
+        Command::Delete => Reply::Success(operations::delete(&state, &actor).await?),
+        Command::Probe => Reply::Success(test_connection(&state).await?),
+    };
+    Ok(Json(reply))
+}
+
+async fn decode(action: Action, request: Request) -> Result<Command, RouteError> {
+    match action {
+        Action::Save => {
+            let bytes = Bytes::from_request(request, &()).await?;
+            let decoded = decode_config_override(&bytes, OverrideKind::HashicorpVault)?;
+            Ok(Command::Save(decoded.values))
+        }
+        Action::Read => Ok(Command::Read),
+        Action::Delete => Ok(Command::Delete),
+        Action::Probe => Ok(Command::Probe),
     }
 }
 
