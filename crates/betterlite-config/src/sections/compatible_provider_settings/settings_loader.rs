@@ -145,6 +145,8 @@ where
     (native, json)
 }
 
+const OPENAI_LIKE_KEY_PATH: &str = "litellm_settings.openai_like_key";
+
 pub(super) fn build_settings<L>(
     raw: RawSettings,
     resource: resource_sdk_settings::Settings,
@@ -161,11 +163,7 @@ where
     Ok(Settings {
         api_base: resource.api_base,
         api_key: resource.api_key,
-        openai_like_key: resolve_secret(
-            raw.openai_like_key,
-            "litellm_settings.openai_like_key",
-            lookup,
-        )?,
+        openai_like_key: resolve_secret(raw.openai_like_key, OPENAI_LIKE_KEY_PATH, lookup)?,
         cometapi_key: resolve_secret(raw.cometapi_key, "litellm_settings.cometapi_key", lookup)?,
         gdc_key: resolve_secret(raw.gdc_key, "litellm_settings.gdc_key", lookup)?,
         gdc_api_base: raw.gdc_api_base,
@@ -191,6 +189,9 @@ where
             .map(SecretString::from),
         provider_environment,
         json_provider_credentials,
-        ..Settings::default()
+        agent_hosts: agent_host_settings::Settings::default(),
+        hosted_chat: hosted_chat_settings::Settings::default(),
+        gdc: gdc_settings::Settings::default(),
+        gdc_models: BTreeMap::new(),
     })
 }
