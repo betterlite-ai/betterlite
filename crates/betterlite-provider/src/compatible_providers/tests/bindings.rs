@@ -13,6 +13,10 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -394,14 +398,31 @@ fn chat_deployment(slug: &str, environment: &[(&str, &str)]) -> Deployment {
     let source = format!(
         "model_list:\n- model_name: alias\n  litellm_params:\n    model: {slug}/org/model\n    api_key: fixture-secret\n"
     );
+    let lookup = environment
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<BTreeMap<_, _>>();
     let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: lookup.clone(),
     }
     .load(&source)
     .unwrap();
-    let chat = ChatDeployment::resolve(
+    let catalog = ModelCatalog::default();
+    let names = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: &lookup,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    let chat = ChatDeployment::resolve_with(
         config.model_list.first().unwrap(),
         &OpenAiDefaults::default(),
+        None,
+        &context,
     )
     .unwrap();
     let mut selected = Deployment::from_chat(&chat);
@@ -412,22 +433,25 @@ fn chat_deployment(slug: &str, environment: &[(&str, &str)]) -> Deployment {
 #[rstest]
 #[case::bytez(
     "bytez",
+    "",
     "https://api.bytez.com/models/v2/org/model",
     "Key fixture-secret"
 )]
 #[case::empower(
     "empower",
+    "https://environment.test/v1",
     "https://environment.test/v1/chat/completions",
     "Bearer fixture-secret"
 )]
 #[tokio::test]
 async fn chat_deployments_without_bases_reach_provider_urls(
     #[case] slug: &str,
+    #[case] base: &str,
     #[case] url: &str,
     #[case] authorization: &str,
 ) {
     let selected = chat_deployment(slug, &[("EMPOWER_API_BASE", "https://environment.test/v1")]);
-    assert!(selected.api_base.is_empty());
+    assert_eq!(selected.api_base, base);
     let prepared = prepare(
         slug,
         &selected,
