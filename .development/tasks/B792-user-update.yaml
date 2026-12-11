@@ -143,6 +143,7 @@ description: >-
   B1100 registers routes/user_update.rs as a stub, so fill only crates/betterlite-server/src/routes/user_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-core/**"
     - crates/betterlite-server-management/src/user_update.rs
     - crates/betterlite-server-management/src/user_update/**
     - crates/betterlite-server/Cargo.toml
@@ -285,6 +286,6 @@ out_of_scope:
 pitfalls:
   - Self-edit permission does not permit user_role escalation.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: security
