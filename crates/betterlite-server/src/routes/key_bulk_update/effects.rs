@@ -1,6 +1,7 @@
 use super::run::UNAVAILABLE;
 use super::{events::Diagnostics, run::Executor};
 use crate::{cost_estimate_route::deployments::DeploymentSet, state::auth_key_lookup::Slot};
+use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
 use betterlite_db::{
     key_user_writes::{WritePorts, retry::SystemWriteClock},
@@ -22,6 +23,7 @@ use betterlite_server_management::{
     },
 };
 use std::sync::Arc;
+
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn with_models(
     executor: &Executor<'_>,
@@ -40,6 +42,16 @@ pub(super) async fn with_models(
     );
     let deployments =
         DeploymentSet::from_config(&executor.state.config).map_err(|_source| UNAVAILABLE)?;
+    with_ports(executor, deps, teams, (&models, &deployments)).await
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn with_ports(
+    executor: &Executor<'_>,
+    deps: &PatchDeps<'_>,
+    teams: &TeamServices<'_>,
+    models: (&ModelRepository<'_>, &DeploymentSet),
+) -> Result<BulkUpdateKeyResponse, BulkError> {
     let cipher = StoredCipher {
         settings: executor.state.config.general_settings.cipher.clone(),
         nonces: OsNonces,
@@ -53,6 +65,19 @@ pub(super) async fn with_models(
         sink: &Diagnostics,
     };
     let composed = Slot::composed(&executor.state.auth_key_lookup).ok_or(UNAVAILABLE)?;
+    let ports = (&cipher, &writes);
+    let views = (models.0, models.1, composed.invalidation.as_ref());
+    with_effects(executor, deps, teams, ports, views).await
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn with_effects(
+    executor: &Executor<'_>,
+    deps: &PatchDeps<'_>,
+    teams: &TeamServices<'_>,
+    ports: (&StoredCipher<OsNonces, TracingDiagnostics>, &WritePorts<'_>),
+    views: (&ModelRepository<'_>, &DeploymentSet, &AuthInvalidation),
+) -> Result<BulkUpdateKeyResponse, BulkError> {
     let publish = PublishTasks::default();
     let groups = PostgresKeyMembership {
         client: deps.client,
@@ -63,8 +88,8 @@ pub(super) async fn with_models(
     };
     let effects = ServerEffects {
         store: &executor.services.store,
-        writes: &writes,
-        cipher: &cipher,
+        writes: ports.1,
+        cipher: ports.0,
         clock: KeyClock {
             now: deps.clocks.reset_now,
             reset: deps.reset,
@@ -73,14 +98,14 @@ pub(super) async fn with_models(
         flags: FeatureFlags {
             otel_v2_enabled: false,
         },
-        models: Some(&models),
-        configured: Some(&deployments.catalog),
+        models: Some(views.0),
+        configured: Some(&views.1.catalog),
         registry: &[],
-        invalidation: composed.invalidation.as_ref(),
+        invalidation: views.2,
         tasks: &publish,
         endpoint: None::<&Arc<RedisAuthPubSub>>,
         groups: &groups,
-        group_cache: composed.invalidation.as_ref(),
+        group_cache: views.2,
         events: &events,
     };
     executor.with_runtime(deps, teams, &effects).await
