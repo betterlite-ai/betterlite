@@ -134,6 +134,34 @@ model_list:
 }
 
 #[test]
+fn a_tagged_price_stops_the_load() {
+    for value in ["!!int 5", "!!float 1e-6"] {
+        let source = format!(
+            "model_list:\n  - model_name: tagged\n    litellm_params:\n      model: openai/tagged\n      cost_per_second: {value}\n"
+        );
+        assert!(matches!(
+            settings(&source, &[]),
+            Err(ConfigError::Yaml { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_radix_price_names_its_path() {
+    for value in ["0x10", "0o10", "0b10"] {
+        let source = format!(
+            "model_list:\n  - model_name: radix\n    litellm_params:\n      model: openai/radix\n      cost_per_second: {value}\n"
+        );
+        match settings(&source, &[]) {
+            Err(ConfigError::InvalidScalar { path, .. }) => {
+                assert_eq!(path, "model_list.0.litellm_params.cost_per_second");
+            }
+            other => panic!("a radix price should be an invalid scalar, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_tiered_pricing_table_is_kept_with_every_tier() {
     let source = "\
 model_list:
