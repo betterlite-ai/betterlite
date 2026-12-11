@@ -260,7 +260,13 @@ use betterlite_db::team_rows::member::{Member, MemberRole};
 #[tokio::test]
 async fn upserted_user_joins_default_teams() {
     let db = Database::open(DEFAULT_TEAMS).await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let lookup = db
         .state
         .auth_key_validation
@@ -321,7 +327,13 @@ async fn generated_key_authenticates_hash_only_storage() {
 #[tokio::test]
 async fn failure_keeps_prior_rows() {
     let db = Database::open(DEFAULT_TEAMS).await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let (status, fields) = db
         .request(
             r#"{"user_id":"partial","organizations":["missing-org"],"auto_create_key":false}"#,
@@ -332,7 +344,7 @@ async fn failure_keeps_prior_rows() {
     assert_eq!(fields["key"], JsonData::String(String::new()));
     assert!(db.flag(USER, &[&"partial"]).await);
     assert!(db.flag(MEMBERSHIP, &[&"partial"]).await);
-    db.exec(r#"ALTER TABLE "LiteLLM_UserTable" ADD CONSTRAINT fail_create CHECK (user_id != 'rejected')"#, &[]).await;
+    db.pool.get().await.unwrap().execute(r#"ALTER TABLE "LiteLLM_UserTable" ADD CONSTRAINT fail_create CHECK (user_id != 'rejected')"#, &[]).await.unwrap();
     let (failed, _) = db
         .request(
             r#"{"user_id":"rejected","object_permission":{"mcp_servers":[]}}"#,
@@ -381,7 +393,13 @@ async fn password_removed_and_orgs_not_forwarded() {
 #[tokio::test]
 async fn enrollment_user_role_and_null_member_budget() {
     let db = Database::open("").await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let (status, _) = db.request(r#"{"user_id":"legacy","team_id":"default-team","user_email":"legacy@example.com","auto_create_key":false}"#, "proxy_admin").await;
     assert_eq!(status, StatusCode::OK);
     assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE user_id='legacy' AND team_id='default-team' AND budget_id IS NULL)"#, &[]).await);
@@ -400,7 +418,13 @@ async fn enrollment_user_role_and_null_member_budget() {
 #[tokio::test]
 async fn actual_teams_refetched() {
     let db = Database::open(DEFAULT_TEAMS).await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let (status, response) = db.request(r#"{"user_id":"partial-teams","auto_create_key":false,"teams":["missing-team","default-team"]}"#, "proxy_admin").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -499,7 +523,13 @@ async fn scheduled_hook_persists_created_user_audit() {
 #[tokio::test]
 async fn legacy_http_denial_keeps_created_user() {
     let db = Database::open("").await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let (status, response) = db
         .request(
             r#"{"user_id":"denied-enrollment","team_id":"default-team","auto_create_key":false}"#,
@@ -553,7 +583,13 @@ fn response_keeps_declared_values_and_validates() {
 #[tokio::test]
 async fn explicit_team_record_preserves_role_and_budget() {
     let db = Database::open("").await;
-    db.exec(TEAM, &[]).await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
     let (status, response) = db.request(r#"{"user_id":"team-admin","auto_create_key":false,"teams":[{"team_id":"default-team","user_role":"admin","max_budget_in_team":0}]}"#, "proxy_admin").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -570,9 +606,9 @@ async fn explicit_team_record_preserves_role_and_budget() {
 #[tokio::test]
 async fn organization_enrollment_respects_access(#[case] role: &str, #[case] enrolled: bool) {
     let db = Database::open("").await;
-    db.exec(r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id,created_by,updated_by) VALUES ('org-budget','test','test')"#, &[]).await;
-    db.exec(r#"INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by) VALUES ('org','Org','org-budget','{}','test','test')"#, &[]).await;
-    db.exec(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('test-admin','internal_user')"#, &[]).await;
+    db.pool.get().await.unwrap().execute(r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id,created_by,updated_by) VALUES ('org-budget','test','test')"#, &[]).await.unwrap();
+    db.pool.get().await.unwrap().execute(r#"INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by) VALUES ('org','Org','org-budget','{}','test','test')"#, &[]).await.unwrap();
+    db.pool.get().await.unwrap().execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('test-admin','internal_user')"#, &[]).await.unwrap();
     let (status, _) = db
         .request(
             r#"{"user_id":"org-member","organizations":["org"],"auto_create_key":false}"#,

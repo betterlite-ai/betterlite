@@ -156,63 +156,56 @@ async fn wrapped(
         http_request: None,
     };
     Box::pin(management_endpoint_wrapper(call, deps, async {
-        execute(engine, request, &auth, tasks)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: failure_facts("ProxyException", error.to_string(), status_code(&error)),
-                error,
-            })
+        let outcome = async {
+            let store = engine.store.as_deref().ok_or(CreateError::NoDatabase)?;
+            let caller = CreateCaller::from_auth(&auth)
+                .map_err(|error| CreateError::Effect(RouteError::Caller(error)))?;
+            let effects = Effects {
+                engine,
+                store,
+                tasks,
+            };
+            let config = &engine.server.config.sections;
+            let zones = TimeZoneDatabase::from_env();
+            let now = Utc::now();
+            let enrollment = RequestEnrollment {
+                inner: &engine.teams,
+                proxy: Mutex::new(None),
+            };
+            let run = CreateRun {
+                effects: &effects,
+                duplicates: Some(&PostgresDuplicateLookup { store }),
+                team_rows: &PostgresUserTeams { store },
+                team_adder: &enrollment,
+                org_adder: &effects,
+                auth: &auth,
+                caller: &caller,
+                settings: CreateSettings {
+                    fields: &config.user_fields,
+                    defaults: config
+                        .auth_user_lookup
+                        .default_internal_user_params
+                        .as_ref(),
+                    teams: &config.default_user_teams,
+                    reset: &config.budget_reset,
+                    clocks: ResetClocks {
+                        reset_now: now,
+                        calendar_now: now,
+                        calendar_timezone: None,
+                    },
+                    zones: &zones,
+                },
+            };
+            let created = new_user(&run, request).await;
+            enrollment.finish(created)
+        }
+        .await;
+        outcome.map_err(|error| ManagementFailure {
+            exception: failure_facts("ProxyException", error.to_string(), status_code(&error)),
+            error,
+        })
     }))
     .await
-}
-
-async fn execute(
-    engine: &Arc<Engine>,
-    request: &NewUserRequest,
-    auth: &UserAPIKeyAuth,
-    tasks: &TaskTracker,
-) -> Result<Fields, CreateError<RouteError>> {
-    let store = engine.store.as_deref().ok_or(CreateError::NoDatabase)?;
-    let caller = CreateCaller::from_auth(auth)
-        .map_err(|error| CreateError::Effect(RouteError::Caller(error)))?;
-    let effects = Effects {
-        engine,
-        store,
-        tasks,
-    };
-    let config = &engine.server.config.sections;
-    let zones = TimeZoneDatabase::from_env();
-    let now = Utc::now();
-    let enrollment = RequestEnrollment {
-        inner: &engine.teams,
-        proxy: Mutex::new(None),
-    };
-    let run = CreateRun {
-        effects: &effects,
-        duplicates: Some(&PostgresDuplicateLookup { store }),
-        team_rows: &PostgresUserTeams { store },
-        team_adder: &enrollment,
-        org_adder: &effects,
-        auth,
-        caller: &caller,
-        settings: CreateSettings {
-            fields: &config.user_fields,
-            defaults: config
-                .auth_user_lookup
-                .default_internal_user_params
-                .as_ref(),
-            teams: &config.default_user_teams,
-            reset: &config.budget_reset,
-            clocks: ResetClocks {
-                reset_now: now,
-                calendar_now: now,
-                calendar_timezone: None,
-            },
-            zones: &zones,
-        },
-    };
-    let result = new_user(&run, request).await;
-    enrollment.finish(result)
 }
 
 struct Effects<'call> {

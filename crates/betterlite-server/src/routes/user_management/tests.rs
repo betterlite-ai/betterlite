@@ -45,7 +45,8 @@ fn existing_proxy_exception_is_preserved() {
         code: ExceptionCode::Status(400),
         param: Some("key_alias".to_owned()),
         headers: BTreeMap::from([("retry-after".to_owned(), "7".to_owned())]),
-        ..ProxyExceptionInit::default()
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     });
     let error = CreateError::Effect(RouteError::Generation(KeyPersistenceError::RotationAlias(
         Box::new(proxy.clone()),
@@ -113,7 +114,9 @@ fn enrollment_failure_preserves_proxy_fields() {
         error_type: "team_denial".to_owned(),
         code: ExceptionCode::Status(401),
         param: Some("/team/member_add".to_owned()),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     });
     let adder = RequestEnrollment {
         inner: &native,

@@ -113,16 +113,6 @@ impl Database {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    pub async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
-        self.pool
-            .get()
-            .await
-            .unwrap()
-            .execute(sql, params)
-            .await
-            .unwrap();
-    }
-
     pub async fn flag(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> bool {
         self.pool
             .get()

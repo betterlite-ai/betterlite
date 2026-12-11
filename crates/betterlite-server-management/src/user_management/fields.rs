@@ -66,7 +66,14 @@ pub struct NewUserResponse {
 
 impl NewUserResponse {
     pub fn read(row: Fields) -> Result<Self, FieldError> {
-        let user = response_user(&row)?;
+        let user_fields: Fields = ["max_budget", "user_email", "user_alias", "user_role"]
+            .iter()
+            .filter_map(|name| {
+                row.get(*name)
+                    .map(|value| ((*name).to_owned(), value.clone()))
+            })
+            .collect();
+        let user = NewUserRequest::from_value(&serde_json::to_value(user_fields)?)?;
         let teams: ResponseTeams = decode_group(&row)?;
         let missing_model_budget = !row.contains_key("model_max_budget");
         let key = GenerateKeyResponse::read(&TypedValue {
@@ -85,18 +92,6 @@ impl NewUserResponse {
         }
         Ok(Self { fields: response })
     }
-}
-
-fn response_user(row: &Fields) -> Result<NewUserRequest, FieldError> {
-    let user_fields: Fields = ["max_budget", "user_email", "user_alias", "user_role"]
-        .iter()
-        .filter_map(|name| {
-            row.get(*name)
-                .map(|value| ((*name).to_owned(), value.clone()))
-        })
-        .collect();
-    let user = NewUserRequest::from_value(&serde_json::to_value(user_fields)?)?;
-    Ok(user)
 }
 
 #[derive(serde::Deserialize)]

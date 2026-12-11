@@ -9,8 +9,7 @@ use betterlite_server_management::user_fields::membership::{
 use betterlite_server_management::user_management::{error::CreateError, fields::Fields};
 use std::sync::{Mutex, PoisonError};
 
-// B790's port classifies duplicate errors by type and message. Keep the complete native
-// exception beside that projection for this request, so a propagated failure loses no fields.
+// Keep this request's full native exception beside B790's type/message projection.
 pub(super) struct RequestEnrollment<'call> {
     pub(super) inner: &'call NativeEnrollment,
     pub(super) proxy: Mutex<Option<ProxyException>>,
