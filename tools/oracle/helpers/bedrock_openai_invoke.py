@@ -1,6 +1,6 @@
 import asyncio
 import os
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypedDict, Unpack, cast
 
@@ -79,6 +79,7 @@ class Config(Protocol):
         non_default_params: dict[str, JsonValue],
         optional_params: dict[str, JsonValue],
         model: str,
+        *,
         drop_params: bool,
         **flags: bool,
     ) -> dict[str, JsonValue]: ...
@@ -143,7 +144,7 @@ def invoke(input_value: Input, config: Config) -> JsonValue:
                 input_value["requested"],
                 input_value["options"],
                 input_value["model"],
-                input_value["drop_params"],
+                drop_params=input_value["drop_params"],
                 replace_max_completion_tokens_with_max_tokens=input_value["replace_tokens"],
             )
         case "headers":
@@ -169,11 +170,11 @@ def run(input_value: Input) -> JsonValue:
         os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
     else:
         os.environ["AWS_BEARER_TOKEN_BEDROCK"] = input_value["bearer"]
-    litellm.open_ai_chat_completion_models = input_value["catalog"]
-    litellm.open_ai_text_completion_models = []
+    litellm.open_ai_chat_completion_models = set(input_value["catalog"])
+    litellm.open_ai_text_completion_models = set[str]()
     litellm.drop_params = input_value["global_drop"]
     litellm.bedrock_request_metadata_fields = input_value["fields"]
-    old_supports = litellm.supports_reasoning
+    old_supports = cast(Callable[[str, str | None], bool], litellm.supports_reasoning)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3041-L3046
     old_fetch = image_handling.convert_url_to_base64
     old_async = image_handling.async_convert_url_to_base64
     litellm.supports_reasoning = Supports(input_value["supports_reasoning"])

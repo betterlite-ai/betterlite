@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_config::sections::drop_params::Settings;
@@ -96,36 +95,25 @@ pub(super) struct Fetcher {
     pub concurrent: AtomicUsize,
 }
 
-impl RemoteMediaFetcher for Fetcher {
-    fn convert_url(
-        &self,
-        url: &str,
-    ) -> impl Future<Output = Result<String, ImageFetchError>> + Send {
-        self.sequential.fetch_add(1, Ordering::SeqCst);
-        ready(
-            self.data
-                .get(url)
-                .cloned()
-                .ok_or_else(|| ImageFetchError::Disabled {
-                    url: url.to_owned(),
-                }),
-        )
+impl Fetcher {
+    fn lookup(&self, url: &str) -> Result<String, ImageFetchError> {
+        self.data
+            .get(url)
+            .cloned()
+            .ok_or_else(|| ImageFetchError::Disabled {
+                url: url.to_owned(),
+            })
     }
-    fn convert_urls(
-        &self,
-        urls: &[String],
-    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> + Send {
+}
+
+impl RemoteMediaFetcher for Fetcher {
+    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
+        self.sequential.fetch_add(1, Ordering::SeqCst);
+        self.lookup(url)
+    }
+    async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
         self.concurrent.fetch_add(1, Ordering::SeqCst);
-        ready(
-            urls.iter()
-                .map(|url| {
-                    self.data
-                        .get(url)
-                        .cloned()
-                        .ok_or_else(|| ImageFetchError::Disabled { url: url.clone() })
-                })
-                .collect(),
-        )
+        urls.iter().map(|url| self.lookup(url)).collect()
     }
 }
 

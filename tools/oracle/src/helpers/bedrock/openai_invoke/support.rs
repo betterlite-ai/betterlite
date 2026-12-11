@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::ready;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::{CapabilityPredicates, CapabilityRequest};
@@ -30,33 +29,24 @@ impl CapabilityPredicates for Capabilities {
 }
 
 pub(super) struct Fetcher<'input>(pub &'input BTreeMap<String, String>);
-impl RemoteMediaFetcher for Fetcher<'_> {
-    fn convert_url(
-        &self,
-        url: &str,
-    ) -> impl Future<Output = Result<String, ImageFetchError>> + Send {
-        ready(
-            self.0
-                .get(url)
-                .cloned()
-                .ok_or_else(|| ImageFetchError::Disabled {
-                    url: url.to_owned(),
-                }),
-        )
+impl Fetcher<'_> {
+    fn lookup(&self, url: &str) -> Result<&str, ImageFetchError> {
+        match self.0.get(url) {
+            Some(data) => Ok(data.as_str()),
+            None => Err(ImageFetchError::Disabled {
+                url: url.to_owned(),
+            }),
+        }
     }
-    fn convert_urls(
-        &self,
-        urls: &[String],
-    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> + Send {
-        ready(
-            urls.iter()
-                .map(|url| {
-                    self.0
-                        .get(url)
-                        .cloned()
-                        .ok_or_else(|| ImageFetchError::Disabled { url: url.clone() })
-                })
-                .collect(),
-        )
+}
+
+impl RemoteMediaFetcher for Fetcher<'_> {
+    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
+        self.lookup(url).map(str::to_owned)
+    }
+    async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
+        urls.iter()
+            .map(|url| self.lookup(url).map(str::to_owned))
+            .collect()
     }
 }

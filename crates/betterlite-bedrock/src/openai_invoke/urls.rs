@@ -89,7 +89,15 @@ fn resolve_endpoint(request: &UrlRequest<'_>) -> Result<RuntimeEndpoint, UrlErro
         Surface::Invoke => request.optional_params.clone(),
         Surface::Runtime => region_from_path(request.optional_params, request.model)?,
     };
-    let region = resolve_region(request, &options)?;
+    let explicit = read_string(&options, "aws_region_name")?;
+    let region = llm_region_name(LlmRegion {
+        explicit: explicit.as_deref(),
+        model: Some(request.model),
+        model_id: None,
+        environment_region_name: request.environment.region_name,
+        environment_region: request.environment.region,
+        session_region: request.environment.session_region,
+    })?;
     let configured = match request.surface {
         Surface::Invoke => read_string(&options, "aws_bedrock_runtime_endpoint")?,
         Surface::Runtime => options
@@ -114,18 +122,6 @@ fn runtime_url(endpoint: &str) -> String {
     } else {
         format!("{base}/openai/v1/chat/completions")
     }
-}
-
-fn resolve_region(request: &UrlRequest<'_>, options: &Params) -> Result<String, UrlError> {
-    let explicit = read_string(options, "aws_region_name")?;
-    Ok(llm_region_name(LlmRegion {
-        explicit: explicit.as_deref(),
-        model: Some(request.model),
-        model_id: None,
-        environment_region_name: request.environment.region_name,
-        environment_region: request.environment.region,
-        session_region: request.environment.session_region,
-    })?)
 }
 
 fn read_string(options: &Params, field: &'static str) -> Result<Option<String>, UrlError> {

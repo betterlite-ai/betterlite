@@ -19,9 +19,10 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_prompts::arguments::json::Object;
 use indexmap::{IndexMap, IndexSet};
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::runtime::Builder;
 
@@ -77,6 +78,16 @@ struct MapInput {
     supports_reasoning: bool,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Output {
+    Url(String),
+    Params(ParamMap),
+    Headers(IndexMap<String, String>),
+    Body(Object),
+    Supported(Vec<&'static str>),
+}
+
 pub(crate) struct Op;
 
 impl Helper for Op {
@@ -99,16 +110,30 @@ async fn run(input: &Input) -> HelperResult {
         text_models: BTreeSet::new(),
     };
     let mut capabilities = Capabilities(input.mapping.supports_reasoning);
-    match input.action {
-        Action::Url => url(input),
-        Action::Alias => Ok(json!(with_max_completion_tokens(input.options.clone()))),
-        Action::Map => mapping(input, &config, &catalog, &mut capabilities).await,
-        Action::Supported => Ok(json!(
-            supported_params(&config, &catalog, &input.model, &mut capabilities).await
-        )),
-        Action::Headers => headers(input),
-        Action::Body => body(input).await,
-    }
+    let output = match input.action {
+        Action::Url => {
+            let options = serde_json::from_slice(&serde_json::to_vec(&input.options)?)?;
+            Output::Url(
+                complete_url(UrlRequest {
+                    surface: input.surface,
+                    model: &input.model,
+                    api_base: input.base.as_deref(),
+                    optional_params: &options,
+                    stream: input.stream,
+                    environment: InvokeEnvironment::default(),
+                })
+                .or_value_error()?,
+            )
+        }
+        Action::Alias => Output::Params(with_max_completion_tokens(input.options.clone())),
+        Action::Map => Output::Params(mapping(input, &config, &catalog, &mut capabilities).await?),
+        Action::Supported => Output::Supported(
+            supported_params(&config, &catalog, &input.model, &mut capabilities).await,
+        ),
+        Action::Headers => Output::Headers(headers(input)?),
+        Action::Body => Output::Body(body(input).await?),
+    };
+    Ok(json!(output))
 }
 
 fn mapping_error(error: MappingError) -> Box<HelperError> {
@@ -122,7 +147,7 @@ fn mapping_error(error: MappingError) -> Box<HelperError> {
     })
 }
 
-fn headers(input: &Input) -> HelperResult {
+fn headers(input: &Input) -> Result<IndexMap<String, String>, Box<HelperError>> {
     let policy = input.fields.as_ref().map(|fields| BedrockRequestPolicy {
         fields: fields.clone(),
     });
@@ -132,24 +157,22 @@ fn headers(input: &Input) -> HelperResult {
         .map(|(name, value)| (name.clone(), RequestValue::Text(value.clone())))
         .collect();
     let params = IndexMap::from([("metadata".to_owned(), RequestValue::Mapping(metadata))]);
-    Ok(json!(
-        validate_environment(
-            input.surface,
-            HeaderInput {
-                headers: &input.headers,
-                api_key: input.api_key.as_ref(),
-                configured_bearer: input.bearer.as_ref(),
-                policy: policy.as_ref(),
-                litellm_params: &params,
-            }
-        )
-        .or_value_error()?
-    ))
+    validate_environment(
+        input.surface,
+        HeaderInput {
+            headers: &input.headers,
+            api_key: input.api_key.as_ref(),
+            configured_bearer: input.bearer.as_ref(),
+            policy: policy.as_ref(),
+            litellm_params: &params,
+        },
+    )
+    .or_value_error()
 }
 
-async fn body(input: &Input) -> HelperResult {
+async fn body(input: &Input) -> Result<Object, Box<HelperError>> {
     let options = serde_json::from_slice(&serde_json::to_vec(&input.options)?)?;
-    let transformed = transform_request(
+    transform_request(
         input.surface,
         ChatContent {
             model: &input.model,
@@ -166,23 +189,7 @@ async fn body(input: &Input) -> HelperResult {
         &Fetcher(&input.data_urls),
     )
     .await
-    .or_value_error()?;
-    Ok(json!(transformed))
-}
-
-fn url(input: &Input) -> HelperResult {
-    let options = serde_json::from_slice(&serde_json::to_vec(&input.options)?)?;
-    Ok(json!(
-        complete_url(UrlRequest {
-            surface: input.surface,
-            model: &input.model,
-            api_base: input.base.as_deref(),
-            optional_params: &options,
-            stream: input.stream,
-            environment: InvokeEnvironment::default()
-        })
-        .or_value_error()?
-    ))
+    .or_value_error()
 }
 
 async fn mapping(
@@ -190,10 +197,10 @@ async fn mapping(
     config: &OpenAiConfig,
     catalog: &CatalogCapabilities,
     capabilities: &mut Capabilities,
-) -> HelperResult {
+) -> Result<ParamMap, Box<HelperError>> {
     let mut settings = Settings::default();
     settings.policy.global_drop_params = input.drop.global_drop;
-    let result = map_params(
+    map_params(
         Mapping {
             parent: ChatParams {
                 config,
@@ -209,6 +216,5 @@ async fn mapping(
         capabilities,
     )
     .await
-    .map_err(mapping_error)?;
-    Ok(json!(result))
+    .map_err(mapping_error)
 }
