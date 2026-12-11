@@ -21,7 +21,9 @@ fn generation_input_preserves_identity() {
     assert_eq!(input.metadata.0.unwrap()["probe"], JsonData::Bool(true));
 }
 
-use super::assembly;
+#[path = "fixtures/assembly.rs"]
+mod assembly;
+
 use super::error::{RouteError, exception};
 use super::routes;
 use crate::key_persistence::error::KeyPersistenceError;

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::assembly;
+use super::assembly;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};

@@ -43,9 +43,6 @@ use jiff::tz::TimeZoneDatabase;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 
-#[cfg(test)]
-#[path = "user_management/fixtures/assembly.rs"]
-mod assembly;
 mod enrollment;
 mod error;
 mod generation;

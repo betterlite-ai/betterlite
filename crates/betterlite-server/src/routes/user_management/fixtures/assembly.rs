@@ -12,7 +12,7 @@ pub(super) async fn creation_test_router(
     let _installed = Slot::install(state)
         .await
         .ok_or(KeyLookupError::NoDatabase)?;
-    Ok(super::routes(state))
+    Ok(super::super::routes(state))
 }
 
 pub(super) async fn creation_test_authenticate(
