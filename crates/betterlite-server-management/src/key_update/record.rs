@@ -23,6 +23,7 @@ const PERMISSION_RELATIONS: [&str; 7] = [
 
 // update_data answers the Prisma model dump: organization_id, the row's policies and every
 // relation, then the include's object_permission with its own unloaded relations.
+#[must_use]
 pub fn prisma_record(mut fields: Row, policies: Vec<JsonData>) -> Row {
     let organization_id = fields.remove("org_id").unwrap_or(JsonData::Null);
     fields.insert(String::from("organization_id"), organization_id);
@@ -39,6 +40,7 @@ pub fn prisma_record(mut fields: Row, policies: Vec<JsonData>) -> Row {
 }
 
 // The policies column is a text list with a default, so anything but an array reads as empty
+#[must_use]
 pub fn policies(fields: Option<&Row>) -> Vec<JsonData> {
     match fields.and_then(|stored| stored.get("policies")) {
         Some(JsonData::Array(items)) => items.clone(),
