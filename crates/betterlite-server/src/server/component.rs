@@ -86,7 +86,7 @@ pub fn serve_component(
             chat,
             Arc::clone(&shutting_down),
             &tasks,
-            Arc::new(PythonHooks::new(None)),
+            Arc::new(PythonHooks::new(Some(config_path.to_path_buf()))),
         )
         .await?
         .layer(Extension(routes));
