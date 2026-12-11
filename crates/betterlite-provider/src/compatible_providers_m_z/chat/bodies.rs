@@ -69,7 +69,7 @@ fn configured_transform(
         )
         .map_err(rejected);
     }
-    let content = ChatContent {
+    let request = ChatContent {
         model: &context.chat.model,
         messages: &context.chat.request.messages,
         optional_params: optional,
@@ -81,7 +81,7 @@ fn configured_transform(
         downloads: &RefuseDownloads,
     };
     sail_config(context.settings)
-        .transform_request(&content, drop_params)
+        .transform_request(&request, drop_params)
         .map_err(rejected)
 }
 

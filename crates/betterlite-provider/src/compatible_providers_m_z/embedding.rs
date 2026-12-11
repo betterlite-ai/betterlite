@@ -80,8 +80,12 @@ fn provider_body(
         requested.remove("model");
         requested.remove("input");
         let optional = sambanova_embedding::map_openai_params(&requested, OpenAiObject::new());
-        let body =
-            sambanova_embedding::transform_embedding_request(&embedding.model, &input, &optional);
+        let payload = sambanova_embedding::transform_embedding_request(
+            &embedding.model,
+            &convert(&input)?,
+            &optional,
+        );
+        let body: Object = convert(payload)?;
         let url =
             sambanova_embedding::get_complete_url(Some(&deployment.api_base)).map_err(rejected)?;
         let headers = sambanova_embedding::validate_environment(
