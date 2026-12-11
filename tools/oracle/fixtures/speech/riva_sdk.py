@@ -1,7 +1,6 @@
 import base64
-import sys
 from collections.abc import Iterable
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TypedDict
 
 import httpx
@@ -30,13 +29,24 @@ class Auth:
         self.metadata_args = metadata_args
 
 
-class Config(dict[str, object]):
+class RecognitionConfig(dict[str, object]):
     def __init__(self, **values: object) -> None:
         super().__init__(values)
         self.endpointing_config = SimpleNamespace(CopyFrom=self.copy_endpointing)
 
     def copy_endpointing(self, endpointing: dict[str, object]) -> None:
         self["endpointing_config"] = endpointing
+
+
+class EndpointingConfig(dict[str, object]):
+    def __init__(self, **values: object) -> None:
+        super().__init__(values)
+
+
+class StreamingRecognitionConfig:
+    def __init__(self, config: RecognitionConfig, *, interim_results: bool) -> None:
+        self.config = config
+        self.interim_results = interim_results
 
 
 class AudioEncoding:
@@ -51,8 +61,9 @@ class ASRService:
 
     def streaming_response_generator(
         self,
+        *,
         audio_chunks: Iterable[bytes],
-        streaming_config: Config,
+        streaming_config: StreamingRecognitionConfig,
         timeout: float | None = None,
     ) -> list[SimpleNamespace]:
         chunks = [base64.b64encode(chunk).decode() for chunk in audio_chunks]
@@ -61,8 +72,9 @@ class ASRService:
             json={
                 "uri": self.auth.uri,
                 "use_ssl": self.auth.use_ssl,
-                "metadata": self.auth.metadata_args,
-                "streaming_config": dict(streaming_config),
+                "metadata": [list(pair) for pair in self.auth.metadata_args],
+                "recognition_config": dict(streaming_config.config),
+                "interim_results": streaming_config.interim_results,
                 "audio_chunks": chunks,
                 "timeout": timeout,
             },
@@ -78,30 +90,3 @@ class ASRService:
             for item in payload["results"]
         ]
         return [SimpleNamespace(results=results)]
-
-
-def proxy_handler_instance(*_args: object, **_kwargs: object) -> None:
-    return None
-
-
-client = ModuleType("riva.client")
-for name, value in {
-    "Auth": Auth,
-    "ASRService": ASRService,
-    "AudioEncoding": AudioEncoding,
-    "RecognitionConfig": Config,
-    "StreamingRecognitionConfig": Config,
-    "EndpointingConfig": Config,
-}.items():
-    setattr(client, name, value)
-
-
-class RivaModule(ModuleType):
-    def __init__(self, client: ModuleType) -> None:
-        super().__init__("riva")
-        self.client = client
-
-
-riva = RivaModule(client)
-sys.modules["riva"] = riva
-sys.modules["riva.client"] = client

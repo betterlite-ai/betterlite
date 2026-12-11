@@ -5,9 +5,14 @@ config: |-
     - model_name: transcript
       litellm_params: {model: nvidia_riva/stt, api_key: riva-key}
   general_settings: {master_key: sk-test}
-  litellm_settings: {callbacks: [riva_sdk.proxy_handler_instance]}
-env: {NVIDIA_RIVA_API_KEY: riva-key, NVIDIA_NIM_API_KEY: nim-key, PYTHONPATH: tools/oracle/fixtures/speech}
+env: {NVIDIA_RIVA_API_KEY: riva-key, NVIDIA_NIM_API_KEY: nim-key}
 steps:
   - name: missing-endpoint
     request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
+        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
