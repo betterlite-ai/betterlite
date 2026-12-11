@@ -102,10 +102,16 @@ async fn json_v2_login_200() {
 
 #[tokio::test]
 async fn throttled_html_429() {
-    let harness = Harness::default();
-    for _attempt in 0..6 {
-        harness.throttle.record_failure("admin").await.unwrap();
-    }
+    let mut harness = Harness::default();
+    harness.throttle.user_limit = 1;
+    assert_eq!(
+        harness.throttle.record_failure("admin").await.unwrap().user,
+        0
+    );
+    assert_eq!(
+        harness.throttle.record_failure("admin").await.unwrap().user,
+        60
+    );
     let response = browser(&harness, None, "http", None).await;
     assert_eq!(response.status(), 429);
     assert_eq!(response.headers()["retry-after"], "60");
@@ -606,16 +612,12 @@ async fn cross_origin_return_to() {
     );
 }
 
-#[test]
-fn replays_the_login_routes_corpus() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/login_routes");
-    let mut count = 0_usize;
-    for file in std::fs::read_dir(root).unwrap() {
-        let bytes = std::fs::read(file.unwrap().path()).unwrap();
-        let _decoded = decode_login_request(&bytes);
-        count += 1;
-    }
-    assert!(count >= 5);
+#[rstest::rstest]
+fn replays_the_login_routes_corpus(
+    #[files("fuzz/corpus/login_routes/*")] path: std::path::PathBuf,
+) {
+    let bytes = std::fs::read(path).unwrap();
+    let _decoded = decode_login_request(&bytes);
 }
 
 #[rstest::rstest]

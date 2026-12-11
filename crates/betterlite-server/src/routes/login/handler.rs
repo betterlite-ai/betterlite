@@ -6,11 +6,8 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoRuntime, is_provider_configured};
-use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_auth::trusted_network::request::NetworkRequest;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
 use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_management::login_routes::DecodeError;
@@ -124,17 +121,7 @@ async fn respond(state: &LoginState, context: RequestContext<'_>, bytes: &[u8]) 
         .as_deref()
         .map(|store| PostgresLoginRows { store });
     let reader = rows.as_ref().map(|row| -> &dyn LoginRows { row });
-    let settings = &state.server.config.sections;
-    let codec = SessionTokenCodec {
-        cipher: StoredCipher {
-            settings: state.server.config.general_settings.cipher.clone(),
-            nonces: OsNonces,
-            diagnostics: TracingDiagnostics,
-        },
-        max_ui_session_budget: settings.session_token_codec.max_ui_session_budget,
-        cli_expiration_hours: settings.session_token_codec.cli_expiration_hours,
-    };
-    let auth = service(state, &codec, &effects, reader);
+    let auth = service(state, &effects, reader);
     run_flow(state, context, bytes, &auth).await
 }
 
@@ -179,7 +166,6 @@ async fn run_flow(
 
 fn service<'state>(
     state: &'state LoginState,
-    codec: &'state SessionTokenCodec,
     effects: &'state PostgresUserUpdates,
     reader: Option<&'state dyn LoginRows>,
 ) -> PasswordLogin<'state> {
@@ -212,7 +198,7 @@ fn service<'state>(
         },
         maintenance,
         keys: state,
-        experimental: codec,
+        experimental: &state.codec,
         timezone: &state.zones,
     }
 }

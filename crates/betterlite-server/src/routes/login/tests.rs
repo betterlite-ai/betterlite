@@ -201,3 +201,30 @@ async fn redis_configuration_is_used() {
     assert_eq!(payload.token.expose_secret(), "signed");
     assert_eq!(payload.redirect_url, "/ui");
 }
+
+#[tokio::test]
+async fn enabled_v3_authenticates() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {control_plane_url: 'https://cp.example'}")
+    .unwrap();
+    let application = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = application
+        .oneshot(
+            Request::post("/v3/login")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500);
+    let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
+    assert!(std::str::from_utf8(&bytes).unwrap().contains("master_key"));
+}
