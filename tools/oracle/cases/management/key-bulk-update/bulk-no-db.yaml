@@ -1,0 +1,65 @@
+{
+  "name": "b776-bulk-no-db",
+  "config": "# Separate fixture: start both gateways without a database.\ngeneral_settings:\n  master_key: oracle-master\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "keys": []
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/team/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "team_id": "",
+          "update_fields": {
+            "tags": []
+          },
+          "all_keys_in_team": true
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs."
+          }
+        ]
+      }
+    }
+  ],
+  "native_feature_eligibility": true
+}
