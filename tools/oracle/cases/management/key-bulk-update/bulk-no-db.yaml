@@ -1,6 +1,6 @@
 {
   "name": "b776-bulk-no-db",
-  "config": "general_settings:\n  master_key: oracle-master\n",
+  "config": "# Separate fixture: start both gateways without a database.\ngeneral_settings:\n  master_key: oracle-master\n",
   "env": {},
   "upstream": [],
   "steps": [

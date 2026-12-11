@@ -1,6 +1,6 @@
 {
   "name": "b776-team-all-active",
-  "config": "general_settings:\n  master_key: oracle-master\n",
+  "config": "# Separate fixture: blocked and expired keys plus active boundary rows.\ngeneral_settings:\n  master_key: oracle-master\n",
   "env": {},
   "upstream": [],
   "steps": [
