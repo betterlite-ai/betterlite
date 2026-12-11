@@ -8,6 +8,7 @@ use betterlite_redis::redis_client_reuse::{
 use betterlite_redis_fixture::server::RedisFixture;
 use std::collections::BTreeMap;
 use std::io::Error;
+use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -50,7 +51,7 @@ fn redis_failure_logs_without_credentials() {
         LoginCacheEvents.failure(&event, &Error::other("secret-password"));
     });
     let bytes = captured.lock().unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let text = from_utf8(&bytes).unwrap();
     assert!(text.contains("login Redis operation failed"));
     assert!(!text.contains("secret-code"));
     assert!(!text.contains("secret-password"));

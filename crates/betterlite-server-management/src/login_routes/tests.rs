@@ -1,7 +1,14 @@
 #![cfg(test)]
 
 use super::{DecodeError, decode_login_request};
+use betterlite_redis_fixture::server::RedisFixture;
 use secrecy::ExposeSecret as _;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::str::from_utf8;
+use std::sync::Mutex;
+use tokio::sync::Barrier;
 
 #[test]
 fn missing_form_fields_literal_none() {
@@ -121,7 +128,7 @@ async fn throttled_html_429() {
         "text/html; charset=utf-8"
     );
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    let html = std::str::from_utf8(&bytes).unwrap();
+    let html = from_utf8(&bytes).unwrap();
     assert!(html.contains("Too many sign-in attempts"));
     assert!(html.contains("60 seconds"));
     assert!(harness.fixture.effects.lock().unwrap().is_empty());
@@ -134,7 +141,7 @@ async fn throttle_default_text_only() {
     assert_eq!(response.status(), 429);
     assert!(!response.headers().contains_key("retry-after"));
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    assert!(std::str::from_utf8(&bytes).unwrap().contains("30 seconds"));
+    assert!(from_utf8(&bytes).unwrap().contains("30 seconds"));
     let ordinary =
         authentication_failure(LoginError::from(rejection(429, "login", "blocked")), false);
     assert_error(ordinary, 429, "auth_error", "login").await;
@@ -265,7 +272,7 @@ async fn v3_no_token_cookie() {
     let response = harness.request(Route::V3, CREDENTIALS).await;
     assert_eq!(response.status(), 200);
     assert!(!response.headers().contains_key("set-cookie"));
-    let fields: std::collections::BTreeMap<String, Box<RawValue>> = body(response).await;
+    let fields: BTreeMap<String, Box<RawValue>> = body(response).await;
     assert_eq!(
         fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["code", "expires_in"]
@@ -406,12 +413,12 @@ async fn exchange_delete_before_fields() {
 async fn exchange_get_delete_race() {
     let harness = Harness::default();
     let remote = RecordingCache {
-        writes: std::sync::Mutex::new(Vec::new()),
-        stored: std::sync::Mutex::new(None),
+        writes: Mutex::new(Vec::new()),
+        stored: Mutex::new(None),
         failure: false,
         http_failure: None,
-        rendezvous: Some(tokio::sync::Barrier::new(2)),
-        events: std::sync::Mutex::new(Vec::new()),
+        rendezvous: Some(Barrier::new(2)),
+        events: Mutex::new(Vec::new()),
     };
     *remote.stored.lock().unwrap() = Some(SecretString::from(
         r#"{"token":"signed","redirect_url":"/ui"}"#,
@@ -447,12 +454,12 @@ async fn exchange_get_delete_race() {
 async fn exchange_http_error_500() {
     let harness = Harness::default();
     let remote = RecordingCache {
-        writes: std::sync::Mutex::new(Vec::new()),
-        stored: std::sync::Mutex::new(None),
+        writes: Mutex::new(Vec::new()),
+        stored: Mutex::new(None),
         failure: false,
         http_failure: Some(418),
         rendezvous: None,
-        events: std::sync::Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
     };
     let context = RequestContext {
         route: Route::Exchange,
@@ -477,12 +484,12 @@ async fn exchange_http_error_500() {
 async fn redis_failure_no_fallback() {
     let harness = Harness::default();
     let remote = RecordingCache {
-        writes: std::sync::Mutex::new(Vec::new()),
-        stored: std::sync::Mutex::new(None),
+        writes: Mutex::new(Vec::new()),
+        stored: Mutex::new(None),
         failure: true,
         http_failure: None,
         rendezvous: None,
-        events: std::sync::Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
     };
     let context = RequestContext {
         route: Route::V3,
@@ -614,10 +621,8 @@ async fn cross_origin_return_to() {
 }
 
 #[rstest::rstest]
-fn replays_the_login_routes_corpus(
-    #[files("fuzz/corpus/login_routes/*")] path: std::path::PathBuf,
-) {
-    let bytes = std::fs::read(path).unwrap();
+fn replays_the_login_routes_corpus(#[files("fuzz/corpus/login_routes/*")] path: PathBuf) {
+    let bytes = fs::read(path).unwrap();
     let _decoded = decode_login_request(&bytes);
 }
 
@@ -664,9 +669,7 @@ mod redis;
 #[case::string("\"wrong\"")]
 #[tokio::test]
 async fn redis_exchange_adapter(#[case] payload: &str) {
-    let fixture = betterlite_redis_fixture::server::RedisFixture::start()
-        .await
-        .unwrap();
+    let fixture = RedisFixture::start().await.unwrap();
     let cache = redis::cache(&fixture).await;
     let value: &RawValue = serde_json::from_str(payload).unwrap();
     cache
@@ -675,11 +678,11 @@ async fn redis_exchange_adapter(#[case] payload: &str) {
         .await
         .unwrap();
     assert!(cache.read("login_code:test").await.unwrap().is_none());
-    let value: &RawValue =
+    let valid: &RawValue =
         serde_json::from_str(r#"{"token":"signed","redirect_url":"/ui"}"#).unwrap();
     cache
         .values
-        .async_set_cache(Some("login_code:test"), &value, Some(60.0_f64), false)
+        .async_set_cache(Some("login_code:test"), &valid, Some(60.0_f64), false)
         .await
         .unwrap();
     let decoded = cache

@@ -30,9 +30,10 @@ impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let exception = match self {
             Self::Proxy(proxy)
-            | Self::Login(LoginError::Proxy(proxy))
-            | Self::Cache(CacheError::Proxy(proxy))
-            | Self::Login(LoginError::User(UserUpdateError::Proxy(proxy))) => *proxy,
+            | Self::Login(
+                LoginError::Proxy(proxy) | LoginError::User(UserUpdateError::Proxy(proxy)),
+            )
+            | Self::Cache(CacheError::Proxy(proxy)) => *proxy,
             Self::Login(LoginError::User(UserUpdateError::Http { status, detail })) => {
                 rejection(i64::from(status), "None", &detail.message())
             }

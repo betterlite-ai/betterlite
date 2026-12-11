@@ -68,7 +68,7 @@ impl Default for Harness {
 }
 
 impl Harness {
-    pub async fn request(&self, route: Route, bytes: &[u8]) -> Response {
+    pub(super) async fn request(&self, route: Route, bytes: &[u8]) -> Response {
         let context = RequestContext {
             route,
             base: "http://proxy/",
@@ -85,7 +85,7 @@ impl Harness {
         self.send(context, bytes, None).await
     }
 
-    pub async fn send(
+    pub(super) async fn send(
         &self,
         context: RequestContext<'_>,
         bytes: &[u8],
@@ -146,7 +146,6 @@ where
 }
 
 pub(super) async fn assert_error(response: Response, status: u16, kind: &str, param: &str) {
-    assert_eq!(response.status().as_u16(), status);
     #[derive(serde::Deserialize)]
     struct Envelope {
         error: Fields,
@@ -158,6 +157,7 @@ pub(super) async fn assert_error(response: Response, status: u16, kind: &str, pa
         param: String,
         code: String,
     }
+    assert_eq!(response.status().as_u16(), status);
     let payload: Envelope = body(response).await;
     assert_eq!(payload.error.kind, kind);
     assert_eq!(payload.error.param, param);

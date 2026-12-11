@@ -1,4 +1,5 @@
 #![cfg(test)]
+use std::str::from_utf8;
 mod urls;
 use crate::routes::{
     router,
@@ -41,7 +42,7 @@ async fn public_login_paths(#[case] path: &str, #[case] status: u16, #[case] par
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let text = from_utf8(&bytes).unwrap();
     assert!(text.contains(param), "{path}: {text}");
 }
 
@@ -228,7 +229,7 @@ async fn enabled_v3_authenticates() {
         .unwrap();
     assert_eq!(response.status(), 500);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    assert!(std::str::from_utf8(&bytes).unwrap().contains("master_key"));
+    assert!(from_utf8(&bytes).unwrap().contains("master_key"));
 }
 
 #[rstest::rstest]
@@ -267,5 +268,5 @@ async fn redis_env_does_not_block_login(
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-    assert!(std::str::from_utf8(&bytes).unwrap().contains(param));
+    assert!(from_utf8(&bytes).unwrap().contains(param));
 }

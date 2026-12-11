@@ -24,12 +24,12 @@ impl LoginCodeCache for RecordingCache {
         &self,
         key: &str,
         value: &LoginCode,
-        ttl: f64,
+        ttl_seconds: f64,
     ) -> Result<(), LoginCodeCacheError> {
         self.writes
             .lock()
             .unwrap()
-            .push((key.to_owned(), ttl.to_string()));
+            .push((key.to_owned(), ttl_seconds.to_string()));
         if self.failure {
             let source = serde_json::Error::io(io::Error::other("unavailable"));
             return Err(LoginCodeCacheError::Local(AuthCacheError::Payload(
