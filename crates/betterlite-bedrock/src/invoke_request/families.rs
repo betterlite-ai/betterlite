@@ -4,8 +4,10 @@ use super::error::{InvokeError, PreparationError};
 use super::{classic_body, prepare};
 use crate::aws_endpoints::provider::BedrockInvokeProvider as Provider;
 use crate::bedrock_model_capabilities::ModelInfoLookup;
+use crate::claude_invoke::error::ClaudeInvokeError;
 use crate::claude_invoke::request::{
-    ClaudeInvokeRequest, TransformSources, transform_request as claude_request,
+    ClaudeInvokePrepared, ClaudeInvokeRequest, TransformSources,
+    transform_request as claude_request,
 };
 use crate::converse_request::{ConverseMedia, ConverseRequestInput, ConverseSettings};
 use crate::event_frames::beta::BetaHeader;
@@ -13,7 +15,7 @@ use crate::image_models::params::Params as ImageParams;
 use crate::model_routes::ParamMap;
 use crate::nova_chat::invoke::transform_request as nova_request;
 use crate::openai_invoke::Surface;
-use crate::openai_invoke::body::{TransformMode, transform_request as openai_request};
+use crate::openai_invoke::body::{BodyError, TransformMode, transform_request as openai_request};
 use crate::pegasus::prompt::PromptMessage;
 use crate::pegasus::request::transform_request as pegasus_request;
 use betterlite_anthropic::headers::AnthropicHeaders;
@@ -28,9 +30,8 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::bedrock_images::remote::RemoteImage;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
+use betterlite_prompts::message_content::Message;
 use chrono::{DateTime, Utc};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
 pub struct Families<'context, 'environment, Source, Transport, Fetcher, Blocks, Ids, Lookup, R>
@@ -77,9 +78,13 @@ where
             return Ok(body);
         }
         match provider {
-            Some(Provider::Anthropic) => self.claude(call).await,
+            Some(Provider::Anthropic) => {
+                Ok(claude(self.claude, &mut self.sources, call).await?.body)
+            }
             Some(Provider::Nova) => self.nova(call).await,
-            Some(Provider::Openai) => self.openai(call).await,
+            Some(Provider::Openai) => {
+                Ok(openai(self.openai, self.sources.prompts.fetcher, call).await?)
+            }
             Some(Provider::Twelvelabs) => Ok(Self::pegasus(call)?),
             Some(
                 Provider::Ai21
@@ -101,32 +106,12 @@ where
         }
     }
 
-    async fn claude(&mut self, call: &Call) -> Result<Object, InvokeError<Blocks::Failure>> {
-        let request = ClaudeInvokeRequest {
-            model: &call.model,
-            messages: convert(&call.messages)?,
-            optional_params: convert(&call.optional_params)?,
-            litellm_params: convert(&call.litellm_params)?,
-            headers: AnthropicHeaders {
-                values: call
-                    .headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            },
-            defaults: self.claude.defaults,
-            catalog: self.claude.catalog,
-            default_chat_max_tokens: self.claude.default_chat_max_tokens,
-            modify_params: self.claude.modify_params,
-            global_drop_params: self.claude.global_drop_params,
-        };
-        Ok(claude_request(&request, &mut self.sources).await?.body)
-    }
-
     async fn nova(&mut self, call: &mut Call) -> Result<Object, InvokeError<Blocks::Failure>> {
-        let messages = convert(&call.messages)?;
-        let mut options: ParamMap = convert(&call.optional_params)?;
-        let headers: BTreeMap<String, BetaHeader> = convert(&call.headers)?;
+        let messages: Vec<Message> = serde_json::from_str(&serde_json::to_string(&call.messages)?)?;
+        let mut options: ParamMap =
+            serde_json::from_str(&serde_json::to_string(&call.optional_params)?)?;
+        let headers: BTreeMap<String, BetaHeader> =
+            serde_json::from_str(&serde_json::to_string(&call.headers)?)?;
         let request = ConverseRequestInput {
             model: &call.model,
             messages: &messages,
@@ -144,40 +129,71 @@ where
             new_id: self.sources.prompts.new_id,
         };
         let outcome = nova_request(request, media, &mut *self.sources.environment).await?;
-        Ok(convert(&outcome.body)?)
-    }
-
-    async fn openai(&mut self, call: &Call) -> Result<Object, InvokeError<Blocks::Failure>> {
-        let messages: Vec<ChatMessage> = convert(&call.messages)?;
-        let parent = ChatContent {
-            model: &call.model,
-            messages: &messages,
-            optional_params: &call.optional_params,
-            provider: self.openai.provider,
-            api_base: self.openai.api_base,
-            global_api_base: self.openai.global_api_base,
-            openai_system_messages_first: self.openai.openai_system_messages_first,
-            environment: self.openai.environment,
-            downloads: self.openai.downloads,
-        };
-        Ok(openai_request(
-            Surface::Invoke,
-            parent,
-            TransformMode::Sync,
-            self.sources.prompts.fetcher,
-        )
-        .await?)
+        Ok(serde_json::from_str(&serde_json::to_string(
+            &outcome.body,
+        )?)?)
     }
 
     fn pegasus(call: &Call) -> Result<Object, InvokeError<Blocks::Failure>> {
-        let messages: Vec<PromptMessage> = convert(&call.messages)?;
-        let options: ImageParams = convert(&call.optional_params)?;
+        let messages: Vec<PromptMessage> =
+            serde_json::from_str(&serde_json::to_string(&call.messages)?)?;
+        let options: ImageParams =
+            serde_json::from_str(&serde_json::to_string(&call.optional_params)?)?;
         let body = pegasus_request(&messages, &options)?;
-        Ok(convert(&body)?)
+        Ok(serde_json::from_str(&serde_json::to_string(&body)?)?)
     }
 }
 
-fn convert<T: Serialize, Output: DeserializeOwned>(input: &T) -> Result<Output, serde_json::Error> {
-    let encoded = serde_json::to_string(input)?;
-    serde_json::from_str(&encoded)
+async fn claude<Source, Transport, Fetcher, Blocks, Ids, Lookup>(
+    base: &ClaudeInvokeRequest<'_>,
+    sources: &mut TransformSources<'_, '_, Source, Transport, Fetcher, Blocks, Ids, Lookup>,
+    call: &Call,
+) -> Result<ClaudeInvokePrepared, ClaudeInvokeError<Blocks::Failure>>
+where
+    Source: DynamicMetadataSource,
+    Transport: ModelInfoClient,
+    Fetcher: RemoteMediaFetcher + Sync,
+    Blocks: FileBlocks + Sync,
+    Ids: Fn() -> String + Sync,
+    Lookup: ModelInfoLookup,
+{
+    let request = ClaudeInvokeRequest {
+        model: &call.model,
+        messages: serde_json::from_str(&serde_json::to_string(&call.messages)?)?,
+        optional_params: serde_json::from_str(&serde_json::to_string(&call.optional_params)?)?,
+        litellm_params: serde_json::from_str(&serde_json::to_string(&call.litellm_params)?)?,
+        headers: AnthropicHeaders {
+            values: call
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        },
+        defaults: base.defaults,
+        catalog: base.catalog,
+        default_chat_max_tokens: base.default_chat_max_tokens,
+        modify_params: base.modify_params,
+        global_drop_params: base.global_drop_params,
+    };
+    claude_request(&request, sources).await
+}
+
+async fn openai<Fetcher: RemoteMediaFetcher + Sync>(
+    context: &ChatContent<'_>,
+    fetcher: &Fetcher,
+    call: &Call,
+) -> Result<Object, BodyError> {
+    let messages: Vec<ChatMessage> = serde_json::from_str(&serde_json::to_string(&call.messages)?)?;
+    let parent = ChatContent {
+        model: &call.model,
+        messages: &messages,
+        optional_params: &call.optional_params,
+        provider: context.provider,
+        api_base: context.api_base,
+        global_api_base: context.global_api_base,
+        openai_system_messages_first: context.openai_system_messages_first,
+        environment: context.environment,
+        downloads: context.downloads,
+    };
+    openai_request(Surface::Invoke, parent, TransformMode::Sync, fetcher).await
 }

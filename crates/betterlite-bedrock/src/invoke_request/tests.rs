@@ -121,7 +121,8 @@ fn classic_defaults() -> Resolved {
 fn classic_body_defaults() {
     let setup = Setup {
         classic: classic_defaults(),
-        ..Setup::default()
+        cohere: CohereDefaults::default(),
+        builtin_cache: true,
     };
 
     // An inference value wins, an explicit null included; absent keys take the class value.
@@ -204,8 +205,9 @@ fn cohere_body_shapes() {
     let mut class = CohereDefaults::default();
     class.update(&defaults).expect("the cohere defaults apply");
     let setup = Setup {
+        classic: Resolved::default(),
         cohere: class,
-        ..Setup::default()
+        builtin_cache: true,
     };
     let mut input = call("cohere.command-r-plus", r#"{"max_tokens":3}"#, "{}");
     let outcome = run(&mut input, &setup);
@@ -235,7 +237,8 @@ fn cohere_body_shapes() {
     // The classic cohere class defaults apply only where inference lacks the key.
     let setup = Setup {
         classic: classic_defaults(),
-        ..Setup::default()
+        cohere: CohereDefaults::default(),
+        builtin_cache: true,
     };
     let mut input = call("cohere.command-text-v14", r#"{"max_tokens":3}"#, "{}");
     let outcome = run(&mut input, &setup);
@@ -459,8 +462,9 @@ fn cohere_class_defaults() {
         )
         .expect("the shared constructor applies");
     let setup = Setup {
+        classic: Resolved::default(),
         cohere: shared,
-        ..Setup::default()
+        builtin_cache: true,
     };
     for _ in 0..2 {
         let mut input = call("cohere.command-r-plus", "{}", "{}");

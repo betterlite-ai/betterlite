@@ -3,7 +3,7 @@ use betterlite_bedrock::legacy_models::family::{ClassAttribute, ClassAttributes}
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::failure;
 use super::input::{AttributeEntry, Constructors};
@@ -15,11 +15,11 @@ pub(super) fn constructors_case(case: &Constructors) -> HelperResult {
         let mut record = CohereDefaults {
             attributes: seeded.clone(),
         };
-        let initial = project(&record)?;
+        let initial = serde_json::to_value(record.get_config()).map_err(failure)?;
         let mut after = Vec::with_capacity(row.calls.len());
         for values in &row.calls {
             record.update(values).map_err(failure)?;
-            after.push(project(&record)?);
+            after.push(serde_json::to_value(record.get_config()).map_err(failure)?);
         }
         rows.push(json!({"initial": initial, "after": after}));
     }
@@ -42,8 +42,4 @@ fn seeded_attributes(entries: &[AttributeEntry]) -> Result<ClassAttributes, Box<
         attributes.insert(entry.name.clone(), ClassAttribute::Value(value));
     }
     Ok(attributes)
-}
-
-fn project(defaults: &CohereDefaults) -> Result<Value, Box<HelperError>> {
-    serde_json::to_value(defaults.get_config()).map_err(failure)
 }

@@ -90,7 +90,7 @@ class AbcData:
     pass
 
 
-ATTR: TypeAlias = JsonValue | Callable[..., JsonValue] | property | AbcData
+ATTR: TypeAlias = JsonValue | Callable[[JsonValue], JsonValue] | property | AbcData
 
 
 INVOKE: BodyConfig = cast(BodyConfig, AmazonInvokeConfig())  # type: ignore[no-untyped-call]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/invoke_transformations/base_invoke_transformation.py#L78
@@ -167,14 +167,14 @@ def cohere_fixture(
     namespace: dict[str, ATTR] = {
         "__dunder__": "hidden",
         "function": probe,
-        "builtin": len,
+        "builtin": id,
         "none": None,
         "descriptor": property(probe),
         "_abc_impl": AbcData(),
     }
     known: dict[str, JsonValue] = {
-        "descriptor": JSON.validate_python({"kind": "descriptor"}),
-        "_abc_impl": JSON.validate_python({"kind": "abc_data"}),
+        "descriptor": {"kind": "descriptor"},
+        "_abc_impl": {"kind": "abc_data"},
     }
     for entry in attributes:
         value = entry.get("value")
