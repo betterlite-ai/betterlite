@@ -105,25 +105,9 @@ pub(crate) fn sink(records: &Arc<Records>, tasks: TaskTracker) -> AuditEventSink
     }
 }
 
-pub(crate) async fn observe_effects(backend: &PostgresBulk<'_>, patch: &Row) {
-    use crate::user_bulk_update::effects::{BulkEffects as _, SnapshotUser};
+pub(crate) fn schedule_audit(backend: &PostgresBulk<'_>) {
+    use crate::user_bulk_update::effects::BulkEffects as _;
     use crate::user_update::effects::UserUpdateAudit;
-    use secrecy::SecretString;
-    let verdicts = backend
-        .preflight(&[SecretString::from("weak")])
-        .await
-        .unwrap();
-    assert!(verdicts.first().unwrap().error.is_some());
-    let result = backend
-        .result(
-            &SnapshotUser {
-                user_id: String::from("target"),
-                user_email: None,
-            },
-            patch,
-        )
-        .unwrap();
-    assert!(result.success);
     backend
         .schedule_audit(UserUpdateAudit {
             user_id: String::from("caller"),
@@ -134,7 +118,7 @@ pub(crate) async fn observe_effects(backend: &PostgresBulk<'_>, patch: &Row) {
         .unwrap();
 }
 
-pub(crate) async fn observe_write(backend: &PostgresBulk<'_>) -> Row {
+pub(crate) async fn observe_write(backend: &PostgresBulk<'_>) {
     use crate::user_bulk_update::effects::BulkEffects as _;
     use betterlite_db::budget_permission_rows::JsonData;
     let session = backend
@@ -158,5 +142,4 @@ pub(crate) async fn observe_write(backend: &PostgresBulk<'_>) -> Row {
             .get::<_, String>(0),
         "changed@example.com"
     );
-    patch
 }

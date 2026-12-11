@@ -560,14 +560,17 @@ async fn postgres_fast_path() {
         )
         .await
         .unwrap();
-    assert_eq!(rows.len(), 3);
-    for row in rows {
-        assert_eq!(row.get::<_, String>(0), "bulk");
-        assert_eq!(
-            serde_json::from_str::<JsonData>(&row.get::<_, String>(1)).unwrap(),
-            serde_json::from_str::<JsonData>(r#"{"m":2}"#).unwrap()
-        );
-    }
+    let actual: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<_, String>(0),
+                serde_json::from_str::<JsonData>(&row.get::<_, String>(1)).unwrap(),
+            )
+        })
+        .collect();
+    let expected_budget = serde_json::from_str::<JsonData>(r#"{"m":2}"#).unwrap();
+    assert_eq!(actual, vec![(String::from("bulk"), expected_budget); 3]);
 }
 
 #[tokio::test]
@@ -696,13 +699,13 @@ async fn postgres_adapter_effects() {
         backend.snapshot().await.unwrap().first().unwrap().user_id,
         "target"
     );
-    let patch = self::fixtures::live::observe_write(&backend).await;
+    self::fixtures::live::observe_write(&backend).await;
     backend.evict_user("target").await.unwrap();
     assert_eq!(
         *broadcasts.0.lock().unwrap(),
         vec![vec![String::from("target")]]
     );
-    self::fixtures::live::observe_effects(&backend, &patch).await;
+    self::fixtures::live::schedule_audit(&backend);
     tasks.close();
     tasks.wait().await;
     assert_eq!(
@@ -783,6 +786,40 @@ async fn postgres_adapter_disconnected() {
         disconnected.write_all(&patch).await.unwrap_err().status(),
         500
     );
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[tokio::test]
+async fn postgres_adapter_password_and_result() {
+    use super::effects::{BulkEffects as _, SnapshotUser};
+    use super::postgres::PostgresBulk;
+    use crate::key_patch_fields::Row;
+    use betterlite_db::postgres_store::session::PostgresStore;
+    use secrecy::SecretString;
+    use tokio_util::task::TaskTracker;
+    let tasks = TaskTracker::new();
+    let (users, checker) =
+        self::fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
+    let backend = PostgresBulk {
+        users: &users,
+        checker: &checker,
+    };
+    let verdicts = backend
+        .preflight(&[SecretString::from("weak")])
+        .await
+        .unwrap();
+    assert!(verdicts.first().unwrap().error.is_some());
+    let result = backend
+        .result(
+            &SnapshotUser {
+                user_id: String::from("target"),
+                user_email: None,
+            },
+            &Row::new(),
+        )
+        .unwrap();
+    assert!(result.success);
     tasks.close();
     tasks.wait().await;
 }
