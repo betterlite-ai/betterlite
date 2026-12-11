@@ -102,7 +102,7 @@ pub(super) fn dispatch_settings(mapping_configured: bool) -> DispatchSettings {
 pub(super) fn jwt_backend(
     settings: &Settings,
     claims: VerifiedClaims,
-    team: Arc<dyn TeamStage>,
+    team: Arc<RecordingTeam>,
 ) -> Backend {
     Backend {
         settings: Arc::new(settings.clone()),

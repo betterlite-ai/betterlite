@@ -64,6 +64,7 @@ impl Slot {
             .install(ports)
             .map_err(|error| errors::missing(&error.to_string()))?;
         *installed = true;
+        drop(installed);
         Ok(())
     }
 }
@@ -113,13 +114,13 @@ fn mapping(
     if !settings.mapping_configured() {
         return Ok(None);
     }
-    let services = state
+    let resolved = state
         .jwt_key_resolution
         .services
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let Some(services) = services else {
+    let Some(services) = resolved else {
         return Err(errors::missing(
             "litellm_jwtauth virtual key mapping is configured but its resolution services were not installed",
         ));

@@ -14,6 +14,7 @@ use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::oauth_tokens::check::check_oauth2_token;
 use betterlite_auth::oauth_tokens::proxy_identity::handle_oauth2_proxy_request;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_auth::trusted_network::request::NetworkRequest;
 use betterlite_models::model_registration::JsonObject;
@@ -149,6 +150,11 @@ async fn jwt(
     .await
     .map_err(|failure| dispatch_failure(&failure))?;
     let Outcome::Authenticated(authenticated) = outcome;
+    Ok(jwt_context(state, parts, &authenticated))
+}
+
+// The request principal LiteLLM resolves from the peer, the proxy headers and the authenticated key.
+fn jwt_context(state: &ServerState, parts: &Parts, authenticated: &UserAPIKeyAuth) -> AuthContext {
     let peer_address = direct_peer(&parts.extensions);
     let principal_request = PrincipalRequest {
         peer: peer_address.as_deref(),
@@ -156,9 +162,9 @@ async fn jwt(
         headers: &parts.headers,
         trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
     };
-    Ok(AuthContext {
-        principal: resolve_request_principal(&principal_request, &authenticated),
-    })
+    AuthContext {
+        principal: resolve_request_principal(&principal_request, authenticated),
+    }
 }
 
 // A dispatch failure is the same public auth_error answer as an unhandled backend error.

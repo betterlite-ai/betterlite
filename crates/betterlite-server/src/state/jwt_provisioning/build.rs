@@ -40,7 +40,6 @@ pub(crate) struct Built {
 
 pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>> {
     let store = cli_writer_store(state);
-    let agent_client = store.clone();
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
     let cache = Slot::composed(&state.auth_key_lookup)
@@ -68,14 +67,20 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         teams: Arc::clone(&teams),
         memberships: Arc::clone(&memberships),
     };
-    let services = services(state, store, cache, identity, Arc::clone(&central.org));
+    let services = services(
+        state,
+        store.as_ref(),
+        cache,
+        identity,
+        Arc::clone(&central.org),
+    );
     Ok(Built {
         services,
         users,
         memberships,
         teams,
         central,
-        store: agent_client,
+        store,
         cache: Some(agent_cache),
     })
 }
@@ -99,7 +104,7 @@ fn membership_rows(
 
 fn services(
     state: &Arc<ServerState>,
-    store: Option<Arc<PostgresStore>>,
+    store: Option<&Arc<PostgresStore>>,
     cache: Arc<GatewayCache>,
     identity: Identity,
     orgs: Arc<OrgLookup>,
@@ -111,9 +116,8 @@ fn services(
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
             rows: store
-                .as_ref()
                 .map(|writer| production_end_users(writer, settings.deadline_seconds, tasks)),
-            store: store.clone(),
+            store: store.cloned(),
             cache: Arc::clone(&cache),
             registry: EndUserRegistry::new(settings.registry.clone()),
             max_budget: state.auth_end_users.max_end_user_budget_id.clone(),
@@ -123,7 +127,7 @@ fn services(
                 add: team_member_writes::enrollment(state).0,
                 remove: team_member_delete::engine::build(state),
             }),
-            store: store.clone(),
+            store: store.cloned(),
         }),
         cache,
         database_connected: store.is_some(),

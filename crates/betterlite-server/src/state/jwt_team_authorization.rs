@@ -34,6 +34,8 @@ pub struct Slot {
     pub max_recurse_depth: i64,
     pub services: Mutex<Option<Arc<Services>>>,
 }
+pub(crate) mod backend;
+
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, _shared: &Shared) -> Self {
@@ -44,35 +46,37 @@ impl Slot {
             services: Mutex::new(None),
         }
     }
-}
 
-pub(crate) mod backend;
-
-impl Slot {
     pub(crate) fn compose(
         &self,
         state: &Arc<ServerState>,
         built: &Built,
     ) -> Arc<backend::TeamBackend> {
-        let mut installed = self.services.lock().unwrap_or_else(PoisonError::into_inner);
-        let services = installed.get_or_insert_with(|| {
-            Arc::new(Services {
-                lookup: Arc::clone(&built.teams),
-                memberships: Arc::clone(&built.memberships),
-                registry: state.virtual_key_routes.registry_snapshot(),
-                identity: Arc::clone(&built.services),
-                models: Arc::new(ModelPatternRule {
-                    view: Some(Arc::clone(&built.central.collaborators.view)),
-                    provider: Some(Arc::clone(&built.central.collaborators.provider)),
-                    global_model_aliases: built.central.collaborators.global_model_aliases.clone(),
-                    object: ModelAccessObject::Team,
-                    grant: ModelGrantPattern::default(),
-                }),
-                managed: Arc::new(backend::MissingManagedTeam),
-            })
-        });
+        let services = {
+            let mut installed = self.services.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(installed.get_or_insert_with(|| {
+                Arc::new(Services {
+                    lookup: Arc::clone(&built.teams),
+                    memberships: Arc::clone(&built.memberships),
+                    registry: state.virtual_key_routes.registry_snapshot(),
+                    identity: Arc::clone(&built.services),
+                    models: Arc::new(ModelPatternRule {
+                        view: Some(Arc::clone(&built.central.collaborators.view)),
+                        provider: Some(Arc::clone(&built.central.collaborators.provider)),
+                        global_model_aliases: built
+                            .central
+                            .collaborators
+                            .global_model_aliases
+                            .clone(),
+                        object: ModelAccessObject::Team,
+                        grant: ModelGrantPattern::default(),
+                    }),
+                    managed: Arc::new(backend::MissingManagedTeam),
+                })
+            }))
+        };
         Arc::new(backend::TeamBackend {
-            services: Arc::clone(services),
+            services,
             settings: self.settings.clone(),
             policy: self.policy,
             max_recurse_depth: self.max_recurse_depth,

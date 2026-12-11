@@ -25,7 +25,7 @@ async fn production_dispatch_installs_models_budgets_and_projects() {
         route: "/v1/chat/completions",
         method: Some("POST"),
         headers: &IndexMap::new(),
-        query: &BTreeMap::new(),
+        query: &IndexMap::new(),
         body: &body,
     };
     let facts = ports
@@ -95,7 +95,7 @@ async fn ordinary_signed_jwt_reaches_the_complete_production_dispatch() {
         route: "/v1/chat/completions",
         method: Some("POST"),
         headers: &IndexMap::new(),
-        query: &BTreeMap::new(),
+        query: &IndexMap::new(),
         body: &serde_json::from_str(r#"{"model":"gpt-4"}"#).unwrap(),
     };
     let Outcome::Authenticated(auth) = dispatch_jwt(
@@ -327,7 +327,7 @@ async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
         route: "/v1/chat/completions",
         method: Some("POST"),
         headers: &IndexMap::new(),
-        query: &BTreeMap::new(),
+        query: &IndexMap::new(),
         body: &serde_json::from_str(r#"{"model":"gpt-4"}"#).unwrap(),
     };
     let Outcome::Authenticated(auth) = dispatch_jwt(

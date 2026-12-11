@@ -66,23 +66,26 @@ struct Models {
 
 #[async_trait]
 impl ModelResolver for Models {
-    async fn resolve(&self, input: ModelRequest<'_>) -> Result<ModelFacts, AuthFailure> {
-        let headers = input
-            .request
+    async fn resolve(&self, request: ModelRequest<'_>) -> Result<ModelFacts, AuthFailure> {
+        let ModelRequest {
+            request: facts,
+            team_id,
+        } = request;
+        let headers = facts
             .headers
             .iter()
             .map(|(key, value)| (key.clone(), Json::Text(value.clone())))
             .collect();
         let snapshot = RequestSnapshot {
-            route: input.request.route,
-            body: input.request.body,
+            route: facts.route,
+            body: facts.body,
             headers: Some(&headers),
-            query: Some(input.request.query),
+            query: Some(facts.query),
             dispatch: DispatchContext {
                 endpoint_marker: None,
                 path_params: &BTreeSet::new(),
             },
-            team_id: input.team_id,
+            team_id,
         };
         let models = self
             .resolver
@@ -149,7 +152,7 @@ impl UserBudgets for Budgets {
         {
             return Ok(());
         }
-        let limiter = self.limiter()?;
+        let limiter = self.limiter().map_err(|error| *error)?;
         check_user_model_budget(limiter.as_ref(), token, models)
             .await
             .map_err(|error| {
@@ -173,7 +176,7 @@ struct BudgetSubject {
 }
 
 impl Budgets {
-    fn limiter(&self) -> Result<Arc<dyn UserModelBudgetLimiter>, AuthFailure> {
+    fn limiter(&self) -> Result<Arc<dyn UserModelBudgetLimiter>, Box<AuthFailure>> {
         self.limiter
             .clone()
             .or_else(|| {
@@ -183,6 +186,6 @@ impl Budgets {
                     .as_ref()
                     .map(|services| services.user_limiter())
             })
-            .ok_or_else(|| *errors::missing("JWT user model budget services are unavailable"))
+            .ok_or_else(|| errors::missing("JWT user model budget services are unavailable"))
     }
 }

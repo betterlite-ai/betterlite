@@ -12,9 +12,7 @@ use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::identity_grants::records::UserQuery;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_db_teams::ResolvedTeam;
-use betterlite_auth::jwt_key_resolution::ports::{
-    KeyCreator as _, MappingCache as _, MappingWrite as _, NewKey, NewMapping,
-};
+use betterlite_auth::jwt_key_resolution::ports::{NewKey, NewMapping};
 use betterlite_auth::jwt_provisioning::objects::ObjectRequest;
 use betterlite_auth::jwt_team_authorization::managed::Delegation;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;

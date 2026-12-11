@@ -130,7 +130,7 @@ class Resolve:
         logging: ProxyLogging,
     ) -> JsonRow:
         try:
-            result = await JWTAuthManager.auth_builder(
+            result = await JWTAuthManager.auth_builder(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2406
                 api_key=self.input["token"],
                 jwt_handler=handler,
                 request_data={},

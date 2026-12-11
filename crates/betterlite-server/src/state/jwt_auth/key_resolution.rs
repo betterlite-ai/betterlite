@@ -131,7 +131,7 @@ struct PersistenceKeys {
 
 #[async_trait]
 impl KeyCreator for PersistenceKeys {
-    async fn create(&self, key: NewKey<'_>) -> Result<SecretString, AuthFailure> {
+    async fn create(&self, request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
         let store = cli_writer_store(&self.state)
             .ok_or_else(|| failure("JWT auto-registration needs a database"))?;
         let availability = Availability::default();
@@ -165,27 +165,29 @@ impl KeyCreator for PersistenceKeys {
                 database: &timezone,
             },
         };
-        generated_token(&self.state, &persistence, &key).await
+        generated_token(&self.state, &persistence, &request)
+            .await
+            .map_err(|error| *error)
     }
 }
 
 async fn generated_token(
     state: &ServerState,
     persistence: &KeyPersistenceState<'_, PostgresKeyMembership<'_>, NoGroups>,
-    key: &NewKey<'_>,
-) -> Result<SecretString, AuthFailure> {
+    request: &NewKey<'_>,
+) -> Result<SecretString, Box<AuthFailure>> {
     let cipher = StoredCipher {
         settings: state.config.general_settings.cipher.clone(),
         nonces: OsNonces,
         diagnostics: TracingDiagnostics,
     };
-    let row = generate_key_helper_fn(persistence, &generate_input(key), &cipher, &OsNonces)
+    let row = generate_key_helper_fn(persistence, &generate_input(request), &cipher, &OsNonces)
         .await
-        .map_err(failure)?;
+        .map_err(|error| Box::new(failure(error)))?;
     let Some(JsonData::String(token)) = row.get("token") else {
-        return Err(failure(
+        return Err(Box::new(failure(
             "the auto-registered JWT key was persisted without a token",
-        ));
+        )));
     };
     Ok(SecretString::from(token.clone()))
 }
@@ -239,7 +241,7 @@ impl MappingWrite for TableWrites {
         client
             .execute(MAPPING_INSERT, params)
             .await
-            .map_err(|error| write_failure(backend(error)))?;
+            .map_err(|error| write_failure(&backend(error)))?;
         Ok(())
     }
 
@@ -248,7 +250,7 @@ impl MappingWrite for TableWrites {
         client
             .execute(KEY_DELETE, &[&token_hash])
             .await
-            .map_err(|error| write_failure(backend(error)))?;
+            .map_err(|error| write_failure(&backend(error)))?;
         Ok(())
     }
 }
@@ -259,13 +261,13 @@ impl TableWrites {
             .store
             .as_ref()
             .ok_or_else(|| MappingWriteError::message("No connected db.".to_owned()))?;
-        store.session().await.map_err(write_failure)
+        store.session().await.map_err(|error| write_failure(&error))
     }
 }
 
 // B757 answers an unreachable database with 503; any other write failure stays an ordinary auth error.
-fn write_failure(source: NativeDbError) -> MappingWriteError {
-    let error_type = if is_native_transport_error(&source) {
+fn write_failure(source: &NativeDbError) -> MappingWriteError {
+    let error_type = if is_native_transport_error(source) {
         ErrorType::Connect
     } else {
         ErrorType::Prisma
@@ -283,7 +285,10 @@ fn write_failure(source: NativeDbError) -> MappingWriteError {
     }
 }
 
-fn failure<Error: Display>(error: Error) -> AuthFailure {
+fn failure<Error>(error: Error) -> AuthFailure
+where
+    Error: Display,
+{
     AuthFailure::Other {
         message: error.to_string(),
         param: None,
