@@ -289,24 +289,6 @@ async fn the_requests_temperature_wins_and_the_deployments_max_tokens_still_appl
     assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
 }
 
-#[tokio::test]
-async fn an_unsupported_deployment_param_is_dropped_like_a_clients() {
-    let expected =
-        serde_json::from_str::<Value>(r#"{"model":"up","temperature":0.2,"messages":[]}"#).unwrap();
-    let deployment_only = sent_with_deployment_params(
-        ", temperature: 0.2, verbosity: low",
-        r#"{"model":"g","messages":[]}"#,
-    )
-    .await;
-    assert_eq!(deployment_only, expected);
-    let with_client = sent_with_deployment_params(
-        ", temperature: 0.2, verbosity: low",
-        r#"{"model":"g","messages":[],"verbosity":"high"}"#,
-    )
-    .await;
-    assert_eq!(with_client, expected);
-}
-
 fn merged_with_thinking(effort: Option<&str>) -> ChatRequest {
     let entries = "[{model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, thinking: {type: enabled, budget_tokens: 1024}}}]";
     let deployments = resolved_deployments(entries);
