@@ -281,7 +281,6 @@ fn sentinel_source(sentinel: &str) -> String {
     ]
     .concat()
 }
-
 #[rstest]
 #[case::rate_limit("litellm.RateLimitError", 429, "throttling_error", "429")]
 #[case::context_window(
@@ -904,6 +903,7 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap();
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();

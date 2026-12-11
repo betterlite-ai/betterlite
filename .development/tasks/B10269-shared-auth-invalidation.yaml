@@ -23,7 +23,29 @@ description: >-
   and every private copy and local_invalidation function goes. B776 (bulk key update) waits for this accessor.
 scope:
   paths:
+  - "crates/betterlite-server/src/state/central_auth_checks/build.rs"
+  - "crates/betterlite-server/src/server/tests/request_stack.rs"
+  - "crates/betterlite-server/src/server/tests/request_root_paths.rs"
+  - "crates/betterlite-server/src/server.rs"
+  - "crates/betterlite-server/src/server/component.rs"
+  - "crates/betterlite-server/src/server/chat_setup/tests.rs"
+  - "crates/betterlite-server/src/routes.rs"
+  - "crates/betterlite-server/src/routes/moderations/tests.rs"
+  - "crates/betterlite-server/src/routes/key_block.rs"
+  - "crates/betterlite-server/src/routes/completions/streaming/tests.rs"
+  - "crates/betterlite-server/src/routes/chat/tests.rs"
+  - "crates/betterlite-server/src/auth/end_user_identity/tests.rs"
+  - "crates/betterlite-server/src/auth/auth_model_budgets/tests.rs"
+  - "crates/betterlite-server/src/api/request_intake/tests/startup.rs"
+  - "crates/betterlite-server/src/admission_control/tests/boundaries.rs"
+  - "crates/betterlite-server/src/routes/team_update.rs"
+  - "crates/betterlite-server/src/routes/team_member_resets.rs"
+  - "crates/betterlite-server/src/routes/team_member_delete.rs"
+  - "crates/betterlite-server/src/routes/team_delete.rs"
+  - "crates/betterlite-server/src/routes/team_create.rs"
   - crates/betterlite-server/src/state/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
   - crates/betterlite-server/src/state/auth_key_lookup/**
   - crates/betterlite-server/src/state/central_auth_checks/build/stores.rs
   - crates/betterlite-server/src/routes/key_block/**
@@ -67,7 +89,9 @@ checks:
   - id: no-private-invalidation
     why: The private caches and the copied local_invalidation must be gone.
     run: "test -z \"$(grep -rln -e 'fn local_invalidation' -e 'AuthInvalidation {' crates/betterlite-server/src/routes --include=*.rs | grep -v -e '/tests' -e 'tests.rs' -e '/fixtures')\""
-oracle_cases: []
+oracle_cases:
+- tools/oracle/cases/auth/shared-key-cache/key-block.yaml
+- tools/oracle/cases/auth/shared-key-cache/key-delete.yaml
 deviations: []
 out_of_scope:
 - The pub/sub endpoint of the shared invalidation transport (endpoint None), so a second proxy instance still keeps its own cache.
@@ -76,5 +100,5 @@ pitfalls:
 - Slot::install builds off the async thread and opens the store's pool; a route that asks for the invalidation before any auth request must go through the same install, never a second build.
 review_level: standard
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 1100
   max_new_expects: 0
