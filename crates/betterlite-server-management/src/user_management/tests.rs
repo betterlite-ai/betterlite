@@ -5,6 +5,7 @@ use crate::proxy_request_contracts::user::NewUserRequest;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::key_fields::decode::decode_key_request;
+use std::sync::Mutex;
 
 #[test]
 fn request_defaults_and_password422() {
