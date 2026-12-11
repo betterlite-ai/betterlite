@@ -82,7 +82,8 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
         settings: claims.clone(),
         oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
     });
-    let installed = state.auth_backend_dispatch.ports();
+    let mut installed = state.auth_backend_dispatch.ports();
+    dispatch::complete(state, &mut installed)?;
     let backend = backend(state, &settings, claims, &authenticator, &installed)?;
     let mapping = mapping(state, &settings)?;
     let verification = mapping
@@ -157,4 +158,5 @@ fn backend(
 }
 
 mod admin;
+mod dispatch;
 mod tests;

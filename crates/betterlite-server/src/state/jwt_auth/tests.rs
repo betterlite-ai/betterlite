@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod dispatch;
+
 use super::admin::AdminReaders;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::jwt_provisioning::build::{Built, build};
