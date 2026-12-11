@@ -1,0 +1,28 @@
+name: user-list-key-count-excludes-only-ui
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: default_user_id}, {user_id: alice, user_email: Alice@example.com}, {user_id: alice-tail}, {user_id: bob, user_email: ''}]
+    scim:
+      users:
+        - {user_id: default_user_id, created_at: '2024-01-01T00:00:00', updated_at: '2024-01-01T00:00:00'}
+        - {user_id: alice, user_alias: Alice, sso_user_id: sso-a, teams: [team-a, ''], created_at: '2024-01-04T00:00:00', updated_at: '2024-01-01T00:00:00', metadata: {scim_enterprise: {}, scim_roles: [], scim_entitlements: [], retained: true}}
+        - {user_id: alice-tail, sso_user_id: sso-b, created_at: '2024-01-03T00:00:00', updated_at: '2024-01-01T00:00:00'}
+        - {user_id: bob, created_at: '2024-01-02T00:00:00', updated_at: '2024-01-01T00:00:00'}
+    teams: [{team_id: litellm-dashboard}, {team_id: other}]
+    keys:
+      - {token: sk-ordinary, user_id: alice}
+      - {token: sk-blocked, user_id: alice, blocked: true}
+      - {token: sk-expired, user_id: alice, expires: '2000-01-01T00:00:00Z'}
+      - {token: sk-other-team, user_id: alice, team_id: other}
+      - {token: oracle-master, user_id: alice}
+      - {token: sk-ui, user_id: alice, team_id: litellm-dashboard}
+      - {token: sk-other-user, user_id: bob}
+steps:
+  - request: {"method": "GET", "path": "/user/list?user_ids=alice,bob&sort_by=user_id", "headers": {"authorization": "Bearer oracle-master"}, "body": null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

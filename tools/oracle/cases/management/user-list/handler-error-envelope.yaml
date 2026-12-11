@@ -1,0 +1,11 @@
+name: user-list-handler-error-envelope
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request: {"method": "GET", "path": "/user/list", "headers": {"authorization": "Bearer oracle-master"}, "body": null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {"method": "GET", "path": "/user/list?page=0", "headers": {"authorization": "Bearer oracle-master"}, "body": null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
