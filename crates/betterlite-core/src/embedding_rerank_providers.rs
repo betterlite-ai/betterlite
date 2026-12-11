@@ -29,6 +29,8 @@ pub enum RerankConfig {
     Infinity,
     #[strum(serialize = "JinaAIRerankConfig")]
     JinaAi,
+    #[strum(serialize = "DeepinfraRerankConfig")]
+    Deepinfra,
     #[strum(serialize = "VoyageRerankConfig")]
     Voyage,
 }
@@ -72,6 +74,9 @@ pub fn rerank_config(
     }
     if provider == ProviderId::JinaAi {
         return Some(RerankConfig::JinaAi);
+    }
+    if provider == ProviderId::Deepinfra {
+        return Some(RerankConfig::Deepinfra);
     }
     (provider == ProviderId::Voyage).then_some(RerankConfig::Voyage)
 }
