@@ -1,0 +1,3 @@
+litellm_settings:
+  max_internal_user_budget: 20.0
+  internal_user_budget_duration: 1d
