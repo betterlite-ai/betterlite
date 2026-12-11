@@ -463,7 +463,13 @@ fn error_path(error: &ConfigError) -> &str {
         | ConfigError::InvalidInteger { path, .. }
         | ConfigError::InvalidFloat { path, .. }
         | ConfigError::MissingEnvironment { path, .. } => path,
-        other => panic!("a wrong type should name its path, got {other:?}"),
+        other @ (ConfigError::CustomDimensions(_)
+        | ConfigError::Environment { .. }
+        | ConfigError::Yaml { .. }
+        | ConfigError::Unsupported { .. }
+        | ConfigError::LoadThread { .. }) => {
+            panic!("a wrong type should name its path, got {other:?}")
+        }
     }
 }
 

@@ -51,10 +51,10 @@ where
     T: FromStr,
     F: Fn(&str, &str) -> Result<T, ConfigError>,
 {
-    let Some(raw) = raw else {
+    let Some(given) = raw else {
         return Ok(None);
     };
-    let RawParam::Scalar(value) = raw else {
+    let RawParam::Scalar(value) = given else {
         return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
@@ -64,10 +64,10 @@ where
 }
 
 fn text(raw: Option<RawParam>, path: &str) -> Result<Option<String>, ConfigError> {
-    let Some(raw) = raw else {
+    let Some(given) = raw else {
         return Ok(None);
     };
-    let RawParam::Scalar(RawNumber::Text(text)) = raw else {
+    let RawParam::Scalar(RawNumber::Text(text)) = given else {
         return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,

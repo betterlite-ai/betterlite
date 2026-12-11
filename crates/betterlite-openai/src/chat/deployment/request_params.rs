@@ -148,14 +148,14 @@ fn put_text_params(map: &mut IndexMap<String, Json>, params: &DeploymentRequestP
     }
 }
 
-fn put(map: &mut IndexMap<String, Json>, name: &str, value: Option<&Json>) {
-    if let Some(value) = value {
+fn put(map: &mut IndexMap<String, Json>, name: &str, declared: Option<&Json>) {
+    if let Some(value) = declared {
         map.insert(name.to_owned(), value.clone());
     }
 }
 
-fn put_text(map: &mut IndexMap<String, Json>, name: &str, value: Option<&str>) {
-    if let Some(value) = value {
+fn put_text(map: &mut IndexMap<String, Json>, name: &str, declared: Option<&str>) {
+    if let Some(value) = declared {
         map.insert(name.to_owned(), Json::Text(value.to_owned()));
     }
 }
