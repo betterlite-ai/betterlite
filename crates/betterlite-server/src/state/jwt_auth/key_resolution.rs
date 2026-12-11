@@ -143,11 +143,6 @@ impl KeyCreator for PersistenceKeys {
         let membership = PostgresKeyMembership {
             client: Some(prisma),
         };
-        let cipher = StoredCipher {
-            settings: self.state.config.general_settings.cipher.clone(),
-            nonces: OsNonces,
-            diagnostics: TracingDiagnostics,
-        };
         let settings = KeyPersistenceSettings::from_config(&self.state.config);
         let timezone = TimeZoneDatabase::from_env();
         let jitter = SystemJitter::try_new().map_err(failure)?;
@@ -170,16 +165,21 @@ impl KeyCreator for PersistenceKeys {
                 database: &timezone,
             },
         };
-        generated_token(&persistence, &cipher, &key).await
+        generated_token(&self.state, &persistence, &key).await
     }
 }
 
 async fn generated_token(
+    state: &ServerState,
     persistence: &KeyPersistenceState<'_, PostgresKeyMembership<'_>, NoGroups>,
-    cipher: &StoredCipher<OsNonces, TracingDiagnostics>,
     key: &NewKey<'_>,
 ) -> Result<SecretString, AuthFailure> {
-    let row = generate_key_helper_fn(persistence, &generate_input(key), cipher, &OsNonces)
+    let cipher = StoredCipher {
+        settings: state.config.general_settings.cipher.clone(),
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    };
+    let row = generate_key_helper_fn(persistence, &generate_input(key), &cipher, &OsNonces)
         .await
         .map_err(failure)?;
     let Some(JsonData::String(token)) = row.get("token") else {
