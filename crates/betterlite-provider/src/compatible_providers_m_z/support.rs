@@ -20,17 +20,11 @@ where
     }
 }
 
-pub(super) fn encoding<E>(error: E) -> OperationError
-where
-    E: Error + Send + Sync + 'static,
-{
-    let source = serde_json::Error::io(IoError::other(error));
-    OperationError::Encode { source }
-}
-
 // The credential is marked sensitive so the Debug text of a prepared request never prints it.
 pub(super) fn sensitive(headers: &Headers) -> Result<HeaderMap, OperationError> {
-    let mut map = header_map(headers).map_err(encoding)?;
+    let mut map = header_map(headers).map_err(|error| OperationError::Encode {
+        source: serde_json::Error::io(IoError::other(error)),
+    })?;
     if let Some(value) = map.get_mut("authorization") {
         value.set_sensitive(true);
     }

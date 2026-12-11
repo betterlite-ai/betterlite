@@ -1,3 +1,5 @@
+use std::io::Error as IoError;
+
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -16,7 +18,6 @@ use betterlite_models::provider_defaults_b::{
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use super::support::encoding;
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -141,7 +142,10 @@ pub(super) fn effective_deployment(
     let mut effective = deployment.clone();
     effective.api_key = resolved.key;
     if let Some(base) = resolved.base.filter(|value| !value.is_empty()) {
-        effective.endpoint = Url::parse(&gpt_complete_url(Some(&base))).map_err(encoding)?;
+        effective.endpoint =
+            Url::parse(&gpt_complete_url(Some(&base))).map_err(|error| OperationError::Encode {
+                source: serde_json::Error::io(IoError::other(error)),
+            })?;
         effective.api_base = base;
     } else {
         effective.api_base.clear();

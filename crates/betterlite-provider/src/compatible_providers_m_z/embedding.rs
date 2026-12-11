@@ -1,3 +1,5 @@
+use std::io::Error as IoError;
+
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::{
@@ -10,7 +12,7 @@ use http::Method;
 use url::Url;
 
 use super::identity::{self, Purpose};
-use super::support::{encoding, rejected, sensitive};
+use super::support::{rejected, sensitive};
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::body::convert;
@@ -116,7 +118,9 @@ fn embedding_request(
     headers: &OpenAiHeaders,
     body: Vec<u8>,
 ) -> Result<PreparedRequest, OperationError> {
-    let parsed = Url::parse(url).map_err(encoding)?;
+    let parsed = Url::parse(url).map_err(|error| OperationError::Encode {
+        source: serde_json::Error::io(IoError::other(error)),
+    })?;
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
