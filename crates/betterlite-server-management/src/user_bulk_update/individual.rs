@@ -105,7 +105,7 @@ async fn update_one(
         let verdict = verdicts
             .iter()
             .find(|verdict| verdict.password.expose_secret() == password.expose_secret());
-        if let Some(error) = verdict.and_then(|verdict| verdict.error.clone()) {
+        if let Some(error) = verdict.and_then(|found| found.error.clone()) {
             return Err(BulkError::Password(error));
         }
     }

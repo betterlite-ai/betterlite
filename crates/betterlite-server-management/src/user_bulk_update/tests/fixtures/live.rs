@@ -30,8 +30,8 @@ pub(crate) struct Broadcasts(pub Mutex<Vec<Vec<String>>>);
 #[async_trait]
 impl InvalidationTransport for Broadcasts {
     async fn publish(&self, _key: &str, _value: Option<f64>, _ttl: Option<f64>) {}
-    async fn evict_and_broadcast(&self, keys: &[String], _local: &dyn LocalEviction) {
-        self.0.lock().unwrap().push(keys.to_vec());
+    async fn evict_and_broadcast(&self, cache_keys: &[String], _local: &dyn LocalEviction) {
+        self.0.lock().unwrap().push(cache_keys.to_vec());
     }
 }
 

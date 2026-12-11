@@ -6,8 +6,8 @@ pub(crate) mod single;
 
 use crate::user_bulk_update::store;
 use betterlite_db::postgres_store::session::PostgresStore;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::user_roles::UserRole;
@@ -17,6 +17,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
+use tokio::task::yield_now;
 
 use crate::key_create_caller::CreateCaller;
 use crate::key_patch_fields::Row;
@@ -63,7 +64,7 @@ pub(super) struct Backend {
 }
 
 impl Backend {
-    pub fn events(&self) -> Vec<String> {
+    pub(super) fn events(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
     async fn persist_single(&self, request: &UpdateUserRequest, id: &str) -> Result<(), BulkError> {
@@ -130,7 +131,7 @@ impl BulkEffects for Backend {
         }
         let active = self.active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         self.maximum.fetch_max(active, Ordering::SeqCst);
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.active.fetch_sub(1, Ordering::SeqCst);
         Ok(())
     }
@@ -187,11 +188,17 @@ impl BulkEffects for Backend {
     }
 
     fn schedule_audit(&self, audit: UserUpdateAudit) -> Result<(), BulkError> {
-        self.calls.lock().unwrap().push(String::from("audit"));
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(String::from("audit"));
         if self.mode == Mode::AuditFailure {
             return Err(BulkError::ResponseShape);
         }
-        self.audits.lock().unwrap().push(audit);
+        self.audits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(audit);
         Ok(())
     }
 
@@ -210,10 +217,12 @@ pub(super) struct Harness {
 }
 
 impl Harness {
-    pub fn new(count: usize) -> Self {
-        let mut caller = CreateCaller::default();
-        caller.user_id = Some(String::from("admin"));
-        caller.user_role = Some(UserRole::ProxyAdmin);
+    pub(super) fn new(count: usize) -> Self {
+        let caller = CreateCaller {
+            user_id: Some(String::from("admin")),
+            user_role: Some(UserRole::ProxyAdmin),
+            ..Default::default()
+        };
         Self {
             backend: Backend {
                 connected: true,
@@ -232,11 +241,12 @@ impl Harness {
         }
     }
 
-    pub fn decode(text: &str) -> Result<BulkUpdateUserRequest, ContractError> {
-        BulkUpdateUserRequest::from_value(&serde_json::from_str(text).unwrap())
+    pub(super) fn decode(text: &str) -> Result<BulkUpdateUserRequest, ContractError> {
+        let value = serde_json::from_str(text)?;
+        BulkUpdateUserRequest::from_value(&value)
     }
 
-    pub async fn run(&self, text: &str) -> Result<BulkUpdateUserResponse, BulkError> {
+    pub(super) async fn run(&self, text: &str) -> Result<BulkUpdateUserResponse, BulkError> {
         let config = Settings::default();
         let reset = BudgetResetSettings::default();
         let zones = TimeZoneDatabase::none();

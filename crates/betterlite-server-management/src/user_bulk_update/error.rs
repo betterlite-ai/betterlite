@@ -34,9 +34,10 @@ impl BulkError {
     pub const fn status(&self) -> u16 {
         match self {
             Self::Forbidden(_) => 403,
-            Self::HttpError { status, .. } => *status,
+            Self::HttpError { status, .. } | Self::User(UserUpdateError::Http { status, .. }) => {
+                *status
+            }
             Self::Password(_) => 400,
-            Self::User(UserUpdateError::Http { status, .. }) => *status,
             Self::Database(_)
             | Self::Driver(_)
             | Self::User(_)

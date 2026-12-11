@@ -33,10 +33,8 @@ pub async fn bulk_user_update(
         .as_ref()
         .and_then(|fields| fields.user_role)
         .or_else(|| {
-            request
-                .users
-                .as_ref()
-                .and_then(|users| users.iter().find_map(|user| user.fields.user_role))
+            let users = request.users.as_ref()?;
+            users.iter().find_map(|user| user.fields.user_role)
         });
     if role.is_some() && !context.caller.caller.is_proxy_admin() {
         return Err(BulkError::Forbidden(

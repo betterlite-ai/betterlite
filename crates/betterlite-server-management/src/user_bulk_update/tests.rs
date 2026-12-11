@@ -5,6 +5,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use super::error::BulkError;
+use crate::proxy_request_contracts::ContractError;
 use fixtures::{Harness, Mode};
 
 mod fixtures;
@@ -38,15 +39,16 @@ async fn role_guard_whole_batch(#[case] input: &str) {
 async fn selection_omitted_vs_null() {
     let harness = Harness::new(1);
     assert_eq!(harness.run("{}").await.unwrap_err().status(), 400);
-    assert!(Harness::decode(r#"{"user_updates":null}"#).is_err());
+    let error = Harness::decode(r#"{"user_updates":null}"#).unwrap_err();
+    assert!(matches!(error, ContractError::Validation { .. }));
 }
 
 #[tokio::test]
 async fn conflicting_selectors_422() {
-    assert!(
+    let error =
         Harness::decode(r#"{"users":[{"user_id":"a"}],"all_users":true,"user_updates":{}}"#)
-            .is_err()
-    );
+            .unwrap_err();
+    assert!(matches!(error, ContractError::Validation { .. }));
     let harness = Harness::new(1);
     let response = harness
         .run(r#"{"users":[{"user_id":"a"}],"all_users":true}"#)
@@ -281,10 +283,15 @@ async fn single_bulk_audit() {
     let audits = harness.backend.audits.lock().unwrap();
     assert_eq!(audits.len(), 1);
     let audit = audits.first().unwrap();
-    assert_eq!(audit.user_id, "admin");
-    assert_eq!(audit.changed_by.as_deref(), Some("admin"));
-    assert_eq!(audit.before_value.as_deref(), Some("Updated 3 users"));
-    assert_eq!(audit.after_value, r#"{"user_alias":"x"}"#);
+    let user_id = audit.user_id.clone();
+    let changed_by = audit.changed_by.clone();
+    let before_value = audit.before_value.clone();
+    let after_value = audit.after_value.clone();
+    drop(audits);
+    assert_eq!(user_id, "admin");
+    assert_eq!(changed_by.as_deref(), Some("admin"));
+    assert_eq!(before_value.as_deref(), Some("Updated 3 users"));
+    assert_eq!(after_value, r#"{"user_alias":"x"}"#);
 }
 
 #[tokio::test]
@@ -735,6 +742,7 @@ async fn non_admin_individual_no_role() {
 async fn postgres_raw_metadata_rejected() {
     use super::store::update_all;
     use crate::key_patch_fields::Row;
+    use betterlite_db::key_user_writes::columns::UserWrite;
     let (_fixture, store) = fixtures::postgres::database().await;
     let patch: Row = serde_json::from_str(r#"{"metadata":{"x":1}}"#).unwrap();
     let columns = fixtures::postgres::columns(&patch).unwrap();
@@ -743,7 +751,7 @@ async fn postgres_raw_metadata_rejected() {
         failure,
         BulkError::DirectJson { field: "metadata" }
     ));
-    update_all(&store, &Default::default(), &Row::new())
+    update_all(&store, &UserWrite::default(), &Row::new())
         .await
         .unwrap();
 }
