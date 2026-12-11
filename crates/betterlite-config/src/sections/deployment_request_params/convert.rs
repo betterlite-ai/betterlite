@@ -112,7 +112,7 @@ where
         });
     };
     let resolved = resolve_string(text, path, lookup)?;
-    betterlite_env::flag(&variable, &resolved)
+    Ok(betterlite_env::flag(&variable, &resolved)?)
 }
 
 pub(super) fn parse_seed(text: &str, path: &str) -> Result<i64, ConfigError> {
