@@ -70,7 +70,20 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
             assert_eq!(case.request.method, "POST");
             assert_eq!(case.request.path, "/coordination_redis/settings");
         }
+        "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
+}
+
+fn assert_vault_seed(case: HttpCase) {
+    let steps = case.steps.unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].request.method, "POST");
+    assert_eq!(steps[0].request.path, "/config_overrides/hashicorp_vault");
+    assert_eq!(steps[1].request.method, "POST");
+    assert_eq!(
+        steps[1].request.path,
+        "/config_overrides/hashicorp_vault/test_connection"
+    );
 }
