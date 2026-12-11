@@ -48,3 +48,11 @@ model_list:
       store: true
       metadata:
         team: core
+      reasoning:
+        effort: low
+        summary: auto
+      output_config:
+        effort: low
+        budget_tokens: 1024
+      extra_body:
+        vendor_flag: true

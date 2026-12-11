@@ -34,3 +34,6 @@ model_list:
       verbosity: null
       store: null
       metadata: null
+      reasoning: null
+      output_config: null
+      extra_body: null

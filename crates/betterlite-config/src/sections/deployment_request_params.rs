@@ -87,6 +87,9 @@ struct RawStructured {
     thinking: Option<Json>,
     web_search_options: Option<Json>,
     metadata: Option<Json>,
+    reasoning: Option<Json>,
+    output_config: Option<Json>,
+    extra_body: Option<Json>,
 }
 
 // the request params a deployment carries into every call, under the caller's own
@@ -124,6 +127,9 @@ pub struct DeploymentRequestParams {
     pub verbosity: Option<String>,
     pub store: Option<bool>,
     pub metadata: Option<Json>,
+    pub reasoning: Option<Json>,
+    pub output_config: Option<Json>,
+    pub extra_body: Option<Json>,
 }
 
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
@@ -280,5 +286,8 @@ fn fill_structured(
         Shape::Object,
     )?;
     params.metadata = check_shape(raw.metadata, &path("metadata"), Shape::Object)?;
+    params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
+    params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
+    params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
     Ok(())
 }

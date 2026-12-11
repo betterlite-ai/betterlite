@@ -61,6 +61,9 @@ fn effort(value: &str) -> DeploymentRequestParams {
         verbosity: None,
         store: None,
         metadata: None,
+        reasoning: None,
+        output_config: None,
+        extra_body: None,
     }
 }
 
@@ -132,6 +135,14 @@ model_list:
       store: true
       metadata:
         team: core
+      reasoning:
+        effort: low
+        summary: auto
+      output_config:
+        effort: low
+        budget_tokens: 1024
+      extra_body:
+        vendor_flag: true
 ";
 
 fn full_params() -> DeploymentRequestParams {
@@ -177,6 +188,15 @@ fn full_params() -> DeploymentRequestParams {
         verbosity: Some("low".to_owned()),
         store: Some(true),
         metadata: Some(object(&[("team", text("core"))])),
+        reasoning: Some(object(&[
+            ("effort", text("low")),
+            ("summary", text("auto")),
+        ])),
+        output_config: Some(object(&[
+            ("effort", text("low")),
+            ("budget_tokens", Json::Number(number("1024"))),
+        ])),
+        extra_body: Some(object(&[("vendor_flag", Json::Bool(true))])),
     }
 }
 
@@ -282,6 +302,9 @@ model_list:
             verbosity: None,
             store: None,
             metadata: None,
+            reasoning: None,
+            output_config: None,
+            extra_body: None,
         }]
     );
 }
@@ -344,6 +367,9 @@ model_list:
       verbosity: null
       store: null
       metadata: null
+      reasoning: null
+      output_config: null
+      extra_body: null
   - model_name: unset
     litellm_params:
       model: openai/unset
@@ -407,6 +433,9 @@ fn an_empty_string_is_kept_as_configured() {
             verbosity: None,
             store: None,
             metadata: None,
+            reasoning: None,
+            output_config: None,
+            extra_body: None,
         }]
     );
 }
@@ -473,6 +502,9 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::safety_identifier("safety_identifier", "1")]
 #[case::verbosity("verbosity", "1")]
 #[case::store("store", "1")]
+#[case::reasoning("reasoning", "5")]
+#[case::output_config("output_config", "[low]")]
+#[case::extra_body("extra_body", "5")]
 #[case::max_tokens_negative("max_tokens", "-1")]
 #[case::seed_fractional("seed", "1.5")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
@@ -611,6 +643,9 @@ fn replays_the_config_yaml_corpus(
                         verbosity: None,
                         store: None,
                         metadata: None,
+                        reasoning: None,
+                        output_config: None,
+                        extra_body: None,
                     },
                     DeploymentRequestParams {
                         reasoning_effort: None,
@@ -645,6 +680,9 @@ fn replays_the_config_yaml_corpus(
                         verbosity: None,
                         store: None,
                         metadata: None,
+                        reasoning: None,
+                        output_config: None,
+                        extra_body: None,
                     },
                 ]
             );

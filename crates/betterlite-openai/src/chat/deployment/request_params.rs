@@ -10,7 +10,7 @@ use super::ChatDeployment;
 
 const REASONING_EFFORT: &str = "reasoning_effort";
 // the deployment keys ChatRequest keeps as JSON, so the merge writes them into the passthrough as the client's own value would be
-const PASSTHROUGH_KEYS: [&str; 18] = [
+const PASSTHROUGH_KEYS: [&str; 21] = [
     "stop",
     "logit_bias",
     "response_format",
@@ -29,6 +29,9 @@ const PASSTHROUGH_KEYS: [&str; 18] = [
     "verbosity",
     "store",
     "metadata",
+    "reasoning",
+    "output_config",
+    "extra_body",
 ];
 
 // LiteLLM merges the deployment's params under the caller's kwargs, so a request value wins
@@ -122,6 +125,9 @@ fn put_structured(map: &mut IndexMap<String, Json>, params: &DeploymentRequestPa
         params.web_search_options.as_ref(),
     );
     put(map, "metadata", params.metadata.as_ref());
+    put(map, "reasoning", params.reasoning.as_ref());
+    put(map, "output_config", params.output_config.as_ref());
+    put(map, "extra_body", params.extra_body.as_ref());
 }
 
 fn put_text_params(map: &mut IndexMap<String, Json>, params: &DeploymentRequestParams) {
