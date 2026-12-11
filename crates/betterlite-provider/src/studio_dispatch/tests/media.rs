@@ -1,10 +1,15 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_config::vertex::{GeminiThinkingSettings, VertexDispatchSettings};
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
@@ -208,6 +213,52 @@ async fn the_studio_image_call_posts_the_imagen_request() {
     );
 }
 
+// the pooled client is the transport the mounted image route hands the Studio generation call
+#[tokio::test]
+async fn the_pooled_client_sends_the_studio_image_request() {
+    let serving = serve(
+        http_reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"predictions":[{"bytesBase64Encoded":"aGk="}]}"#,
+        ),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+        .expect("the proxy policy resolves");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the proxied client builds");
+    let base = format!("http://{}", serving.address);
+    let settings = dispatch(Some(base.as_str()), None, None);
+    let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
+    let model = media::studio_model(&listed).unwrap();
+    let optional = IndexMap::new();
+    let input = media::StudioImageInput {
+        model,
+        prompt: "a lighthouse",
+        optional_params: &optional,
+        api_key: listed.api_key.as_ref(),
+        api_base: None,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    };
+    let generated = media::generate_image(&client, &settings, &input)
+        .await
+        .unwrap();
+    assert_eq!(generated.reply.data[0].b64_json.as_deref(), Some("aGk="));
+    let request = serving.finish().expect("the fixture request");
+    assert_eq!(
+        request.line,
+        "POST /models/imagen-4.0-generate-001:predict HTTP/1.1"
+    );
+    assert!(
+        request
+            .head
+            .to_lowercase()
+            .contains("x-goog-api-key: deployment-key")
+    );
+}
+
 // ImageResponse always carries created and usage, and an ImageDatum carries all four of its fields.
 const IMAGEN_REPLY_BODY: &str = r#"{"background":null,"created":7,"data":[{"b64_json":"aGk=","provider_specific_fields":null,"revised_prompt":null,"url":null}],"output_format":null,"quality":null,"size":null,"usage":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"total_tokens":0}}"#;
 
@@ -306,6 +357,19 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
     assert_eq!(usage.completion_tokens, Some(2));
     assert!(usage.extra.contains_key("output_tokens_details"));
     assert!(!usage.extra.contains_key("web_search_requests"));
+    assert_eq!(
+        usage.extra.get("prompt_tokens_details"),
+        Some(&Json::Object(IndexMap::from([
+            (
+                String::from("image_tokens"),
+                Json::Number(Number::from(2_u32)),
+            ),
+            (
+                String::from("text_tokens"),
+                Json::Number(Number::from(1_u32)),
+            ),
+        ])))
+    );
 }
 
 #[tokio::test]
