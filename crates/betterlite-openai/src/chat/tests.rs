@@ -53,6 +53,7 @@ fn parses_typed_fields_and_keeps_unknown_parameters_for_forwarding() {
 #[case::mock_delay("mock_delay")]
 #[case::mock_timeout("mock_timeout")]
 #[case::extra_headers("extra_headers")]
+#[case::timeout("timeout")]
 fn refuses_litellm_request_keys_it_does_not_act_on(#[case] name: &str) {
     let body = format!(r#"{{"model":"m","messages":[],"{name}":"x"}}"#);
     let error = ChatRequest::parse(body.as_bytes()).unwrap_err();

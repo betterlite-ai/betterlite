@@ -32,12 +32,29 @@ use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
 
 const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;
 
 const MOVE: &[u8] = br#"{"team_id":"team-a","organization_id":"org-1"}"#;
 
 const MOVE_NULL_TEAM: &[u8] = br#"{"team_id":"team-null","organization_id":"org-1"}"#;
+
+#[tokio::test]
+async fn update_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the installed slot hands out its writer");
+    let route = TeamUpdateRouteState::build(&state);
+    let invalidation = route
+        .invalidation
+        .as_ref()
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(invalidation, &shared));
+}
 
 fn seed(org_models: &str) -> String {
     format!(
@@ -59,6 +76,7 @@ async fn organization_move_auto_adds_members_and_reads_the_router_facts() {
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     let config = config_with_router(database.url());
     let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -83,6 +101,7 @@ async fn organization_move_reads_the_model_access_group_grant() {
     database.execute(&seed("ARRAY['group-a']::text[]")).await;
     let config = config_with_router(database.url());
     let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -110,6 +129,7 @@ async fn null_list_columns_read_as_empty_lists() {
         )
         .await;
     let state = state_for(&config_without_router(database.url()));
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),
@@ -132,6 +152,7 @@ async fn organization_move_without_deployments_answers_no_llm_router() {
     let database = Database::provision().await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     let state = state_for(&config_without_router(database.url()));
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),

@@ -1,0 +1,6 @@
+task: B066
+deviations:
+  - what: A saved banner succeeds even when the bounded audit queue rejects its record; the rejection is logged and counted by the audit service.
+    why: B065 owns bounded audit admission instead of LiteLLM's detached task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/user_banner_endpoints.py#L119-L128
+kept_bugs: []
