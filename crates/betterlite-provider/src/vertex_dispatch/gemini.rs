@@ -50,11 +50,7 @@ where
         serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
-    // the server marks a gemini/ deployment with that prefix, and LiteLLM's get_llm_provider strips it
-    let (model, capability_provider) = match request.model.strip_prefix(MODEL_PREFIX) {
-        Some(model) => (model, VertexCapabilityProvider::Gemini),
-        None => (request.model.as_str(), provider(request.entry)),
-    };
+    let (model, capability_provider) = studio_capability(&request.model, request.entry);
     let optional_params = mapped_options(&non_default, model, settings, runtime.catalog.as_ref())?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
@@ -163,6 +159,17 @@ pub(super) fn supplied_client(client: &ProxiedClient, timeout: Duration) -> Supp
             client: client.clone(),
             timeout,
         }),
+    }
+}
+
+// the server marks a gemini/ deployment with that prefix, and LiteLLM's get_llm_provider strips it
+pub(crate) fn studio_capability(
+    model: &str,
+    entry: VertexEntry,
+) -> (&str, VertexCapabilityProvider) {
+    match model.strip_prefix(MODEL_PREFIX) {
+        Some(model) => (model, VertexCapabilityProvider::Gemini),
+        None => (model, provider(entry)),
     }
 }
 

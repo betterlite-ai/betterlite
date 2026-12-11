@@ -24,6 +24,7 @@ use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest, EncodingFor
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonObject};
 use betterlite_prompts::arguments::json::{Json, Object as StudioObject};
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
+use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::studio_image_generation::settings::{
     DEFAULT_API_BASE, Settings as ImageSettings,
 };
@@ -49,6 +50,7 @@ use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::vertex_dispatch::VertexAiRequest;
+use crate::vertex_dispatch::gemini::studio_capability;
 
 const BATCH_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]},{"values":[0.3,0.4]}]}"#;
 const ONE_EMBEDDING_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
@@ -762,4 +764,17 @@ fn the_native_capability_families_stay_reachable() {
 #[test]
 fn the_studio_model_prefix_is_the_slug_the_chat_dispatch_strips() {
     assert_eq!(super::MODEL_PREFIX, "gemini/");
+}
+
+// LiteLLM's get_llm_provider drops the gemini/ slug and hands the model to the Studio arm
+#[test]
+fn the_gemini_prefix_chooses_the_studio_capability_and_leaves_the_model() {
+    assert_eq!(
+        studio_capability("gemini/gemini-2.5-flash", VertexEntry::Beta),
+        ("gemini-2.5-flash", VertexCapabilityProvider::Gemini)
+    );
+    assert_eq!(
+        studio_capability("gemini-2.5-flash", VertexEntry::Beta),
+        ("gemini-2.5-flash", VertexCapabilityProvider::VertexAiBeta)
+    );
 }
