@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -77,6 +78,9 @@ pub(crate) async fn provider_embedding_with(
     let provider =
         Provider::from_deployment(deployment, runtimes.azure).map_err(embedding_error)?;
     let mut inputs = Deployment::from_chat(deployment);
+    if matches!(&provider, Provider::Gemini(_)) {
+        studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
+    }
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
@@ -106,4 +110,22 @@ pub(crate) async fn provider_embedding_with(
         return Err(CallError::Mismatched);
     };
     Ok((*response, upstream_headers, upstream_time))
+}
+
+// main.py L6814-L6816: the explicit key, then GOOGLE_API_KEY or GEMINI_API_KEY, then litellm_settings.api_key, without PALM_API_KEY
+fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchSettings) {
+    if inputs.api_key.is_none() {
+        inputs.api_key = settings
+            .environment_key
+            .clone()
+            .or_else(|| settings.generic_api_key.clone());
+    }
+    if inputs.api_base.is_empty()
+        && let Some(base) = settings
+            .generic_api_base
+            .as_deref()
+            .or(settings.gemini_api_base.as_deref())
+    {
+        inputs.api_base = base.to_owned();
+    }
 }
