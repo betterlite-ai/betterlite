@@ -3,7 +3,7 @@
 use crate::loader::ConfigLoader;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use std::collections::BTreeMap;
 
 #[rstest]
@@ -35,10 +35,7 @@ fn credential_empty_precedence(
         .password_login;
     assert_eq!(settings.username, username);
     assert_eq!(
-        settings
-            .password
-            .as_ref()
-            .map(|secret| secret.expose_secret()),
+        settings.password.as_ref().map(ExposeSecret::expose_secret),
         password
     );
     assert_eq!(settings.admin_id, owner);
@@ -82,6 +79,7 @@ fn session_budget(#[case] yaml: &str, #[case] expected: Option<Decimal>) {
 #[case::null("general_settings: {litellm_key_header_name: null}", None)]
 #[case::empty("general_settings: {litellm_key_header_name: ''}", Some(""))]
 #[case::custom("general_settings: {litellm_key_header_name: X-Key}", Some("X-Key"))]
+#[case::empty_general("general_settings: {}", Some("Authorization"))]
 fn ui_projection_settings(#[case] yaml: &str, #[case] expected: Option<&str>) {
     let settings = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),

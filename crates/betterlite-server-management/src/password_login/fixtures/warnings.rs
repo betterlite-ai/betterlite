@@ -7,7 +7,10 @@ use tracing_subscriber::layer::{Context, Layer};
 #[derive(Clone, Default)]
 pub struct Warnings(pub Arc<Mutex<Vec<String>>>);
 
-impl<S: Subscriber> Layer<S> for Warnings {
+impl<S> Layer<S> for Warnings
+where
+    S: Subscriber,
+{
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
         event.record(&mut self.clone());
     }

@@ -21,13 +21,14 @@ use crate::env_credential_login::is_enabled;
 use crate::login_throttle::attempt::{Attempt, LoginAttempt};
 use crate::login_throttle::throttle::LoginThrottle;
 use crate::ui_session_token::encode_ui_session_jwt;
+use crate::user_bulk_create::key::KeyOperation;
 use async_trait::async_trait;
-use betterlite_auth::sso_types::exposed_secret::ExposedSecret;
 use betterlite_auth::sso_types::identity::LoginMethod;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::Sections;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_error::proxy_enums::special_proxy_strings::{LITELLM_PROXY_ADMIN_NAME, UI_TEAM_ID};
+use betterlite_server_base::key_fields::values::ExposedSecret;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -239,7 +240,7 @@ impl PasswordLogin<'_> {
             )));
         }
         let request = SessionRequest {
-            request_type: "key",
+            request_type: KeyOperation::Key,
             llm_router: None,
             models: Vec::new(),
             aliases: BTreeMap::new(),

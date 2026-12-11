@@ -171,7 +171,10 @@ fn assert_admin_request(request: &SessionRequest) {
     assert!(request.metadata.is_none());
     assert!(request.allowed_routes.is_none());
     assert!(request.llm_router.is_none());
-    assert_eq!(request.request_type, "key");
+    assert_eq!(
+        serde_json::to_string(&request.request_type).unwrap(),
+        "\"key\""
+    );
     assert!(request.models.is_empty());
     assert!(request.aliases.is_empty());
     assert!(request.config.is_empty());

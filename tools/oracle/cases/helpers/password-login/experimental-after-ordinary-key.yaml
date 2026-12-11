@@ -18,4 +18,4 @@ call:
     blocked: false
 env: {}
 compare:
-  ignore: [{"pointer": "/result/key", "why": "Experimental tokens contain a random encryption nonce owned by B1223."}, {"pointer": "/cookie/claims/key", "why": "Experimental tokens contain a random encryption nonce owned by B1223."}]
+  ignore: [{"pointer": "/value/result/key", "why": "Experimental tokens contain a random encryption nonce owned by B1223."}, {"pointer": "/value/cookie/claims/key", "why": "Experimental tokens contain a random encryption nonce owned by B1223."}]

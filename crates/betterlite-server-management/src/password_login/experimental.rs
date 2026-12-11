@@ -10,7 +10,11 @@ pub trait ExperimentalIssuer: Send + Sync {
     -> Result<SecretString, LoginError>;
 }
 
-impl<N: NonceSource + Send + Sync, D: Send + Sync> ExperimentalIssuer for SessionTokenCodec<N, D> {
+impl<N, D> ExperimentalIssuer for SessionTokenCodec<N, D>
+where
+    N: NonceSource + Send + Sync,
+    D: Send + Sync,
+{
     fn mint(
         &self,
         user: &LiteLLMUserTable,

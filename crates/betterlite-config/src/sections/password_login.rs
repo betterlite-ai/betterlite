@@ -18,21 +18,17 @@ pub struct Raw {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(default)]
 struct General {
-    #[serde(default = "default_auth_header")]
     litellm_key_header_name: Option<String>,
 }
 
 impl Default for General {
     fn default() -> Self {
         Self {
-            litellm_key_header_name: default_auth_header(),
+            litellm_key_header_name: Some("Authorization".to_owned()),
         }
     }
-}
-
-fn default_auth_header() -> Option<String> {
-    Some("Authorization".to_owned())
 }
 
 #[derive(Debug, Clone)]
@@ -55,14 +51,17 @@ impl Default for Settings {
             experimental: None,
             database_configured: false,
             budget: Some(Decimal::ONE),
-            auth_header: default_auth_header(),
+            auth_header: General::default().litellm_key_header_name,
         }
     }
 }
 
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let auth_header = self
             .general_settings
             .litellm_key_header_name

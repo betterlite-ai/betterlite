@@ -1,4 +1,5 @@
 use super::error::LoginError;
+use crate::user_bulk_create::key::KeyOperation;
 use async_trait::async_trait;
 use betterlite_auth::sso_types::identity::LoginMethod;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionRequest {
-    pub request_type: &'static str,
+    pub request_type: KeyOperation,
     pub llm_router: Option<()>,
     pub models: Vec<String>,
     pub aliases: BTreeMap<String, String>,
