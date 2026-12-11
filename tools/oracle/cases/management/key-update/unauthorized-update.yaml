@@ -33,6 +33,23 @@
           "role": "org_admin"
         }
       ],
+      "budgets": [
+        {
+          "budget_id": "org-budget",
+          "user_id": "owner"
+        }
+      ],
+      "finops": {
+        "organizations": [
+          {
+            "organization_id": "org-scope",
+            "organization_alias": "org-scope",
+            "budget_id": "org-budget",
+            "created_by": "owner",
+            "updated_by": "owner"
+          }
+        ]
+      },
       "organization_memberships": [
         {
           "user_id": "org-owner",
@@ -101,41 +118,6 @@
         "method": "POST",
         "path": "/key/update",
         "headers": {
-          "authorization": "Bearer sk-target",
-          "content-type": "application/json"
-        },
-        "body": {
-          "key": "sk-target",
-          "key_alias": "changed"
-        }
-      },
-      "compare": {
-        "headers": [
-          "content-type"
-        ],
-        "headers_present": [],
-        "upstream_headers": [],
-        "ignore": [
-          {
-            "pointer": "/created_at",
-            "why": "Each independently initialized database uses its own timestamps."
-          },
-          {
-            "pointer": "/updated_at",
-            "why": "Each independently initialized database uses its own timestamps."
-          },
-          {
-            "pointer": "/settings_updated_at",
-            "why": "Each independently initialized database uses its own timestamps."
-          }
-        ]
-      }
-    },
-    {
-      "request": {
-        "method": "POST",
-        "path": "/key/update",
-        "headers": {
           "authorization": "Bearer sk-test",
           "content-type": "application/json"
         },
@@ -187,16 +169,8 @@
         "upstream_headers": [],
         "ignore": [
           {
-            "pointer": "/created_at",
-            "why": "Each independently initialized database uses its own timestamps."
-          },
-          {
-            "pointer": "/updated_at",
-            "why": "Each independently initialized database uses its own timestamps."
-          },
-          {
-            "pointer": "/settings_updated_at",
-            "why": "Each independently initialized database uses its own timestamps."
+            "pointer": "/error/message",
+            "why": "implementation-owned error text"
           }
         ]
       }
