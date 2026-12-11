@@ -1,17 +1,19 @@
 task: B10275
 deviations:
   - what: >-
-      A deployment price written in a YAML form other than a decimal number or
-      string stops the load: an explicit tag such as !!int 5 or !!float 1e-6
-      fails with a YAML parse error, and a base-16, base-8 or base-2 integer such
-      as 0x10 fails with the invalid-scalar error naming the path.
+      A deployment price written with an explicit YAML tag such as !!int 5 or
+      !!float 1e-6 stops the load with a YAML parse error, and one written as a
+      base-16 or base-2 integer such as 0x10 or 0b10 stops it with the
+      invalid-scalar error naming the path.
     why: >-
       The loader reads each price's own scalar text before Decimal parsing, and
       serde-saphyr hands a tagged scalar to a string field only through a custom
       enum visitor, while rust_decimal's parser does not read a radix prefix.
-      LiteLLM's PyYAML resolves both forms before the value reaches its float
-      field, so it accepts them; no litellm_params price in the config corpus
-      writes either form, and a plain number, a numeric string and an
+      LiteLLM's PyYAML resolves the tag, 0x10 to 16 and 0b10 to 2 before the
+      value reaches its float field, so it accepts them; a 0o-prefixed base-8
+      integer is a string PyYAML leaves alone that pydantic's float rejects, so
+      that form fails on both sides. No litellm_params price in the config corpus
+      writes any of these forms, and a plain number, a numeric string and an
       os.environ/ reference load.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3727-L3742
   - what: >-
@@ -24,5 +26,17 @@ deviations:
       resolve_number to hand parse_money the value's text and never do arithmetic
       on an f64. The rounded float is a Python representation habit no config can
       rely on, since the text in the file is the rate its author wrote.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3718
+  - what: >-
+      An unquoted price with a leading zero in its integer part, such as 010,
+      loads as decimal 10, where PyYAML reads it as the YAML 1.1 octal 8 and
+      LiteLLM's float field takes that value.
+    why: >-
+      serde-saphyr reads plain scalars as YAML 1.2, so the loader gets the text
+      010 and rust_decimal reads it as decimal. Telling that text from the quoted
+      "010", which Python's float() also reads as 10, would need the scalar's
+      quoting, which a string view does not expose, and the task's pitfall makes
+      the file's text the price. No price in the config corpus writes a leading
+      zero.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3718
 kept_bugs: []
