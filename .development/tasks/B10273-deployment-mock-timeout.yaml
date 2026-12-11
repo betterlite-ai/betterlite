@@ -37,6 +37,7 @@ description: >-
   tools/oracle/cases/chat/openai-extra-param.yaml. Add config_yaml corpus seeds named mock-response-timeout-*.yaml.
 scope:
   paths:
+    - crates/betterlite-core/src/api/summary_execution/tests/executor.rs
     - crates/betterlite-config/src/sections/mock_response.rs
     - crates/betterlite-config/src/sections/mock_response/**
     - "crates/betterlite-config/fuzz/corpus/config_yaml/mock-response-timeout-*"
