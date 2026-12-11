@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use betterlite_core::api::deepgram::transcription::request::DeepgramTranscriptionConfig;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionRequestData,
 };
@@ -143,6 +145,32 @@ fn speech_providers_contract_headers_and_supported_params(
     );
 }
 
+#[rstest]
+#[case::elevenlabs(
+    &ElevenLabsTranscription { api_key: None, api_base: String::new() },
+    br#"{"text":"hello","language_code":"en"}"#
+)]
+#[case::deepgram(
+    &DeepgramTranscription { settings: DeepgramTranscriptionConfig::from_environment(&BTreeMap::new()) },
+    br#"{"metadata":{"duration":1},"results":{"channels":[{"alternatives":[{"transcript":"hello"}]}]}}"#
+)]
+fn speech_providers_transcription_serializes_null_usage(
+    #[case] config: &dyn TranscriptionHttpConfig,
+    #[case] body: &[u8],
+) {
+    let response = config
+        .transform_audio_response(&UpstreamResponse {
+            status: 200,
+            headers: http::HeaderMap::new(),
+            body: body.to_vec(),
+        })
+        .unwrap();
+    let encoded = serde_json::to_string(&response).unwrap();
+    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(fields.get("text"), Some(&Json::Text(String::from("hello"))));
+    assert_eq!(fields.get("usage"), Some(&Json::Null));
+}
+
 #[test]
 fn speech_providers_hosted_json_rejects_malformed_and_empty_replies() {
     let config = HostedVllmTranscription {
@@ -188,7 +216,6 @@ fn speech_providers_register_family_slugs(
 #[test]
 fn speech_providers_transcription_numeric_and_timestamp_fields() {
     use super::{granularities, temperature};
-    use betterlite_models::model_registration::JsonObject;
     let data: JsonObject =
         serde_json::from_str(r#"{"temperature":2,"timestamp_granularities":["word","segment"]}"#)
             .unwrap();

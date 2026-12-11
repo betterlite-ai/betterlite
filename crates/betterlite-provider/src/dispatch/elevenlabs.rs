@@ -83,6 +83,7 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
             return Err(RESPONSE_FAILURE);
         };
         extra.remove("text");
+        extra.entry(String::from("usage")).or_default();
         Ok(TranscriptionResponse { text, extra })
     }
 }

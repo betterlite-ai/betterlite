@@ -56,6 +56,7 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
         };
         extra.remove("text");
         extra.remove("hidden_params");
+        extra.entry(String::from("usage")).or_default();
         Ok(TranscriptionResponse { text, extra })
     }
 }
