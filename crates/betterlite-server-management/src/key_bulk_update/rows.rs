@@ -85,10 +85,15 @@ pub fn prisma_record(mut fields: Row) -> Row {
     fields
 }
 
-// Prisma hands a Float column to Python as a float and a DateTime column as an aware UTC datetime, so a response writes 0.0 and a Z suffix where jsonb writes 0 and no zone.
+// Prisma hands a Float column to Python as a float and a DateTime column as an aware UTC datetime, so a response writes 0.0, six fraction digits and a Z suffix where jsonb writes 0, up to three digits and no zone.
 fn prisma_values(fields: &mut Row, names: &str) {
     for name in names.split_whitespace() {
-        if let Some(JsonData::String(text)) = fields.get_mut(name) {
+        if let Some(JsonData::String(text)) = fields.get_mut(name)
+            && text.contains('T')
+        {
+            if let Some((_, fraction)) = text.split_once('.') {
+                text.push_str(&"0".repeat(6_usize.saturating_sub(fraction.len())));
+            }
             text.push('Z');
         }
         if let Some(JsonData::Number(number)) = fields.get_mut(name) {
