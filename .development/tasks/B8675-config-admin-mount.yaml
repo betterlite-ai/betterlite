@@ -4,6 +4,9 @@ description: >-
   B1657 handed over its gateway auth case tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml, since it answers only once settings_api is mounted: with general_settings.master_key set, PATCH /update/internal_user_settings with a non-admin key (Bearer sk-signup-user) and an invalid body (teams mixing a string and an object, user_role org_admin) gets LiteLLM's 401 before any body validation, where an unmounted route answers 404.
 
 
+  B1647 handed over its seven Vault override gateway cases under tools/oracle/cases/management/vault-config, since /config_overrides/hashicorp_vault answers only once settings_api is mounted. Six are on main as B1647 drafted them; check each against the pinned LiteLLM and fix what differs. null-row-falls-back-to-environment.yaml is still to write: it needs a stored hashicorp_vault row whose value is null, so add a ConfigOverrides seed to the postgres fixture (seed.rs, seed_sql.rs, with a test in tests.rs) the way B10268 added its null list columns.
+
+
   Five finished route modules answer 404 today because nothing merges them into the app. B8594 built POST
   /config/update in config_update.rs, B8595 built POST /config/field/update, GET /config/field/info, GET /config/list
   and POST /config/field/delete in config_fields.rs, B8596 built POST /config/callback/delete, GET
@@ -77,6 +80,10 @@ description: >-
   worker writes them from those tasks' texts.
 scope:
   paths:
+    - tools/oracle/cases/management/vault-config/**
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/tests.rs
     - crates/betterlite-server/src/app/admin.rs
     - crates/betterlite-server/src/app/admin/config.rs
     - crates/betterlite-server/src/app/admin/config/**
@@ -146,6 +153,13 @@ oracle_cases:
   - tools/oracle/cases/management/user-banner/partial-body-replaces-with-defaults.yaml
   - tools/oracle/cases/management/user-banner/message-length-and-enabled-whitespace.yaml
   - tools/oracle/cases/management/user-banner/admin-write-with-storage-switch-disabled.yaml
+  - tools/oracle/cases/management/vault-config/omission-keeps-token-empty-clears.yaml
+  - tools/oracle/cases/management/vault-config/null-row-falls-back-to-environment.yaml
+  - tools/oracle/cases/management/vault-config/viewer-can-read-masked-values-only.yaml
+  - tools/oracle/cases/management/vault-config/incomplete-auth-and-missing-address.yaml
+  - tools/oracle/cases/management/vault-config/delete-twice-clears-runtime.yaml
+  - tools/oracle/cases/management/vault-config/lookup-self-uses-login-namespace.yaml
+  - tools/oracle/cases/management/vault-config/wrong-manager-and-upstream-denial.yaml
 
 deviations: []
 out_of_scope:
@@ -159,5 +173,5 @@ pitfalls:
   - The plugin proxy route takes GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD; merging it twice or under a second path panics at boot.
 review_level: security
 budget:
-  max_changed_lines: 2100
+  max_changed_lines: 2500
   max_new_expects: 0

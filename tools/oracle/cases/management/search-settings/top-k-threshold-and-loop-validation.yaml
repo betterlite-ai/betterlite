@@ -1,0 +1,160 @@
+{
+  "kind": "helper",
+  "name": "search-settings-top-k-threshold-and-loop-validation",
+  "call": {
+    "b1663": {
+      "kind": "Semantic",
+      "body": "{\"top_k\": 1, \"similarity_threshold\": 0}",
+      "config": {},
+      "connected": true,
+      "active": false,
+      "admin": true
+    }
+  },
+  "calls": [
+    {
+      "b1663": {
+        "kind": "Semantic",
+        "body": "{\"top_k\": 100, \"similarity_threshold\": 1}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{\"top_k\": 1, \"similarity_threshold\": 0}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{\"top_k\": 100, \"similarity_threshold\": 1}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": "{\"max_agentic_loops\": 1}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "Semantic",
+        "body": "{\"top_k\": 0}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{\"top_k\": 101}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "Semantic",
+        "body": "{\"similarity_threshold\": -0.01}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{\"similarity_threshold\": 1.01}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": "{\"max_agentic_loops\": 0}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "Semantic",
+        "body": "{\"top_k\": 1.5}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": "{\"enabled\": \"YES\", \"max_agentic_loops\": \"1\", \"unknown\": true}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "Semantic",
+        "body": "{\"top_k\": \"100.0\", \"similarity_threshold\": \"1\"}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{\"core_tools\": [2]}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": "{\"enabled\": null}",
+        "config": {},
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

@@ -49,6 +49,8 @@ description: >-
   Add config_yaml corpus seeds named deployment-request-params-*.yaml.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
     - crates/betterlite-config/src/sections.rs
     - crates/betterlite-config/src/sections/deployment_request_params.rs
     - crates/betterlite-config/src/sections/deployment_request_params/**
