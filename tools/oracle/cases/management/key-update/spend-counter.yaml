@@ -1,7 +1,9 @@
 {
   "name": "spend-counter",
   "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
-  "env": {},
+  "env": {
+    "ORACLE_CASE_GROUP": "spend-counter"
+  },
   "upstream": [],
   "database": {
     "seed": {

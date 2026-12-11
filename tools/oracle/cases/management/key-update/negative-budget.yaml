@@ -1,7 +1,9 @@
 {
   "name": "negative-budget",
   "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
-  "env": {},
+  "env": {
+    "ORACLE_CASE_GROUP": "negative-budget"
+  },
   "upstream": [],
   "request": {
     "method": "POST",
@@ -11,6 +13,7 @@
       "content-type": "application/json"
     },
     "body": {
+      "key": "sk-missing",
       "max_budget": -1
     }
   },

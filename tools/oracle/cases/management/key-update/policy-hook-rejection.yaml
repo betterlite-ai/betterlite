@@ -3,15 +3,13 @@ config: |-
   model_list: []
   general_settings:
     master_key: sk-test
-    custom_key_policy: hooks.reject
-env:
-  CONFIG_FILE_PATH: "{{files}}/config.yaml"
-upstream: []
+    custom_key_policy: litellm-files.hooks.reject
 files:
-  config.yaml: "model_list: []"
   hooks.py: |-
     async def reject(request):
         return {"decision": False, "message": "policy denied"}
+env: {ORACLE_CASE_GROUP: policy-hook-rejection}
+upstream: []
 database:
   seed:
     users: [{user_id: owner}]

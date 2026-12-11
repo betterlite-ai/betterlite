@@ -1,51 +1,27 @@
-{
-  "name": "error-mapping",
-  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test\n  custom_key_update: hooks.reject",
-  "env": {
-    "CONFIG_FILE_PATH": "{{files}}/config.yaml"
-  },
-  "upstream": [],
-  "request": {
-    "method": "POST",
-    "path": "/key/update",
-    "headers": {
-      "authorization": "Bearer sk-test",
-      "content-type": "application/json"
-    },
-    "body": {
-      "key": "sk-target"
-    }
-  },
-  "compare": {
-    "headers": [
-      "content-type"
-    ],
-    "headers_present": [],
-    "upstream_headers": [],
-    "ignore": [
-      {
-        "pointer": "/error/message",
-        "why": "implementation-owned error text"
-      }
-    ]
-  },
-  "database": {
-    "seed": {
-      "users": [
-        {
-          "user_id": "owner"
-        }
-      ],
-      "keys": [
-        {
-          "token": "sk-target",
-          "user_id": "owner"
-        }
-      ]
-    }
-  },
-  "files": {
-    "config.yaml": "model_list: []",
-    "hooks.py": "async def reject(data):\n    raise RuntimeError(\"hook failed\")\n"
-  }
-}
+name: error-mapping
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    custom_key_update: litellm-files.hooks.reject
+files:
+  hooks.py: |-
+    async def reject(data):
+        raise RuntimeError("hook failed")
+env: {ORACLE_CASE_GROUP: error-mapping}
+upstream: []
+database:
+  seed:
+    users: [{user_id: owner}]
+    keys: [{token: sk-target, user_id: owner}]
+request:
+  method: POST
+  path: /key/update
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {key: sk-target}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: implementation-owned error text}

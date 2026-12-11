@@ -1,7 +1,9 @@
 {
   "name": "unauthorized-update",
   "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
-  "env": {},
+  "env": {
+    "ORACLE_CASE_GROUP": "unauthorized-update"
+  },
   "upstream": [],
   "database": {
     "seed": {
