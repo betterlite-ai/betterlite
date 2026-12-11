@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
@@ -12,6 +13,7 @@ use betterlite_auth::auth_backend_dispatch::ports::{
     ModelResolver, PendingAutoRegister, Ports, RegistrationIdentity, RequestContext, UserBudgets,
 };
 use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
+use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
@@ -21,12 +23,21 @@ use betterlite_auth::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
 use betterlite_auth::jwt_key_resolution::ports::{
     KeyCreator, MappingCache, MappingWrite, MappingWriteError, NewKey, NewMapping,
 };
+use betterlite_auth::jwt_keys::cache::KeyCache;
+use betterlite_auth::jwt_keys::clock::Clock;
+use betterlite_auth::jwt_keys::errors::KeyError;
+use betterlite_auth::jwt_keys::http::FetchError;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
+use betterlite_auth::jwt_verification::settings::JwtVerificationSettings;
+use betterlite_auth::jwt_verification::source::PublicKeySource;
+use betterlite_auth::jwt_verification::userinfo::{UserinfoHttp, UserinfoReply};
+use betterlite_auth::jwt_verification::verifier::JwtVerifier;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_settings::groups::{ClaimFields, TeamFields};
 use betterlite_config::sections::jwt_settings::records::{OverridePath, RoutingOverride, Selector};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -37,7 +48,7 @@ use super::mapping::Mapping;
 use super::result::BuilderResult;
 use super::settings::ClaimSettings;
 use super::team::{TeamRequest, TeamStage};
-use super::verification::{Authenticator, VerificationPort};
+use super::verification::{Authenticator, JwtAuthentication, VerificationPort};
 
 const ROUTE: &str = "/v1/chat/completions";
 const PRESENTED: &str = "a.b.c";
@@ -658,4 +669,165 @@ async fn native_license_checks_and_paid_tier_quotas_are_absent_the_mit_behavior_
     assert_eq!(view.user_role, "proxy_admin");
     assert_eq!(view.user_id.as_deref(), Some("admin-1"));
     assert_eq!(team.call_count(), 0);
+}
+
+// authenticate_jwt: an opaque token with oidc_userinfo_enabled reads the UserInfo document, not a JWT decode.
+#[tokio::test]
+async fn opaque_token_reads_the_oidc_userinfo_document() {
+    let mut settings = claims_settings();
+    settings.userinfo.oidc_userinfo_endpoint = Some("https://idp.example/userinfo".to_owned());
+    settings.userinfo.oidc_userinfo_enabled = true;
+    let authentication = jwt_authentication(&settings, None, None, true);
+    let token = SecretString::from(OPAQUE.to_owned());
+    let claims = authentication.authenticate(&token).await.unwrap();
+    assert_eq!(
+        claims
+            .as_ref()
+            .json
+            .get("sub")
+            .and_then(serde_json::Value::as_str),
+        Some("user-1")
+    );
+}
+
+// authenticate_jwt decodes a JWT even with a UserInfo endpoint configured when the option is off.
+#[tokio::test]
+async fn opaque_token_without_oidc_keeps_the_jwt_decode_failure() {
+    let mut settings = claims_settings();
+    settings.userinfo.oidc_userinfo_endpoint = Some("https://idp.example/userinfo".to_owned());
+    settings.userinfo.oidc_userinfo_enabled = false;
+    let authentication = jwt_authentication(&settings, None, None, false);
+    let token = SecretString::from(OPAQUE.to_owned());
+    let failure = authentication.authenticate(&token).await.unwrap_err();
+    match *failure {
+        AuthFailure::Proxy {
+            exception,
+            invalid_virtual_key,
+        } => {
+            assert_eq!(exception.error_type, "auth_error");
+            assert_eq!(exception.code, "401");
+            assert_eq!(exception.param.as_deref(), Some("None"));
+            assert!(!invalid_virtual_key);
+        }
+        other => panic!("a failed JWT decode keeps its proxy exception, got {other:?}"),
+    }
+}
+
+// managed_issuer_trusted reads the token's iss: only the configured issuer plus a nonempty audience trusts it.
+#[test]
+fn managed_issuer_trust_requires_the_configured_issuer_and_audience() {
+    let settings = claims_settings();
+    let scoped = jwt_authentication(
+        &settings,
+        Some("https://idp.example"),
+        Some("litellm-proxy"),
+        false,
+    );
+    assert!(
+        scoped.managed_issuer_trusted(&verified(r#"{"iss":"https://idp.example"}"#, &settings))
+    );
+    assert!(!scoped.managed_issuer_trusted(&verified("{}", &settings)));
+    assert!(
+        !scoped.managed_issuer_trusted(&verified(r#"{"iss":"https://other.example"}"#, &settings))
+    );
+    assert!(!scoped.managed_issuer_trusted(&verified(r#"{"iss":5}"#, &settings)));
+    let unscoped = jwt_authentication(&settings, Some("https://idp.example"), None, false);
+    assert!(
+        !unscoped.managed_issuer_trusted(&verified(r#"{"iss":"https://idp.example"}"#, &settings))
+    );
+}
+
+const OPAQUE: &str = "opaque-token";
+
+struct MemoryCache;
+
+#[async_trait]
+impl KeyCache for MemoryCache {
+    async fn read_value(&self, _key: &str) -> Result<Option<Json>, AuthCacheError> {
+        Ok(None)
+    }
+
+    async fn write_value(
+        &self,
+        _key: &str,
+        _value: &Json,
+        _ttl_seconds: f64,
+    ) -> Result<(), AuthCacheError> {
+        Ok(())
+    }
+}
+
+struct UserinfoDocument;
+
+#[async_trait]
+impl UserinfoHttp for UserinfoDocument {
+    async fn get(
+        &self,
+        _url: &str,
+        _authorization: &str,
+        _accept: &str,
+    ) -> Result<UserinfoReply, FetchError> {
+        Ok(UserinfoReply {
+            status: 200,
+            body: br#"{"sub":"user-1","email":"user@example.com"}"#.to_vec(),
+        })
+    }
+
+    fn close(&self) {}
+}
+
+struct FrozenClock;
+
+#[async_trait]
+impl Clock for FrozenClock {
+    fn now(&self) -> f64 {
+        1_700_000_000.0
+    }
+
+    async fn sleep(&self, _delay: Duration) {}
+}
+
+struct UnusedSource;
+
+#[async_trait]
+impl PublicKeySource for UnusedSource {
+    async fn resolve_public_key(&self, _kid: Option<&str>) -> Result<Json, KeyError> {
+        Err(KeyError::Unreachable {
+            message: "the test never fetches a key".to_owned(),
+        })
+    }
+
+    async fn resolve_keys_for_url(
+        &self,
+        _jwks_url: &str,
+        _kid: Option<&str>,
+    ) -> Result<Json, KeyError> {
+        Err(KeyError::Unreachable {
+            message: "the test never fetches a key".to_owned(),
+        })
+    }
+}
+
+fn jwt_authentication(
+    settings: &Settings,
+    issuer: Option<&str>,
+    audience: Option<&str>,
+    oidc_userinfo_enabled: bool,
+) -> JwtAuthentication {
+    let claims = ClaimSettings::from_config(settings);
+    JwtAuthentication {
+        verifier: Arc::new(JwtVerifier::new(
+            Arc::new(JwtVerificationSettings {
+                audience: audience.map(str::to_owned),
+                issuer: issuer.map(str::to_owned),
+                jwt: settings.clone(),
+            }),
+            Arc::new(MemoryCache),
+            Arc::new(UserinfoDocument),
+            Arc::new(FrozenClock),
+        )),
+        source: Arc::new(UnusedSource),
+        settings: claims,
+        oidc_userinfo_enabled,
+    }
 }
