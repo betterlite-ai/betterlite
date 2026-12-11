@@ -53,6 +53,8 @@ impl GeminiTranscription {
             .collect()
     }
 
+    // the toggle is a constant, so a mutant of its value is equivalent and cannot be caught
+    #[cfg_attr(test, mutants::skip)]
     #[must_use]
     pub const fn supports_subtitle_synthesis(&self) -> bool {
         SUPPORTS_SUBTITLE_SYNTHESIS

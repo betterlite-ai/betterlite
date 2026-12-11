@@ -49,6 +49,7 @@ use crate::prepared::deployment::Deployment;
 use crate::vertex_dispatch::VertexAiRequest;
 
 const BATCH_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]},{"values":[0.3,0.4]}]}"#;
+const ONE_EMBEDDING_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
 const COMPLETED_TRANSCRIPTION: &str = r#"{"id":"int_1","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hello world"}]}]}"#;
 
 fn secret(text: &str) -> SecretString {
@@ -227,6 +228,33 @@ async fn studio_embeddings_post_the_batch_operation_with_the_deployment_key() {
     )
     .unwrap();
     assert_batch_reply(decoded);
+}
+
+// The batch usage counts the formatted input with the model's tokenizer, as LiteLLM's fallback does
+#[tokio::test]
+async fn studio_embeddings_count_the_formatted_input_with_the_model_tokenizer() {
+    let capture = Capture::new(ONE_EMBEDDING_REPLY);
+    let request = embedding_request(EmbeddingInput::Texts(vec![String::from("hello world")]));
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    embedding::run_with(&prepared, &capture).await.unwrap();
+    let decoded = embedding::decode(
+        &prepared,
+        Upstream::Buffered(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let OperationResult::Embedding(response) = decoded else {
+        panic!("an embedding call must decode to an embedding result");
+    };
+    assert_eq!(response.usage.prompt_tokens, 2);
+    assert_eq!(response.usage.total_tokens, 2);
 }
 
 // The adapter never reads the environment: with no deployment key the call fails before any request.
@@ -592,6 +620,21 @@ fn transcription_without_a_key_fails_with_the_missing_key_status() {
         error.to_string(),
         "Google API key is required. Set GOOGLE_API_KEY or GEMINI_API_KEY."
     );
+}
+
+// LiteLLM's get_supported_openai_params and supports_... answer for the transcription endpoint
+#[test]
+fn transcription_lists_litellms_supported_params_and_subtitle_support() {
+    let adapter = GeminiTranscription::default();
+    assert_eq!(
+        adapter.supported_openai_params(),
+        vec![
+            String::from("language"),
+            String::from("response_format"),
+            String::from("timestamp_granularities"),
+        ]
+    );
+    assert!(adapter.supports_subtitle_synthesis());
 }
 
 #[test]
