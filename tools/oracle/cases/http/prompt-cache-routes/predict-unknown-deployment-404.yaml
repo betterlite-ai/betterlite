@@ -1,0 +1,18 @@
+{
+  "kind": "helper",
+  "name": "predict-unknown-deployment-404",
+  "call": {
+    "b3125": {
+      "mode": "ready",
+      "method": "POST",
+      "path": "/cost/predict-cache",
+      "headers": {},
+      "body": "{\"current_deployment_id\": \"missing\", \"candidate_deployment_id\": \"candidate\", \"request\": {}}"
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

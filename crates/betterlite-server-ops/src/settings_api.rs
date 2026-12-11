@@ -36,6 +36,7 @@ pub struct ParentRoutes {
 }
 
 pub struct SettingsState {
+    pub prompt_cache: Router,
     pub parent: ParentRoutes,
     pub cost: Arc<dyn CostPort>,
     pub coordination: CoordinationRedisRoutesState,
@@ -71,6 +72,7 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
     let theme = ui_theme_routes::routes(state.theme, Arc::new(ReloadOverlay(Arc::clone(&overlay))));
     let keyed = Router::new()
         .merge(cost_routes::router(cost))
+        .merge(state.prompt_cache)
         .merge(state.parent.estimates)
         .merge(redis_routes::router(state.coordination))
         .merge(state.parent.compliance)

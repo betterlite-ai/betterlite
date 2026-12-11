@@ -194,13 +194,13 @@ oracle_cases:
   - tools/oracle/cases/auth/jwt-auth/jwt-mapped-key-revoked.yaml
   - tools/oracle/cases/auth/jwt-auth/oauth-selected-by-override.yaml
   - tools/oracle/cases/auth/jwt-auth/tenant-denied-no-dispatch.yaml
-  - tools/oracle/cases/auth/jwt-auth/jwt-common-budget-check.yaml
 deviations:
   - what: License checks and paid-tier quotas are absent; the MIT behavior is available without a premium_user
       entitlement.
     why: README Decisions specifies no paid tier and no user/team cap.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2971
 out_of_scope:
+  - B8660 fills the user model budget limiter in B753's auth_model_budgets slot that the JWT path reads, and proves it through the booted proxy in tools/oracle/cases/budget-services/jwt-user-model-zero-cap.yaml; B053 builds no budget services.
   - B2314 owns JWTHandler.is_jwt below the JWT backend and resolved-key constructor.
   - B061 owns the cryptographic storage format; injected StoredCipher test doubles are not a plaintext
     production fallback.
