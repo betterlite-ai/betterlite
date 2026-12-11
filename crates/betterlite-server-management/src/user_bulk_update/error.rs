@@ -21,7 +21,7 @@ pub enum BulkError {
     ResponseShape,
     #[error("{0}")]
     User(#[source] UserUpdateError),
-    #[error("400: {0}")]
+    #[error("{0}")]
     Password(#[from] PasswordError),
     #[error("the bulk update payload cannot be serialized")]
     Json(#[from] serde_json::Error),

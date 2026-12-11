@@ -317,15 +317,11 @@ async fn password_verdict_skips_row() {
         .unwrap();
     assert_eq!((result.successful_updates, result.failed_updates), (1, 1));
     assert_eq!(harness.backend.events(), ["preflight:1", "single:ok"]);
-    assert!(
-        result
-            .results
-            .first()
-            .unwrap()
-            .error
-            .as_deref()
-            .unwrap()
-            .starts_with("400:")
+    assert_eq!(
+        result.results.first().unwrap().error.as_deref(),
+        Some(
+            "This password appears in known data breaches and cannot be used. Please choose a different password."
+        )
     );
 }
 
