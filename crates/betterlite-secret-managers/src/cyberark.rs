@@ -120,7 +120,7 @@ impl<T: ConjurTransport> CyberArkSecretManager<T> {
         })
     }
 
-    pub fn settings(&self) -> &CyberArkSettings {
+    pub const fn settings(&self) -> &CyberArkSettings {
         let Self { settings, .. } = self;
         settings
     }
