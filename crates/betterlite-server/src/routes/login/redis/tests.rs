@@ -66,8 +66,9 @@ async fn inferred_redis_failure_falls_back() {
     let inferred = loader.load("{}").unwrap();
     let state = state_for(&inferred);
     assert!(super::build(&state).await.unwrap().is_none());
+    // an explicitly required Redis never falls back, so a client that cannot be built is an error
     let explicit = loader
-        .load("general_settings: {coordination_redis: {url: invalid-url}}")
+        .load("general_settings: {coordination_redis: {url: invalid-url, max_connections: 0}}")
         .unwrap();
     let required = state_for(&explicit);
     assert!(matches!(
