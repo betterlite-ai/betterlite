@@ -864,8 +864,8 @@ async fn serve_chat_request(listener: TcpListener, content_type: &str, reply: &s
 }
 
 fn sent_effort(sent: &str) -> Option<String> {
-    let body = sent.split_once("\r\n\r\n").expect("the request body").1;
-    let parsed: SentEffort = serde_json::from_str(body).expect("the sent chat request");
+    let body = sent.split_once("\r\n\r\n")?.1;
+    let parsed: SentEffort = serde_json::from_str(body).ok()?;
     parsed.reasoning_effort
 }
 
