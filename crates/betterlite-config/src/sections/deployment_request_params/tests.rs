@@ -386,8 +386,7 @@ model_list:
     );
 }
 
-// a bare n key is a YAML 1.1 boolean in the untyped document snapshot, so a config must quote it;
-// docs/deviations/B10278.yaml records the difference from LiteLLM, whose PyYAML keeps it as text
+// a bare n key is a YAML boolean to the snapshot, so configs quote it (deviation B10278)
 #[test]
 fn a_plain_n_key_stops_the_document_snapshot() {
     let source = "\
