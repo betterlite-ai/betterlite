@@ -1,5 +1,5 @@
+use betterlite_auth::jwt_claims::TypedValue;
 use serde::Deserialize;
-use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +27,7 @@ pub(crate) struct HandlerSettings {
 pub(crate) struct Input {
     pub(crate) token: String,
     pub(crate) is_proxy_admin: bool,
-    pub(crate) claims: Value,
+    pub(crate) claims: TypedValue,
     #[serde(default)]
     pub(crate) team_id: Option<String>,
     #[serde(default)]

@@ -5,7 +5,6 @@ use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::identity_grants::records::{IdentityLoadError, ResolvedIdentity, UserQuery};
-use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
 use betterlite_auth::jwt_provisioning::error::ProvisioningError;
@@ -14,7 +13,6 @@ use betterlite_auth::jwt_provisioning::ports::EndUserRead;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::resource_rows::organization::OrganizationTable;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::jwt_auth::identity::{
@@ -52,8 +50,7 @@ pub(crate) fn answer(input: &Input) -> HelperResult {
 }
 
 fn authorize_result(input: &Input) -> HelperResult {
-    let result = builder_result(input)?;
-    let key = user_api_key_auth(&result).or_value_error()?;
+    let key = user_api_key_auth(&builder_result(input)).or_value_error()?;
     let text = serde_json::to_string(&key).or_value_error()?;
     let serialized: Value = serde_json::from_str(&text).or_value_error()?;
     Ok(selected(&serialized))
@@ -71,7 +68,11 @@ async fn resolved(input: &Input) -> HelperResult {
     let claims = ClaimSettings::from_config(&settings);
     let effects = Arc::new(Mutex::new(Vec::new()));
     let authenticator = ScriptedAuthenticator {
-        claims: verified_claims(input, &claims)?,
+        claims: VerifiedClaims::new(
+            input.claims.clone(),
+            claims.auth.clone(),
+            claims.trusted_issuers.clone(),
+        ),
         effects: Arc::clone(&effects),
     };
     let token = SecretString::from(input.token.clone());
@@ -107,60 +108,42 @@ fn settings_for(input: &HandlerSettings) -> Settings {
     settings
 }
 
-fn verified_claims(
-    input: &Input,
-    claims: &ClaimSettings,
-) -> Result<VerifiedClaims, Box<HelperError>> {
-    let document: TypedValue = serde_json::from_value(input.claims.clone()).or_value_error()?;
-    Ok(VerifiedClaims::new(
-        document,
-        claims.auth.clone(),
-        claims.trusted_issuers.clone(),
-    ))
-}
-
 fn outcome_value(
     outcome: Result<ClaimIdentity, Box<AuthFailure>>,
     effects: &[&'static str],
 ) -> Result<Value, Box<HelperError>> {
-    match outcome {
-        Ok(identity) => Ok(identity_value(&identity, effects)),
+    let (identity, error) = match outcome {
+        Ok(identity) => (
+            json!({
+                "user_id": identity.user_id,
+                "agent_id": identity.agent_id,
+                "user_object": null,
+            }),
+            Value::Null,
+        ),
         Err(failure) => match *failure {
-            AuthFailure::Proxy { exception, .. } => Ok(denied_value(&exception, effects)),
+            AuthFailure::Proxy { exception, .. } => (
+                Value::Null,
+                json!({
+                    "status": exception.code.parse::<i64>().ok(),
+                    "type": exception.error_type,
+                    "param": exception.param,
+                    "code": exception.code,
+                }),
+            ),
             other @ (AuthFailure::BudgetExceeded { .. }
             | AuthFailure::ModelAccessDenied { .. }
             | AuthFailure::Http { .. }
             | AuthFailure::Database(_)
-            | AuthFailure::Other { .. }) => Err(envelope(&other)),
+            | AuthFailure::Other { .. }) => return Err(envelope(&other)),
         },
-    }
-}
-
-fn identity_value(identity: &ClaimIdentity, effects: &[&'static str]) -> Value {
-    json!({
-        "identity": {
-            "user_id": identity.user_id,
-            "agent_id": identity.agent_id,
-            "user_object": null,
-        },
-        "error": null,
+    };
+    Ok(json!({
+        "identity": identity,
+        "error": error,
         "warnings": [],
         "effects": effects,
-    })
-}
-
-fn denied_value(exception: &ProxyException, effects: &[&'static str]) -> Value {
-    json!({
-        "identity": null,
-        "error": {
-            "status": exception.code.parse::<i64>().ok(),
-            "type": exception.error_type,
-            "param": exception.param,
-            "code": exception.code,
-        },
-        "warnings": [],
-        "effects": effects,
-    })
+    }))
 }
 
 // The status dispatch.py carries from an exception: HTTPException and BudgetExceededError keep
@@ -269,9 +252,8 @@ impl EndUserRead for NoEndUsers {
     }
 }
 
-fn builder_result(input: &Input) -> Result<BuilderResult, Box<HelperError>> {
-    let claims: TypedValue = serde_json::from_value(input.claims.clone()).or_value_error()?;
-    Ok(BuilderResult {
+fn builder_result(input: &Input) -> BuilderResult {
+    BuilderResult {
         is_proxy_admin: input.is_proxy_admin,
         team_id: input.team_id.clone(),
         team_object: None,
@@ -282,10 +264,10 @@ fn builder_result(input: &Input) -> Result<BuilderResult, Box<HelperError>> {
         end_user_id: input.end_user_id.clone(),
         token: SecretString::from(input.token.clone()),
         team_membership: None,
-        claims,
+        claims: input.claims.clone(),
         agent_id: input.agent_id.clone(),
         managed: None,
-    })
+    }
 }
 
 fn selected(serialized: &Value) -> Value {
