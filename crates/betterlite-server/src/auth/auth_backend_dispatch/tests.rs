@@ -15,8 +15,11 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::agent_identity::error::AgentIdentityError;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend as JwtBackend, AuthError, AuthenticatedKey, Ports, RequestContext,
+    AuthBackend as JwtBackend, AuthError, AuthenticatedKey, ModelFacts, ModelRequest,
+    ModelResolver, Ports, RequestContext,
 };
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -307,4 +310,67 @@ async fn standard_jwt_receives_request_facts() {
     let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
     let expected = format!("{IDP_JWT}|{ROUTE}|POST|query-model|gpt-4o|Bearer {IDP_JWT}");
     assert!(text.contains(&expected), "{text}");
+}
+
+// an authenticated JWT takes its request principal from the key the standard builder resolved
+struct PrincipalBackend;
+
+#[async_trait]
+impl JwtBackend for PrincipalBackend {
+    async fn jwt(
+        &self,
+        _token: SecretString,
+        _request: RequestContext<'_>,
+    ) -> Result<AuthenticatedKey, AuthError> {
+        let fields =
+            serde_json::from_str(r#"{"user_id":"jwt-user"}"#).expect("the key fields decode");
+        Ok(AuthenticatedKey {
+            token: UserAPIKeyAuth::construct(AuthInput::Dict(fields))
+                .expect("the key view constructs"),
+            user_object: None,
+            is_proxy_admin: false,
+        })
+    }
+}
+
+// A zero-cost model skips the budget and project lookups the test installs no ports for.
+struct ZeroCostModels;
+
+#[async_trait]
+impl ModelResolver for ZeroCostModels {
+    async fn resolve(&self, _request: ModelRequest<'_>) -> Result<ModelFacts, AuthFailure> {
+        Ok(ModelFacts {
+            label: "test-model".to_owned(),
+            budget_names: Vec::new(),
+            zero_cost: true,
+        })
+    }
+}
+
+fn principal_ports() -> Ports {
+    Ports {
+        backend: Some(Arc::new(PrincipalBackend)),
+        mapping: None,
+        agents: None,
+        verification: None,
+        users: None,
+        projects: None,
+        models: Some(Arc::new(ZeroCostModels)),
+        budgets: None,
+    }
+}
+
+#[tokio::test]
+async fn jwt_projects_the_request_principal() {
+    let state = state_for(&jwt_config());
+    state
+        .auth_backend_dispatch
+        .install(principal_ports())
+        .expect("the JWT backend installs");
+    let parts = parts_for(IDP_JWT);
+    let credential = SecretString::from(IDP_JWT.to_owned());
+    let Ok(Some(context)) = run(&state, &parts, &JsonObject::new(), Some(&credential)).await else {
+        panic!("the installed JWT backend authenticates the request");
+    };
+    assert_eq!(context.principal.subject, "jwt-user");
 }
