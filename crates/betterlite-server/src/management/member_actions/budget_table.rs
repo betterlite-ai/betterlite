@@ -1,4 +1,4 @@
-use super::transaction::{Transaction, TransactionError};
+use super::transaction::Transaction;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_spend::member_budget_patch::{
@@ -29,6 +29,20 @@ impl BudgetTable<'_> {
                 serde_json::from_str(&text).map_err(MemberBudgetError::Decode)
             })
             .collect()
+    }
+
+    async fn link(
+        &self,
+        user_id: &str,
+        team_id: &str,
+        budget_id: Option<&str>,
+    ) -> Result<(), MemberBudgetError> {
+        let rows: Vec<String> = match budget_id {
+            Some(id) => self.rows(r#"INSERT INTO "LiteLLM_TeamMembership" (user_id,team_id,budget_id) VALUES ($1,$2,$3) ON CONFLICT (user_id,team_id) DO UPDATE SET budget_id=EXCLUDED.budget_id RETURNING to_json(user_id)::text"#, &[&user_id, &team_id, &id]).await?,
+            None => self.rows(r#"UPDATE "LiteLLM_TeamMembership" SET budget_id=NULL WHERE user_id=$1 AND team_id=$2 RETURNING to_json(user_id)::text"#, &[&user_id, &team_id]).await?,
+        };
+        rows.first().ok_or(MemberBudgetError::MissingRow)?;
+        Ok(())
     }
 }
 
@@ -74,9 +88,7 @@ impl BudgetWriteTx for BudgetTable<'_> {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        let rows: Vec<String> = self.rows(r#"UPDATE "LiteLLM_TeamMembership" SET budget_id=NULL WHERE user_id=$1 AND team_id=$2 RETURNING to_json(user_id)::text"#, &[&user_id, &team_id]).await?;
-        rows.first().ok_or(MemberBudgetError::MissingRow)?;
-        Ok(())
+        self.link(user_id, team_id, None).await
     }
 
     async fn connect_membership(
@@ -85,7 +97,6 @@ impl BudgetWriteTx for BudgetTable<'_> {
         team_id: &str,
         budget_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        self.0.query(r#"INSERT INTO "LiteLLM_TeamMembership" (user_id,team_id,budget_id) VALUES ($1,$2,$3) ON CONFLICT (user_id,team_id) DO UPDATE SET budget_id=EXCLUDED.budget_id"#, &[&user_id, &team_id, &budget_id]).await.map_err(|error: TransactionError| MemberBudgetError::Decode(serde_json::Error::io(io::Error::other(error))))?;
-        Ok(())
+        self.link(user_id, team_id, Some(budget_id)).await
     }
 }

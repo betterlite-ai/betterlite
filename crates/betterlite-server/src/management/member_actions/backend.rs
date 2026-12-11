@@ -1,7 +1,6 @@
-use super::{effects::Effects, error::ActionError, transaction::Transactions};
+use super::{Call, Input, Reply, effects::Effects, error::ActionError, transaction::Transactions};
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use async_trait::async_trait;
-use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -22,6 +21,7 @@ use betterlite_server_management::bulk_team_removal::{
     service::BulkTeamRemoval,
 };
 use betterlite_server_management::key_archive::clock::SystemArchiveClock;
+use betterlite_server_management::management_envelopes::ResourceResponse;
 use betterlite_server_management::team_member_budgets::{
     bulk::BulkTeamMemberBudgets,
     error::TeamMemberBudgetError,
@@ -42,7 +42,9 @@ pub(super) struct Backend<'call> {
 }
 
 impl Backend<'_> {
-    async fn dependencies(&self) -> Result<(TeamAccess, Arc<AuthInvalidation>), ActionError> {
+    async fn dependencies(
+        &self,
+    ) -> Result<(TeamAccess, Effects, DatabaseJwtMappings), ActionError> {
         let audit = &self.state.config.sections.audit_events;
         if audit.is_audit_logging_enabled(None) && !audit.audit_log_callbacks.is_empty() {
             return Err(ActionError::Unavailable);
@@ -59,17 +61,6 @@ impl Backend<'_> {
         let invalidation = Slot::composed(&self.state.auth_key_lookup)
             .map(|composed| Arc::clone(&composed.invalidation))
             .ok_or(ActionError::Unavailable)?;
-        Ok((access, invalidation))
-    }
-
-    pub(super) async fn delete(
-        &self,
-        team_id: &str,
-        members: &[TeamMemberRef],
-        auth: &UserAPIKeyAuth,
-    ) -> Result<Vec<TeamMemberDeleteResult>, ActionError> {
-        let (access, invalidation) = self.dependencies().await?;
-        let audit = Effects::build(self, invalidation);
         let jwt = DatabaseJwtMappings {
             reader: self.store.as_ref().clone(),
             default_deadline_seconds: self
@@ -84,8 +75,39 @@ impl Backend<'_> {
             }),
             tasks: self.tasks.clone(),
         };
-        self.remove(team_id, members, auth, (&access, &audit, &jwt))
-            .await
+        Ok((access, Effects::build(self, invalidation), jwt))
+    }
+
+    pub(super) async fn execute(&self, call: &Call<'_>) -> Result<Reply, ActionError> {
+        let (access, audit, jwt) = self.dependencies().await?;
+
+        match call.input {
+            Input::Delete(data) => {
+                let rows = self
+                    .remove(
+                        call.team_id,
+                        &data.members,
+                        call.auth,
+                        (&access, &audit, &jwt),
+                    )
+                    .await?;
+                Ok(Reply::Deleted(ResourceResponse { data: rows }))
+            }
+            Input::Update(data) => {
+                let changed_by = call
+                    .headers
+                    .get("litellm-changed-by")
+                    .and_then(|value| value.to_str().ok());
+                let rows = self
+                    .update(
+                        call.team_id,
+                        &data.members,
+                        (call.auth, changed_by, &access, &audit),
+                    )
+                    .await?;
+                Ok(Reply::Updated(ResourceResponse { data: rows }))
+            }
+        }
     }
 
     async fn remove(
@@ -128,25 +150,23 @@ impl Backend<'_> {
             .map_err(ActionError::from)
     }
 
-    pub(super) async fn update(
+    async fn update(
         &self,
         team_id: &str,
         members: &[TeamMemberBudgetPatch],
-        auth: &UserAPIKeyAuth,
-        changed_by: Option<&str>,
+        context: (&UserAPIKeyAuth, Option<&str>, &TeamAccess, &Effects),
     ) -> Result<Vec<TeamMemberBudgetUpdateResult>, ActionError> {
-        let (access, invalidation) = self.dependencies().await?;
-        let effects = Effects::build(self, invalidation);
+        let (auth, changed_by, access, effects) = context;
         let transactions = Transactions {
             store: Arc::clone(self.store),
             reset: self.state.config.sections.budget_reset.clone(),
         };
         let service = BulkTeamMemberBudgets {
             teams: self,
-            access: &access,
+            access,
             transactions: &transactions,
-            invalidation: &effects,
-            audit: &effects,
+            invalidation: effects,
+            audit: effects,
             defaults: self,
             litellm_proxy_admin_name: LITELLM_PROXY_ADMIN_NAME,
             litellm_changed_by: changed_by,

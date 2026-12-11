@@ -23,7 +23,7 @@ use betterlite_server_management::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use betterlite_server_management::management_envelopes::{ProblemDetail, ResourceResponse};
+use betterlite_server_management::management_envelopes::ProblemDetail;
 use betterlite_server_management::team_request_contracts::{
     bulk_members::{
         BulkBudgetUpdateRequest, BulkBudgetUpdateResponse, BulkTeamMemberDeleteRequest,
@@ -79,30 +79,6 @@ impl Input {
         match self {
             Self::Delete(_) => "Failed to remove team members.",
             Self::Update(_) => "Failed to update team member budgets.",
-        }
-    }
-
-    async fn execute(
-        &self,
-        backend: &Backend<'_>,
-        team_id: &str,
-        auth: &UserAPIKeyAuth,
-        headers: &HeaderMap,
-    ) -> Result<Reply, ActionError> {
-        match self {
-            Self::Delete(data) => backend
-                .delete(team_id, &data.members, auth)
-                .await
-                .map(|rows| Reply::Deleted(ResourceResponse { data: rows })),
-            Self::Update(data) => {
-                let changed_by = headers
-                    .get("litellm-changed-by")
-                    .and_then(|value| value.to_str().ok());
-                backend
-                    .update(team_id, &data.members, auth, changed_by)
-                    .await
-                    .map(|rows| Reply::Updated(ResourceResponse { data: rows }))
-            }
         }
     }
 }
@@ -248,8 +224,8 @@ async fn dispatch(call: &Call<'_>) -> Result<Reply, ManagementProblem> {
         store: &store,
         tasks: tracker,
     };
-    call.input
-        .execute(&backend, call.team_id, call.auth, call.headers)
+    backend
+        .execute(call)
         .await
         .map_err(|error| error.response(call.input.failure()))
 }

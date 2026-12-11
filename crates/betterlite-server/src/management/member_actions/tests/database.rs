@@ -15,6 +15,7 @@ use clap::Parser;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Parser)]
@@ -27,13 +28,14 @@ pub(super) async fn setup() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresS
     let url = Environment::parse_from(["member-action-tests"])
         .url
         .map(SecretString::from);
-    let fixture = PostgresFixture::provision_with_statements(
-        url.as_ref(),
-        pinned_schema::statements().await.unwrap(),
-    )
-    .resolve()
-    .await
-    .unwrap();
+    let mut statements = pinned_schema::statements().await.unwrap();
+    let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/management/member_actions/fixtures/seed.sql");
+    statements.push(tokio::fs::read_to_string(seed).await.unwrap());
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -44,13 +46,6 @@ pub(super) async fn setup() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresS
     .unwrap();
     let state = state_for(&config);
     let store = cli_writer_store(&state).unwrap();
-    store
-        .session()
-        .await
-        .unwrap()
-        .batch_execute(include_str!("../fixtures/seed.sql"))
-        .await
-        .unwrap();
     (fixture, state, store)
 }
 
