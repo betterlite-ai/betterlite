@@ -296,6 +296,16 @@ fn an_unset_environment_reference_names_the_variable() {
 }
 
 #[test]
+fn an_unset_environment_reference_model_info_flag_names_the_variable() {
+    let error = load(MODEL_INFO_FLAG_SOURCE, &[]).unwrap_err();
+    assert_eq!(error.category(), "missing_environment");
+    assert!(
+        error.to_string().contains("DISABLE_MODEL_INFO_REFRESH"),
+        "{error}"
+    );
+}
+
+#[test]
 fn the_shipped_timing_values_load_without_unsupported_keys() {
     assert_eq!(
         loaded(SHIPPED_VALUES, &[]),
