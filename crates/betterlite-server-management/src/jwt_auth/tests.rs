@@ -38,7 +38,11 @@ use super::verification::Authenticator as _;
 async fn verified_jwt_request() {
     let settings = claims_settings();
     let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team.clone());
+    let backend = jwt_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        Arc::clone(&team),
+    );
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
@@ -94,7 +98,11 @@ async fn tenant_denied_no_dispatch() {
         invalid_virtual_key: false,
     };
     let team = Arc::new(RecordingTeam::new(Err(denial.clone())));
-    let backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team.clone());
+    let backend = jwt_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        Arc::clone(&team),
+    );
     let ports = Ports {
         backend: Some(Arc::new(backend)),
         mapping: None,
@@ -289,7 +297,11 @@ async fn native_license_checks_and_paid_tier_quotas_are_absent_the_mit_behavior_
         message: "an admin never reaches the team stage".to_owned(),
         param: None,
     })));
-    let backend = jwt_backend(&settings, verified(ADMIN_CLAIMS, &settings), team.clone());
+    let backend = jwt_backend(
+        &settings,
+        verified(ADMIN_CLAIMS, &settings),
+        Arc::clone(&team),
+    );
     let ports = Ports {
         backend: Some(Arc::new(backend)),
         mapping: None,
@@ -349,7 +361,13 @@ async fn opaque_token_without_oidc_keeps_the_jwt_decode_failure() {
             assert_eq!(exception.param.as_deref(), Some("None"));
             assert!(!invalid_virtual_key);
         }
-        other => panic!("a failed JWT decode keeps its proxy exception, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Database(_)
+        | AuthFailure::Other { .. }) => {
+            panic!("a failed JWT decode keeps its proxy exception, got {other:?}")
+        }
     }
 }
 
@@ -441,7 +459,13 @@ async fn claim_identity_denies_a_disallowed_email_domain() {
             assert_eq!(exception.code, "403");
             assert!(!invalid_virtual_key);
         }
-        other => panic!("a disallowed email domain keeps its proxy denial, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Database(_)
+        | AuthFailure::Other { .. }) => {
+            panic!("a disallowed email domain keeps its proxy denial, got {other:?}")
+        }
     }
 }
 
@@ -471,7 +495,13 @@ async fn claim_identity_keeps_its_typed_claim_failure() {
             );
             assert_eq!(param, None);
         }
-        other => panic!("a claim type failure stays an auth failure, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Proxy { .. }
+        | AuthFailure::Database(_)) => {
+            panic!("a claim type failure stays an auth failure, got {other:?}")
+        }
     }
 }
 
@@ -497,7 +527,13 @@ async fn claim_identity_keeps_its_typed_role_failure() {
         AuthFailure::Other { message, .. } => {
             assert!(message.contains("scope claim holds number"), "{message}");
         }
-        other => panic!("a scope type failure stays an auth failure, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Proxy { .. }
+        | AuthFailure::Database(_)) => {
+            panic!("a scope type failure stays an auth failure, got {other:?}")
+        }
     }
 }
 
@@ -525,7 +561,13 @@ async fn claim_identity_keeps_its_typed_selection_failure() {
             assert_eq!(exception.error_type, "auth_error");
             assert_eq!(exception.code, "403");
         }
-        other => panic!("an unregistered agent keeps its selection denial, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Database(_)
+        | AuthFailure::Other { .. }) => {
+            panic!("an unregistered agent keeps its selection denial, got {other:?}")
+        }
     }
 }
 
@@ -574,7 +616,13 @@ async fn claim_identity_refuses_a_gone_user_for_a_non_admin() {
             assert_eq!(exception.error_type, "auth_error");
             assert_eq!(exception.code, "401");
         }
-        other => panic!("a gone user keeps its lookup failure, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Http { .. }
+        | AuthFailure::Database(_)
+        | AuthFailure::Other { .. }) => {
+            panic!("a gone user keeps its lookup failure, got {other:?}")
+        }
     }
 }
 

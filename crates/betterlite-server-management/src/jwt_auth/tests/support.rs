@@ -768,7 +768,7 @@ pub(super) fn managed_setup(
         verified(USER_CLAIMS, settings),
         trusted,
         Arc::clone(&agents),
-        team.clone(),
+        Arc::clone(&team),
     );
     (backend, agents, team)
 }
@@ -787,6 +787,12 @@ pub(super) fn expect_managed_denial(error: AuthError, detail: &str) {
             assert_eq!(seen, detail);
             assert_eq!(status_code, 403);
         }
-        other => panic!("expected the managed denial, got {other:?}"),
+        other @ (AuthFailure::BudgetExceeded { .. }
+        | AuthFailure::ModelAccessDenied { .. }
+        | AuthFailure::Proxy { .. }
+        | AuthFailure::Database(_)
+        | AuthFailure::Other { .. }) => {
+            panic!("expected the managed denial, got {other:?}")
+        }
     }
 }

@@ -29,28 +29,27 @@ pub(super) fn identity_context(
 ) -> Result<PolicyContext, AuthError> {
     let object_id = view
         .object_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
+        .map_err(|error| AuthError::Failure(claim_failure(&error)))?;
     let info = match managed {
         Some(agent) => managed_info(agent),
-        None => get_user_info(view).map_err(|error| AuthError::Failure(claim_failure(error)))?,
+        None => get_user_info(view).map_err(|error| AuthError::Failure(claim_failure(&error)))?,
     };
     let org_id = view
         .org_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
+        .map_err(|error| AuthError::Failure(claim_failure(&error)))?;
     let end_user_id = view
         .end_user_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
+        .map_err(|error| AuthError::Failure(claim_failure(&error)))?;
     let (team_id, user_id) = object_identity(role, object_id, info.user_id);
-    let agent_id = match managed {
-        Some(agent) => Some(agent.agent_id.clone()),
-        None => {
-            let lookup = backend
-                .agent_lookup
-                .as_deref()
-                .unwrap_or(&NoRegisteredAgents);
-            resolve_agent_id(view, lookup)
-                .map_err(|error| AuthError::Failure(selection_failure(error)))?
-        }
+    let agent_id = if let Some(agent) = managed {
+        Some(agent.agent_id.clone())
+    } else {
+        let lookup = backend
+            .agent_lookup
+            .as_deref()
+            .unwrap_or(&NoRegisteredAgents);
+        resolve_agent_id(view, lookup)
+            .map_err(|error| AuthError::Failure(selection_failure(error)))?
     };
     Ok(PolicyContext {
         scopes: granted,
@@ -64,10 +63,10 @@ pub(super) fn identity_context(
     })
 }
 
-pub(super) fn authenticated(result: BuilderResult) -> Result<AuthenticatedKey, AuthError> {
+pub(super) fn authenticated(result: &BuilderResult) -> Result<AuthenticatedKey, AuthError> {
     let user_object = result.user_object.clone();
     let is_proxy_admin = result.is_proxy_admin;
-    let token = user_api_key_auth(&result).map_err(AuthError::Failure)?;
+    let token = user_api_key_auth(result).map_err(AuthError::Failure)?;
     Ok(AuthenticatedKey {
         token,
         user_object,

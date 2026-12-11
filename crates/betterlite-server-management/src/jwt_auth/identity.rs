@@ -37,12 +37,12 @@ pub async fn resolve_claim_identity(
     readers: &ObjectReaders,
     agent_lookup: &dyn AgentLookup,
 ) -> Result<ClaimIdentity, Box<AuthFailure>> {
-    let info = get_user_info(claims).map_err(claim_failure)?;
+    let info = get_user_info(claims).map_err(|error| claim_failure(&error))?;
     let role = rbac_role(claims, settings).map_err(role_failure)?;
     let user_id = match role {
         Some(RbacRole::InternalUser) => claims
             .object_id(None)
-            .map_err(claim_failure)?
+            .map_err(|error| claim_failure(&error))?
             .or_else(|| info.user_id.clone()),
         Some(RbacRole::ProxyAdmin | RbacRole::Team) | None => info.user_id.clone(),
     };
@@ -77,7 +77,7 @@ async fn objects_identity(
         identity: readers.identity.as_ref(),
         end_users: readers.end_users.as_ref(),
     };
-    match get_objects(request, &reads, &claims.settings).await {
+    match get_objects(request, &reads, claims.settings).await {
         Ok(objects) => Ok(ClaimIdentity {
             user_id: if is_admin {
                 user_id
@@ -98,7 +98,7 @@ async fn objects_identity(
     }
 }
 
-pub(crate) fn claim_failure(error: ClaimError) -> Box<AuthFailure> {
+pub(crate) fn claim_failure(error: &ClaimError) -> Box<AuthFailure> {
     Box::new(AuthFailure::Other {
         message: error.to_string(),
         param: None,

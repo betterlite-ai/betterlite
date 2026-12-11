@@ -48,10 +48,10 @@ pub(super) struct PolicyContext {
     pub(super) agent_id: Option<String>,
 }
 
-struct PostPolicy<'a, 'parts> {
-    claims: &'a VerifiedClaims,
+struct PostPolicy<'auth, 'parts> {
+    claims: &'auth VerifiedClaims,
     context: PolicyContext,
-    request: &'a RequestContext<'parts>,
+    request: &'auth RequestContext<'parts>,
     headers: BTreeMap<String, String>,
     token: SecretString,
     managed: Option<ManagedAgentContext>,
@@ -83,7 +83,7 @@ impl AuthBackend for Backend {
         if let Some(agent) = managed.as_ref() {
             self.check_managed(agent, &claims, &request).await?;
             if agent.mode == ManagedAgentMode::Autonomous {
-                return authenticated(autonomous_result(&token, &claims, agent));
+                return authenticated(&autonomous_result(&token, &claims, agent));
             }
         }
         let view = self.view(&claims);
@@ -100,9 +100,9 @@ impl AuthBackend for Backend {
         if stage.managed.is_none()
             && let Some(result) = self.admin(&stage).await?
         {
-            return authenticated(result);
+            return authenticated(&result);
         }
-        authenticated(self.team_authorize(stage).await?)
+        authenticated(&self.team_authorize(stage).await?)
     }
 }
 
@@ -173,7 +173,7 @@ impl Backend {
             model,
             request.route,
         )?;
-        let granted = self.scopes(view)?;
+        let granted = Self::scopes(view)?;
         if self.settings.scopes.enforce_scope_based_access {
             check_scope_based_access(
                 self.settings.scopes.scope_mappings.as_deref(),
@@ -231,7 +231,7 @@ impl Backend {
         }
     }
 
-    fn scopes(&self, view: &JwtClaims<'_>) -> Result<Vec<String>, AuthError> {
+    fn scopes(view: &JwtClaims<'_>) -> Result<Vec<String>, AuthError> {
         let granted =
             scopes(&view.claims).map_err(|error| AuthError::Failure(role_failure(error)))?;
         Ok(granted

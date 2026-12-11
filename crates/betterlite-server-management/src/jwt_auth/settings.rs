@@ -1,7 +1,7 @@
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_config::sections::jwt_settings::Settings;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClaimSettings {
     pub auth: JwtAuthSettings,
     pub trusted_issuers: Vec<String>,

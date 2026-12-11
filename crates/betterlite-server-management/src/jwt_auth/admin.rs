@@ -91,10 +91,10 @@ pub async fn identity_admin(
         attach_team(&mut result, attach, &input).await;
     }
     if !input.provisioning {
-        let Some(identity) = deps.identity else {
+        let Some(source) = deps.identity else {
             return Err(errors::missing(IDENTITY_LOADER_MISSING));
         };
-        result.user_object = identity.user_object(input.claims).await?;
+        result.user_object = source.user_object(input.claims).await?;
         return Ok(Some(result));
     }
     if !deps.database {
