@@ -693,7 +693,7 @@ data: {"type":"message_stop"}
 "#;
 
 // The gateway router over one model_list entry, with the environment its config and client read.
-fn chat_application(source: &str, environment: &BTreeMap<String, String>) -> Router {
+async fn chat_application(source: &str, environment: &BTreeMap<String, String>) -> Router {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -706,11 +706,12 @@ fn chat_application(source: &str, environment: &BTreeMap<String, String>) -> Rou
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap()
 }
 
 // The local beta-header switch keeps the adapter on plain Messages headers, as LiteLLM's local mode does.
-fn bridged_completion_application(address: SocketAddr) -> Router {
+async fn bridged_completion_application(address: SocketAddr) -> Router {
     let environment = BTreeMap::from([(
         String::from("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"),
         String::from("true"),
@@ -718,7 +719,7 @@ fn bridged_completion_application(address: SocketAddr) -> Router {
     let source = format!(
         "model_list:\n  - {{model_name: chat-model, litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_base: 'http://{address}', api_key: oracle-key, timeout: 30}}}}\n"
     );
-    chat_application(&source, &environment)
+    chat_application(&source, &environment).await
 }
 
 // The fake Messages endpoint takes the request and answers with the SSE body the route's adapter reads.
@@ -783,7 +784,7 @@ fn assert_bridged_request(sent: &str) {
 async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = bridged_completion_application(address);
+    let app = bridged_completion_application(address).await;
     let request = Request::post("/v1/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -813,11 +814,11 @@ struct SentEffort {
 }
 
 // The gateway builds its chat app from one openai deployment whose base is the fake endpoint.
-fn effort_chat_application(address: SocketAddr) -> Router {
+async fn effort_chat_application(address: SocketAddr) -> Router {
     let source = format!(
         "model_list:\n  - {{model_name: effort-model, litellm_params: {{model: openai/gpt-effort-upstream, api_base: 'http://{address}', api_key: oracle-key, reasoning_effort: low}}}}\n"
     );
-    chat_application(&source, &BTreeMap::new())
+    chat_application(&source, &BTreeMap::new()).await
 }
 
 // The SSE frames the streaming chat route reads back from the fake upstream.
@@ -873,7 +874,7 @@ fn sent_effort(sent: &str) -> Option<String> {
 async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = effort_chat_application(address);
+    let app = effort_chat_application(address).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -896,7 +897,7 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call() {
 async fn the_requests_reasoning_effort_beats_the_deployments_on_the_upstream_chat_call() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = effort_chat_application(address);
+    let app = effort_chat_application(address).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -919,7 +920,7 @@ async fn the_requests_reasoning_effort_beats_the_deployments_on_the_upstream_cha
 async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = effort_chat_application(address);
+    let app = effort_chat_application(address).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
