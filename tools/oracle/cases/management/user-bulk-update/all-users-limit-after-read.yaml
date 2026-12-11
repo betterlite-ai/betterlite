@@ -4,7 +4,8 @@ config: |
     master_key: oracle-master
     password_policy_check_breached_passwords: false
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}, body: {}}
 database:
   seed:
     users:
@@ -514,17 +515,19 @@ database:
     keys:
       - {token: sk-owner, user_id: owner, role: internal_user}
       - {token: sk-other, user_id: other, role: internal_user}
-steps:
-  - request:
-      method: POST
-      path: /user/bulk_update
-      headers:
-        authorization: Bearer oracle-master
-        content-type: application/json
-        litellm-changed-by: delegated-caller
-      body: {"all_users":true,"user_updates":{}}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
+scenario:
+  steps:
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer oracle-master
+            content-type: application/json
+            litellm-changed-by: delegated-caller
+          body: {"all_users":true,"user_updates":{}}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore: []

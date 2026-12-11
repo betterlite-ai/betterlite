@@ -4,7 +4,8 @@ config: |
     master_key: oracle-master
     password_policy_check_breached_passwords: false
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}, body: {}}
 database:
   seed:
     users:
@@ -13,27 +14,29 @@ database:
     keys:
       - {token: sk-owner, user_id: owner, role: internal_user}
       - {token: sk-other, user_id: other, role: internal_user}
-steps:
-  - request:
-      method: POST
-      path: /user/bulk_update
-      headers:
-        authorization: Bearer oracle-master
-        content-type: application/json
-        litellm-changed-by: delegated-caller
-      body: {"users":[{"user_id":"owner","user_alias":"one"},{"user_email":"insert@example.com"},{"user_id":"other","user_alias":"two"}]}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - pointer: /results/1/error
-          why: betterlite writes its own row error wording.
-        - pointer: /results/0/updated_user/data/created_at
-          why: Each database stamps its own write time.
-        - pointer: /results/0/updated_user/data/updated_at
-          why: Each database stamps its own write time.
-        - pointer: /results/2/updated_user/data/created_at
-          why: Each database stamps its own write time.
-        - pointer: /results/2/updated_user/data/updated_at
-          why: Each database stamps its own write time.
+scenario:
+  steps:
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer oracle-master
+            content-type: application/json
+            litellm-changed-by: delegated-caller
+          body: {"users":[{"user_id":"owner","user_alias":"one"},{"user_email":"insert@example.com"},{"user_id":"other","user_alias":"two"}]}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /results/1/error
+              why: betterlite writes its own row error wording.
+            - pointer: /results/0/updated_user/data/created_at
+              why: Each database stamps its own write time.
+            - pointer: /results/0/updated_user/data/updated_at
+              why: Each database stamps its own write time.
+            - pointer: /results/2/updated_user/data/created_at
+              why: Each database stamps its own write time.
+            - pointer: /results/2/updated_user/data/updated_at
+              why: Each database stamps its own write time.
