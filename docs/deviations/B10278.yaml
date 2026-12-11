@@ -11,4 +11,17 @@ deviations:
       deployment's tool_choice still fills a request that leaves it out, which is
       what LiteLLM does too.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3973-L3990
+  - what: >-
+      max_tokens, max_completion_tokens, n and top_logprobs are u32 on a
+      deployment, and seed is i64, the types ChatRequest declares. A
+      litellm_params value outside those ranges, such as a negative max_tokens
+      or a fractional seed, stops the config load with an error naming the
+      path, where LiteLLM keeps the extra value on the deployment and forwards
+      it to the provider as given.
+    why: >-
+      The chat merge fills ChatRequest's typed fields, so a value those fields
+      cannot hold has nowhere to go, and the chat request refuses the same
+      values from a client. Values inside the ranges load and reach the
+      provider like any other deployment param.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L426
 kept_bugs: []

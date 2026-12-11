@@ -473,6 +473,8 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::safety_identifier("safety_identifier", "1")]
 #[case::verbosity("verbosity", "1")]
 #[case::store("store", "1")]
+#[case::max_tokens_negative("max_tokens", "-1")]
+#[case::seed_fractional("seed", "1.5")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"
