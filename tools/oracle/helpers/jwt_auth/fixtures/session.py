@@ -1,6 +1,6 @@
 import asyncio
 from logging import WARNING, Handler, LogRecord, Logger, getLogger
-from typing import Final, Literal
+from typing import Final, Literal, NotRequired, TypedDict
 
 from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException
 from litellm.proxy.auth import handle_jwt
@@ -9,7 +9,7 @@ from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.utils import PrismaClient, ProxyLogging
 from opentelemetry.trace import Span
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict, override
+from typing_extensions import override
 
 JsonRow = dict[str, JsonValue]
 
