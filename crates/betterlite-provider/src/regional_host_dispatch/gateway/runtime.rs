@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_config::sections::compatible_provider_settings;
 use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
@@ -46,6 +47,7 @@ pub struct RegionalRuntime {
     pub(crate) embedding_rerank: FamilySettings,
     // the six hosted platforms' keys, handler flag and cost map
     pub(crate) hosted: HostedSettings,
+    pub(crate) compatible: compatible_provider_settings::Settings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -87,6 +89,7 @@ impl RegionalRuntime {
                 voyage: config.sections.voyage_credentials.clone(),
             },
             hosted,
+            compatible: config.sections.compatible_provider_settings.clone(),
         })
     }
 
