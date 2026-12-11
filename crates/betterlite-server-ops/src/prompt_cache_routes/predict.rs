@@ -33,15 +33,18 @@ use betterlite_auth::{
 };
 use betterlite_models::decisions::Json as ModelJson;
 use betterlite_server_base::{auth_context::AuthContext, json_body::decode_body};
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub(super) async fn handle<H: PredictionHost>(
+pub(super) async fn handle<H>(
     State(host): State<Arc<H>>,
     authentication: Option<Extension<AuthContext>>,
     request: Request,
-) -> Result<Json<CachePredictionResponse>, RouteError> {
+) -> Result<Json<CachePredictionResponse>, RouteError>
+where
+    H: PredictionHost,
+{
     let Some(Extension(context)) = authentication else {
         return Err(RouteError::Unauthenticated);
     };
@@ -66,12 +69,15 @@ pub(super) async fn handle<H: PredictionHost>(
     Ok(Json(compare(host.as_ref(), caller, &prepared).await?))
 }
 
-async fn deployments<H: PredictionHost>(
+async fn deployments<H>(
     host: &H,
     caller: &UserAPIKeyAuth,
     input: &CachePredictionRequest,
     team: Option<&str>,
-) -> Result<(DeploymentRecord, DeploymentRecord), RouteError> {
+) -> Result<(DeploymentRecord, DeploymentRecord), RouteError>
+where
+    H: PredictionHost,
+{
     let catalog = host.catalog().ok_or(RouteError::NoRouter)?;
     let pair = prediction_deployments(
         &input.current_deployment_id,
@@ -92,18 +98,21 @@ async fn deployments<H: PredictionHost>(
     Ok(pair)
 }
 
-pub(super) async fn compare<H: PredictionHost>(
+pub(super) async fn compare<H>(
     host: &H,
     caller: &UserAPIKeyAuth,
     prepared: &Prepared,
-) -> Result<CachePredictionResponse, RouteError> {
+) -> Result<CachePredictionResponse, RouteError>
+where
+    H: PredictionHost,
+{
     let facts: CallerFacts = serde_json::from_slice(&serde_json::to_vec(caller)?)?;
     let pair = deployments(host, caller, &prepared.input, facts.team_id.as_deref()).await?;
     let prefix = parse_prompt(&serde_json::to_string(&prepared.input.request)?);
     let identity = facts
         .api_key
         .as_ref()
-        .map(|key| key.expose_secret())
+        .map(ExposeSecret::expose_secret)
         .unwrap_or_default();
     if let Some(reason) = reason::unsupported(host, &facts, prepared, prefix.is_none()) {
         return Ok(reason::response(&prepared.input, reason));
@@ -132,10 +141,13 @@ pub(super) async fn compare<H: PredictionHost>(
     Ok(compose(stay, switch))
 }
 
-async fn predict<H: PredictionHost>(
+async fn predict<H>(
     context: &prepare::Comparison<'_, H>,
     record: &DeploymentRecord,
-) -> Result<CachePredictionArm, RouteError> {
+) -> Result<CachePredictionArm, RouteError>
+where
+    H: PredictionHost,
+{
     let host = context.host;
     let counter = CapacityCounter {
         host,

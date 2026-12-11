@@ -1,8 +1,11 @@
 #![cfg(test)]
 
 use super::query::decode_requests_query;
+use betterlite_models::price_lookup::PricedModel;
+use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
-use std::{fs, path::PathBuf};
+use rust_decimal::Decimal;
+use std::{fs, path::PathBuf, str};
 
 #[rstest]
 #[case::naive("2026-01-02T03:04:05", "2026-01-02T03:04:05+00:00")]
@@ -34,7 +37,7 @@ fn datetime_defaults(#[case] input: &str, #[case] expected: &str) {
 #[case::empty_cursor("start_date=0&end_date=0&cursor_request_id=")]
 #[case::bad_cursor("start_date=0&end_date=0&cursor_start_time=bad")]
 fn invalid_query(#[case] raw: &str) {
-    assert!(decode_requests_query(raw.as_bytes()).is_err());
+    decode_requests_query(raw.as_bytes()).unwrap_err();
 }
 
 #[rstest]
@@ -60,8 +63,11 @@ fn replays_the_caching_requests_query_corpus(
 }
 
 use super::{RawRows, RequestsState, page, rows::Row, validate};
-use crate::prompt_cache_routes::fixtures::Fixture;
-use axum::response::IntoResponse as _;
+use crate::prompt_cache_routes::{
+    REQUESTS_PATH,
+    fixtures::{Fixture, Mode, routes},
+};
+use axum::{body::to_bytes, response::IntoResponse as _};
 use betterlite_db::postgres_store::{errors::DbError, rows::Query};
 
 struct Database;
@@ -82,15 +88,13 @@ impl RawRows for Database {
 async fn validation_order(#[case] access: (bool, bool), #[case] suffix: &str, #[case] status: u16) {
     let raw = format!("start_date=2&end_date=1{suffix}");
     let query = decode_requests_query(raw.as_bytes()).unwrap();
-    let database: Option<&dyn RawRows> = if access.1 { Some(&Database) } else { None };
+    let database: Option<&dyn RawRows> = access.1.then_some(&Database);
     let response = validate(&query, access.0, database)
         .unwrap_err()
         .into_response();
     assert_eq!(response.status().as_u16(), status);
-    let body = axum::body::to_bytes(response.into_body(), 1000)
-        .await
-        .unwrap();
-    assert!(std::str::from_utf8(&body).unwrap().contains("detail"));
+    let body = to_bytes(response.into_body(), 1000).await.unwrap();
+    assert!(str::from_utf8(&body).unwrap().contains("detail"));
 }
 
 #[test]
@@ -115,7 +119,7 @@ async fn rows_and_paging(#[case] count: usize, #[case] more: bool, #[case] curso
     let state = RequestsState {
         database: None,
         pricing: Fixture::default(),
-        timezones: jiff::tz::TimeZoneDatabase::none(),
+        timezones: TimeZoneDatabase::none(),
     };
     let response = page(rows, &query, &state).await.unwrap();
     assert_eq!(response.requests.len(), count.min(2));
@@ -142,13 +146,17 @@ async fn rows_and_paging(#[case] count: usize, #[case] more: bool, #[case] curso
 #[tokio::test]
 async fn reads_savings_from_current_deployment() {
     let mut pricing = Fixture::default();
-    let mut price = betterlite_models::price_lookup::PricedModel::default();
-    price.record = serde_json::from_str(r#"{"input_cost_per_token":1,"cache_read_input_token_cost":0.1,"cache_creation_input_token_cost":1.25}"#).unwrap();
+    let price = PricedModel {
+        record: serde_json::from_str(r#"{"input_cost_per_token":1,"cache_read_input_token_cost":0.1,"cache_creation_input_token_cost":1.25}"#).unwrap(),
+        tiered_pricing: Vec::new(),
+        off_peak_pricing: None,
+        off_peak_cache_read_present: false,
+    };
     pricing.price = Some(price);
-    let result = super::rows::map_row(row("id"), &pricing, &jiff::tz::TimeZoneDatabase::none())
+    let result = super::rows::map_row(row("id"), &pricing, &TimeZoneDatabase::none())
         .await
         .unwrap();
-    assert_eq!(result.net_savings, Some(rust_decimal::Decimal::new(31, 1)));
+    assert_eq!(result.net_savings, Some(Decimal::new(31, 1)));
 }
 
 #[tokio::test]
@@ -156,23 +164,17 @@ async fn listing_route_auth_and_validation() {
     use axum::{body::Body, http::Request};
     use betterlite_server_base::auth_context::testing::master_caller;
     use tower::ServiceExt as _;
-    let route = crate::prompt_cache_routes::fixtures::routes(
-        crate::prompt_cache_routes::fixtures::Mode::Ready,
-    );
+    let route = routes(Mode::Ready);
     let unauthenticated = route
         .clone()
-        .oneshot(
-            Request::get(crate::prompt_cache_routes::REQUESTS_PATH)
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::get(REQUESTS_PATH).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(unauthenticated.status(), 401);
     let invalid = route
         .clone()
         .oneshot(
-            Request::get(crate::prompt_cache_routes::REQUESTS_PATH)
+            Request::get(REQUESTS_PATH)
                 .extension(master_caller())
                 .body(Body::empty())
                 .unwrap(),
@@ -182,13 +184,10 @@ async fn listing_route_auth_and_validation() {
     assert_eq!(invalid.status(), 422);
     let response = route
         .oneshot(
-            Request::get(format!(
-                "{}?start_date=0&end_date=1",
-                crate::prompt_cache_routes::REQUESTS_PATH
-            ))
-            .extension(master_caller())
-            .body(Body::empty())
-            .unwrap(),
+            Request::get(format!("{REQUESTS_PATH}?start_date=0&end_date=1"))
+                .extension(master_caller())
+                .body(Body::empty())
+                .unwrap(),
         )
         .await
         .unwrap();
@@ -229,9 +228,9 @@ async fn values_are_bound_and_limit_has_extra_row() {
 }
 
 #[rstest]
-#[case::below(65_535, true)]
-#[case::at(65_536, true)]
-#[case::above(65_537, false)]
+#[case::below(0xffff, true)]
+#[case::at(0x0001_0000, true)]
+#[case::above(0x0001_0001, false)]
 fn query_size_limit(#[case] length: usize, #[case] accepted: bool) {
     let mut raw = "start_date=0&end_date=1&cursor_request_id=".to_owned();
     raw.push_str(&"x".repeat(length.saturating_sub(raw.len())));
@@ -244,7 +243,7 @@ fn assert_displayed_row(first: &super::rows::PromptCachingRequest) {
     assert!(first.gateway_injected);
     assert_eq!(first.cache_read_tokens, 4);
     assert_eq!(first.cache_creation_tokens, 2);
-    assert_eq!(first.spend, rust_decimal::Decimal::new(125, 3));
+    assert_eq!(first.spend, Decimal::new(125, 3));
     assert!(first.net_savings.is_none());
     assert!(
         serde_json::to_string(first)

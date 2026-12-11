@@ -57,11 +57,14 @@ pub struct PromptCachingRequest {
     pub net_savings: Option<Decimal>,
 }
 
-pub(super) async fn map_row<C: SavingsPricingContext>(
+pub(super) async fn map_row<C>(
     row: Row,
     pricing: &C,
     zones: &TimeZoneDatabase,
-) -> Result<PromptCachingRequest, RouteError> {
+) -> Result<PromptCachingRequest, RouteError>
+where
+    C: SavingsPricingContext,
+{
     let usage_text = json_text(row.usage_object.as_ref())?;
     let counts = usage_text
         .as_deref()
@@ -95,12 +98,15 @@ fn json_text(value: Option<&LoggedObject>) -> Result<Option<String>, serde_json:
     }
 }
 
-async fn savings<C: SavingsPricingContext>(
+async fn savings<C>(
     row: &Row,
     usage_text: Option<&str>,
     pricing: &C,
     zones: &TimeZoneDatabase,
-) -> Result<Option<Decimal>, RouteError> {
+) -> Result<Option<Decimal>, RouteError>
+where
+    C: SavingsPricingContext,
+{
     let usage = usage_text.and_then(|text| serde_json::from_str::<RawUsageObject>(text).ok());
     let billed = request_usage(usage.as_ref());
     let breakdown_text = json_text(row.cost_breakdown.as_ref())?;

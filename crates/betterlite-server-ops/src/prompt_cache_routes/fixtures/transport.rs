@@ -11,22 +11,28 @@ use betterlite_http::proxy::{
 };
 use betterlite_rate_limit::pre_call_hook::PreCallHookError;
 use betterlite_redact::structured::Payload;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    future::{Future, ready},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 pub(crate) struct Transport {
     pub(crate) events: Arc<Mutex<Vec<String>>>,
 }
 impl CountTokensTransport for Transport {
-    async fn send(&self, _request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(
+        &self,
+        _request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("count".to_owned());
-        Ok(UpstreamResponse {
+        ready(Ok(UpstreamResponse {
             status: 200,
             headers: http::HeaderMap::new(),
             body: br#"{"input_tokens":100}"#.to_vec(),
-        })
+        }))
     }
 }
 
@@ -57,8 +63,14 @@ impl Capacity for Limiter {
             .unwrap_or_else(PoisonError::into_inner)
             .push(model.to_owned());
         if self.deny {
-            let mut input = ProxyRateLimitErrorInit::default();
-            input.detail = Payload::String("quota".to_owned());
+            let input = ProxyRateLimitErrorInit {
+                detail: Payload::String("quota".to_owned()),
+                headers: None,
+                category: None,
+                rate_limit_type: None,
+                model: None,
+                llm_provider: None,
+            };
             return Err(PreCallHookError::RateLimited(Box::new(
                 ProxyRateLimitError::new(input)
                     .map_err(|_error| PreCallHookError::AdmissionTaskLost)?,

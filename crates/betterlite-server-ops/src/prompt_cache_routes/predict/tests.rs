@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::wire::{CachePredictionRequest, compose};
-use betterlite_anthropic::cache_aware_routing::types::{CacheCostScenario, CacheTokenBuckets};
+use betterlite_anthropic::cache_aware_routing::types::{
+    CacheCostScenario, CachePredictionArm, CacheTokenBuckets,
+};
 use betterlite_server_base::json_body::decode_body;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -14,12 +16,12 @@ fn invalid_ids(#[case] id: &str) {
         r#"{{"current_deployment_id":"{id}","candidate_deployment_id":"b","request":{{}}}}"#
     );
     let request: CachePredictionRequest = decode_body(body.as_bytes()).unwrap();
-    assert!(request.validate().is_err());
+    request.validate().unwrap_err();
 }
 
 #[rstest]
 #[case::one("x")]
-#[case::max(&"é".repeat(256))]
+#[case::max(&"\u{e9}".repeat(256))]
 fn accepted_ids(#[case] id: &str) {
     let body = format!(
         r#"{{"current_deployment_id":"{id}","candidate_deployment_id":"{id}","request":{{}}}}"#
@@ -37,7 +39,10 @@ fn accepted_ids(#[case] id: &str) {
 #[case::not_object(r#"{"current_deployment_id":"a","candidate_deployment_id":"b","request":[]}"#)]
 #[case::missing(r#"{"current_deployment_id":"a","request":{}}"#)]
 fn invalid_body(#[case] body: &str) {
-    assert!(decode_body::<CachePredictionRequest>(body.as_bytes()).is_err());
+    let error = decode_body::<CachePredictionRequest>(body.as_bytes())
+        .err()
+        .unwrap();
+    assert_eq!(error.into_response().status(), 422);
 }
 
 #[test]
@@ -82,18 +87,18 @@ fn cost_deltas(
     assert_eq!(response.cache_rebuild_penalty, penalty.map(Decimal::from));
 }
 
-fn unavailable(
-    id: &str,
-    reason: &str,
-) -> betterlite_anthropic::cache_aware_routing::types::CachePredictionArm {
+fn unavailable(id: &str, reason: &str) -> CachePredictionArm {
     serde_json::from_str(&format!(
         r#"{{"deployment_id":"{id}","reason":"{reason}"}}"#
     ))
     .unwrap()
 }
 
-use crate::prompt_cache_routes::fixtures::{Fixture, Mode, PROMPT};
-use axum::response::IntoResponse as _;
+use crate::prompt_cache_routes::{
+    PREDICT_PATH,
+    fixtures::{Fixture, Mode, PROMPT, routes},
+};
+use axum::{body::to_bytes, response::IntoResponse as _};
 use http::{HeaderMap, HeaderValue};
 
 #[rstest]
@@ -155,8 +160,7 @@ async fn reason_precedence(
     #[case] auth: &str,
     #[case] reason: &str,
 ) {
-    let mut host = Fixture::default();
-    host.mode = mode;
+    let host = Fixture::from(mode);
     let headers = HeaderMap::from_iter([(
         http::HeaderName::from_bytes(header.0.as_bytes()).unwrap(),
         HeaderValue::from_str(header.1).unwrap(),
@@ -169,7 +173,7 @@ async fn reason_precedence(
     assert_eq!(result.switch.deployment_id, "candidate");
     assert!(result.switch_delta.is_none());
     assert!(result.cache_rebuild_penalty.is_none());
-    assert!(host.events.lock().unwrap().is_empty());
+    assert!(host.limiter.events.lock().unwrap().is_empty());
 }
 
 #[rstest]
@@ -185,8 +189,7 @@ async fn lookup_and_grants_precede_prompt(
     #[case] auth: &str,
     #[case] status: u16,
 ) {
-    let mut host = Fixture::default();
-    host.mode = mode;
+    let host = Fixture::from(mode);
     let mut request = prepared("{}", HeaderMap::new());
     request.input.current_deployment_id = id.to_owned();
     let error = super::compare(&host, &caller(auth), &request)
@@ -194,7 +197,7 @@ async fn lookup_and_grants_precede_prompt(
         .err()
         .unwrap();
     assert_eq!(error.into_response().status().as_u16(), status);
-    assert!(host.events.lock().unwrap().is_empty());
+    assert!(host.limiter.events.lock().unwrap().is_empty());
 }
 
 #[rstest]
@@ -202,8 +205,7 @@ async fn lookup_and_grants_precede_prompt(
 #[case::same(Mode::SameId, vec!["current", "count", "release", "current", "count", "release"])]
 #[tokio::test]
 async fn capacity_lifetime_and_same_id(#[case] mode: Mode, #[case] events: Vec<&str>) {
-    let mut host = Fixture::default();
-    host.mode = mode;
+    let host = Fixture::from(mode);
     let result = super::compare(
         &host,
         &caller(r#"{"api_key":"hash"}"#),
@@ -216,7 +218,7 @@ async fn capacity_lifetime_and_same_id(#[case] mode: Mode, #[case] events: Vec<&
     if matches!(mode, Mode::Ready) {
         assert_eq!(result.switch.deployment_id, "candidate");
     }
-    assert_eq!(*host.events.lock().unwrap(), events);
+    assert_eq!(*host.limiter.events.lock().unwrap(), events);
     if matches!(mode, Mode::SameId) {
         assert_eq!(result.stay, result.switch);
     }
@@ -236,10 +238,8 @@ async fn capacity_rejection_escapes_prediction() {
     .unwrap();
     let response = error.into_response();
     assert_eq!(response.status(), 429);
-    assert_eq!(*host.events.lock().unwrap(), ["current"]);
-    let body = axum::body::to_bytes(response.into_body(), 1000)
-        .await
-        .unwrap();
+    assert_eq!(*host.limiter.events.lock().unwrap(), ["current"]);
+    let body = to_bytes(response.into_body(), 1000).await.unwrap();
     assert_eq!(body.as_ref(), br#"{"detail":"quota"}"#);
 }
 
@@ -288,11 +288,11 @@ async fn prediction_route_auth_and_body(#[case] authenticated: bool, #[case] sta
     use axum::{body::Body, http::Request};
     use betterlite_server_base::auth_context::testing::master_caller;
     use tower::ServiceExt as _;
-    let mut request = Request::post(crate::prompt_cache_routes::PREDICT_PATH);
+    let mut request = Request::post(PREDICT_PATH);
     if authenticated {
         request = request.extension(master_caller());
     }
-    let response = crate::prompt_cache_routes::fixtures::routes(Mode::Ready)
+    let response = routes(Mode::Ready)
         .oneshot(request.body(Body::from("{}")).unwrap())
         .await
         .unwrap();

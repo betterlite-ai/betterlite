@@ -17,8 +17,8 @@ pub(in crate::prompt_cache_routes) fn datetime(
     let config = DateTimeConfig::builder().time_config(precision).build();
     let parsed = ParsedDateTime::parse_str_with_config(text, &config)
         .or_else(|_error| {
-            Date::parse_str(text)
-                .and_then(|date| ParsedDateTime::from_timestamp(date.timestamp(), 0))
+            let date = Date::parse_str(text)?;
+            ParsedDateTime::from_timestamp(date.timestamp(), 0)
         })
         .map_err(|_error| {
             BodyError::value_error(&["query", name], "Expected a datetime".to_owned())

@@ -1,4 +1,5 @@
 pub mod error;
+#[path = "prompt_cache_routes/fixtures/host.rs"]
 pub mod fixtures;
 pub mod predict;
 pub mod requests;
@@ -15,10 +16,11 @@ use std::sync::Arc;
 pub const PREDICT_PATH: &str = "/cost/predict-cache";
 pub const REQUESTS_PATH: &str = "/cost_optimization/prompt_caching/requests";
 
-pub fn router<H: PredictionHost + 'static, C: SavingsPricingContext + 'static>(
-    host: Arc<H>,
-    listing: Arc<RequestsState<C>>,
-) -> Router {
+pub fn router<H, C>(host: Arc<H>, listing: Arc<RequestsState<C>>) -> Router
+where
+    H: PredictionHost + 'static,
+    C: SavingsPricingContext + 'static,
+{
     Router::new()
         .route(PREDICT_PATH, post(predict::handle::<H>))
         .with_state(host)

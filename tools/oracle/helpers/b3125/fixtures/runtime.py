@@ -3,10 +3,10 @@ from types import ModuleType
 from unittest.mock import patch
 
 import httpx
-import litellm
 from fastapi import FastAPI
 from litellm.proxy.management_endpoints import prompt_cache_prediction, prompt_caching_requests
 from litellm.proxy.management_endpoints.prompt_cache_prediction import UserAPIKeyAuth
+from litellm.router import Router
 from litellm.types.router import Deployment
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
@@ -34,7 +34,7 @@ class Logging:
 class Proxy(ModuleType):
     def __init__(self, value: Input) -> None:
         super().__init__("litellm.proxy.proxy_server")
-        router = litellm.Router()
+        router = Router()
         for identifier in ("current", "candidate"):
             deployment = Deployment.model_validate({
                 "model_name": identifier,

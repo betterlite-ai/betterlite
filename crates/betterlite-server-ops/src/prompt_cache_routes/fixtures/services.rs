@@ -13,6 +13,7 @@ use betterlite_models::{
 };
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use std::future::{Future, ready};
 
 #[async_trait::async_trait]
 impl ObservationCache for Fixture {
@@ -25,11 +26,17 @@ impl ObservationCache for Fixture {
     }
 }
 impl CacheCostService for Fixture {
-    fn buckets(&self, prefix: i64, suffix: i64, read: i64, _ttl: u32) -> CacheTokenBuckets {
+    fn buckets(
+        &self,
+        prefix_tokens: i64,
+        suffix_tokens: i64,
+        read_tokens: i64,
+        _ttl: u32,
+    ) -> CacheTokenBuckets {
         CacheTokenBuckets {
-            uncached_input_tokens: suffix,
-            cache_read_input_tokens: read,
-            cache_creation_5m_input_tokens: prefix.saturating_sub(read),
+            uncached_input_tokens: suffix_tokens,
+            cache_read_input_tokens: read_tokens,
+            cache_creation_5m_input_tokens: prefix_tokens.saturating_sub(read_tokens),
             cache_creation_1h_input_tokens: 0,
         }
     }
@@ -56,8 +63,12 @@ impl SavingsPricingContext for Fixture {
     fn resolve_model(&self, _model: &str, _provider: Option<&str>) -> Option<ModelIdentity> {
         None
     }
-    async fn deployment_price(&self, _id: Option<&str>, _model: &str) -> Option<PricedModel> {
-        self.price.clone()
+    fn deployment_price(
+        &self,
+        _id: Option<&str>,
+        _model: &str,
+    ) -> impl Future<Output = Option<PricedModel>> + Send {
+        ready(self.price.clone())
     }
     fn public_lookup(&self) -> &dyn PriceLookup {
         self

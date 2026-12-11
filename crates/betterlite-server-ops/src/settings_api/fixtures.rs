@@ -39,8 +39,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use uuid::Uuid;
 
 pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
-    let ports = Arc::new(Ports::default());
-    let signup = state(fake, false);
+    let (ports, signup) = (Arc::new(Ports::default()), state(fake, false));
     let (ui, theme, banner) = management(&ports);
     let (allowed_ips, sso) = access(&ports);
     SettingsState {

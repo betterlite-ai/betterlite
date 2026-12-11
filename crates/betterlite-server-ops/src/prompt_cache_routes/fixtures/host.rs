@@ -1,7 +1,10 @@
 #![cfg(any(test, feature = "testing"))]
 
+#[path = "catalog.rs"]
 mod catalog;
+#[path = "services.rs"]
 mod services;
+#[path = "transport.rs"]
 mod transport;
 
 use self::transport::{Limiter, Transport};
@@ -55,7 +58,6 @@ pub(crate) struct Fixture {
     pub(crate) mode: Mode,
     pub(crate) price: Option<PricedModel>,
     pub(crate) limiter: Limiter,
-    pub(crate) events: Arc<Mutex<Vec<String>>>,
     counter: AnthropicCountTokensHandler<Transport>,
     params: JsonObject,
     current: JsonObject,
@@ -68,18 +70,24 @@ pub(crate) struct Fixture {
 
 impl Default for Fixture {
     fn default() -> Self {
+        Self::from(Mode::Ready)
+    }
+}
+
+impl From<Mode> for Fixture {
+    fn from(value: Mode) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let params = [
             ("model", "anthropic/claude-test"),
             ("api_key", "sk-ant-api03-fixture"),
         ]
         .into_iter()
-        .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned())))
+        .map(|(name, text)| (name.to_owned(), Json::Text(text.to_owned())))
         .collect();
         let [current, candidate] = ["current", "candidate"]
             .map(|id| JsonObject::from_iter([("id".to_owned(), Json::Text(id.to_owned()))]));
         Self {
-            mode: Mode::Ready,
+            mode: value,
             price: None,
             limiter: Limiter {
                 events: Arc::clone(&events),
@@ -92,7 +100,6 @@ impl Default for Fixture {
                 request_timeout: Duration::from_secs(5),
                 beta_version: String::new(),
             },
-            events,
             params,
             current,
             candidate,
@@ -165,7 +172,10 @@ impl PredictionHost for Fixture {
             globals: GlobalCredentials::default(),
         }
     }
-    fn services<'a>(&'a self, resolution: &'a ResolutionContext<'a>) -> PredictionServices<'a> {
+    fn services<'services>(
+        &'services self,
+        resolution: &'services ResolutionContext<'services>,
+    ) -> PredictionServices<'services> {
         PredictionServices {
             settings: &self.settings,
             resolution,
@@ -188,10 +198,8 @@ impl PredictionHost for Fixture {
 }
 
 pub fn routes(mode: Mode) -> Router {
-    let mut fixture = Fixture::default();
-    fixture.mode = mode;
     router(
-        Arc::new(fixture),
+        Arc::new(Fixture::from(mode)),
         Arc::new(RequestsState {
             database: None,
             pricing: Fixture::default(),

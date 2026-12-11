@@ -11,10 +11,10 @@ struct Scenario {
     input_cost: Decimal,
 }
 
-pub(super) fn arm<S: Serializer>(
-    value: &CachePredictionArm,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+pub(super) fn arm<S>(value: &CachePredictionArm, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
     let scenario = |cost: &CacheCostScenario| Scenario {
         tokens: cost.tokens,
         input_cost: cost.input_cost,

@@ -1,5 +1,5 @@
 pub mod query;
-mod rows;
+pub mod rows;
 mod sql;
 #[path = "requests/sql/tests.rs"]
 mod sql_tests;
@@ -51,11 +51,14 @@ pub struct PromptCachingRequestsResponse {
     pub next_cursor: Option<RequestCursor>,
 }
 
-pub(super) async fn handle<C: SavingsPricingContext>(
+pub(super) async fn handle<C>(
     State(state): State<Arc<RequestsState<C>>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw): RawQuery,
-) -> Result<Json<PromptCachingRequestsResponse>, RouteError> {
+) -> Result<Json<PromptCachingRequestsResponse>, RouteError>
+where
+    C: SavingsPricingContext,
+{
     let Some(Extension(context)) = caller else {
         return Err(RouteError::Unauthenticated);
     };
@@ -107,11 +110,14 @@ async fn fetch(database: &dyn RawRows, input: &RequestsQuery) -> Result<Vec<Stri
     database.query(&query).await
 }
 
-async fn page<C: SavingsPricingContext>(
+async fn page<C>(
     rows: Vec<Row>,
     query: &RequestsQuery,
     state: &RequestsState<C>,
-) -> Result<PromptCachingRequestsResponse, RouteError> {
+) -> Result<PromptCachingRequestsResponse, RouteError>
+where
+    C: SavingsPricingContext,
+{
     let has_more = rows.len() > usize::from(query.page_size);
     let mut requests = Vec::new();
     for row in rows.into_iter().take(usize::from(query.page_size)) {

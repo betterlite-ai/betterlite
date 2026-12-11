@@ -26,7 +26,10 @@ pub trait PredictionHost: Send + Sync {
     fn access_dependencies(&self) -> ResolvedDeps<'_>;
     fn transforms(&self) -> Vec<LoggerTransforms<'_>>;
     fn resolution(&self) -> ResolutionContext<'_>;
-    fn services<'a>(&'a self, resolution: &'a ResolutionContext<'a>) -> PredictionServices<'a>;
+    fn services<'services>(
+        &'services self,
+        resolution: &'services ResolutionContext<'services>,
+    ) -> PredictionServices<'services>;
     fn counter(&self) -> &AnthropicCountTokensHandler<Self::Transport>;
     fn limiter(&self) -> Option<&dyn Capacity>;
 }

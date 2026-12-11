@@ -10,12 +10,15 @@ use betterlite_anthropic::{
 use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::has_request_transforms;
 use secrecy::ExposeSecret as _;
 
-pub(super) fn unsupported<H: PredictionHost>(
+pub(super) fn unsupported<H>(
     host: &H,
     facts: &CallerFacts,
     prepared: &Prepared,
     missing_prefix: bool,
-) -> Option<&'static str> {
+) -> Option<&'static str>
+where
+    H: PredictionHost,
+{
     if !supported_prediction_headers(&prepared.headers) {
         Some("unsupported_provider_headers")
     } else if facts

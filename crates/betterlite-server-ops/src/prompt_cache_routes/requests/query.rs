@@ -26,7 +26,7 @@ pub struct RequestsQuery {
 }
 
 pub fn decode_requests_query(raw: &[u8]) -> Result<RequestsQuery, BodyError> {
-    if raw.len() > 65_536 {
+    if raw.len() > 0x0001_0000 {
         return Err(BodyError::value_error(
             &["query", "query"],
             "Query exceeds 65536 bytes".to_owned(),
