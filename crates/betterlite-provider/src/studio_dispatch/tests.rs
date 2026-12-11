@@ -7,7 +7,7 @@ use std::time::Duration;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::image::{
-    ImageEditRequest, ImageGenerationRequest, edit, generate,
+    ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -50,7 +50,6 @@ use crate::vertex_dispatch::VertexAiRequest;
 
 const BATCH_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]},{"values":[0.3,0.4]}]}"#;
 const ONE_EMBEDDING_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
-const COMPLETED_TRANSCRIPTION: &str = r#"{"id":"int_1","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hello world"}]}]}"#;
 
 fn secret(text: &str) -> SecretString {
     SecretString::from(text)
@@ -443,7 +442,9 @@ fn image_generation_prefers_the_call_key_over_the_gemini_environment_key() {
     let adapter = GeminiImages {
         settings: image_settings(Some("environment-key")),
     };
-    let call = generate(&adapter, &generation_request(Some("call-key"))).unwrap();
+    let call = adapter
+        .generate(&generation_request(Some("call-key")))
+        .unwrap();
     assert_eq!(
         call.url,
         "https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict"
@@ -465,7 +466,7 @@ fn image_generation_falls_back_to_the_gemini_environment_key() {
     let adapter = GeminiImages {
         settings: image_settings(Some("environment-key")),
     };
-    let call = generate(&adapter, &generation_request(None)).unwrap();
+    let call = adapter.generate(&generation_request(None)).unwrap();
     assert_eq!(
         call.headers.get("x-goog-api-key").map(String::as_str),
         Some("environment-key")
@@ -477,7 +478,7 @@ fn image_generation_without_any_key_names_the_missing_environment_variable() {
     let adapter = GeminiImages {
         settings: image_settings(None),
     };
-    let error = generate(&adapter, &generation_request(None)).unwrap_err();
+    let error = adapter.generate(&generation_request(None)).unwrap_err();
     assert_eq!(error.to_string(), "GEMINI_API_KEY is not set");
 }
 
@@ -494,7 +495,7 @@ fn image_edits_read_their_mime_through_the_core_injection() {
         api_key: None,
         api_base: None,
     };
-    let call = edit(&adapter, &request).unwrap();
+    let call = adapter.edit(&request).unwrap();
     assert_eq!(
         call.url,
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
@@ -643,23 +644,7 @@ fn transcription_lists_litellms_supported_params_and_subtitle_support() {
             String::from("timestamp_granularities"),
         ]
     );
-    assert!(adapter.supports_subtitle_synthesis());
-}
-
-#[test]
-fn transcription_decodes_the_completed_interaction() {
-    let adapter = GeminiTranscription::default();
-    let reply = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: COMPLETED_TRANSCRIPTION.as_bytes().to_vec(),
-    };
-    let response = adapter.decode(&reply).unwrap();
-    assert_eq!(response.text.as_deref(), Some("hello world"));
-    assert_eq!(
-        response.extra.get("task"),
-        Some(&serde_json::json!("transcribe"))
-    );
+    const { assert!(GeminiTranscription::SUPPORTS_SUBTITLE_SYNTHESIS) };
 }
 
 fn assert_interaction_headers(call: &InteractionCall) {

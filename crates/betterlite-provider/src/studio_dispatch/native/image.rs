@@ -59,7 +59,7 @@ impl StudioImageGeneration for GeminiImages {
 }
 
 impl StudioImageEdit for GeminiImages {
-    fn edit(
+    fn edit_with_reader(
         &self,
         request: &ImageEditRequest,
         mime_of: MimeOf<'_>,

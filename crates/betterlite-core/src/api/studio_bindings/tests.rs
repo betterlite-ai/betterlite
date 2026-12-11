@@ -8,7 +8,7 @@ use serde_json::Number;
 use super::error::{StudioBindingError, UnbuiltOperation};
 use super::image::{
     ImageEditRequest, ImageGenerationRequest, MimeOf, NativeImageCall, StudioImageEdit,
-    StudioImageGeneration, edit, generate,
+    StudioImageGeneration,
 };
 
 const PNG: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -18,7 +18,7 @@ const GIF: &[u8] = b"GIF89a";
 struct Edit;
 
 impl StudioImageEdit for Edit {
-    fn edit(
+    fn edit_with_reader(
         &self,
         request: &ImageEditRequest,
         mime_of: MimeOf<'_>,
@@ -66,7 +66,7 @@ fn an_edit_reads_every_image_through_the_injected_mime_reader() {
         api_key: None,
         api_base: None,
     };
-    let call = edit(&Edit, &request).unwrap();
+    let call = Edit.edit(&request).unwrap();
     assert_eq!(
         call.headers.get("image/0").map(String::as_str),
         Some("image/png")
@@ -98,7 +98,7 @@ fn a_generation_call_carries_the_leaf_wire_request() {
         api_base: None,
         image_size_support: None,
     };
-    let call = generate(&Generation, &request).unwrap();
+    let call = Generation.generate(&request).unwrap();
     assert_eq!(call.url, "imagen-4.0-generate-001/a lighthouse");
     assert_eq!(
         serde_json::from_slice::<Object>(&call.body).unwrap(),

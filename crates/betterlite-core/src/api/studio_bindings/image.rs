@@ -54,30 +54,14 @@ pub trait StudioImageGeneration {
 
 // B999/B1351's edit call; the adapter receives the MIME reader rather than choosing one itself.
 pub trait StudioImageEdit {
-    fn edit(
+    fn edit_with_reader(
         &self,
         request: &ImageEditRequest,
         mime_of: MimeOf<'_>,
     ) -> Result<NativeImageCall, StudioBindingError>;
-}
 
-pub fn generate(
-    adapter: &dyn StudioImageGeneration,
-    request: &ImageGenerationRequest,
-) -> Result<NativeImageCall, StudioBindingError> {
-    adapter.generate(request)
-}
-
-// The one place the B1120 MIME reader enters an edit: the caller cannot supply another.
-pub fn edit(
-    adapter: &dyn StudioImageEdit,
-    request: &ImageEditRequest,
-) -> Result<NativeImageCall, StudioBindingError> {
-    adapter.edit(request, &mime_for_bytes)
-}
-
-// B1120's header sniff, read over the whole slice as B999's inline-image part does.
-#[must_use]
-pub fn mime_for_bytes(bytes: &[u8]) -> &'static str {
-    mime_for_image_type(image_type(bytes))
+    // The one place the B1120 MIME reader enters an edit: the caller cannot supply another.
+    fn edit(&self, request: &ImageEditRequest) -> Result<NativeImageCall, StudioBindingError> {
+        self.edit_with_reader(request, &|bytes| mime_for_image_type(image_type(bytes)))
+    }
 }

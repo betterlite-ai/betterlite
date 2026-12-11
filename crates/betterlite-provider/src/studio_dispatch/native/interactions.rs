@@ -1,7 +1,5 @@
 use betterlite_config::sections::studio_identity::Settings;
-use betterlite_models::call_helpers::headers::{
-    AdditionalHeaders, HeaderSource, process_response_headers,
-};
+use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_vertex::studio_interactions::credentials::{
     RequestHeaders, StudioParams, validate_environment,
 };
@@ -65,11 +63,7 @@ impl GeminiInteractions {
                 headers,
                 body,
             },
-            project_headers,
+            |upstream| process_response_headers(HeaderSource::Upstream(upstream)),
         )
     }
-}
-
-fn project_headers(headers: &IndexMap<String, String>) -> AdditionalHeaders {
-    process_response_headers(HeaderSource::Upstream(headers))
 }
