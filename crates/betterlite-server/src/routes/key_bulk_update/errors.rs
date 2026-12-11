@@ -4,7 +4,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::error_body::denial_response;
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::team_access::error::TeamAccessError;
@@ -22,7 +21,7 @@ pub(super) fn response(error: &BulkError) -> Response {
             true,
             guard.to_string(),
         ),
-        BulkError::Decode(source) => validation(source, None),
+        BulkError::Decode(source) => validation(source),
         BulkError::Update(source) => {
             if let UpdateError::TeamAccess(access) = source.as_ref() {
                 if let Some(proxy) = access.proxy_exception() {
@@ -52,11 +51,11 @@ struct Issue {
     kind: &'static str,
     loc: Vec<String>,
     msg: String,
-    input: JsonData,
 }
 
+// LiteLLM's public_validation_errors keeps only type, loc and msg.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn validation(error: &DecodeError, input: Option<&JsonData>) -> Response {
+pub(super) fn validation(error: &DecodeError) -> Response {
     let mut loc = vec![String::from("body")];
     if let DecodeError::Fields(fields) = error {
         loc.extend(fields.path().to_string().split('.').map(str::to_owned));
@@ -65,7 +64,6 @@ pub(super) fn validation(error: &DecodeError, input: Option<&JsonData>) -> Respo
         kind: "value_error",
         loc,
         msg: error.to_string(),
-        input: input.cloned().unwrap_or(JsonData::Null),
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,

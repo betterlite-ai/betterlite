@@ -64,11 +64,11 @@ pub(super) async fn handle(
     };
     let value = match decode_key_request(&body) {
         Ok(value) => value,
-        Err(error) => return errors::validation(&error, None),
+        Err(error) => return errors::validation(&error),
     };
     let input = match decode(&value, uri.path()) {
         Ok(data) => data,
-        Err(error) => return errors::validation(&error, Some(&value.json)),
+        Err(error) => return errors::validation(&error),
     };
     let installed = hooks.map_or_else(|| Arc::new(KeyHooks::default()), |Extension(found)| found);
     let sink: Arc<dyn UpdatedDelivery> = match delivery {
