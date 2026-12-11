@@ -1,0 +1,50 @@
+kind: http_scenario
+name: login-routes-exchange-cookie
+config: "model_list: []\ngeneral_settings:\n  master_key: oracle-master\n  control_plane_url:\
+  \ https://cp.example\n  password_policy_check_breached_passwords: false\n  database_url:\
+  \ \"{{postgres}}\"\n  coordination_redis:\n    url: \"{{redis}}\"\n"
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: master
+  PROXY_BASE_URL: http://proxy.example
+  DATABASE_URL: ''
+setup:
+  users:
+  - user_id: default_user_id
+    user_email: admin@example.com
+steps:
+- name: issue
+  request:
+    method: POST
+    path: /v3/login
+    body:
+      username: admin
+      password: master
+  capture:
+  - name: code
+    pointer: /body/code
+    secret: true
+  compare:
+    body: whole
+    ignore:
+    - pointer: /code
+      why: Opaque random code.
+- name: redeem
+  request:
+    method: POST
+    path: /v3/login/exchange
+    body:
+      code: ${capture.code}
+  compare:
+    headers_present:
+    - set-cookie
+    body: whole
+    ignore:
+    - pointer: /token
+      why: JWT wraps the new session key.
+- name: used
+  request:
+    method: POST
+    path: /v3/login/exchange
+    body:
+      code: ${capture.code}
