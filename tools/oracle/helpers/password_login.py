@@ -67,8 +67,8 @@ async def authenticate(value: Input, effects: Effects, warnings: Warnings) -> Js
         "error": failure, "effects": effects.events, "failed_counter": bool(counters.values),
     }
     if result is not None:
-        token = login_utils.create_ui_token_object(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L501-L530
-            result, dict(settings["general_settings"]), premium_user=False,
+        token = login_utils.create_ui_token_object(
+            result, dict(settings["general_settings"]), premium_user=False,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L501-L530
         )
         master = value["master"]
         if master is None:

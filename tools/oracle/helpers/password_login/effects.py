@@ -8,6 +8,7 @@ from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue
 from typing_extensions import override
 
+
 class User(TypedDict):
     user_id: str
     user_role: str | None
@@ -158,13 +159,15 @@ class Effects:
         if "password" in data:
             self.events.append({"effect": "rehash", "user_id": where["user_id"]})
             self.fail("rehash")
-        else:
+        elif "last_breach_check_at" in data:
             breached = data.get("password_reset_required") is True
             self.events.append({
                 "effect": "stamp", "user_id": where["user_id"], "breached": breached,
                 "at": data["last_breach_check_at"].isoformat(),
             })
             self.fail("stamp")
+        else:
+            raise FixtureError("unsupported user write")
 
     async def screen(
         self, _password: str, _settings: Mapping[str, JsonValue], _client: None = None,
