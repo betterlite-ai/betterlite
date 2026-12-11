@@ -645,3 +645,18 @@ fn ovhcloud_embedding_does_not_read_the_chat_key() {
         "Bearer environment-key"
     );
 }
+
+#[test]
+fn other_m_to_z_embeddings_keep_the_b038_path() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"glm-embed","api_base":"https://zai.test/v1","api_key":"zai-key"}"#,
+    );
+    let operation = OperationRequest::Embedding(Box::new(embedding_operation(
+        &selected,
+        r#"{"model":"alias","input":"hello"}"#,
+    )));
+    let sent = prepared("zai", &operation, &selected);
+    assert!(matches!(sent, PreparedRequest::Compatible(_)));
+}
