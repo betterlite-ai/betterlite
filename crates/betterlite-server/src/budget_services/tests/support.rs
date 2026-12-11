@@ -71,7 +71,7 @@ pub(super) const CAP_THREE: &str = r#"{"gpt-4o": {"max_budget": 3, "budget_durat
 pub(super) const FALLBACK_CAPS: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}, "gpt-4o-mini": {"max_budget": 5, "budget_duration": "1d"}}"#;
 pub(super) const FALLBACK_CHAIN: &str = r#"{"gpt-4o": ["gpt-4o-mini"]}"#;
 
-pub(super) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
+pub(crate) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(1_024, Arc::new(|| 0.0_f64)).expect("the memory cache");
     Arc::new(DualCache::new(
         Arc::new(memory),
@@ -189,7 +189,7 @@ pub(super) fn services(
     .expect("the budget services")
 }
 
-pub(super) fn disabled_services(cache: &Arc<DualCache<LocalMemoryOps>>) -> BudgetServices {
+pub(crate) fn disabled_services(cache: &Arc<DualCache<LocalMemoryOps>>) -> BudgetServices {
     BudgetServices::new::<_, FakeRows>(Arc::clone(cache), None, limiter_parts(), false)
         .expect("the disabled budget services")
 }
@@ -354,7 +354,7 @@ fn payload(
     payload
 }
 
-pub(super) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f64) {
+pub(crate) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f64) {
     let _counted = cache
         .in_memory_cache
         .increment_cache(key, amount, None)

@@ -1,0 +1,178 @@
+# One seeded database pins the HTTP permission boundary both projections answer: a missing key gets
+# 401, V1 refuses another user with 403, and V2 words a missing, an unrelated and an out-of-team
+# org_admin user as the same 404, while an authorized admin view, a user-scoped self read, a team
+# admin reading a member of its team and a master-key V1 read answer 200 with comparable bodies.
+name: user-info-http-v2-missing-and-forbidden-equal
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-info-http-v2-missing-and-forbidden-equal}
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: bob}
+      - {user_id: dave}
+      - {user_id: org-admin}
+      - {user_id: proxy-admin}
+      - {user_id: v1-target}
+    keys:
+      - {token: sk-alice-token, user_id: alice, role: internal_user}
+      - {token: sk-org-admin-token, user_id: org-admin, role: org_admin}
+      - {token: sk-proxy-admin-token, user_id: proxy-admin, role: proxy_admin}
+    teams:
+      - {team_id: team-a}
+    # alice administers team-a and bob belongs to it, so V2's team-admin rule has a shared team
+    scim:
+      users:
+        - {user_id: alice, teams: [team-a]}
+        - {user_id: bob, teams: [team-a]}
+      teams:
+        - team_id: team-a
+          members_with_roles:
+            - {user_id: alice, role: admin}
+            - {user_id: bob, role: user}
+upstream: []
+steps:
+  # no Authorization header: the auth layer refuses before the projection runs
+  - request:
+      method: GET
+      path: /user/info
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: the missing-key answer is B052's own auth body; this step pins the status and content type
+  # V1 refuses another user before it reads the target row
+  - request:
+      method: GET
+      path: /user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: v1-other-forbidden pins the exact detail; this step pins the status, type, param and code over HTTP
+  # an unrelated existing user outside the caller's team reads as the same 404 a missing user gets
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=dave
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message; the status, type, param and code are pinned here
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=erin
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message; the status, type, param and code are pinned here
+  # an org_admin key without a team membership is an ordinary user to V2
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-org-admin-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message; the status, type, param and code are pinned here
+  # an admin view reads another user's row; only the two seeded timestamps differ
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-proxy-admin-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /updated_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+  # the authorized user-scoped read
+  - request:
+      method: GET
+      path: /v2/user/info
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /updated_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+  # a team admin reads a member of the team it administers
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /updated_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+  # a master-key V1 read returns the target row, its (empty) key list and its (empty) team list
+  - request:
+      method: GET
+      path: /user/info?user_id=v1-target
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /user_info/created_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /user_info/updated_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /user_info/litellm_organization_table
+          why: LiteLLM dumps the whole Prisma row, whose unloaded relations are null; betterlite emits the declared model's fields (docs/deviations/B791.yaml)
+        - pointer: /user_info/invitations_created
+          why: LiteLLM dumps the whole Prisma row, whose unloaded relations are null; betterlite emits the declared model's fields (docs/deviations/B791.yaml)
+        - pointer: /user_info/invitations_updated
+          why: LiteLLM dumps the whole Prisma row, whose unloaded relations are null; betterlite emits the declared model's fields (docs/deviations/B791.yaml)
+        - pointer: /user_info/invitations_user
+          why: LiteLLM dumps the whole Prisma row, whose unloaded relations are null; betterlite emits the declared model's fields (docs/deviations/B791.yaml)
+        - pointer: /user_info/verified_subjects
+          why: LiteLLM dumps the whole Prisma row, whose unloaded relations are null; betterlite emits the declared model's fields (docs/deviations/B791.yaml)

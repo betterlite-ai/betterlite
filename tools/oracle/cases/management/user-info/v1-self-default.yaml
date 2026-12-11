@@ -1,0 +1,30 @@
+kind: helper
+name: v1-self-default
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com, user_role: internal_user, spend: 1.5, max_budget: 10.0, models: [gpt-4], metadata: {department: eng}, teams: [team-a, team-b], password: pw-hash}
+        keys:
+          - {token: hash-1, key_alias: alias-one, user_id: alice, team_id: team-a, spend: 1.0}
+          - {token: hash-2, key_alias: alias-ui, user_id: alice, team_id: litellm-dashboard}
+          - {token: hash-3, key_alias: alias-b, user_id: alice, team_id: team-b}
+          - {token: hash-4, key_alias: alias-none, user_id: alice}
+          - {token: hash-5, key_alias: alias-z, user_id: alice, team_id: team-z}
+          - {token: hash-bob, key_alias: alias-bob, user_id: bob}
+        teams:
+          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
+          - {team_id: team-b, team_alias: Beta, models: []}
+        admin_rows: null
+        listed_teams:
+          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

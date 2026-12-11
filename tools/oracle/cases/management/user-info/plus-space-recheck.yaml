@@ -1,0 +1,34 @@
+kind: helper
+name: plus-space-recheck
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: "bob+tag@example.com", user_role: internal_user}
+        query: "user_id=bob%2Btag%40example.com"
+        database: true
+        users:
+          - {user_id: "bob+tag@example.com", user_email: "bob+tag@example.com"}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=bob+evil"
+        database: true
+        users:
+          - {user_id: "bob+evil", user_email: "bob+evil@example.com"}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []
