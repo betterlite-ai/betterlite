@@ -10,7 +10,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -20,6 +20,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
+    let catalog = Arc::new(ModelCatalog::default());
+    deployment_with_catalog(source, environment, params, catalog)
+}
+
+fn deployment_with_catalog(
+    source: &str,
+    environment: &[(&str, &str)],
+    params: &str,
+    catalog: Arc<ModelCatalog>,
+) -> Deployment {
     let lookup = environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -27,11 +37,17 @@ fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deplo
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let runtime = RegionalRuntime::new(&config, &client, catalog).unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
+}
+
+fn model_catalog(capability: bool) -> Arc<ModelCatalog> {
+    let source = format!(
+        r#"{{"sambanova/llama":{{"litellm_provider":"sambanova","mode":"chat","supports_function_calling":{capability}}}}}"#
+    );
+    Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap())
 }
 
 fn catalog() -> CatalogCapabilities {
@@ -704,4 +720,32 @@ fn other_m_to_z_embeddings_keep_the_b038_path() {
     )));
     let sent = prepared("zai", &operation, &selected);
     assert!(matches!(sent, PreparedRequest::Compatible(_)));
+}
+
+#[test]
+fn nadir_empty_context_headers_keep_litellm_headers() {
+    let selected = deployment(
+        "litellm_settings:\n  headers:\n    x-tenant: tenant\n",
+        &[],
+        r#"{"model":"nadir-model","api_base":"https://mock.test/v1","api_key":"nadir-key"}"#,
+    );
+    let prepared = chat(
+        "nadir",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{}}"#,
+        false,
+    );
+    assert_eq!(prepared.http.headers.get("x-tenant").unwrap(), "tenant");
+}
+
+#[test]
+fn sambanova_tools_follow_the_catalog_capability() {
+    let request = r#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}"#;
+    let params = r#"{"model":"llama","api_base":"https://samba.test/v1","api_key":"samba-key"}"#;
+    let supported = deployment_with_catalog("", &[], params, model_catalog(true));
+    let prepared = chat("sambanova", &supported, request, false);
+    assert_eq!(list(body(&prepared).get("tools")).len(), 1);
+    let unsupported = deployment_with_catalog("", &[], params, model_catalog(false));
+    let error = chat_error("sambanova", &unsupported, request);
+    assert!(matches!(error, OperationError::Parameters { .. }));
 }
