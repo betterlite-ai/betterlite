@@ -224,10 +224,10 @@ pub(crate) async fn application(
         azure: &state.azure_runtime.composition,
     };
     let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
-    let routed =
-        routes::router_with_hooks(state, shutting_down, endpoints, embeddings, python_hooks)
-            .layer(Extension(counter))
-            .layer(Extension(tasks.clone()));
+    let routed = routes::router(state, shutting_down, endpoints, embeddings)
+        .layer(Extension(counter))
+        .layer(Extension(tasks.clone()))
+        .layer(Extension(python_hooks));
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,

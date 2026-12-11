@@ -27,7 +27,6 @@ pub(super) struct UpdateState {
     pub(super) access: Arc<TeamAccess>,
     pub(super) general: GeneralSettingsMap,
     pub(super) zones: TimeZoneDatabase,
-    python: Arc<PythonHooks>,
     hooks: OnceCell<Arc<LoadedHooks>>,
 }
 
@@ -38,7 +37,7 @@ pub(super) struct LoadedHooks {
 
 #[cfg_attr(test, mutants::skip)]
 impl UpdateState {
-    pub(super) fn build(state: &Arc<ServerState>, python: &Arc<PythonHooks>) -> Self {
+    pub(super) fn build(state: &Arc<ServerState>) -> Self {
         let database = cli_writer_store(state);
         let deadline = state.config.sections.database_failures.deadline_seconds;
         let teams = database.as_deref().map_or_else(empty_team_lookup, |store| {
@@ -64,17 +63,14 @@ impl UpdateState {
             access,
             general: GeneralSettingsMap { entries },
             zones: TimeZoneDatabase::from_env(),
-            python: Arc::clone(python),
             hooks: OnceCell::new(),
         }
     }
 
-    pub(super) async fn loaded_hooks(&self) -> Arc<LoadedHooks> {
+    pub(super) async fn loaded_hooks(&self, python: &Arc<PythonHooks>) -> Arc<LoadedHooks> {
         Arc::clone(
             self.hooks
-                .get_or_init(|| async {
-                    Arc::new(load_hooks(self.server.as_ref(), &self.python).await)
-                })
+                .get_or_init(|| async { Arc::new(load_hooks(self.server.as_ref(), python).await) })
                 .await,
         )
     }

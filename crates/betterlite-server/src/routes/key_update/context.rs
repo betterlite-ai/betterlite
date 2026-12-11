@@ -15,6 +15,7 @@ use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_limit_policy::reads::PostgresKeyLimitReads;
 use betterlite_server_management::key_update::changed_by::changed_by;
 use betterlite_server_management::key_update_write::effects::SupervisedUpdateEvents;
+use betterlite_server_management::python_hooks::PythonHooks;
 use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
@@ -32,6 +33,7 @@ pub(super) struct UpdateCall<'call> {
     pub(super) principal: &'call Principal,
     pub(super) caller: &'call CreateCaller,
     pub(super) tasks: &'call TaskTracker,
+    pub(super) python: &'call Arc<PythonHooks>,
     pub(super) changed_by: Option<&'call str>,
 }
 
@@ -50,6 +52,7 @@ pub(super) struct UpdateContext<'deps> {
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn build_context<'deps>(
     state: &'deps UpdateState,
+    python: &Arc<PythonHooks>,
     tasks: &TaskTracker,
     availability: &'deps Availability,
 ) -> UpdateContext<'deps> {
@@ -79,7 +82,7 @@ pub(super) async fn build_context<'deps>(
         .database
         .as_deref()
         .map(|store| limit_reads(state.server.as_ref(), store, tasks, Arc::new(NoOrgCache)));
-    let hooks = state.loaded_hooks().await;
+    let hooks = state.loaded_hooks(python).await;
     UpdateContext {
         composed,
         prisma,

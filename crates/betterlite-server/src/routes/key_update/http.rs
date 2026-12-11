@@ -19,6 +19,7 @@ use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_update::error::caught;
 use betterlite_server_management::key_update::run;
+use betterlite_server_management::python_hooks::PythonHooks;
 use tokio_util::task::TaskTracker;
 
 use super::context::{UpdateCall, build_checks, build_context, build_effects};
@@ -43,9 +44,10 @@ const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn update(
     State(state): State<Arc<UpdateState>>,
-    (context, Extension(tasks), headers): (
+    (context, Extension(tasks), Extension(python), headers): (
         Option<Extension<AuthContext>>,
         Extension<TaskTracker>,
+        Extension<Arc<PythonHooks>>,
         HeaderMap,
     ),
     body: Bytes,
@@ -70,6 +72,7 @@ pub(super) async fn update(
         principal: &principal,
         caller: &caller,
         tasks: &tasks,
+        python: &python,
         changed_by: header,
     };
     match Box::pin(run_update(call, data)).await {
@@ -81,7 +84,7 @@ pub(super) async fn update(
 #[cfg_attr(test, mutants::skip)]
 async fn run_update(call: UpdateCall<'_>, data: UpdateKeyRequest) -> Result<Row, Box<Response>> {
     let availability = Availability::default();
-    let context = build_context(call.state, call.tasks, &availability).await;
+    let context = build_context(call.state, call.python, call.tasks, &availability).await;
     let checks = build_checks(call.state, &context);
     let effects = build_effects(&call, &context, &checks);
     Box::pin(run_wrapped(call.auth, &effects, data)).await
