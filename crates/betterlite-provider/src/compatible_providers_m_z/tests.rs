@@ -271,7 +271,7 @@ fn maritalk_ignores_litellm_headers() {
 }
 
 #[test]
-fn maritalk_runs_the_generic_openai_content_transform() {
+fn maritalk_runs_the_openai_like_transform_and_forwards_params() {
     let selected = deployment(
         "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
         &[],
@@ -280,13 +280,58 @@ fn maritalk_runs_the_generic_openai_content_transform() {
     let prepared = chat(
         "maritalk",
         &selected,
-        r#"{"messages":[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}],"tool_choice":"auto"}"#,
+        r#"{"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}},{"type":"image_url","image_url":"https://img.test/cat.png"}],"cache_control":{"type":"ephemeral"}}],"tools":[{"type":"function","function":{"name":"f","parameters":{}},"cache_control":{"type":"ephemeral"}}],"tool_choice":"auto"}"#,
         false,
     );
     let prepared_body = body(&prepared);
     let messages = list(prepared_body.get("messages"));
-    assert!(!object(&messages[0]).contains_key("cache_control"));
-    assert!(prepared_body.get("tool_choice").is_none());
+    let message = object(&messages[0]);
+    assert!(message.contains_key("cache_control"));
+    let parts = list(message.get("content"));
+    assert!(object(&parts[0]).contains_key("cache_control"));
+    let image = object(&object(&parts[1])["image_url"]);
+    assert_eq!(
+        image.get("url"),
+        Some(&Json::Text(String::from("https://img.test/cat.png")))
+    );
+    let tools = list(prepared_body.get("tools"));
+    assert!(object(&tools[0]).contains_key("cache_control"));
+    let without_tools = chat(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"required"}"#,
+        false,
+    );
+    assert_eq!(
+        body(&without_tools).get("tool_choice"),
+        Some(&Json::Text(String::from("required")))
+    );
+}
+
+#[test]
+fn sail_resolves_its_descriptor_environment() {
+    let selected = deployment(
+        "",
+        &[
+            ("SAIL_API_KEY", "environment-key"),
+            ("SAIL_API_BASE", "https://sail.test/v1"),
+        ],
+        r#"{"model":"sail-model"}"#,
+    );
+    let prepared = chat(
+        "sail",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://sail.test/v1/chat/completions"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
 }
 
 #[test]

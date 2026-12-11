@@ -31,6 +31,7 @@ use crate::regional_host_dispatch::compatible_gateway::{
 };
 use crate::transform_retry::TransformRetry;
 
+mod maritalk;
 mod params;
 
 pub(super) fn prepare(
@@ -188,6 +189,14 @@ fn transform(
         return config
             .transform_request(&content, drop_params)
             .map_err(rejected);
+    }
+    if provider == ProviderId::Maritalk {
+        return maritalk::body(
+            &chat.model,
+            &chat.request.messages,
+            optional,
+            &deployment.api_base,
+        );
     }
     let provider_name = if provider == ProviderId::Zai {
         // ChatContent strips cache_control from every provider but a non-hosted openai one, and ZaiChatConfig keeps it

@@ -27,13 +27,4 @@ deviations:
       A missing credential is a configuration error and no working setup relies on the exact
       status; the local refusal sends no unauthenticated request and names the missing key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/common_utils.py#L27-L31
-  - what: >-
-      A Maritalk chat request carrying cache_control in its messages, or tool_choice without any
-      tools, loses them: betterlite runs the generic OpenAI chat content transform, while
-      LiteLLM's openai_like handler only rewrites messages and forwards both fields.
-    why: >-
-      betterlite has one body builder for every compatible host. Both fields are outside
-      Maritalk's own parameter list, so an ordinary request through the documented parameters is
-      unaffected.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/chat/handler.py#L259-L275
 kept_bugs: []
