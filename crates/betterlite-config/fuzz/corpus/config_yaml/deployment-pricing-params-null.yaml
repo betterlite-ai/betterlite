@@ -1,0 +1,13 @@
+model_list:
+  - model_name: deployment-null
+    litellm_params:
+      model: openai/gpt-4o-mini
+      cost_per_second: null
+  - model_name: deployment-tiered
+    litellm_params:
+      model: openai/gpt-4o
+      output_cost_per_token: "0.000006"
+      tiered_pricing:
+        - input_cost_per_token: 0.000003
+          range: [0, 128000]
+  - model_name: deployment-bare
