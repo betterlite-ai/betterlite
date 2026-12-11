@@ -164,6 +164,33 @@ model_list:
 }
 
 #[test]
+fn a_deployments_reasoning_effort_stays_out_of_its_model_id() {
+    let yaml = "\
+model_list:
+  - model_name: effort
+    litellm_params:
+      model: openai/effort
+      api_key: k
+  - model_name: effort
+    litellm_params:
+      model: openai/effort
+      api_key: k
+      reasoning_effort: low
+";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [plain, effort] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    // LiteLLM's generate_model_id hashes every litellm_params key and value, so its two ids differ
+    assert_eq!(plain.model_id, effort.model_id);
+}
+
+#[test]
 fn a_deployment_no_provider_places_fails_setup_with_the_resolution_error() {
     let yaml =
         "model_list:\n  - model_name: g\n    litellm_params:\n      model: not-a-known-model\n";
