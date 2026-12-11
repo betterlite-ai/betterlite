@@ -30,5 +30,5 @@ steps:
       path: /v1/chat/completions
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "ovhcloud-chat", "messages": [{"role": "user", "content": "hello"}], "stream": true}
-    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"id\":\"chatcmpl-ovh\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"Meta-Llama-3_1-8B-Instruct\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}", "[DONE]"}]
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"id\":\"chatcmpl-ovh\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"Meta-Llama-3_1-8B-Instruct\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}", "[DONE]"]}]
     compare: *comparison
