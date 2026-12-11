@@ -386,7 +386,10 @@ fn openai_shapes_load_on_an_openai_deployment() {
     assert_eq!(params.stop, Some(Json::Text("END".to_owned())));
     let families = resolved(&config, 0);
     assert_eq!(families.ai21.presence_penalty, None);
-    assert_eq!(families.mistral.stop, None);
+    assert_eq!(
+        families.mistral.stop,
+        Some(StopValue::One("END".to_owned()))
+    );
 }
 
 fn titan_max_token_count() {
