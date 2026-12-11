@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod support;
+pub(crate) mod support;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -311,7 +311,27 @@ fn registration_adds_the_limiter_once_to_the_callback_list() {
 async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation() {
     let cache = cache();
     let services = disabled_services(&cache);
-    assert!(services.spend_counters().is_none());
+    let counters = services
+        .spend_counters()
+        .expect("the limiter cache reader is present without settlement");
+    // the reader answers from the limiter's own cache, on a key of its own so the refused writes stay visible below
+    let seeded = "spend:user:seeded";
+    seed_spend(&cache, seeded, 5.0_f64);
+    let spend = counters
+        .reader
+        .read_spend(seeded, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::from(5_i32));
+    let refused = counters
+        .writer
+        .add_spend(COUNTER, Decimal::ONE)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        SpendWriteError::Layers(LayersError::Unavailable)
+    ));
     let handle = reserved(COUNTER, 5);
 
     let released = services.settlement().release(&handle).await.unwrap_err();

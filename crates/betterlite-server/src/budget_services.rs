@@ -2,7 +2,8 @@ mod cache;
 pub mod error;
 mod model_budget;
 mod reservation;
-mod tests;
+mod shared_spend;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ use self::error::BudgetServicesError;
 use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
+use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::spend::settlement::ports::ReservationSettlement;
@@ -207,7 +209,20 @@ where
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     let Some(settlement_parts) = settlement else {
-        return no_settlement(reservations_enabled);
+        if reservations_enabled {
+            return Err(BudgetServicesError::MissingSettlementBackend);
+        }
+        let no_settlement = Arc::new(NoSettlement);
+        return Ok(SettlementPorts {
+            settlement: Arc::<NoSettlement>::clone(&no_settlement),
+            releaser: Arc::<NoSettlement>::clone(&no_settlement),
+            spend: Some(SpendCounters {
+                reader: Arc::new(SpendCounterCache {
+                    cache: spend_counter_cache,
+                }),
+                writer: Arc::<NoSettlement>::clone(&no_settlement),
+            }),
+        });
     };
     let engine = Arc::new(SpendCounterEngine {
         writes: Arc::new(SpendCounterWrites {
@@ -225,16 +240,5 @@ where
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
-    })
-}
-
-fn no_settlement(reservations_enabled: bool) -> Result<SettlementPorts, BudgetServicesError> {
-    if reservations_enabled {
-        return Err(BudgetServicesError::MissingSettlementBackend);
-    }
-    Ok(SettlementPorts {
-        settlement: Arc::new(NoSettlement),
-        releaser: Arc::new(NoSettlement),
-        spend: None,
     })
 }
