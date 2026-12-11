@@ -24,39 +24,23 @@ pub struct DatabaseFixture {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct FixtureSeed {
-    #[serde(default)]
     pub users: Vec<UserRow>,
-    #[serde(default)]
     pub keys: Vec<KeyRow>,
-    #[serde(default)]
     pub teams: Vec<TeamRow>,
-    #[serde(default)]
     pub memberships: Vec<Membership>,
-    #[serde(default)]
     pub organization_memberships: Vec<OrganizationMembershipRow>,
-    #[serde(default)]
     pub budgets: Vec<BudgetRow>,
-    #[serde(default)]
     pub projects: Vec<ProjectRow>,
-    #[serde(default)]
     pub access_groups: Vec<AccessGroupRow>,
-    #[serde(default)]
     pub jwt_mappings: Vec<JwtMappingRow>,
-    #[serde(default)]
     pub daily_usage: Option<Vec<DailyUsageRow>>,
-    #[serde(default)]
     pub finops: Option<FinOpsSeed>,
-    #[serde(default)]
     pub scim: Option<ScimSeed>,
-    #[serde(default)]
     pub discovery_skills: Option<DiscoverySeed>,
-    #[serde(default)]
     pub search_tools: Option<SearchSeed>,
-    #[serde(default)]
     pub dashboard: Option<DashboardSeed>,
-    #[serde(default)]
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
 }
 
@@ -205,6 +189,21 @@ pub enum CallerRole {
     InternalUserViewer,
     Team,
     Customer,
+}
+
+impl CallerRole {
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::ProxyAdmin => "proxy_admin",
+            Self::ProxyAdminViewer => "proxy_admin_viewer",
+            Self::OrgAdmin => "org_admin",
+            Self::InternalUser => "internal_user",
+            Self::InternalUserViewer => "internal_user_viewer",
+            Self::Team => "team",
+            Self::Customer => "customer",
+        }
+    }
 }
 
 impl FixtureSeed {

@@ -239,21 +239,6 @@ async fn insert_jwt_mapping(
     execute(client, JWT_MAPPING_INSERT, params).await
 }
 
-impl CallerRole {
-    #[must_use]
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::ProxyAdmin => "proxy_admin",
-            Self::ProxyAdminViewer => "proxy_admin_viewer",
-            Self::OrgAdmin => "org_admin",
-            Self::InternalUser => "internal_user",
-            Self::InternalUserViewer => "internal_user_viewer",
-            Self::Team => "team",
-            Self::Customer => "customer",
-        }
-    }
-}
-
 async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     for row in &seed.keys {
         let hash = FixtureSeed::key_hash(row.token.expose_secret());
