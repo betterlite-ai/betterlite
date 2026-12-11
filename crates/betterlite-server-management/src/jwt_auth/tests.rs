@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend, AuthError, AuthenticatedKey, JwtKeyMapping, ModelFacts, ModelRequest,
-    ModelResolver, PendingAutoRegister, Ports, RegistrationIdentity, RequestContext, UserBudgets,
+    AgentIdentity, AuthBackend, AuthError, AuthenticatedKey, IdentityEvidence, JwtKeyMapping,
+    ModelFacts, ModelRequest, ModelResolver, PendingAutoRegister, Ports, RegistrationIdentity,
+    RequestContext, UserBudgets,
 };
 use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
 use betterlite_auth::auth_cache::AuthCacheError;
@@ -193,6 +195,7 @@ struct KeyView {
     user_id: Option<String>,
     user_email: Option<String>,
     team_id: Option<String>,
+    agent_id: Option<String>,
     jwt_claims: Option<ClaimsView>,
 }
 
@@ -1138,4 +1141,269 @@ impl EndUserRead for NoEndUsers {
     ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
         Ok(None)
     }
+}
+
+struct RecordingAgents {
+    answer: Option<ManagedAgentContext>,
+    recorded: AtomicUsize,
+}
+
+impl RecordingAgents {
+    fn recorded(&self) -> usize {
+        self.recorded.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl AgentIdentity for RecordingAgents {
+    async fn resolve(
+        &self,
+        _claims: &VerifiedClaims,
+    ) -> Result<Option<ManagedAgentContext>, AuthError> {
+        Ok(self.answer.clone())
+    }
+
+    async fn record(&self, _agent: &ManagedAgentContext) -> Result<IdentityEvidence, AuthError> {
+        self.recorded.fetch_add(1, Ordering::SeqCst);
+        Ok(IdentityEvidence)
+    }
+}
+
+fn managed_agent(mode: ManagedAgentMode) -> ManagedAgentContext {
+    ManagedAgentContext {
+        agent_id: "agent-1".to_owned(),
+        binding_revision: None,
+        mode,
+        user_id: Some("agent-owner".to_owned()),
+        subject_oid: None,
+    }
+}
+
+fn managed_backend(
+    settings: &Settings,
+    claims: VerifiedClaims,
+    trusted: bool,
+    agents: Arc<RecordingAgents>,
+    team: Arc<RecordingTeam>,
+) -> Backend {
+    let authenticator_claims = claims.clone();
+    let mut backend = jwt_backend(settings, claims, team);
+    backend.authentication = Arc::new(FakeAuthenticator {
+        claims: authenticator_claims,
+        trusted,
+    });
+    backend.agents = Some(agents as Arc<dyn AgentIdentity>);
+    backend
+}
+
+// authenticate_jwt's managed branch refuses an issuer the proxy's settings do not trust, before any evidence write.
+#[tokio::test]
+async fn managed_agent_requires_a_trusted_issuer() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam {
+        seen: Mutex::new(Vec::new()),
+        answer: Ok(tenant_result()),
+    });
+    let agents = Arc::new(RecordingAgents {
+        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
+        recorded: AtomicUsize::new(0),
+    });
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        false,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let Err(error) = backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+    else {
+        panic!("an untrusted managed issuer must not authenticate");
+    };
+    let AuthError::Failure(failure) = error else {
+        panic!("a managed denial is an auth failure");
+    };
+    match *failure {
+        AuthFailure::Http {
+            detail,
+            status_code,
+            ..
+        } => {
+            assert_eq!(
+                detail,
+                "Managed agents require trusted JWT issuer and audience validation"
+            );
+            assert_eq!(status_code, 403);
+        }
+        other => panic!("expected the issuer denial, got {other:?}"),
+    }
+    assert_eq!(team.call_count(), 0);
+    assert_eq!(agents.recorded(), 0);
+}
+
+// A managed agent may call an inference route, and its evidence is recorded before the team stage.
+#[tokio::test]
+async fn managed_agent_route_is_admitted() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam {
+        seen: Mutex::new(Vec::new()),
+        answer: Ok(tenant_result()),
+    });
+    let agents = Arc::new(RecordingAgents {
+        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
+        recorded: AtomicUsize::new(0),
+    });
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        true,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let key = backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+        .unwrap();
+    let view = key_view(&key.token);
+    assert_eq!(view.agent_id.as_deref(), Some("agent-1"));
+    assert_eq!(team.first_user_id().as_deref(), Some("agent-owner"));
+    assert_eq!(agents.recorded(), 1);
+}
+
+// A managed agent outside the inference and discovery routes is refused before its evidence is written.
+#[tokio::test]
+async fn managed_agent_route_is_refused() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam {
+        seen: Mutex::new(Vec::new()),
+        answer: Ok(tenant_result()),
+    });
+    let agents = Arc::new(RecordingAgents {
+        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
+        recorded: AtomicUsize::new(0),
+    });
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        true,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let request = RequestContext {
+        route: "/v1/models",
+        method: Some("POST"),
+        headers: &headers,
+        query: &query,
+        body: &body,
+    };
+    let Err(error) = backend
+        .jwt(SecretString::from(PRESENTED.to_owned()), request)
+        .await
+    else {
+        panic!("a managed agent outside its routes must not authenticate");
+    };
+    let AuthError::Failure(failure) = error else {
+        panic!("a managed denial is an auth failure");
+    };
+    match *failure {
+        AuthFailure::Http {
+            detail,
+            status_code,
+            ..
+        } => {
+            assert_eq!(
+                detail,
+                "Agent identities can only access inference and agent discovery routes"
+            );
+            assert_eq!(status_code, 403);
+        }
+        other => panic!("expected the route denial, got {other:?}"),
+    }
+    assert_eq!(team.call_count(), 0);
+    assert_eq!(agents.recorded(), 0);
+}
+
+// An autonomous managed agent returns its own identity before the team stage, with no user id.
+#[tokio::test]
+async fn autonomous_managed_agent_skips_the_team_stage() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam {
+        seen: Mutex::new(Vec::new()),
+        answer: Ok(tenant_result()),
+    });
+    let agents = Arc::new(RecordingAgents {
+        answer: Some(managed_agent(ManagedAgentMode::Autonomous)),
+        recorded: AtomicUsize::new(0),
+    });
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        true,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let key = backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+        .unwrap();
+    let view = key_view(&key.token);
+    assert_eq!(view.agent_id.as_deref(), Some("agent-1"));
+    assert_eq!(view.user_id, None);
+    assert_eq!(team.call_count(), 0);
+    assert_eq!(agents.recorded(), 1);
+}
+
+// A token with no managed agent keeps the ordinary claim identity and records no evidence.
+#[tokio::test]
+async fn unmanaged_jwt_skips_the_agent_port() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam {
+        seen: Mutex::new(Vec::new()),
+        answer: Ok(tenant_result()),
+    });
+    let agents = Arc::new(RecordingAgents {
+        answer: None,
+        recorded: AtomicUsize::new(0),
+    });
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        false,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+        .unwrap();
+    assert_eq!(team.first_user_id().as_deref(), Some("user-1"));
+    assert_eq!(agents.recorded(), 0);
 }
