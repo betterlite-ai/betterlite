@@ -1,14 +1,15 @@
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number, resolve_string};
+use crate::resolve::{resolve_number, resolve_string};
 use crate::sections::bedrock_legacy_models::families::{
     Ai21Values, AnthropicValues, CohereValues, LlamaValues, MistralValues, Penalty, PenaltyValue,
     Resolved, StopValue, TitanValues,
 };
+
+use self::openai_shapes::{RawPenalty, RawStop, number, penalty_value, stop_value};
 
 // Every configured key keeps the class dictionary spelling it writes; resolve groups them into the family views.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -168,24 +169,6 @@ fn anthropic_view(values: &ModelValues, default_max_tokens: i64) -> AnthropicVal
     }
 }
 
-// OpenAI's stop is one string or a list of strings, and the Bedrock list keeps its own shape.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawStop {
-    One(String),
-    Many(Vec<String>),
-    Other(IgnoredAny),
-}
-
-// AI21's penalty block is a free-form map; an OpenAI deployment carries a bare number in the slot.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawPenalty {
-    Block(Penalty),
-    Number(RawNumber),
-    Other(IgnoredAny),
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct RawValues {
     #[serde(rename = "maxTokens")]
@@ -263,40 +246,6 @@ where
     })
 }
 
-fn stop_value(raw: Option<RawStop>, path: &str) -> Result<Option<StopValue>, ConfigError> {
-    match raw {
-        None => Ok(None),
-        Some(RawStop::One(text)) => Ok(Some(StopValue::One(text))),
-        Some(RawStop::Many(items)) => Ok(Some(StopValue::Many(items))),
-        Some(RawStop::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
-}
-
-fn penalty_value<L>(
-    raw: Option<RawPenalty>,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<PenaltyValue>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match raw {
-        None => Ok(None),
-        Some(RawPenalty::Block(fields)) => Ok(Some(PenaltyValue::Block(fields))),
-        Some(RawPenalty::Number(scalar)) => {
-            let parsed = resolve_number(Some(scalar), path, lookup, number)?;
-            Ok(parsed.map(PenaltyValue::Number))
-        }
-        Some(RawPenalty::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
-}
-
 fn integer(text: &str, path: &str) -> Result<i64, ConfigError> {
     text.parse().map_err(|source| ConfigError::InvalidInteger {
         path: path.to_owned(),
@@ -304,11 +253,4 @@ fn integer(text: &str, path: &str) -> Result<i64, ConfigError> {
     })
 }
 
-// Keep the integer or decimal spelling the YAML gave, as LiteLLM's Python value does.
-fn number(text: &str, path: &str) -> Result<Number, ConfigError> {
-    let _validated = parse_float(text, path)?;
-    text.parse().map_err(|_source| ConfigError::InvalidScalar {
-        path: path.to_owned(),
-        value: false,
-    })
-}
+mod openai_shapes;
