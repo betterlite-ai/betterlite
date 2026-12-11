@@ -62,7 +62,7 @@ enum RawText {
 }
 
 // the values the background jobs resolve at startup; absent or null leaves the env and default to startup
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     // ast-grep-ignore: no-long-names
     pub proxy_budget_rescheduler_min_time: Option<i64>,
