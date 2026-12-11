@@ -105,6 +105,9 @@ fn a_config_without_deployments_has_an_empty_list(#[case] source: &str) {
 #[case::list("[1]")]
 #[case::mapping("{amount: 1}")]
 #[case::flag("true")]
+#[case::hex("0x10")]
+#[case::octal_prefix("0o10")]
+#[case::binary("0b10")]
 fn a_price_that_is_not_a_number_names_its_path(#[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: first\n    litellm_params:\n      model: openai/first\n      cost_per_second: 0.000420\n  - model_name: second\n    litellm_params:\n      model: openai/second\n      cost_per_second: {value}\n"
@@ -144,22 +147,6 @@ fn a_tagged_price_stops_the_load(#[case] value: &str) {
         settings(&source, &[]),
         Err(ConfigError::Yaml { .. })
     ));
-}
-
-#[rstest]
-#[case::hex("0x10")]
-#[case::octal_prefix("0o10")]
-#[case::binary("0b10")]
-fn a_radix_price_names_its_path(#[case] value: &str) {
-    let source = format!(
-        "model_list:\n  - model_name: radix\n    litellm_params:\n      model: openai/radix\n      cost_per_second: {value}\n"
-    );
-    match settings(&source, &[]) {
-        Err(ConfigError::InvalidScalar { path, .. }) => {
-            assert_eq!(path, "model_list.0.litellm_params.cost_per_second");
-        }
-        other => panic!("a radix price should be an invalid scalar, got {other:?}"),
-    }
 }
 
 #[test]
