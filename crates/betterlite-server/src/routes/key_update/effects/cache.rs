@@ -20,12 +20,12 @@ pub(super) async fn permissions_changed(
     old: Option<&str>,
     new: Option<&str>,
 ) -> Result<(), CaughtFailure> {
-    let Some(runtime) = effects.runtime else {
+    let Some(composed) = effects.composed else {
         return Ok(());
     };
     invalidate_permissions::<RedisAuthPubSub>(
         &[old, new],
-        runtime.invalidation.as_ref(),
+        composed.invalidation.as_ref(),
         &PublishTasks::default(),
         None,
     )
@@ -38,8 +38,8 @@ pub(super) async fn evict(
     effects: &ProductionEffects<'_>,
     hash: &str,
 ) -> Result<(), CaughtFailure> {
-    if let Some(runtime) = effects.runtime {
-        runtime.invalidation.delete_cache_key_object(hash).await;
+    if let Some(composed) = effects.composed {
+        composed.invalidation.delete_cache_key_object(hash).await;
     }
     Ok(())
 }
@@ -59,11 +59,11 @@ pub(super) async fn groups(
         Some(None) => KeyAccessGroupUpdate::Cleared,
         Some(Some(ids)) => KeyAccessGroupUpdate::Groups(ids.as_slice()),
     };
-    let result = match effects.runtime {
-        Some(runtime) => {
+    let result = match effects.composed {
+        Some(composed) => {
             sync_key_update_access_groups(
                 &database,
-                runtime.invalidation.as_ref(),
+                composed.invalidation.as_ref(),
                 hash,
                 update,
                 existing.access_group_ids.as_deref(),
@@ -91,14 +91,14 @@ pub(super) fn memory(
     value: Decimal,
     ttl: u64,
 ) -> Result<(), CaughtFailure> {
-    let Some(runtime) = effects.runtime else {
+    let Some(composed) = effects.composed else {
         return Ok(());
     };
     let amount = value
         .to_f64()
         .ok_or_else(|| failure(String::from("the spend is not a float")))?;
     let seconds = f64::from(u32::try_from(ttl).unwrap_or(u32::MAX));
-    runtime
+    composed
         .invalidation
         .spend
         .set_memory(counter, amount, seconds)
@@ -108,8 +108,8 @@ pub(super) fn memory(
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn has_redis(effects: &ProductionEffects<'_>) -> bool {
     effects
-        .runtime
-        .is_some_and(|runtime| runtime.invalidation.spend.redis_handle().is_some())
+        .composed
+        .is_some_and(|composed| composed.invalidation.spend.redis_handle().is_some())
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -119,14 +119,14 @@ pub(super) async fn redis(
     value: Decimal,
     ttl: u64,
 ) -> Result<(), CaughtFailure> {
-    let Some(runtime) = effects.runtime else {
+    let Some(composed) = effects.composed else {
         return Ok(());
     };
     let amount = value
         .to_f64()
         .ok_or_else(|| failure(String::from("the spend is not a float")))?;
     let seconds = f64::from(u32::try_from(ttl).unwrap_or(u32::MAX));
-    runtime
+    composed
         .invalidation
         .spend
         .set_redis(counter, amount, seconds)

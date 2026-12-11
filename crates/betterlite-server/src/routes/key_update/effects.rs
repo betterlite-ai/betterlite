@@ -45,7 +45,7 @@ use super::support::{
 };
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
-use crate::state::auth_key_lookup::KeyRuntime;
+use crate::state::auth_key_lookup::Composed;
 
 mod authorize;
 mod cache;
@@ -61,7 +61,7 @@ pub(super) struct ProductionEffects<'deps> {
     pub(super) checks: &'deps Checks<'deps>,
     pub(super) hooks: &'deps KeyHooks,
     pub(super) hook_error: Option<&'deps CaughtFailure>,
-    pub(super) runtime: Option<&'deps KeyRuntime>,
+    pub(super) composed: Option<&'deps Composed>,
     pub(super) cipher: &'deps StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) models: Option<&'deps ModelRepository<'deps>>,
     pub(super) deployments: Option<&'deps DeploymentSet>,

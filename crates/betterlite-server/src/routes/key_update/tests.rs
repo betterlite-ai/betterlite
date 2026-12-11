@@ -5,7 +5,7 @@ use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::{ServerError, application, run};
 use crate::state::ServerState;
-use crate::state::auth_key_lookup::{KeyRuntime, Slot};
+use crate::state::auth_key_lookup::{Composed, Slot};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -37,27 +37,27 @@ struct Environment {
 #[tokio::test]
 async fn management_evicts_the_live_auth_cache() {
     let (fixture, state) = provision().await;
-    assert!(state.auth_key_lookup.runtime().is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
     let authenticator = Slot::install(&state).await.unwrap();
-    let runtime = state.auth_key_lookup.runtime().unwrap();
-    assert!(Arc::ptr_eq(&authenticator, &runtime.authenticator));
+    let composed = Slot::composed(&state.auth_key_lookup).unwrap();
+    assert!(Arc::ptr_eq(&authenticator, &composed.authenticator));
     let hash = hash_token("sk-cache-test");
     let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    runtime
+    composed
         .invalidation
         .cache_key_object(&hash, &mut auth)
         .await
         .unwrap();
-    assert!(runtime.cache.read_key(&hash).await.is_some());
+    assert!(composed.cache.read_key(&hash).await.is_some());
     authenticator.authenticate("sk-cache-test").await.unwrap();
-    runtime.invalidation.delete_cache_key_object(&hash).await;
-    assert!(runtime.cache.read_key(&hash).await.is_none());
+    composed.invalidation.delete_cache_key_object(&hash).await;
+    assert!(composed.cache.read_key(&hash).await.is_none());
     authenticator
         .authenticate("sk-cache-test")
         .await
         .err()
         .unwrap();
-    assert_wrapper_eviction(&runtime, &hash, &mut auth).await;
+    assert_wrapper_eviction(composed.as_ref(), &hash, &mut auth).await;
     fixture.close_async().await.unwrap();
 }
 
@@ -82,19 +82,19 @@ async fn provision() -> (PostgresFixture, Arc<ServerState>) {
     (fixture, state)
 }
 
-async fn assert_wrapper_eviction(runtime: &KeyRuntime, hash: &str, auth: &mut UserAPIKeyAuth) {
-    runtime
+async fn assert_wrapper_eviction(composed: &Composed, hash: &str, auth: &mut UserAPIKeyAuth) {
+    composed
         .invalidation
         .cache_key_object(hash, auth)
         .await
         .unwrap();
     UpdateCache {
-        runtime: Some(runtime),
+        composed: Some(composed),
     }
     .delete_cache(hash)
     .unwrap();
-    assert!(runtime.cache.read_key(hash).await.is_none());
-    UpdateCache { runtime: None }.delete_cache(hash).unwrap();
+    assert!(composed.cache.read_key(hash).await.is_none());
+    UpdateCache { composed: None }.delete_cache(hash).unwrap();
 }
 
 #[tokio::test]
@@ -136,6 +136,7 @@ async fn production_routes_are_mounted() {
         &TaskTracker::new(),
         Arc::new(PythonHooks::new(None)),
     )
+    .await
     .unwrap();
     assert_health(app.clone()).await;
     let response = app

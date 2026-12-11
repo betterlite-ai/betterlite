@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::state::auth_key_lookup::KeyRuntime;
+use crate::state::auth_key_lookup::{Composed, Slot};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
@@ -36,7 +36,7 @@ pub(super) struct UpdateCall<'call> {
 }
 
 pub(super) struct UpdateContext<'deps> {
-    pub(super) runtime: Option<Arc<KeyRuntime>>,
+    pub(super) composed: Option<Arc<Composed>>,
     pub(super) prisma: Option<PrismaClient<'deps>>,
     pub(super) cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) registry: SharedRegistry,
@@ -53,7 +53,7 @@ pub(super) async fn build_context<'deps>(
     tasks: &TaskTracker,
     availability: &'deps Availability,
 ) -> UpdateContext<'deps> {
-    let runtime = state.server.auth_key_lookup.runtime();
+    let composed = Slot::composed(&state.server.auth_key_lookup);
     let prisma = state.database.as_deref().map(|store| PrismaClient {
         writer: store,
         reader: store,
@@ -81,7 +81,7 @@ pub(super) async fn build_context<'deps>(
         .map(|store| limit_reads(state.server.as_ref(), store, tasks, Arc::new(NoOrgCache)));
     let hooks = state.loaded_hooks().await;
     UpdateContext {
-        runtime,
+        composed,
         prisma,
         cipher,
         registry,
@@ -136,7 +136,7 @@ where
         checks,
         hooks: &context.hooks.hooks,
         hook_error: context.hooks.error.as_ref(),
-        runtime: context.runtime.as_deref(),
+        composed: context.composed.as_deref(),
         cipher: &context.cipher,
         models: context.models.as_ref(),
         deployments: context.deployments.as_ref(),

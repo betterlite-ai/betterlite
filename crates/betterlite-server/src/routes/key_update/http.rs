@@ -97,7 +97,7 @@ async fn run_wrapped(
     let limits = ApiLimits::default();
     let no_effects = NoEffects;
     let cache = UpdateCache {
-        runtime: effects.runtime,
+        composed: effects.composed,
     };
     let deps = management_deps(auth, &cache, &body_settings, &limits, &no_effects);
     let key = data.base.key_fields.key.clone().flatten();

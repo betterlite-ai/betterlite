@@ -7,16 +7,16 @@ use betterlite_server_management::management_effects::wrapper::{
     ManagementDeps, NoEffects, no_effect_deps,
 };
 
-use crate::state::auth_key_lookup::KeyRuntime;
+use crate::state::auth_key_lookup::Composed;
 
 pub(super) struct UpdateCache<'cache> {
-    pub(super) runtime: Option<&'cache KeyRuntime>,
+    pub(super) composed: Option<&'cache Composed>,
 }
 
 impl ManagementCacheEviction for UpdateCache<'_> {
     fn delete_cache(&self, key: &str) -> Result<(), Self::Error> {
-        if let Some(runtime) = self.runtime {
-            runtime.cache.delete_cache(key)?;
+        if let Some(composed) = self.composed {
+            composed.cache.delete_cache(key)?;
         }
         Ok(())
     }
