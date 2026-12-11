@@ -129,3 +129,5 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
         inputs.api_base = base.to_owned();
     }
 }
+
+mod tests;
