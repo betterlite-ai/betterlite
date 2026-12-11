@@ -240,3 +240,10 @@ path = "fuzz_targets/user_contracts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "user_banner_input"
+path = "fuzz_targets/user_banner_input.rs"
+test = false
+doc = false
+bench = false

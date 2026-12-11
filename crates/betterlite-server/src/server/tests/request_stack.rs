@@ -193,7 +193,7 @@ async fn a_request_without_a_root_marker_reaches_the_router() {
     assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
 }
 
-fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
+async fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
     let lookup = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -210,12 +210,13 @@ fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap()
 }
 
 #[tokio::test]
 async fn the_server_wires_the_size_limit_from_config() {
-    let app = server_application("general_settings:\n  max_request_size_mb: 1\n", &[]);
+    let app = server_application("general_settings:\n  max_request_size_mb: 1\n", &[]).await;
     let request = Request::post("/v1/chat/completions")
         .header(header::CONTENT_LENGTH, "2097152")
         .body(Body::from(vec![b'a'; 2 * MIB]))
@@ -234,7 +235,7 @@ async fn the_server_wires_the_size_limit_from_config() {
 
 #[tokio::test]
 async fn the_server_wires_the_security_headers_from_config() {
-    let app = server_application("{}", &[("LITELLM_ENABLE_HSTS", "true")]);
+    let app = server_application("{}", &[("LITELLM_ENABLE_HSTS", "true")]).await;
     let request = Request::get("/health/liveliness")
         .body(Body::empty())
         .unwrap();

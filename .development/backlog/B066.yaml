@@ -1,7 +1,7 @@
 id: B066
 milestone: M4 keys, spend and management
 title: Assemble settings routes and publish dashboard banners and callback metadata
-status: todo
+status: done
 depends_on: [B003, B065, B189, B726, B732, B860, B1630, B1650, B1651, B1653, B1654, B1655, B1657, B1658, B1660, B1661, B1662, B10137, B2314]
 file: tasks/B066-settings-api.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/proxy/ui_crud_endpoints/{__init__,proxy_setting_endpoints,user_banner_endpoints}.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3991

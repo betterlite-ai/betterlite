@@ -1,0 +1,134 @@
+id: B10277
+title: A deployment's reasoning_effort reaches the gateway chat call
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.25.litellm_params.reasoning_effort, an openai deployment with reasoning_effort none
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). LiteLLM keeps request params on the deployment:
+  the router copies the deployment's litellm_params into the call and the request's own kwargs win, and
+  _deployment_params_with_request_reasoning_override (router.py L2461-L2490) first strips the deployment's thinking and
+  effort carriers when the request sets its own reasoning_effort. So that deployment sends reasoning_effort "none"
+  upstream unless the client asks for another effort, and the value goes through the same supported-params and
+  drop_params handling as a client's.
+
+
+  betterlite has the override (crates/betterlite-router/src/routing_groups/params.rs, params_with_reasoning_override),
+  and RouterCompletion merges deployment params through it (B6020, with B8630's ReasoningSteps adapter). The gateway chat
+  route still runs betterlite-openai's ChatExecutor, though, and ChatDeployment carries no request params from
+  litellm_params, so the deployment's reasoning_effort never reaches the upstream body. No config section claims
+  litellm_params.reasoning_effort either.
+
+
+  Claim. Add the config section `deployment_request_params` in
+  crates/betterlite-config/src/sections/deployment_request_params.rs, with its tests in
+  sections/deployment_request_params/tests.rs, and add its `pub mod` line and its entry in the sections! list in
+  sections.rs yourself. Its Raw view reads model_list with each entry's litellm_params.reasoning_effort, and Settings
+  holds `deployments: Vec<DeploymentRequestParams>`, one per model_list item in file order, a struct deriving Default
+  with `reasoning_effort: Option<String>`. Read the value with crate::resolve's resolve_string. Absent and null are None, and
+  another type is a ConfigError naming the path. Keep the text as configured ("none" is a value, not an absence), since
+  ChatRequest.reasoning_effort is a string too and the provider mapping decides what each model accepts.
+
+
+  Call. ChatDeployment (crates/betterlite-openai/src/chat/deployment.rs) gains `request_params: DeploymentRequestParams`,
+  the section's struct (betterlite-openai already depends on betterlite-config), filled in
+  crates/betterlite-server/src/server/chat_setup.rs's chat_deployments from the section by index, the way drop_policy
+  is filled there. Keep the field the whole struct, not a lone reasoning_effort: B10278 grows it with the other request
+  params. ChatExecutor applies it before the request goes through its parameter mapping: a request without
+  reasoning_effort takes the deployment's, and a request with one keeps its own. ChatDeployment carries no thinking or
+  nested effort carrier yet, so params_with_reasoning_override has nothing to strip on this path; don't copy it (B10278
+  moves it down when thinking arrives). Every ChatDeployment literal outside chat_setup gains
+  `request_params: DeploymentRequestParams::default()`.
+
+
+  Tests: `sections::deployment_request_params::tests` for the claim, "none", null and the type error, plus a config with
+  the shipped gpt-6-luna deployment loading through `ConfigLoader::load` without ConfigError::Unsupported; a
+  betterlite-openai chat test that the upstream body carries the deployment's effort when the request has none and the
+  request's own when it has one, and that a deployment without the key sends no reasoning_effort; and a chat_setup test that the value
+  reaches the right ChatDeployment. The oracle cases tools/oracle/cases/chat/deployment-reasoning-effort.yaml (no effort
+  in the request) and deployment-reasoning-effort-override.yaml (the request sends high) use an openai deployment with
+  `reasoning_effort: low` and compare the upstream body; copy the shape of tools/oracle/cases/chat/openai-extra-param.yaml.
+  Add config_yaml corpus seeds named deployment-request-params-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/deployment_request_params.rs
+    - crates/betterlite-config/src/sections/deployment_request_params/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/deployment-request-params-*"
+    - crates/betterlite-openai/src/chat/deployment.rs
+    - crates/betterlite-openai/src/chat/deployment/**
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/**
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-openai/src/completion_chat_bridge/tests.rs
+    - crates/betterlite-openai/src/text_completion_execution/tests.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/api/request_intake/replay.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/support.rs
+    - crates/betterlite-server/src/routes/chat/headers/tests.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/tests/text_streaming/mod.rs
+    - crates/betterlite-core/src/api/messages_compaction/tests/support.rs
+    - crates/betterlite-core/src/api/summary_execution/tests/executor.rs
+    - crates/betterlite-core/src/api/messages_chat_prepare/tests/support.rs
+    - crates/betterlite-core/src/dispatch/tests/support.rs
+    - crates/betterlite-provider/src/vertex_embedding_binding/calls/tests.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests/route_cases.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/prepared/tests/drop_policy.rs
+    - crates/betterlite-provider/src/prepared/tests/identity.rs
+    - crates/betterlite-sdk/src/completion_call/tests/support.rs
+    - tools/oracle/src/sdk_http/context_edit_dispatch/support.rs
+    - tools/oracle/src/sdk_http/messages_context_preparation/support.rs
+    - tools/oracle/src/sdk_http/summary_execution/ports.rs
+    - tools/oracle/cases/chat/deployment-reasoning-effort.yaml
+    - tools/oracle/cases/chat/deployment-reasoning-effort-override.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.reasoning_effort.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2461-L2490
+    why: A request's own effort outranks the deployment's carriers.
+dod:
+  - text: The section reads litellm_params.reasoning_effort per deployment in file order, keeps "none" as a value, null and absent are None, and another type stops loading with an error naming the path.
+    proof: [config-tests]
+  - text: A chat call to a deployment with reasoning_effort sends it upstream when the request has none, and the request's own effort wins when it has one.
+    proof: [chat-tests, setup-tests, oracle]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-tests
+      why: the reasoning_effort claim or its type check is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::deployment_request_params::/) - test(replays_the_config_yaml_corpus)'
+    - id: chat-tests
+      why: the deployment effort is not applied, or it overrides the request's own
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/)'
+    - id: setup-tests
+      why: the section value does not reach the right ChatDeployment
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/)'
+    - id: config-corpus
+      why: the new deployment-request-params config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/deployment-request-params-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases:
+  - tools/oracle/cases/chat/deployment-reasoning-effort.yaml
+  - tools/oracle/cases/chat/deployment-reasoning-effort-override.yaml
+deviations: []
+out_of_scope:
+  - "Other request params in litellm_params on this path, such as temperature or max_tokens; anthropic_option_primitives claims some of them for Anthropic only."
+  - "Picking the chat deployment from the live router: B9946, which then carries this field over from the router's litellm_params map."
+  - "The router path's merge through params_with_reasoning_override: B6020 and B8630."
+pitfalls:
+  - LiteLLM's merge is the deployment's params under the request's kwargs, so an explicit reasoning_effort in the request always wins, even when it names a weaker effort.
+  - "The deployment value must pass the same supported-params and drop_params handling as a client's value; apply it before that step, not after."
+review_level: standard
+budget:
+  max_changed_lines: 1200
+  max_new_expects: 0

@@ -1,0 +1,145 @@
+id: B10276
+title: Deployment region_name loads and the router's pre-call region check filters on it
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.0.litellm_params.region_name, a gpt-5-mini deployment in region "eu"
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). LiteLLM declares region_name on the deployment
+  params (types/router.py L344) and uses it in Router._pre_call_checks's REGION CHECK (router.py L12551-L12561): when the
+  request kwargs carry allowed_model_region, every deployment for which is_region_allowed (utils.py L5341-L5347) is false
+  leaves the pool. That function is plain equality on litellm_params.region_name, so a deployment without region_name
+  leaves too. _pre_call_checks only runs with enable_pre_call_checks on and messages or input set (L13092). The proxy
+  copies allowed_model_region from the key's end user into the request (litellm_pre_call_utils.py L2430-L2431), and
+  betterlite's request intake (B1137) already carries it.
+
+
+  B364 owned _pre_call_checks, but its port, crates/betterlite-router/src/router_core/pipeline/filters.rs's
+  pre_call_pool, runs the context window and supported-parameter filters only, and
+  crates/betterlite-router/src/static_eligibility/request.rs's RequestFacts has no allowed_model_region. No config section
+  claims region_name either; the fixture
+  crates/betterlite-config/tests/fixtures/unsupported/oai_misc_config_yaml/model_list.0.litellm_params.region_name
+  records it.
+
+
+  Claim. Extend B364's section crates/betterlite-config/src/sections/static_eligibility.rs: its Raw view gains model_list
+  with each entry's litellm_params.region_name, and Settings gains `deployment_regions: Vec<Option<String>>`, one per
+  model_list item in file order, read with crate::resolve's resolve_string. Absent and null are None, and another type is
+  a ConfigError naming the path. Delete the fixture file above.
+
+
+  Filter. Add `allowed_model_region: Option<String>` to RequestFacts and a region filter module in
+  crates/betterlite-router/src/static_eligibility/ beside params.rs. pre_call_pool applies it where LiteLLM's
+  per-deployment loop does, reading region_name from each DeploymentSpec's litellm_params map, which also covers
+  deployments stored in the database. Read L12444-L12625 for what follows when every deployment fails on region alone:
+  neither _rate_limit_error nor _context_window_error is set, so the empty list goes back and the caller's
+  no-deployment path answers; keep that, and keep the deployments that pass in their order. Every RequestFacts literal
+  in the router crate gains `allowed_model_region: None`.
+
+
+  Wiring. B8630's selection adapter in crates/betterlite-router-ports/src/completion_ports turns the request kwargs into
+  RequestFacts; set allowed_model_region there from the kwargs key of the same name when it is a string.
+
+
+  Tests: static_eligibility behaviors for kept and dropped deployments, a deployment without region_name dropped under a
+  set allowed_model_region, nothing filtered with enable_pre_call_checks off, without messages and input, or without
+  allowed_model_region; a router_core behaviors case where the region empties the pool; a completion_ports test that the
+  adapter carries allowed_model_region; and `sections::static_eligibility::tests` for the claim. Extend B364's
+  static_eligibility probe on both sides (models gain region_name, lookups gain allowed_model_region) and add the case
+  tools/oracle/cases/routing/static-eligibility/region-filter.yaml with a kept, a dropped and an unset region. Add
+  config_yaml corpus seeds named static-eligibility-region-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/static_eligibility.rs
+    - crates/betterlite-config/src/sections/static_eligibility/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/static-eligibility-region-*"
+    - crates/betterlite-router/src/static_eligibility.rs
+    - crates/betterlite-router/src/static_eligibility/**
+    - crates/betterlite-router/src/router_core/pipeline/filters.rs
+    - crates/betterlite-router/src/router_core/tests.rs
+    - crates/betterlite-router/src/router_core/tests/**
+    - crates/betterlite-router/src/complexity_sessions.rs
+    - crates/betterlite-router/src/least_busy/tests.rs
+    - crates/betterlite-router/src/router_observations/tests.rs
+    - crates/betterlite-router/src/context/deployment_affinity/tests.rs
+    - crates/betterlite-router/src/context/prompt_affinity/tests.rs
+    - crates/betterlite-router/src/passthrough_selection/tests/support.rs
+    - crates/betterlite-router/src/context_placement/tests/support.rs
+    - crates/betterlite-router/src/context_placement/tests/boundaries.rs
+    - crates/betterlite-router/src/context_placement/tests/behaviors.rs
+    - crates/betterlite-router/src/strategy/cost_routing/tests.rs
+    - crates/betterlite-router/src/strategy/usage_routing/tests.rs
+    - crates/betterlite-router/src/strategy/latency_routing/tests.rs
+    - crates/betterlite-router/src/strategy/usage_routing_v2/tests.rs
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - tools/oracle/src/router_probes/static_eligibility.rs
+    - tools/oracle/src/router_probes/static_eligibility/**
+    - tools/oracle/litellm/probes/static_eligibility.py
+    - tools/oracle/cases/routing/static-eligibility/region-filter.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.region_name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12551-L12561
+    why: The REGION CHECK inside _pre_call_checks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5341-L5347
+    why: is_region_allowed is plain equality on region_name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2430-L2431
+    why: Where the proxy puts allowed_model_region into the request.
+dod:
+  - text: The static_eligibility section reads litellm_params.region_name per deployment in file order, null and absent are None, another type stops loading with an error naming the path, and the region fixture is gone.
+    proof: [config-tests]
+  - text: With pre-call checks on and allowed_model_region set, the pool keeps only deployments whose region_name equals it, in order, and an emptied pool takes the no-deployment path.
+    proof: [eligibility-tests, router-core-tests, oracle]
+  - text: The selection adapter carries the request's allowed_model_region into RequestFacts.
+    proof: [completion-port-tests]
+  - text: The probe adapter reads the new inputs and passes lint and typing.
+    proof: [probe-python]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-tests
+      why: the region_name claim or its type check is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::static_eligibility::/) - test(replays_the_config_yaml_corpus)'
+    - id: eligibility-tests
+      why: the region filter keeps or drops the wrong deployments
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^static_eligibility::/)'
+    - id: router-core-tests
+      why: pre_call_pool skips the region filter or answers an emptied pool differently
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail
+        -E 'test(/::router_core_behaviors(::|$)/) - test(/replays_the_.*_corpus/)'
+    - id: completion-port-tests
+      why: the selection adapter drops allowed_model_region
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/)'
+    - id: probe-python
+      why: the probe adapter is unchanged, untyped or fails lint
+      run: >-
+        test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/litellm/probes/static_eligibility.py)" &&
+        uv run --locked --project tools/oracle/litellm ruff check tools/oracle/litellm/probes &&
+        uv run --locked --project tools/oracle/litellm basedpyright tools/oracle/litellm/probes
+    - id: config-corpus
+      why: the new static-eligibility-region config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/static-eligibility-region-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases:
+  - tools/oracle/cases/routing/static-eligibility/region-filter.yaml
+deviations: []
+out_of_scope:
+  - "The rpm check in the same _pre_call_checks loop (router.py L12534-L12549) and RouterRateLimitErrorBasic."
+  - "Setting allowed_model_region on the end user or key: the customer routes, done."
+  - "get_model_region and _infer_model_region: other callers, not this check."
+pitfalls:
+  - is_region_allowed does not infer a region from aws_region_name, vertex_location or api_base; only litellm_params.region_name counts here.
+  - "The filter belongs inside pre_call_pool, after its enable_pre_call_checks and messages-or-input guard, not in static_pool, which runs without them."
+review_level: standard
+budget:
+  max_changed_lines: 1200
+  max_new_expects: 0

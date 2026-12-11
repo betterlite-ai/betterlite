@@ -325,7 +325,7 @@ fn hot_routes_first_audit() {
 
 const SATURATED: &str = "general_settings:\n  max_in_flight_requests_per_worker: 1\n  max_queued_requests_per_worker: 0";
 
-fn server_application() -> Router {
+async fn server_application() -> Router {
     let environment = BTreeMap::new();
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -339,6 +339,7 @@ fn server_application() -> Router {
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap()
 }
 
@@ -346,7 +347,7 @@ async fn content_length_survives_the_stack() {
     for path in ["/health/liveliness", "/models"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router = server_application();
+        let router = server_application().await;
         let mut serving = JoinSet::new();
         serving.spawn(async move {
             let (stream, remote) = listener.accept().await.unwrap();
@@ -396,7 +397,7 @@ async fn upgrade_lookalike_is_http(method: &str, headers: &'static [(&'static st
 }
 
 async fn install_wires_the_stack() {
-    let router = server_application();
+    let router = server_application().await;
     let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
     let held = router.clone().oneshot(get("/models")).await.unwrap();
     let saturated = router.clone().oneshot(get("/models")).await.unwrap();

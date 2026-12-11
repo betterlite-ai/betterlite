@@ -1,0 +1,13 @@
+id: B10280
+milestone: R2 bug fixes
+title: The loader accepts the model info refresh, config reload and spend report keys in general_settings
+status: done
+depends_on: [B10270, B8372, B4029]
+file: tasks/B10280-background-job-reload-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3992

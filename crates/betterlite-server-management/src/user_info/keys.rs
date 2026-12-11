@@ -1,0 +1,67 @@
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
+use secrecy::ExposeSecret as _;
+use subtle::ConstantTimeEq as _;
+
+use crate::user_info::error::{UserInfoBuildError, UserInfoError};
+
+pub struct KeyOptions<'hash> {
+    pub master_key_hash: Option<&'hash str>,
+    pub disable_master_key_return: bool,
+}
+
+// _process_keys_for_user_info: drop the master and UI-session rows, then resolve each team alias
+pub fn process_keys(
+    keys: Option<&[LiteLLMVerificationToken]>,
+    all_teams: Option<&[LiteLLMTeamTable]>,
+    options: &KeyOptions<'_>,
+) -> Result<Vec<JsonValue>, UserInfoError> {
+    let Some(rows) = keys else {
+        return Ok(Vec::new());
+    };
+    let mut returned = Vec::with_capacity(rows.len());
+    for key in rows {
+        if master_key_dropped(key, options) || key.team_id.as_deref() == Some(UI_TEAM_ID) {
+            continue;
+        }
+        let mut value = serde_json::to_value(key).map_err(UserInfoBuildError::from)?;
+        let JsonValue::Object(fields) = &mut value else {
+            return Err(UserInfoError::Build(UserInfoBuildError::KeyNotObject));
+        };
+        match fields.get("team_id").and_then(JsonValue::as_str) {
+            Some(team_id) => {
+                let alias = all_teams
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|team| team.fields.base.team_id == team_id)
+                    .and_then(|team| team.fields.base.team_alias.clone());
+                let resolved = alias.map_or(JsonValue::Null, JsonValue::String);
+                fields.insert(String::from("team_alias"), resolved);
+            }
+            None => {
+                fields.insert(
+                    String::from("team_alias"),
+                    JsonValue::String(String::from("None")),
+                );
+            }
+        }
+        returned.push(value);
+    }
+    Ok(returned)
+}
+
+// key.token == litellm_master_key_hash and disable_master_key_return is True
+fn master_key_dropped(key: &LiteLLMVerificationToken, options: &KeyOptions<'_>) -> bool {
+    if !options.disable_master_key_return {
+        return false;
+    }
+    match (key.token.as_ref(), options.master_key_hash) {
+        (Some(token), Some(hash)) => {
+            bool::from(token.expose_secret().as_bytes().ct_eq(hash.as_bytes()))
+        }
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}

@@ -474,7 +474,7 @@ async fn production_chat_sends_authorized_fallback_to_provider(
         axum::serve(listener, provider).await.unwrap();
     });
     let tasks = TaskTracker::new();
-    let app = chat_app(address, &tasks, models);
+    let app = chat_app(address, &tasks, models).await;
     let response = call_chat(app).await;
     assert_eq!(response.status(), expected_status);
     if expected_status == StatusCode::OK {
@@ -537,7 +537,7 @@ fn fallback_rule(models: &str) -> ModelBudgetRule {
     }
 }
 
-fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
+async fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
     use crate::server::{application as server_application, chat_setup::chat_executor};
     use rand::{SeedableRng as _, rngs::StdRng};
     let source = format!(
@@ -546,6 +546,7 @@ fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
     let loaded = config(&source);
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     server_application(&loaded, executor, Arc::new(AtomicBool::new(false)), tasks)
+        .await
         .unwrap()
         .layer(Extension(Arc::new(fallback_rule(models))))
 }

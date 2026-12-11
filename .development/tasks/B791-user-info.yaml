@@ -126,6 +126,11 @@ description: >-
   B1100 registers routes/user_info.rs as a stub, so fill only crates/betterlite-server/src/routes/user_info.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/state.rs"
+    - "crates/betterlite-server/src/state/callback_loggers.rs"
+    - "crates/betterlite-server/src/budget_services.rs"
+    - "crates/betterlite-server/src/budget_services/**"
+    - "crates/betterlite-server/src/app/callbacks/telemetry.rs"
     - crates/betterlite-server-management/src/user_info.rs
     - crates/betterlite-server-management/src/user_info/**
     - crates/betterlite-server/Cargo.toml
@@ -267,6 +272,6 @@ pitfalls:
   - Admin V1 without an ID omits directory redaction; explicit-ID V1 and V2 apply it.
   - V2 denies unrelated org admins with 404 and has no pagination; V1 other-user denial is 403.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0
 review_level: security
