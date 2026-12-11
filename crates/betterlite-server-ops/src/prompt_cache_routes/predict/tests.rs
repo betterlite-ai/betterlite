@@ -180,8 +180,8 @@ async fn reason_precedence(
 #[case::no_router(Mode::NoRouter, "current", "{}", 503)]
 #[case::unknown(Mode::Ready, "missing", "{}", 404)]
 #[case::team(Mode::OtherTeam, "current", "{}", 404)]
-#[case::current_denied(Mode::Ready, "current", r#"{"models":["candidate"]}"#, 401)]
-#[case::candidate_denied(Mode::Ready, "current", r#"{"models":["current"]}"#, 401)]
+#[case::current_denied(Mode::Ready, "current", r#"{"models":["candidate"]}"#, 403)]
+#[case::candidate_denied(Mode::Ready, "current", r#"{"models":["current"]}"#, 403)]
 #[tokio::test]
 async fn lookup_and_grants_precede_prompt(
     #[case] mode: Mode,
