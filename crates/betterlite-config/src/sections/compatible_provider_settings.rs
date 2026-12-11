@@ -34,8 +34,25 @@ struct RawDeployment {
 #[derive(Debug, Default, Deserialize)]
 struct GdcDeployment {
     model: Option<String>,
-    #[serde(flatten)]
-    call: gdc_settings::CallSettings,
+    vertex_project: Option<String>,
+    vertex_ai_project: Option<String>,
+    vertex_location: Option<String>,
+    vertex_ai_location: Option<String>,
+    ssl_verify: Option<gdc_settings::BoolOrString>,
+    gdc_token_caching: Option<gdc_settings::BoolOrString>,
+}
+
+impl GdcDeployment {
+    fn call_settings(&self) -> gdc_settings::CallSettings {
+        gdc_settings::CallSettings {
+            vertex_project: self.vertex_project.clone(),
+            vertex_ai_project: self.vertex_ai_project.clone(),
+            vertex_location: self.vertex_location.clone(),
+            vertex_ai_location: self.vertex_ai_location.clone(),
+            ssl_verify: self.ssl_verify.clone(),
+            gdc_token_caching: self.gdc_token_caching.clone(),
+        }
+    }
 }
 
 // One struct reads every litellm_settings key the composed leaves need, because serde hands a map to one struct per call.

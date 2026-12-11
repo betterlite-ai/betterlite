@@ -56,6 +56,8 @@ fn reads_every_litellm_global(
 #[case::datarobot("DATAROBOT_API_TOKEN", { let select: KeyField = |config| config.host_identity.datarobot_api_token.as_ref(); select })]
 #[case::inception("INCEPTION_API_KEY", { let select: KeyField = |config| config.agent_hosts.inception_api_key.as_ref(); select })]
 #[case::gradient("GRADIENT_AI_API_KEY", { let select: KeyField = |config| config.agent_hosts.gradient_ai_api_key.as_ref(); select })]
+#[case::hyperbolic("HYPERBOLIC_API_KEY", { let select: KeyField = |config| config.agent_hosts.hyperbolic_api_key.as_ref(); select })]
+#[case::lambda("LAMBDA_API_KEY", { let select: KeyField = |config| config.agent_hosts.lambda_api_key.as_ref(); select })]
 fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&SecretString>) {
     let populated = settings("", &[(name, "environment-key")]);
     assert_eq!(
@@ -77,6 +79,8 @@ fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option
 #[case::datarobot("DATAROBOT_ENDPOINT", { let select: BaseField = |config| config.host_identity.datarobot_endpoint.as_deref(); select })]
 #[case::inception("INCEPTION_API_BASE", { let select: BaseField = |config| config.agent_hosts.inception_api_base.as_deref(); select })]
 #[case::gradient("GRADIENT_AI_AGENT_ENDPOINT", { let select: BaseField = |config| config.agent_hosts.gradient_ai_agent_endpoint.as_deref(); select })]
+#[case::hyperbolic("HYPERBOLIC_API_BASE", { let select: BaseField = |config| config.agent_hosts.hyperbolic_api_base.as_deref(); select })]
+#[case::lambda("LAMBDA_API_BASE", { let select: BaseField = |config| config.agent_hosts.lambda_api_base.as_deref(); select })]
 fn reads_base_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option<&str>) {
     let populated = settings("", &[(name, "https://environment.example")]);
     assert_eq!(select(&populated), Some("https://environment.example"));

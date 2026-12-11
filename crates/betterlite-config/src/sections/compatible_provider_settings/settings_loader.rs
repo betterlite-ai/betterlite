@@ -10,7 +10,7 @@ use crate::sections::{
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{JsonProviderCredentials, RawDeployment, RawSettings, Settings};
 
@@ -37,12 +37,12 @@ where
                 .model
                 .as_deref()?
                 .strip_prefix("gdc/")?;
-            Some((model.to_owned(), deployment.litellm_params.call.clone()))
+            Some((model.to_owned(), deployment.litellm_params.call_settings()))
         })
         .collect();
     gdc.deployments = model_list
         .into_iter()
-        .map(|deployment| deployment.litellm_params.call)
+        .map(|deployment| deployment.litellm_params.call_settings())
         .collect();
     gdc.global = gdc_global(raw);
     Ok((gdc, gdc_models))
@@ -74,6 +74,19 @@ where
     L: EnvironmentLookup,
 {
     let mut agent_hosts = agent_host_settings::Raw::default().convert(lookup)?;
+    let some_text = |value: Option<String>| value.filter(|text| !text.is_empty());
+    let some_key =
+        |value: Option<SecretString>| value.filter(|key| !key.expose_secret().is_empty());
+    agent_hosts.gradient_ai_agent_endpoint = some_text(agent_hosts.gradient_ai_agent_endpoint);
+    agent_hosts.heroku_api_base = some_text(agent_hosts.heroku_api_base);
+    agent_hosts.hyperbolic_api_base = some_text(agent_hosts.hyperbolic_api_base);
+    agent_hosts.lambda_api_base = some_text(agent_hosts.lambda_api_base);
+    agent_hosts.inception_api_base = some_text(agent_hosts.inception_api_base);
+    agent_hosts.gradient_ai_api_key = some_key(agent_hosts.gradient_ai_api_key);
+    agent_hosts.heroku_api_key = some_key(agent_hosts.heroku_api_key);
+    agent_hosts.hyperbolic_api_key = some_key(agent_hosts.hyperbolic_api_key);
+    agent_hosts.lambda_api_key = some_key(agent_hosts.lambda_api_key);
+    agent_hosts.inception_api_key = some_key(agent_hosts.inception_api_key);
     agent_hosts.inception_key = resolve_secret(
         raw.inception_key.clone(),
         "litellm_settings.inception_key",
@@ -141,6 +154,10 @@ where
     L: EnvironmentLookup,
 {
     let (provider_environment, json_provider_credentials) = provider_credentials(lookup);
+    let mut host_identity = host_identity_settings::Raw::default().convert(lookup)?;
+    host_identity.datarobot_endpoint = host_identity
+        .datarobot_endpoint
+        .filter(|value| !value.is_empty());
     Ok(Settings {
         api_base: resource.api_base,
         api_key: resource.api_key,
@@ -154,7 +171,7 @@ where
         gdc_api_base: raw.gdc_api_base,
         bytez_key: resolve_secret(raw.bytez_key, "litellm_settings.bytez_key", lookup)?,
         openai_like: openai_like_settings::Raw::default().convert(lookup)?,
-        host_identity: host_identity_settings::Raw::default().convert(lookup)?,
+        host_identity,
         deepseek: deepseek_identity::Raw::default().convert(lookup)?,
         cometapi_credentials: cometapi_embedding_credentials::Raw::default().convert(lookup)?,
         compatible_embedding: compatible_embedding_settings::Raw::default().convert(lookup)?,
