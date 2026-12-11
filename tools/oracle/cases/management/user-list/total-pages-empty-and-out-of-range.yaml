@@ -1,5 +1,6 @@
 name: user-list-total-pages-empty-and-out-of-range
 config: |
+  # B796 fixture group: base users; configs group cases sharing one database seed.
   general_settings:
     master_key: oracle-master
 env: {}

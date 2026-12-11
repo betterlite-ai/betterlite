@@ -1,5 +1,6 @@
 name: user-list-key-count-excludes-only-ui
 config: |
+  # B796 fixture group: key counts; configs group cases sharing one database seed.
   general_settings:
     master_key: oracle-master
 env: {}

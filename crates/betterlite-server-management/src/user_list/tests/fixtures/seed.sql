@@ -3,7 +3,7 @@ INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "user_role", "teams", 
 ('alpha-tail', NULL, 'internal_user', ARRAY['team-b'], 'sso-b', '2024-01-02'),
 ('Beta', '', 'proxy_admin_viewer', ARRAY[]::text[], NULL, '2024-01-01');
 INSERT INTO "LiteLLM_BudgetTable" ("budget_id","created_by","updated_by") VALUES ('org-a','test','test');
-INSERT INTO "LiteLLM_OrganizationTable" ("organization_id","budget_id","created_by","updated_by") VALUES ('org-a','org-a','test','test');
+INSERT INTO "LiteLLM_OrganizationTable" ("organization_id","organization_alias","budget_id","created_by","updated_by") VALUES ('org-a','Organization A','org-a','test','test');
 INSERT INTO "LiteLLM_OrganizationMembership" ("user_id","organization_id","user_role") VALUES ('Alpha','org-a','internal_user');
 INSERT INTO "LiteLLM_TeamTable" ("team_id") VALUES ('team-a'),('litellm-dashboard');
 INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","team_id","blocked","expires") VALUES

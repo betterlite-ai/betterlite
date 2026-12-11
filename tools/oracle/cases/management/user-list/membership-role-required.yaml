@@ -1,5 +1,6 @@
 name: user-list-membership-role-required
 config: |
+  # B796 fixture group: organization memberships; configs group cases sharing one database seed.
   general_settings:
     master_key: oracle-master
 env: {}
