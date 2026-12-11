@@ -221,7 +221,15 @@ impl Harness {
         let caller = CreateCaller {
             user_id: Some(String::from("admin")),
             user_role: Some(UserRole::ProxyAdmin),
-            ..Default::default()
+            team_id: None,
+            is_session_token: false,
+            max_budget: None,
+            user_max_budget: None,
+            token: None,
+            api_key: None,
+            metadata: None,
+            team_metadata: None,
+            team_service_account: false,
         };
         Self {
             backend: Backend {
