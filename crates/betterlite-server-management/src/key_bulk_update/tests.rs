@@ -740,19 +740,13 @@ fn prisma_float_columns_stay_floats() {
 #[test]
 fn prisma_timestamp_columns_mark_utc() {
     let fields = serde_json::from_str(
-        r#"{"expires":"2100-01-01T00:00:00.120","created_at":null,"max_budget":"NaN","litellm_budget_table":{"temp_budget_expiry":"2100-01-01T00:00:00"}}"#,
+        r#"{"spend":0,"total_spend":3,"max_budget":"NaN","expires":"2100-01-01T00:00:00.120","budget_reset_at":"2100-01-02T00:00:00","created_at":"2100-01-03T00:00:00.5","updated_at":"2100-01-04T00:00:00.12","settings_updated_at":"2100-01-05T00:00:00","last_active":"2100-01-06T00:00:00.1","last_rotation_at":"2100-01-07T00:00:00","key_rotation_at":"2100-01-08T00:00:00","litellm_budget_table":{"max_budget":4,"soft_budget":0,"temp_budget_increase":0.5,"budget_reset_at":"2100-02-01T00:00:00","created_at":"2100-02-02T00:00:00.5","updated_at":"2100-02-03T00:00:00.25","temp_budget_expiry":"2100-02-04T00:00:00"}}"#,
     )
     .unwrap();
     let record = super::rows::prisma_record(fields);
     assert_eq!(
-        record["expires"],
-        JsonData::String(String::from("2100-01-01T00:00:00.120000Z"))
-    );
-    assert_eq!(record["created_at"], JsonData::Null);
-    assert_eq!(record["max_budget"], JsonData::String(String::from("NaN")));
-    assert_eq!(
-        serde_json::to_string(&record["litellm_budget_table"]).unwrap(),
-        r#"{"temp_budget_expiry":"2100-01-01T00:00:00Z"}"#
+        serde_json::to_string(&record).unwrap(),
+        r#"{"budget_reset_at":"2100-01-02T00:00:00Z","created_at":"2100-01-03T00:00:00.500000Z","expires":"2100-01-01T00:00:00.120000Z","jwt_key_mappings":null,"key_rotation_at":"2100-01-08T00:00:00Z","last_active":"2100-01-06T00:00:00.100000Z","last_rotation_at":"2100-01-07T00:00:00Z","litellm_budget_table":{"budget_reset_at":"2100-02-01T00:00:00Z","created_at":"2100-02-02T00:00:00.500000Z","max_budget":4.0,"soft_budget":0.0,"temp_budget_expiry":"2100-02-04T00:00:00Z","temp_budget_increase":0.5,"updated_at":"2100-02-03T00:00:00.250000Z"},"litellm_organization_table":null,"litellm_project_table":null,"max_budget":"NaN","object_permission":null,"settings_updated_at":"2100-01-05T00:00:00Z","spend":0.0,"total_spend":3.0,"updated_at":"2100-01-04T00:00:00.120000Z"}"#
     );
 }
 
