@@ -462,6 +462,7 @@ async fn assert_pinned_write(db: &TestDatabase, hashed: &str) {
             JsonData::String("perm-1".to_owned()),
         ),
     ]);
+    let expected = values.clone();
     let write = KeyPatchWrite {
         key: "sk-live",
         soft_budget: Some(Amount::Finite(Decimal::new(5, 0))),
@@ -474,30 +475,19 @@ async fn assert_pinned_write(db: &TestDatabase, hashed: &str) {
         .await
         .unwrap();
     assert_eq!(outcome.token, hashed);
-    assert!(matches!(
-        outcome.data.get("settings_updated_at"),
-        Some(JsonData::String(_))
-    ));
+    let stored = db.key_row(hashed).await.expect("the updated key row");
+    for row in [&outcome.data, &stored] {
+        for (column, value) in &expected {
+            assert_eq!(row.get(column), Some(value));
+        }
+        assert!(matches!(
+            row.get("settings_updated_at"),
+            Some(JsonData::String(_))
+        ));
+    }
     assert!(matches!(
         outcome.data.get("object_permission"),
         Some(JsonData::Object(_))
-    ));
-    assert_pinned_row(db, hashed).await;
-}
-
-async fn assert_pinned_row(db: &TestDatabase, hashed: &str) {
-    let stored = db.key_row(hashed).await.expect("the updated key row");
-    assert_eq!(
-        stored.get("key_alias"),
-        Some(&JsonData::String("renamed".to_owned()))
-    );
-    assert_eq!(
-        stored.get("object_permission_id"),
-        Some(&JsonData::String("perm-1".to_owned()))
-    );
-    assert!(matches!(
-        stored.get("settings_updated_at"),
-        Some(JsonData::String(_))
     ));
     assert_eq!(hash_token_if_needed(hashed), hashed);
 }
@@ -518,6 +508,11 @@ async fn prepare_permission(db: &TestDatabase) {
 }
 
 async fn assert_rollback(db: &TestDatabase, hashed: &str) {
+    let before_key = db.key_row(hashed).await.expect("the initial key row");
+    let before_budget = db
+        .budget_row("budget-1")
+        .await
+        .expect("the initial budget row");
     let write = KeyPatchWrite {
         key: "sk-fail",
         soft_budget: Some(Amount::Finite(Decimal::new(9, 0))),
@@ -529,21 +524,17 @@ async fn assert_rollback(db: &TestDatabase, hashed: &str) {
         changed_by: "admin",
         now: Utc::now(),
     };
-    assert!(
-        update_key_row_with_soft_budget(db.prisma(), &write)
-            .await
-            .is_err()
-    );
-    let budget = db.budget_row("budget-1").await.expect("the budget row");
-    match budget.get("soft_budget") {
-        Some(JsonData::Number(value)) => assert_eq!(value.as_f64(), Some(1.0_f64)),
-        other => panic!("soft_budget is a number, got {other:?}"),
-    }
-    let stored = db.key_row(hashed).await.expect("the key row");
-    assert_eq!(
-        stored.get("key_alias"),
-        Some(&JsonData::String("ok".to_owned()))
-    );
+    update_key_row_with_soft_budget(db.prisma(), &write)
+        .await
+        .err()
+        .unwrap();
+    let after_key = db.key_row(hashed).await.expect("the key row after failure");
+    let after_budget = db
+        .budget_row("budget-1")
+        .await
+        .expect("the budget row after failure");
+    assert_eq!(after_key, before_key);
+    assert_eq!(after_budget, before_budget);
     assert_eq!(db.permission_count().await, 1);
 }
 
