@@ -31,7 +31,7 @@ use std::future::{Future, ready};
 impl SessionIssuer for LoginState {
     async fn create(&self, request: &SessionRequest) -> Result<SecretString, LoginError> {
         let input = session_input(request)?;
-        let row = self.generate_session(&input).await?;
+        let row = generate_session(self, &input).await?;
         match row.get("token") {
             Some(JsonData::String(token)) => Ok(SecretString::from(token.clone())),
             Some(
@@ -50,24 +50,22 @@ impl SessionIssuer for LoginState {
     }
 }
 
-impl LoginState {
-    async fn generate_session(
-        &self,
-        input: &GenerateKeyInput,
-    ) -> Result<BTreeMap<String, JsonData>, LoginError> {
-        let jitter = SystemJitter::try_new()
-            .map_err(|_| rejection(500, "None", "Session randomness is unavailable."))?;
-        let availability = Availability::default();
-        let membership = PostgresKeyMembership {
-            client: self.store.as_deref().map(|store| PrismaClient {
-                writer: store,
-                reader: store,
-                availability: &availability,
-            }),
-        };
-        let settings = KeyPersistenceSettings::from_config(&self.server.config);
-        persist(self, input, &membership, &settings, &jitter).await
-    }
+async fn generate_session(
+    state: &LoginState,
+    input: &GenerateKeyInput,
+) -> Result<BTreeMap<String, JsonData>, LoginError> {
+    let jitter = SystemJitter::try_new()
+        .map_err(|_error| rejection(500, "None", "Session randomness is unavailable."))?;
+    let availability = Availability::default();
+    let membership = PostgresKeyMembership {
+        client: state.store.as_deref().map(|store| PrismaClient {
+            writer: store,
+            reader: store,
+            availability: &availability,
+        }),
+    };
+    let settings = KeyPersistenceSettings::from_config(&state.server.config);
+    persist(state, input, &membership, &settings, &jitter).await
 }
 
 async fn persist(

@@ -7,10 +7,11 @@ use betterlite_redis::redis_client_reuse::{
 };
 use betterlite_redis_fixture::server::RedisFixture;
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
 use std::io::Error;
-use std::str::from_utf8;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+use tempfile::NamedTempFile;
 
 #[test]
 fn redis_family_selection() {
@@ -36,11 +37,11 @@ fn redis_family_selection() {
 
 #[test]
 fn redis_failure_logs_without_credentials() {
-    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .without_time()
-        .with_writer(Arc::clone(&captured))
+        .with_writer(Arc::new(captured.reopen().unwrap()))
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         let event = ServiceEvent {
@@ -50,8 +51,7 @@ fn redis_failure_logs_without_credentials() {
         };
         LoginCacheEvents.failure(&event, &Error::other("secret-password"));
     });
-    let bytes = captured.lock().unwrap();
-    let text = from_utf8(&bytes).unwrap();
+    let text = read_to_string(captured.path()).unwrap();
     assert!(text.contains("login Redis operation failed"));
     assert!(!text.contains("secret-code"));
     assert!(!text.contains("secret-password"));

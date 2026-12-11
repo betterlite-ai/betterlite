@@ -3,7 +3,7 @@ use super::{admin, redis};
 use crate::state::auth_key_lookup::Slot;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, request::Parts};
+use axum::http::{HeaderMap, header, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoRuntime, is_provider_configured};
 use betterlite_auth::trusted_network::request::NetworkRequest;
@@ -27,6 +27,7 @@ use betterlite_server_management::sso_pkce::OsEntropy;
 use betterlite_server_management::user_update::service::UpdateSettings;
 use betterlite_server_management::user_update::store::PostgresUserUpdates;
 use chrono::Utc;
+use cookie::Cookie;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -34,12 +35,9 @@ pub(super) async fn handle(
     State(mounted): State<Arc<Result<LoginState, BuildError>>>,
     request: Request,
 ) -> Response {
-    let state = match mounted.as_ref() {
-        Ok(state) => state,
-        Err(_) => {
-            return RouteError::Proxy(Box::new(rejection(500, "None", "Login could not start.")))
-                .into_response();
-        }
+    let Ok(state) = mounted.as_ref() else {
+        return RouteError::Proxy(Box::new(rejection(500, "None", "Login could not start.")))
+            .into_response();
     };
     let (parts, body) = request.into_parts();
     let route = match parts.uri.path() {
@@ -51,9 +49,8 @@ pub(super) async fn handle(
     if let Err(error) = check_enabled(route, &state.server.config.sections.login_return) {
         return error.into_response();
     }
-    let bytes = match to_bytes(body, 0x0010_0000).await {
-        Ok(bytes) => bytes,
-        Err(_) => return RouteError::Decode(DecodeError::Limit).into_response(),
+    let Ok(bytes) = to_bytes(body, 0x0010_0000).await else {
+        return RouteError::Decode(DecodeError::Limit).into_response();
     };
     let input = if route == Route::Form {
         let content_type = parts
@@ -89,15 +86,7 @@ async fn dispatch(state: &LoginState, parts: &Parts, route: Route, bytes: &[u8])
         host: Some(host.authority),
         scheme: host.scheme,
     };
-    let destination = parts
-        .headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(cookie::Cookie::split_parse)
-        .filter_map(Result::ok)
-        .filter(|cookie| cookie.name() == "litellm_cp_return_to")
-        .last();
+    let destination = return_cookie(&parts.headers);
     let context = RequestContext {
         route,
         base: &base,
@@ -108,6 +97,17 @@ async fn dispatch(state: &LoginState, parts: &Parts, route: Route, bytes: &[u8])
         network,
     };
     respond(state, context, bytes).await
+}
+
+fn return_cookie(headers: &HeaderMap) -> Option<Cookie<'_>> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .filter(|cookie| cookie.name() == "litellm_cp_return_to")
+        .last()
 }
 
 async fn respond(state: &LoginState, context: RequestContext<'_>, bytes: &[u8]) -> Response {
@@ -132,16 +132,13 @@ async fn run_flow(
     auth: &dyn PasswordAuthenticator,
 ) -> Response {
     let settings = &state.server.config.sections;
-    let remote = match state
+    let Ok(remote) = state
         .redis
         .get_or_try_init(|| redis::build(&state.server))
         .await
-    {
-        Ok(remote) => remote,
-        Err(_) => {
-            return RouteError::Proxy(Box::new(rejection(500, "None", "Login cache unavailable.")))
-                .into_response();
-        }
+    else {
+        return RouteError::Proxy(Box::new(rejection(500, "None", "Login cache unavailable.")))
+            .into_response();
     };
     let mut runtime = state.throttle.clone();
     runtime.redis = remote

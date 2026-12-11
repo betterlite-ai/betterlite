@@ -32,12 +32,11 @@ pub(super) async fn build(state: &ServerState) -> Result<Option<Arc<RedisCache>>
         let cache = connect(state).await.ok()??;
         cache.admin.ping(None).await.ok()?.then_some(cache)
     };
-    match timeout(Duration::from_secs(2), inferred).await {
-        Ok(Some(cache)) => Ok(Some(cache)),
-        Ok(None) | Err(_) => {
-            tracing::warn!("Inferred Redis unavailable; login codes stay in memory");
-            Ok(None)
-        }
+    if let Ok(Some(cache)) = timeout(Duration::from_secs(2), inferred).await {
+        Ok(Some(cache))
+    } else {
+        tracing::warn!("Inferred Redis unavailable; login codes stay in memory");
+        Ok(None)
     }
 }
 

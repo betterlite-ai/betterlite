@@ -20,18 +20,12 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginError> {
-    let caller_auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
-        "user_role".to_owned(),
-        JsonData::String("proxy_admin".to_owned()),
-    )])))
-    .map_err(|_| rejection(500, "None", "Login identity could not be constructed."))?;
-    let hashing = Arc::clone(&state.hashing);
-    let breach = Arc::clone(&state.breach);
+    let caller_auth = admin_identity()?;
     Ok(PostgresUserUpdates {
         store: state.store.as_ref().map(Arc::clone),
         policy: state.server.config.sections.password_policy.clone(),
-        hashing,
-        breach,
+        hashing: Arc::clone(&state.hashing),
+        breach: Arc::clone(&state.breach),
         flags: FeatureFlags {
             otel_v2_enabled: false,
         },
@@ -60,6 +54,20 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
         spend_batch: Arc::clone(&state.server.virtual_key_auth.counters),
         new_user_id: Arc::new(|| Uuid::new_v4().to_string()),
         write_fields: map_user,
+    })
+}
+
+fn admin_identity() -> Result<UserAPIKeyAuth, LoginError> {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        "user_role".to_owned(),
+        JsonData::String("proxy_admin".to_owned()),
+    )])))
+    .map_err(|_error| {
+        LoginError::from(rejection(
+            500,
+            "None",
+            "Login identity could not be constructed.",
+        ))
     })
 }
 
