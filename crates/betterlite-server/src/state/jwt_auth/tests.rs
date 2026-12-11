@@ -4,6 +4,7 @@ mod dispatch;
 
 use super::admin::AdminReaders;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::jwt_key_resolution::Services;
 use crate::state::jwt_provisioning::build::{Built, build};
 use crate::state::jwt_team_authorization::backend::TeamBackend;
 use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
@@ -269,8 +270,7 @@ async fn production_admin_header_attaches_cached_team() {
     );
 }
 
-#[tokio::test]
-async fn production_key_resolution_installs_database_services() {
+async fn installed_key_resolution_services(database_url: Option<&str>) -> Arc<Services> {
     let mut config = empty_config();
     config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
     config
@@ -278,17 +278,21 @@ async fn production_key_resolution_installs_database_services() {
         .jwt_settings
         .virtual_keys
         .virtual_key_claim_field = Some(String::from("sub"));
-    config.sections.database_urls.config_url =
-        Some(SecretString::from("postgresql://localhost:1/test"));
+    config.sections.database_urls.config_url = database_url.map(SecretString::from);
     let state = state_for(&config);
     state.jwt_auth.install(&state).await.unwrap();
-    let services = state
+    state
         .jwt_key_resolution
         .services
         .lock()
         .unwrap()
         .clone()
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn production_key_resolution_installs_database_services() {
+    let services = installed_key_resolution_services(Some("postgresql://localhost:1/test")).await;
     assert!(services.source.is_some());
     services
         .cache
@@ -304,25 +308,10 @@ async fn production_key_resolution_installs_database_services() {
 }
 
 #[tokio::test]
-async fn production_key_resolution_keeps_unconfigured_writes_failing() {
-    let mut config = empty_config();
-    config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
-    config
-        .sections
-        .jwt_settings
-        .virtual_keys
-        .virtual_key_claim_field = Some(String::from("sub"));
-    let state = state_for(&config);
-    state.jwt_auth.install(&state).await.unwrap();
-    let services = state
-        .jwt_key_resolution
-        .services
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap();
+async fn production_key_resolution_keeps_unconfigured_key_creation_failing() {
+    let services = installed_key_resolution_services(None).await;
     assert!(services.source.is_none());
-    let key_error = services
+    let error = services
         .keys
         .create(NewKey {
             team_id: None,
@@ -334,11 +323,13 @@ async fn production_key_resolution_keeps_unconfigured_writes_failing() {
         })
         .await
         .unwrap_err();
-    assert_eq!(
-        format!("{key_error}"),
-        "JWT auto-registration needs a database"
-    );
-    let mapping_error = services
+    assert_eq!(format!("{error}"), "JWT auto-registration needs a database");
+}
+
+#[tokio::test]
+async fn production_key_resolution_keeps_unconfigured_mapping_writes_failing() {
+    let services = installed_key_resolution_services(None).await;
+    let error = services
         .mappings
         .create(NewMapping {
             jwt_issuer: "",
@@ -350,11 +341,16 @@ async fn production_key_resolution_keeps_unconfigured_writes_failing() {
         })
         .await
         .unwrap_err();
-    assert_eq!(mapping_error.message, "No connected db.");
-    let delete_error = services
+    assert_eq!(error.message, "No connected db.");
+}
+
+#[tokio::test]
+async fn production_key_resolution_keeps_unconfigured_mapping_deletes_failing() {
+    let services = installed_key_resolution_services(None).await;
+    let error = services
         .mappings
         .delete_key("mapping-hash")
         .await
         .unwrap_err();
-    assert_eq!(delete_error.message, "No connected db.");
+    assert_eq!(error.message, "No connected db.");
 }

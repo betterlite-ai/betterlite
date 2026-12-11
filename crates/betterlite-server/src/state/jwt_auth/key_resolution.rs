@@ -170,16 +170,24 @@ impl KeyCreator for PersistenceKeys {
                 database: &timezone,
             },
         };
-        let row = generate_key_helper_fn(&persistence, &generate_input(&key), &cipher, &OsNonces)
-            .await
-            .map_err(failure)?;
-        let Some(JsonData::String(token)) = row.get("token") else {
-            return Err(failure(
-                "the auto-registered JWT key was persisted without a token",
-            ));
-        };
-        Ok(SecretString::from(token.clone()))
+        generated_token(&persistence, &cipher, &key).await
     }
+}
+
+async fn generated_token(
+    persistence: &KeyPersistenceState<'_, PostgresKeyMembership<'_>, NoGroups>,
+    cipher: &StoredCipher<OsNonces, TracingDiagnostics>,
+    key: &NewKey<'_>,
+) -> Result<SecretString, AuthFailure> {
+    let row = generate_key_helper_fn(persistence, &generate_input(key), cipher, &OsNonces)
+        .await
+        .map_err(failure)?;
+    let Some(JsonData::String(token)) = row.get("token") else {
+        return Err(failure(
+            "the auto-registered JWT key was persisted without a token",
+        ));
+    };
+    Ok(SecretString::from(token.clone()))
 }
 
 // An auto-registered key has no access groups, so the sync this generator runs never reaches its collaborators.
