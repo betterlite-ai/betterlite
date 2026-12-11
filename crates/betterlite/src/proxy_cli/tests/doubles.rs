@@ -270,6 +270,7 @@ impl LifespanRunner for RecordingRunner {
                     &inputs.environment,
                     &inputs.host,
                     inputs.port,
+                    Arc::clone(&inputs.python_hooks),
                 )
                 .await
                 .unwrap();
