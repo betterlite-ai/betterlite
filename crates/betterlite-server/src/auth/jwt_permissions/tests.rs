@@ -23,8 +23,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
-// no production router serves this path, so the probe handler merges without overlapping a real route
-const PROBE_ROUTE: &str = "/probe/downstream";
+// an admin-viewer route no production router serves, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/audit";
 const MASTER_KEY: &str = "secret-master-key";
 
 fn loaded() -> Config {
@@ -78,7 +78,7 @@ fn rule(role: Option<RbacRole>, scopes: Vec<String>) -> JwtPermissionRule {
 fn role_config() -> Config {
     config(&format!(
         "general_settings:\n  master_key: {MASTER_KEY}\n  litellm_jwtauth:\n    enforce_rbac: true\n  \
-         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/probe/downstream']\n"
+         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/audit']\n"
     ))
 }
 

@@ -29,8 +29,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const ROUTE: &str = "/user/new";
-// no production router serves this path, so the probe handler merges without overlapping a real route
-const PROBE_ROUTE: &str = "/probe/downstream";
+// an admin-viewer route no production router serves, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/audit";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 
