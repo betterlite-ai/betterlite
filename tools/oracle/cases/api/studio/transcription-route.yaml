@@ -1,0 +1,77 @@
+kind: http_scenario
+name: studio-transcription-interactions-route
+config: |-
+  model_list:
+    - model_name: studio-transcribe
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: transcription-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: the-language-option-becomes-a-bcp47-code
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-transcription}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-transcribe}
+          - {name: language, text: en}
+          - {name: response_format, text: json}
+          - {name: file, filename: clip.flac, content_type: audio/flac, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          status: completed
+          steps:
+            - type: model_output
+              content:
+                - type: text
+                  text: hello from studio
+                  annotations:
+                    - {type: word_info, text: hello, start_offset: 0.5s, end_offset: 1.5s, speaker: "1"}
+          usage:
+            total_tokens: 12
+            total_input_tokens: 10
+            total_output_tokens: 2
+            input_tokens_by_modality: [{modality: audio, tokens: 7}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-goog-api-key, content-type, api-revision]
+      body: whole
+  # The interaction's refusal keeps its status, and the mapped exception words its own type and param.
+  - name: a-rejected-interaction-keeps-its-status
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-transcription-rejected}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-transcribe}
+          - {name: language, text: en}
+          - {name: response_format, text: json}
+          - {name: file, filename: clip.flac, content_type: audio/flac, text: audio-bytes}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body:
+          error:
+            code: 400
+            message: "API key not valid. Please pass a valid API key."
+            status: INVALID_ARGUMENT
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-goog-api-key, content-type, api-revision]
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM prefixes the mapped exception name, betterlite words the provider message"}
+        - {pointer: /error/type, why: "LiteLLM's mapped exception carries its own type field"}
+        - {pointer: /error/param, why: "LiteLLM's mapped exception carries its own param field"}
+      body: whole

@@ -1,0 +1,65 @@
+kind: http_scenario
+name: studio-image-key-precedence-route
+config: |-
+  model_list:
+    - model_name: studio-chat
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+    - model_name: studio-image
+      litellm_params:
+        model: gemini/imagen-4.0-generate-001
+        api_base: "{{upstream}}"
+        api_key: image-key
+    - model_name: studio-image-keyless
+      litellm_params:
+        model: gemini/imagen-4.0-generate-001
+        api_base: "{{upstream}}"
+  router_settings:
+    num_retries: 0
+env:
+  GOOGLE_API_KEY: google-key
+steps:
+  - name: chat-takes-the-google-key
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-image-chat}
+      body:
+        model: studio-chat
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from studio}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: image-generation-takes-its-own-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-image-key}
+      body: {model: studio-image, prompt: a lighthouse, n: 2, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {predictions: [{bytesBase64Encoded: aGk=}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-goog-api-key, content-type]
+  # GOOGLE_API_KEY is in the environment and authenticates chat, yet image generation reads its own key alone.
+  - name: the-google-key-does-not-authenticate-image-generation
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: studio-image-keyless, prompt: a lighthouse}
+    upstream: []
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
