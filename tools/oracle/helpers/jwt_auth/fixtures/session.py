@@ -6,19 +6,22 @@ from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 JsonRow = dict[str, JsonValue]
-FIELDS: Final = (
-    "user_role",
-    "user_id",
-    "user_email",
-    "team_id",
-    "org_id",
-    "end_user_id",
-    "agent_id",
-    "jwt_claims",
-    "user_tpm_limit",
-    "user_rpm_limit",
-)
-ROW: Final[TypeAdapter[JsonRow]] = TypeAdapter(JsonRow)
+
+
+class Row(TypedDict):
+    user_role: str | None
+    user_id: str | None
+    user_email: str | None
+    team_id: str | None
+    org_id: str | None
+    end_user_id: str | None
+    agent_id: str | None
+    jwt_claims: JsonRow
+    user_tpm_limit: int | None
+    user_rpm_limit: int | None
+
+
+ROW: Final[TypeAdapter[Row]] = TypeAdapter(Row)
 
 
 class Input(TypedDict):
@@ -52,7 +55,6 @@ def builder_result(input_value: Input) -> JWTAuthBuilderResult:
     )
 
 
-def run(input_value: Input) -> JsonValue:
+def run(input_value: Input) -> Row:
     auth = JWTAuthManager.user_api_key_auth_from_result(builder_result(input_value))
-    dumped = ROW.validate_json(auth.model_dump_json())
-    return ROW.validate_python({name: dumped.get(name) for name in FIELDS})
+    return ROW.validate_json(auth.model_dump_json())
