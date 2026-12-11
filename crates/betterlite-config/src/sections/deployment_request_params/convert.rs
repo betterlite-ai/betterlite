@@ -1,10 +1,12 @@
+use std::str::FromStr;
+
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, parse_integer, resolve_number, resolve_string};
+use crate::resolve::{parse_float, resolve_number, resolve_string};
 
 // one YAML scalar of any kind, or another shape that convert refuses where the value enters
 #[derive(Debug, Deserialize)]
@@ -22,11 +24,35 @@ pub(super) enum RawModalities {
     Other(IgnoredAny),
 }
 
-pub(super) fn scalar(raw: Option<RawParam>, path: &str) -> Result<Option<RawNumber>, ConfigError> {
+// A number field's scalar, read from the YAML spelling or the environment variable it names.
+pub(super) fn resolved_scalar<T, L, F>(
+    raw: Option<RawParam>,
+    path: &str,
+    lookup: &L,
+    parser: F,
+) -> Result<Option<T>, ConfigError>
+where
+    L: EnvironmentLookup,
+    T: FromStr,
+    F: Fn(&str, &str) -> Result<T, ConfigError>,
+{
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let RawParam::Scalar(value) = raw else {
+        return Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        });
+    };
+    resolve_number(Some(value), path, lookup, parser)
+}
+
+fn text(raw: Option<RawParam>, path: &str) -> Result<Option<String>, ConfigError> {
     match raw {
         None => Ok(None),
-        Some(RawParam::Scalar(value)) => Ok(Some(value)),
-        Some(RawParam::Other(_)) => Err(ConfigError::InvalidScalar {
+        Some(RawParam::Scalar(RawNumber::Text(text))) => Ok(Some(text)),
+        Some(RawParam::Scalar(_)) | Some(RawParam::Other(_)) => Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
         }),
@@ -41,49 +67,10 @@ pub(super) fn text_param<L>(
 where
     L: EnvironmentLookup,
 {
-    match raw {
-        None => Ok(None),
-        Some(RawParam::Scalar(RawNumber::Text(text))) => {
-            Ok(Some(resolve_string(text, path, lookup)?))
-        }
-        Some(RawParam::Scalar(_)) | Some(RawParam::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
-}
-
-pub(super) fn number_param<L>(
-    raw: Option<RawParam>,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<Number>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    resolve_number(scalar(raw, path)?, path, lookup, number)
-}
-
-pub(super) fn integer_param<L>(
-    raw: Option<RawParam>,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<u32>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    resolve_number(scalar(raw, path)?, path, lookup, parse_integer)
-}
-
-pub(super) fn seed_param<L>(
-    raw: Option<RawParam>,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<i64>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    resolve_number(scalar(raw, path)?, path, lookup, parse_seed)
+    let Some(text) = text(raw, path)? else {
+        return Ok(None);
+    };
+    Ok(Some(resolve_string(text, path, lookup)?))
 }
 
 // a text is a bool only through LiteLLM's os.environ/ marker, which reads into the declared type
@@ -95,41 +82,23 @@ pub(super) fn flag_param<L>(
 where
     L: EnvironmentLookup,
 {
-    match raw {
-        None => Ok(None),
-        Some(RawParam::Scalar(RawNumber::Boolean(value))) => Ok(Some(value)),
-        Some(RawParam::Scalar(RawNumber::Text(text))) => {
-            let Some(variable) = text.strip_prefix("os.environ/") else {
-                return Err(ConfigError::InvalidScalar {
-                    path: path.to_owned(),
-                    value: false,
-                });
-            };
-            let resolved = resolve_string(text, path, lookup)?;
-            Ok(betterlite_env::flag(variable, &resolved)?)
-        }
-        Some(RawParam::Scalar(_)) | Some(RawParam::Other(_)) => Err(ConfigError::InvalidScalar {
+    if let Some(RawParam::Scalar(RawNumber::Boolean(value))) = &raw {
+        return Ok(Some(*value));
+    }
+    let Some(text) = text(raw, path)? else {
+        return Ok(None);
+    };
+    let Some(variable) = text.strip_prefix("os.environ/").map(str::to_owned) else {
+        return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
-        }),
-    }
+        });
+    };
+    let resolved = resolve_string(text, path, lookup)?;
+    betterlite_env::flag(&variable, &resolved)
 }
 
-pub(super) fn modality_list(
-    raw: Option<RawModalities>,
-    path: &str,
-) -> Result<Option<Vec<String>>, ConfigError> {
-    match raw {
-        None => Ok(None),
-        Some(RawModalities::Many(items)) => Ok(Some(items)),
-        Some(RawModalities::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
-}
-
-fn parse_seed(text: &str, path: &str) -> Result<i64, ConfigError> {
+pub(super) fn parse_seed(text: &str, path: &str) -> Result<i64, ConfigError> {
     text.parse().map_err(|source| ConfigError::InvalidInteger {
         path: path.to_owned(),
         source,
@@ -137,7 +106,7 @@ fn parse_seed(text: &str, path: &str) -> Result<i64, ConfigError> {
 }
 
 // Keep the integer or decimal spelling the YAML gave, as LiteLLM's Python value does.
-fn number(text: &str, path: &str) -> Result<Number, ConfigError> {
+pub(super) fn number(text: &str, path: &str) -> Result<Number, ConfigError> {
     let _validated = parse_float(text, path)?;
     text.parse().map_err(|_source| ConfigError::InvalidScalar {
         path: path.to_owned(),

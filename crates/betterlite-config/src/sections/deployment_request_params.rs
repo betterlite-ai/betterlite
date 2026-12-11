@@ -3,11 +3,11 @@ use serde::Deserialize;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::resolve::parse_integer;
 use crate::sections::Section;
 
 use convert::{
-    RawModalities, RawParam, flag_param, integer_param, modality_list, number_param, seed_param,
-    text_param,
+    RawModalities, RawParam, flag_param, number, parse_seed, resolved_scalar, text_param,
 };
 
 mod convert;
@@ -135,24 +135,45 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
+    let modalities = match raw.modalities {
+        None => None,
+        Some(RawModalities::Many(items)) => Some(items),
+        Some(RawModalities::Other(_)) => {
+            return Err(ConfigError::InvalidScalar {
+                path: path("modalities"),
+                value: false,
+            });
+        }
+    };
     Ok(DeploymentRequestParams {
         reasoning_effort: text_param(raw.reasoning_effort, &path("reasoning_effort"), lookup)?,
-        temperature: number_param(raw.temperature, &path("temperature"), lookup)?,
-        top_p: number_param(raw.top_p, &path("top_p"), lookup)?,
-        choice_count: integer_param(raw.choice_count, &path("n"), lookup)?,
+        temperature: resolved_scalar(raw.temperature, &path("temperature"), lookup, number)?,
+        top_p: resolved_scalar(raw.top_p, &path("top_p"), lookup, number)?,
+        choice_count: resolved_scalar(raw.choice_count, &path("n"), lookup, parse_integer)?,
         stop: raw.stop,
-        max_tokens: integer_param(raw.max_tokens, &path("max_tokens"), lookup)?,
-        max_completion_tokens: integer_param(
+        max_tokens: resolved_scalar(raw.max_tokens, &path("max_tokens"), lookup, parse_integer)?,
+        max_completion_tokens: resolved_scalar(
             raw.max_completion_tokens,
             &path("max_completion_tokens"),
             lookup,
+            parse_integer,
         )?,
-        presence_penalty: number_param(raw.presence_penalty, &path("presence_penalty"), lookup)?,
-        frequency_penalty: number_param(raw.frequency_penalty, &path("frequency_penalty"), lookup)?,
+        presence_penalty: resolved_scalar(
+            raw.presence_penalty,
+            &path("presence_penalty"),
+            lookup,
+            number,
+        )?,
+        frequency_penalty: resolved_scalar(
+            raw.frequency_penalty,
+            &path("frequency_penalty"),
+            lookup,
+            number,
+        )?,
         logit_bias: raw.logit_bias,
         user: text_param(raw.user, &path("user"), lookup)?,
         response_format: raw.response_format,
-        seed: seed_param(raw.seed, &path("seed"), lookup)?,
+        seed: resolved_scalar(raw.seed, &path("seed"), lookup, parse_seed)?,
         tools: raw.tools,
         tool_choice: raw.tool_choice,
         parallel_tool_calls: flag_param(
@@ -161,8 +182,13 @@ where
             lookup,
         )?,
         logprobs: flag_param(raw.logprobs, &path("logprobs"), lookup)?,
-        top_logprobs: integer_param(raw.top_logprobs, &path("top_logprobs"), lookup)?,
-        modalities: modality_list(raw.modalities, &path("modalities"))?,
+        top_logprobs: resolved_scalar(
+            raw.top_logprobs,
+            &path("top_logprobs"),
+            lookup,
+            parse_integer,
+        )?,
+        modalities,
         prediction: raw.prediction,
         audio: raw.audio,
         functions: raw.functions,
