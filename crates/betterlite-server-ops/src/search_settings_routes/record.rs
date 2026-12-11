@@ -73,18 +73,15 @@ impl SearchKind {
         }
     }
     #[must_use]
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::Semantic => {
-                "MCP Semantic Filter settings updated successfully. Changes will be applied across all pods within 10 seconds."
-            }
-            Self::WebSearch => {
-                "Web search interception settings updated successfully. Changes will be applied across all pods within 10 seconds."
-            }
-            Self::ToolSearch => {
-                "MCP tool search settings updated successfully. Changes will be applied across all pods within 10 seconds."
-            }
-        }
+    pub fn message(self) -> String {
+        let title = match self {
+            Self::Semantic => "MCP Semantic Filter",
+            Self::WebSearch => "Web search interception",
+            Self::ToolSearch => "MCP tool search",
+        };
+        format!(
+            "{title} settings updated successfully. Changes will be applied across all pods within 10 seconds."
+        )
     }
 
     #[must_use]

@@ -119,10 +119,11 @@ pub(super) async fn update(
         runtime: state.runtime.as_ref(),
         audit: state.audit.as_ref(),
     };
+    let success_message = kind.message();
     let command = SettingsUpdate {
         record: &record,
         setting: kind.setting(),
-        success_message: kind.message(),
+        success_message: &success_message,
         admin: &identity,
     };
     let mut current = ProxyConfigState {
