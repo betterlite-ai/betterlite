@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::vertex::VertexChatDispatch;
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::response::ChatResponse;
@@ -197,7 +198,7 @@ impl ChatExecutor {
         request: &ChatRequest,
         model: &str,
     ) -> Result<Map<String, Value>, ChatError> {
-        let merged = deployment.merged_request(request);
+        let merged = merged_request(deployment, request);
         let Value::Object(mut requested) =
             serde_json::to_value(merged).map_err(|source| ChatError::Encode { source })?
         else {
