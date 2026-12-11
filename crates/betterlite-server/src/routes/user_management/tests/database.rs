@@ -1,20 +1,17 @@
 #![cfg(test)]
 
-use super::super::fields::Fields;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::state::{ServerState, shared::Shared};
+use betterlite_server_management::user_management::fields::Fields;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rand::{SeedableRng as _, rngs::StdRng};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -60,19 +57,7 @@ impl Database {
         }
         .load(&text)
         .unwrap();
-        let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(56)).unwrap();
-        let shared = Shared {
-            bundled_catalog: Arc::clone(&chat.bundled_catalog),
-            client: chat.client.clone(),
-            aws_credentials: AwsCredentialChain::from_environment(
-                BTreeMap::new(),
-                &chat.client,
-                Arc::new(SecretLookup::environment_only()),
-            )
-            .unwrap(),
-            environment: BTreeMap::new(),
-        };
-        let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+        let state = state_for(&config);
         let tasks = TaskTracker::new();
         let router = state
             .creation_test_router()

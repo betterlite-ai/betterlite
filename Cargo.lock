@@ -5245,7 +5245,6 @@ dependencies = [
  "betterlite-router",
  "betterlite-secret-managers",
  "betterlite-secrets",
- "betterlite-server",
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-sigv4",
