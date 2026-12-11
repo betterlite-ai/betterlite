@@ -373,16 +373,14 @@ async fn invalid_row_error_envelope() {
     assert_eq!(error.http_status(), None);
 }
 
-#[test]
-fn replays_the_user_list_query_corpus() {
-    let corpus =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/user_list_query");
-    for entry in std::fs::read_dir(corpus).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        if let Ok(query) = decode_user_list_query(&bytes) {
-            assert!(query.page >= 1);
-            assert!((1..=100).contains(&query.page_size));
-        }
+#[rstest]
+fn replays_the_user_list_query_corpus(
+    #[files("fuzz/corpus/user_list_query/*")] path: std::path::PathBuf,
+) {
+    let bytes = std::fs::read(path).unwrap();
+    if let Ok(query) = decode_user_list_query(&bytes) {
+        assert!(query.page >= 1);
+        assert!((1..=100).contains(&query.page_size));
     }
 }
 

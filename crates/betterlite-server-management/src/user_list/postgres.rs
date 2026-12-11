@@ -3,6 +3,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowDecoder as _;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
@@ -61,7 +62,7 @@ impl UserListStore for PostgresUserList<'_> {
         let session = self.store.session().await?;
         let row = session.query_one(
             "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"user_id\" = $1 AND (\"team_id\" IS NULL OR \"team_id\" <> $2)",
-            &[&user_id, &"litellm-dashboard"],
+            &[&user_id, &UI_TEAM_ID],
         ).await.map_err(backend)?;
         Ok(row.try_get(0).map_err(backend)?)
     }
