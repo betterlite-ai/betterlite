@@ -22,7 +22,9 @@ pub struct ModelList<V> {
 #[derive(Debug, Deserialize)]
 struct RawDeployment<V> {
     // typed as the pricing input itself, so every other litellm_params key stays for the other views to claim
-    litellm_params: Option<DeploymentPricingInput<V>>,
+    // an Option adds a "?" path segment and would hide these keys from the unknown-key report
+    #[serde(default = "DeploymentPricingInput::default")]
+    litellm_params: DeploymentPricingInput<V>,
 }
 
 // A price's own text, so a long fraction reaches Decimal exactly; a list or a table fails this view at parse time.
@@ -58,11 +60,7 @@ impl Section for ModelList<String> {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            let Some(params) = deployment.litellm_params else {
-                deployments.push(DeploymentPricing::default());
-                continue;
-            };
-            let pricing = params.into_pricing(|wire, value| {
+            let pricing = deployment.litellm_params.into_pricing(|wire, value| {
                 let path = format!("model_list.{index}.litellm_params.{wire}");
                 resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
             })?;
@@ -74,10 +72,7 @@ impl Section for ModelList<String> {
 
 fn first_container_path(loose: &ModelList<Json>) -> Option<String> {
     for (index, deployment) in loose.model_list.iter().enumerate() {
-        let Some(params) = &deployment.litellm_params else {
-            continue;
-        };
-        for (wire, value) in params.scalar_prices() {
+        for (wire, value) in deployment.litellm_params.scalar_prices() {
             if matches!(value, Some(Json::List(_) | Json::Object(_))) {
                 return Some(format!("model_list.{index}.litellm_params.{wire}"));
             }

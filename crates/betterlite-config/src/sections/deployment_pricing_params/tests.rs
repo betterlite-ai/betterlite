@@ -256,6 +256,24 @@ model_list:
     }
 }
 
+#[test]
+fn an_unknown_litellm_params_key_stays_unsupported() {
+    let source = "\
+model_list:
+  - model_name: priced
+    litellm_params:
+      model: openai/priced
+      input_cost_per_token: 0.0000015
+      not_a_price: 5
+";
+    match settings(source, &[]) {
+        Err(ConfigError::Unsupported { paths }) => {
+            assert_eq!(paths, ["model_list.0.litellm_params.not_a_price"]);
+        }
+        other => panic!("an unknown litellm_params key should stay unsupported, got {other:?}"),
+    }
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(

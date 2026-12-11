@@ -60,6 +60,19 @@ macro_rules! deployment_pricing {
             )+
         }
 
+        // An absent litellm_params prices like an empty table; a derive would demand Default on V, which Json lacks.
+        impl<V> Default for DeploymentPricingInput<V> {
+            fn default() -> Self {
+                Self {
+                    $($field: None,)+
+                    tiered_pricing: None,
+                    $($middle: None,)+
+                    search_context_query: None,
+                    $($later: None,)+
+                }
+            }
+        }
+
         impl<V> DeploymentPricingInput<V> {
             pub const PRICE_WIRE_NAMES: &[&str] = &[$($wire,)+ $($middle_wire,)+ $($later_wire,)+];
             pub const JSON_WIRE_NAMES: &[&str] = &[$tiered_wire, $search_wire];
