@@ -28,7 +28,7 @@ use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::studio_image_generation::settings::{
     DEFAULT_API_BASE, Settings as ImageSettings,
 };
-use betterlite_vertex::studio_interactions::credentials::StudioParams;
+use betterlite_vertex::studio_interactions::credentials::{RequestHeaders, StudioParams};
 use betterlite_vertex::studio_interactions::urls::Lifecycle;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -40,7 +40,7 @@ use super::native::agents;
 use super::native::content;
 use super::native::guardrails;
 use super::native::image::GeminiImages;
-use super::native::interactions::{GeminiInteractions, InteractionCall};
+use super::native::interactions::GeminiInteractions;
 use super::native::transcription::{GeminiTranscription, TranscriptionCall, TranscriptionRequest};
 use super::native::unbuilt::UnbuiltOperation;
 use super::native::video;
@@ -540,14 +540,18 @@ fn assert_transcription_call(call: &TranscriptionCall) {
         call.url,
         "https://generativelanguage.googleapis.com/v1beta/interactions"
     );
+    assert_studio_headers(&call.headers);
+}
+
+fn assert_studio_headers(headers: &RequestHeaders) {
     assert_eq!(
-        call.headers
+        headers
             .get("x-goog-api-key")
             .map(|value| value.expose_secret().as_str()),
         Some("studio-key")
     );
     assert_eq!(
-        call.headers
+        headers
             .get("Api-Revision")
             .map(|value| value.expose_secret().as_str()),
         Some("2026-05-20")
@@ -651,21 +655,6 @@ fn transcription_lists_litellms_supported_params_and_subtitle_support() {
     const { assert!(GeminiTranscription::SUPPORTS_SUBTITLE_SYNTHESIS) };
 }
 
-fn assert_interaction_headers(call: &InteractionCall) {
-    assert_eq!(
-        call.headers
-            .get("x-goog-api-key")
-            .map(|value| value.expose_secret().as_str()),
-        Some("studio-key")
-    );
-    assert_eq!(
-        call.headers
-            .get("Api-Revision")
-            .map(|value| value.expose_secret().as_str()),
-        Some("2026-05-20")
-    );
-}
-
 #[test]
 fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
     let adapter = GeminiInteractions {
@@ -680,7 +669,7 @@ fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
         create.url,
         "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
     );
-    assert_interaction_headers(&create);
+    assert_studio_headers(&create.headers);
     let cancel = adapter
         .lifecycle(Lifecycle::Cancel, "int_1", &caller, None, &params)
         .unwrap();

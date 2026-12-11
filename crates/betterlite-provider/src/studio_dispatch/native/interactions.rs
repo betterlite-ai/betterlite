@@ -44,10 +44,9 @@ impl GeminiInteractions {
         api_base: Option<&str>,
         params: &StudioParams,
     ) -> Result<InteractionCall, StudioInteractionError> {
-        Ok(InteractionCall {
-            url: lifecycle_request(action, interaction_id, api_base, params, &self.settings)?,
-            headers: validate_environment(caller, Some(params), &self.settings),
-        })
+        let url = lifecycle_request(action, interaction_id, api_base, params, &self.settings)?;
+        let headers = validate_environment(caller, Some(params), &self.settings);
+        Ok(InteractionCall { url, headers })
     }
 
     // Every upstream name gains llm_provider-, and the six OpenAI names repeat bare, as B206 reads them.
