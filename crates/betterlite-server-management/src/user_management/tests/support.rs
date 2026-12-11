@@ -53,7 +53,8 @@ impl Harness {
     ) -> Result<Fields, CreateError<GenerationFailure>> {
         let request = NewUserRequest::from_value(&serde_json::from_str(input).unwrap()).unwrap();
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
-        let caller = caller_with_role(role);
+        let mut caller = CreateCaller::from_auth(&auth).unwrap();
+        caller.user_role = role;
         let defaults = user_fields::Settings::default();
         let teams = default_user_teams::Settings {
             teams: Teams::Configured(vec![DefaultTeam::Id("default".to_owned())]),
@@ -83,22 +84,6 @@ impl Harness {
             },
         };
         new_user(&run, &request).await
-    }
-}
-
-const fn caller_with_role(role: Option<UserRole>) -> CreateCaller {
-    CreateCaller {
-        user_id: None,
-        user_role: role,
-        team_id: None,
-        is_session_token: false,
-        max_budget: None,
-        user_max_budget: None,
-        token: None,
-        api_key: None,
-        metadata: None,
-        team_metadata: None,
-        team_service_account: false,
     }
 }
 
