@@ -76,6 +76,7 @@ async fn organization_move_auto_adds_members_and_reads_the_router_facts() {
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     let config = config_with_router(database.url());
     let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -100,6 +101,7 @@ async fn organization_move_reads_the_model_access_group_grant() {
     database.execute(&seed("ARRAY['group-a']::text[]")).await;
     let config = config_with_router(database.url());
     let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -127,6 +129,7 @@ async fn null_list_columns_read_as_empty_lists() {
         )
         .await;
     let state = state_for(&config_without_router(database.url()));
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),
@@ -149,6 +152,7 @@ async fn organization_move_without_deployments_answers_no_llm_router() {
     let database = Database::provision().await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     let state = state_for(&config_without_router(database.url()));
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),

@@ -1,13 +1,10 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
-use betterlite_config::types::Config;
 use betterlite_server_management::member_request_contracts::members::TeamMemberAddRequest;
 
 use super::engine::build;
@@ -36,9 +33,8 @@ async fn member_writes_route_evicts_through_the_slot_invalidation() {
 // a wrong-typed available_teams setting is a defect, not an absent setting: the add answers the generic 500
 #[tokio::test]
 async fn a_malformed_available_teams_setting_answers_internal_error() {
-    let state = state_for(&config_with_database(
-        "postgresql://user:pass@127.0.0.1:1/betterlite",
-    ));
+    let state = state_for(&shared_config());
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let mut engine = build(&state);
     engine.available_teams = AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
     let store = engine.store.clone().expect("a database store");
@@ -60,12 +56,4 @@ async fn a_malformed_available_teams_setting_answers_internal_error() {
         &*body,
         br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
     );
-}
-
-fn config_with_database(url: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!("general_settings:\n  database_url: \"{url}\"\n"))
-    .unwrap()
 }
