@@ -1,5 +1,5 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::soniox::pipeline::job::PipelineTarget;
+use betterlite_core::api::soniox::pipeline::job::PipelineInput;
 use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
 use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
 use betterlite_core::api::soniox::remote::transport::TokioSleeper;
@@ -64,19 +64,19 @@ async fn transcribe(
         env: &env,
     };
     let mut response = SonioxTranscriptionResponse::default();
-    let mut audio = AudioFile::Tuple(AudioTuple {
-        filename: &input.file.filename,
-        content: Some(TupleContent::Bytes(&input.file.file_content)),
-    });
-    let target = PipelineTarget {
-        audio_file: Some(&mut audio),
-        response: &mut response,
-        logger: &mut log,
+    let job = {
+        let mut audio = AudioFile::Tuple(AudioTuple {
+            filename: &input.file.filename,
+            content: Some(TupleContent::Bytes(&input.file.file_content)),
+        });
+        let target = PipelineInput {
+            audio_file: Some(&mut audio),
+            response: &mut response,
+            logger: &mut log,
+        };
+        pipeline.transcribe::<ProxiedClient>(call, target, None)
     };
-    pipeline
-        .transcribe::<ProxiedClient>(call, target, None)
-        .await
-        .map_err(|source| soniox_failure(&source))?;
+    job.await.map_err(|source| soniox_failure(&source))?;
     Ok(response)
 }
 
