@@ -60,18 +60,12 @@ impl Gateway {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(120))
             .ok_or(OracleError::ProcessTimeout)?;
-        while Instant::now().checked_duration_since(deadline).is_none() {
+        let status = loop {
+            if Instant::now().checked_duration_since(deadline).is_some() {
+                return Err(OracleError::ProcessTimeout);
+            }
             if let Some(status) = self.child.try_wait().map_err(OracleError::ProcessStop)? {
-                let log = fs::read_to_string(&self.log_path).map_err(|source| {
-                    OracleError::ProcessLog {
-                        path: self.log_path.clone(),
-                        source,
-                    }
-                })?;
-                // the log is in a temporary folder that CI does not keep, so the error carries its last lines
-                let skipped = log.lines().count().saturating_sub(40);
-                let log = log.lines().skip(skipped).collect::<Vec<_>>().join("\n");
-                return Err(OracleError::ProcessExited { status, log });
+                break status;
             }
             match http::ready(client, &self.base_url) {
                 Ok(true) => return Ok(()),
@@ -85,8 +79,15 @@ impl Gateway {
                 }
             }
             thread::park_timeout(Duration::from_millis(250));
-        }
-        Err(OracleError::ProcessTimeout)
+        };
+        let log = fs::read_to_string(&self.log_path).map_err(|source| OracleError::ProcessLog {
+            path: self.log_path.clone(),
+            source,
+        })?;
+        // the log is in a temporary folder that CI does not keep, so the error carries its last lines
+        let skipped = log.lines().count().saturating_sub(40);
+        let log = log.lines().skip(skipped).collect::<Vec<_>>().join("\n");
+        Err(OracleError::ProcessExited { status, log })
     }
 
     pub(crate) fn stop(&mut self) -> Result<(), OracleError> {
