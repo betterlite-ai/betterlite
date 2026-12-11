@@ -221,7 +221,7 @@ async fn sends_the_mapped_body_and_answers_with_the_requested_model() {
 
 #[rstest]
 #[case::the_deployments_effort_fills_an_absent_one(Some("low"), None, Some("low"))]
-#[case::the_requests_effort_wins(Some("low"), Some("high"), Some("high"))]
+#[case::the_requests_effort_wins(Some("high"), Some("low"), Some("low"))]
 #[case::a_deployment_without_an_effort_sends_none(None, None, None)]
 #[tokio::test]
 async fn a_deployment_effort_reaches_the_upstream_body(
