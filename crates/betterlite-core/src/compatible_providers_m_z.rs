@@ -6,6 +6,7 @@ use betterlite_openai::sail_common::extra_body_for_sail;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::sail_common::responses::responses_params_with_completion_window as window_params;
 use betterlite_prompts::arguments::json::Object;
+use serde::de::DeserializeOwned;
 
 use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_create_http::config::CreateParams;
@@ -22,7 +23,7 @@ pub(crate) fn map_sail_params(
 ) -> Result<Params, ResponsesParametersError> {
     let object: Object = convert(params)?;
     let mapped = window_params(&object, model, drop_params, &SailSettings::default())
-        .map_err(|error| unsupported(error, model))?;
+        .map_err(|error| unsupported(&error, model))?;
     convert(&mapped)
 }
 
@@ -45,14 +46,14 @@ pub(crate) fn sail_extra_body(
         drop_params,
         &SailSettings::default(),
     )
-    .map_err(sail_failure)
+    .map_err(|error| sail_failure(&error))
 }
 
-fn unsupported(error: SailError, model: &str) -> ResponsesParametersError {
+fn unsupported(error: &SailError, model: &str) -> ResponsesParametersError {
     ResponsesParametersError::UnsupportedParams {
         provider: String::from("sail"),
         model: model.to_owned(),
-        params: String::from(unsupported_param(&error)),
+        params: String::from(unsupported_param(error)),
     }
 }
 
@@ -68,7 +69,7 @@ const fn unsupported_param(error: &SailError) -> &'static str {
 }
 
 // the handler raises UnsupportedParamsError with 400; this path keeps the status and documents the class gap
-fn sail_failure(error: SailError) -> ConfigFailure {
+fn sail_failure(error: &SailError) -> ConfigFailure {
     ConfigFailure::new(BaseLlmException {
         status_code: error.status_code(),
         message: error.to_string(),
@@ -80,7 +81,7 @@ fn sail_failure(error: SailError) -> ConfigFailure {
 fn convert<Source, Target>(value: &Source) -> Result<Target, ResponsesParametersError>
 where
     Source: serde::Serialize + ?Sized,
-    Target: serde::de::DeserializeOwned,
+    Target: DeserializeOwned,
 {
     let text =
         serde_json::to_string(value).map_err(|source| ResponsesParametersError::Json { source })?;
