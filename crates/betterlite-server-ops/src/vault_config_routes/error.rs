@@ -28,7 +28,9 @@ pub(super) enum RouteError {
     Body(#[from] BytesRejection),
     #[error("Only admin users can {0}")]
     Forbidden(&'static str),
-    #[error("Database not connected. Please connect a database.")]
+    #[error(
+        "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"
+    )]
     NoDatabase,
     #[error("Vault Address is required")]
     Address,

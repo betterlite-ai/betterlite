@@ -6,4 +6,7 @@ deviations:
   - what: Vault probes refuse redirects.
     why: Forwarding the custom X-Vault-Token header to a redirect target can disclose credentials to another authority.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L618
+  - what: A Vault route request body over 64 KiB answers 413 before it is decoded.
+    why: Rule bounded-inputs caps every buffered request body; the override carries thirteen short string fields, so a working save stays far below the cap, while LiteLLM reads the JSON body with no size limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L328-L340
 kept_bugs: []

@@ -151,17 +151,42 @@ async fn validates_before_runtime_write(#[case] body: &str, #[case] status: u16)
 }
 
 #[rstest]
-#[case::viewer_get(Role::PlatformViewer, "GET", PATH, 200)]
-#[case::viewer_post(Role::PlatformViewer, "POST", PATH, 403)]
-#[case::viewer_delete(Role::PlatformViewer, "DELETE", PATH, 403)]
-#[case::viewer_probe(Role::PlatformViewer, "POST", PROBE_PATH, 403)]
-#[case::member_get(Role::TeamMember, "GET", PATH, 403)]
+#[case::viewer_get(Role::PlatformViewer, "GET", PATH, 200, "")]
+#[case::viewer_post(
+    Role::PlatformViewer,
+    "POST",
+    PATH,
+    403,
+    "Only admin users can update config overrides"
+)]
+#[case::viewer_delete(
+    Role::PlatformViewer,
+    "DELETE",
+    PATH,
+    403,
+    "Only admin users can delete config overrides"
+)]
+#[case::viewer_probe(
+    Role::PlatformViewer,
+    "POST",
+    PROBE_PATH,
+    403,
+    "Only admin users can test Vault connection"
+)]
+#[case::member_get(
+    Role::TeamMember,
+    "GET",
+    PATH,
+    403,
+    "Only admin users can view config overrides"
+)]
 #[tokio::test]
 async fn role_boundaries(
     #[case] role: Role,
     #[case] method: &str,
     #[case] path: &str,
     #[case] status: u16,
+    #[case] detail: &str,
 ) {
     let fixture = Fixture::new();
     let mut caller = master_caller();
@@ -179,6 +204,11 @@ async fn role_boundaries(
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
+    if status == 403 {
+        let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+        let reply: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["detail"], detail);
+    }
 }
 
 #[tokio::test]
@@ -187,7 +217,12 @@ async fn database_is_required_except_for_probe() {
     fixture.seed_environment();
     fixture.state.database = None;
     let app = router(fixture.state.clone());
-    assert_eq!(request(&app, "GET", PATH, "").await.0, 500);
+    let (status, body) = request(&app, "GET", PATH, "").await;
+    assert_eq!(status, 500);
+    assert_eq!(
+        body["detail"],
+        "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"
+    );
     assert_eq!(request(&app, "POST", PATH, "{}").await.0, 500);
     assert_eq!(request(&app, "DELETE", PATH, "").await.0, 500);
     assert_eq!(request(&app, "POST", PROBE_PATH, "").await.0, 400);

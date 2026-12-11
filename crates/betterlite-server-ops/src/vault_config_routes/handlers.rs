@@ -64,7 +64,13 @@ pub(super) async fn handle(
         }
     };
     if !permitted {
-        return Err(RouteError::Forbidden("access these Vault settings"));
+        let reason = match action {
+            Action::Read => "view config overrides",
+            Action::Save => "update config overrides",
+            Action::Delete => "delete config overrides",
+            Action::Probe => "test Vault connection",
+        };
+        return Err(RouteError::Forbidden(reason));
     }
     let reply = match command {
         Command::Read => Reply::Settings(operations::read(&state).await?),
