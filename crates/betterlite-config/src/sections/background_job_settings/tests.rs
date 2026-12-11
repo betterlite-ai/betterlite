@@ -123,6 +123,18 @@ fn absent_keys_are_none(#[case] source: &str) {
         proxy_config_reload_interval_seconds: None,
     }
 )]
+#[case::refresh_enabled(
+    "disable_model_info_refresh: false",
+    Settings {
+        proxy_budget_rescheduler_min_time: None,
+        proxy_budget_rescheduler_max_time: None,
+        proxy_batch_write_at: None,
+        disable_reset_budget: None,
+        disable_model_info_refresh: Some(false),
+        spend_report_frequency: None,
+        proxy_config_reload_interval_seconds: None,
+    }
+)]
 #[case::zero_day_frequency(
     "spend_report_frequency: \"0d\"",
     Settings {
@@ -144,6 +156,18 @@ fn absent_keys_are_none(#[case] source: &str) {
         disable_reset_budget: None,
         disable_model_info_refresh: None,
         spend_report_frequency: Some("weekly".to_owned()),
+        proxy_config_reload_interval_seconds: None,
+    }
+)]
+#[case::empty_frequency(
+    "spend_report_frequency: \"\"",
+    Settings {
+        proxy_budget_rescheduler_min_time: None,
+        proxy_budget_rescheduler_max_time: None,
+        proxy_batch_write_at: None,
+        disable_reset_budget: None,
+        disable_model_info_refresh: None,
+        spend_report_frequency: Some(String::new()),
         proxy_config_reload_interval_seconds: None,
     }
 )]
