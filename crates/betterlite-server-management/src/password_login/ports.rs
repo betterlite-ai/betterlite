@@ -22,7 +22,7 @@ pub struct SessionRequest {
     #[serde(with = "rust_decimal::serde::float_option")]
     pub key_max_budget: Option<Decimal>,
     pub team_id: &'static str,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub spend: Decimal,
     pub metadata: Option<PasswordMetadata>,
     pub allowed_routes: Option<Vec<&'static str>>,

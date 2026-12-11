@@ -1,6 +1,6 @@
 mod tests;
 
-use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::loader::{ConfigError, EnvironmentLookup, parse_view, unknown_paths};
 use crate::resolve::resolve_string;
 use crate::sections::{Section, session_token_codec};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -8,10 +8,11 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
-    #[serde(flatten)]
+    #[serde(skip)]
     budget: session_token_codec::Raw,
     #[serde(default)]
     general_settings: General,
@@ -58,6 +59,17 @@ impl Default for Settings {
 
 impl Section for Raw {
     type Settings = Settings;
+
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        let (mut raw, header_ignored) = parse_view::<Self>(source)?;
+        let (budget, budget_ignored) = session_token_codec::Raw::parse(source)?;
+        raw.budget = budget;
+        let ignored = unknown_paths(&[header_ignored, budget_ignored])
+            .into_iter()
+            .collect();
+        Ok((raw, ignored))
+    }
+
     fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
     where
         L: EnvironmentLookup,

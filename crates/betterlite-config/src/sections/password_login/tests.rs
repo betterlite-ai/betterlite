@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret;
@@ -89,4 +89,30 @@ fn ui_projection_settings(#[case] yaml: &str, #[case] expected: Option<&str>) {
     .sections
     .password_login;
     assert_eq!(settings.auth_header.as_deref(), expected);
+}
+
+#[rstest]
+#[case::root("unknown_login_key: true", "unknown_login_key")]
+#[case::general(
+    "general_settings: {unknown_login_key: true}",
+    "general_settings.unknown_login_key"
+)]
+#[case::budget_sibling(
+    "litellm_settings: {max_ui_session_budget: 2.25, vendor_flag: true}",
+    "litellm_settings.vendor_flag"
+)]
+#[case::deployment(
+    "model_list: [{model_name: only, litellm_params: {model: openai/gpt-4o, max_agentic_loop: 5}}]",
+    "model_list.0.litellm_params.max_agentic_loop"
+)]
+fn unknown_keys_remain_unsupported(#[case] yaml: &str, #[case] path: &str) {
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(yaml)
+    .unwrap_err();
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected an unsupported configuration key")
+    };
+    assert_eq!(paths, [path]);
 }

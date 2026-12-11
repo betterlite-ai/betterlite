@@ -226,6 +226,15 @@ fn assert_admin_request(request: &SessionRequest) {
     assert_eq!(request.team_id, "litellm-dashboard");
     assert_eq!(request.key_max_budget, Some(Decimal::ONE));
     assert_eq!(request.spend, Decimal::ZERO);
+    let JsonData::Object(fields) =
+        serde_json::from_str(&serde_json::to_string(request).unwrap()).unwrap()
+    else {
+        panic!("expected a session request object")
+    };
+    assert_eq!(
+        fields.get("spend"),
+        Some(&JsonData::Number(Number::from(0_i64)))
+    );
     assert!(request.metadata.is_none());
     assert!(request.allowed_routes.is_none());
     assert!(request.llm_router.is_none());
