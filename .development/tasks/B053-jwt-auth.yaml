@@ -81,6 +81,9 @@ description: >-
   B1100 registers state/jwt_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_auth.rs and leave state.rs as it is.
 scope:
   paths:
+    - tools/postgres-fixture/src/tests.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/seed.rs
     - "crates/betterlite-server/src/state/auth_backend_dispatch.rs"
     - crates/betterlite-server/src/routes/team_create.rs
     - crates/betterlite-server/src/routes.rs
