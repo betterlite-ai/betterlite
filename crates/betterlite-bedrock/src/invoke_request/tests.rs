@@ -81,26 +81,38 @@ fn request_setup_order() {
     assert_eq!(outcome.body(), &json(r#"{"prompt":"hello"}"#));
     assert!(!outcome.optional_params.contains_key("stream"));
 
-    // A conversion error stops the Claude dispatch before it starts.
-    let mut input = call(
+    // A conversion error stops every family dispatch before it starts, Nova and OpenAI included.
+    for model in [
         "anthropic.claude-3-5-sonnet-20240620-v1:0",
-        r#"{"stream":true,"max_tokens":64}"#,
-        r#"{"custom_prompt_dict":{"anthropic.claude-3-5-sonnet-20240620-v1:0":{"roles":{"user":{}}}}}"#,
-    );
-    input.messages = serde_json::from_str(&format!(
-        r#"[{{"role":"user","content":"{}"}}]"#,
-        "a".repeat(70_000)
-    ))
-    .expect("the oversized messages parse");
-    let outcome = run(&mut input, &Setup::default());
-    assert!(matches!(
-        outcome.error(),
-        InvokeError::Preparation(PreparationError::Prompt(ConversionError::Factory(
-            FactoryError::InputLimit(_)
-        )))
-    ));
-    assert!(!outcome.optional_params.contains_key("stream"));
-    assert!(!outcome.litellm_params.contains_key("custom_prompt_dict"));
+        "amazon.nova-pro-v1:0",
+        "openai.gpt-oss-120b-1:0",
+    ] {
+        let mut input = call(
+            model,
+            r#"{"stream":true,"max_tokens":64}"#,
+            &format!(r#"{{"custom_prompt_dict":{{"{model}":{{"roles":{{"user":{{}}}}}}}}}}"#),
+        );
+        input.messages = serde_json::from_str(&format!(
+            r#"[{{"role":"user","content":"{}"}}]"#,
+            "a".repeat(70_000)
+        ))
+        .expect("the oversized messages parse");
+        let outcome = run(&mut input, &Setup::default());
+        assert!(
+            matches!(
+                outcome.error(),
+                InvokeError::Preparation(PreparationError::Prompt(ConversionError::Factory(
+                    FactoryError::InputLimit(_)
+                )))
+            ),
+            "{model}"
+        );
+        assert!(!outcome.optional_params.contains_key("stream"), "{model}");
+        assert!(
+            !outcome.litellm_params.contains_key("custom_prompt_dict"),
+            "{model}"
+        );
+    }
 }
 
 fn classic_defaults() -> Resolved {
@@ -199,6 +211,18 @@ fn cohere_body_shapes() {
         &json(r#"{"message":"caller","k":5,"chat_history":[]}"#)
     );
 
+    // A matching custom template returns no chat history, so the key stays out of the body.
+    let mut input = call(
+        "cohere.command-r-plus",
+        r#"{"max_tokens":3}"#,
+        r#"{"custom_prompt_dict":{"cohere.command-r-plus":{"roles":{"user":{"pre_message":"<","post_message":">"}}}}}"#,
+    );
+    let outcome = run(&mut input, &Setup::default());
+    assert_eq!(
+        outcome.body(),
+        &json(r#"{"message":"<hello>","max_tokens":3}"#)
+    );
+
     let defaults: CohereValues =
         serde_json::from_str(r#"{"preamble":"","seed":0,"max_tokens":7,"return_prompt":false}"#)
             .expect("the cohere defaults parse");
@@ -255,17 +279,21 @@ fn cohere_body_shapes() {
 }
 
 fn family_delegation() {
-    // Claude gets the popped options and the auth field, and filters the field itself.
+    // Claude gets the popped options, the caller's headers and the auth field, and filters the field itself.
     let mut input = call(
         "anthropic.claude-3-5-sonnet-20240620-v1:0",
         r#"{"max_tokens":64,"aws_access_key_id":"AKIAEXAMPLE","stream":true}"#,
         r#"{"custom_prompt_dict":{}}"#,
     );
+    input.headers.insert(
+        "anthropic-beta".to_owned(),
+        "computer-use-2024-10-22".to_owned(),
+    );
     let outcome = run(&mut input, &Setup::default());
     assert_eq!(
         outcome.body(),
         &json(
-            r#"{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"messages":[{"role":"user","content":[{"text":"hello","type":"text"}]}]}"#,
+            r#"{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"messages":[{"role":"user","content":[{"text":"hello","type":"text"}]}],"anthropic_beta":["computer-use-2024-10-22"]}"#,
         )
     );
     assert!(outcome.optional_params.contains_key("aws_access_key_id"));

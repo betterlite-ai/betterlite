@@ -57,6 +57,30 @@
             "optional_params": {
               "stream": true
             }
+          },
+          {
+            "model": "cohere.command-r-plus",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "max_tokens": 3
+            },
+            "litellm_params": {
+              "custom_prompt_dict": {
+                "cohere.command-r-plus": {
+                  "roles": {
+                    "user": {
+                      "pre_message": "<",
+                      "post_message": ">"
+                    }
+                  }
+                }
+              }
+            }
           }
         ]
       }

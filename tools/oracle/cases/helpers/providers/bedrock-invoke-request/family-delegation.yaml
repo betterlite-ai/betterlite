@@ -22,7 +22,7 @@
               "custom_prompt_dict": {}
             },
             "headers": {
-              "x-case": "value"
+              "anthropic-beta": "computer-use-2024-10-22"
             }
           },
           {
