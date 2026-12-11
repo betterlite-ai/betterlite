@@ -80,6 +80,8 @@ description: >-
   B1100 registers routes/key_update.rs as a stub, so fill only crates/betterlite-server/src/routes/key_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/**/tests.rs"
+    - "crates/betterlite-server/src/api/request_intake/tests/startup.rs"
     - "crates/betterlite-server/src/routes/key_regenerate/run.rs"
     - "crates/betterlite-server/src/routes/key_regenerate.rs"
     - "crates/betterlite-server/src/state/auth_key_lookup.rs"
