@@ -1,13 +1,18 @@
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::rates::cost_per_unit;
 use super::{ModelInfo, TokenRateError};
+use crate::decisions::Json;
 use crate::tiered_pricing::Scalar;
 
 // Short idents reuse the names crate::price_fields::values already gave these wire keys.
 macro_rules! deployment_pricing {
-    ($($field:ident: $wire:literal),+ $(,)?) => {
+    (
+        $( $field:ident: $wire:literal, )+
+        [json] tiered_pricing: $tiered_wire:literal,
+        $( $later:ident: $later_wire:literal, )+
+    ) => {
         // The fields of MirroredPricingParams/CustomPricingLiteLLMParams in litellm/types/utils.py, in order.
         #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
         pub struct DeploymentPricing {
@@ -15,6 +20,47 @@ macro_rules! deployment_pricing {
                 #[serde(rename = $wire, skip_serializing_if = "Option::is_none")]
                 pub $field: Option<Decimal>,
             )+
+            #[serde(rename = $tiered_wire, skip_serializing_if = "Option::is_none")]
+            pub tiered_pricing: Option<Decimal>,
+            $(
+                #[serde(rename = $later_wire, skip_serializing_if = "Option::is_none")]
+                pub $later: Option<Decimal>,
+            )+
+        }
+
+        // The same keys a deployment's litellm_params writes, typed by V so a config view reads the file's own scalar.
+        #[derive(Debug, Deserialize)]
+        pub struct DeploymentPricingInput<V> {
+            $(
+                #[serde(rename = $wire)]
+                pub $field: Option<V>,
+            )+
+            // LiteLLM reads tiered_pricing as a list of tables, which never becomes one Decimal rate.
+            #[serde(rename = $tiered_wire)]
+            pub tiered_pricing: Option<Json>,
+            $(
+                #[serde(rename = $later_wire)]
+                pub $later: Option<V>,
+            )+
+        }
+
+        impl<V> DeploymentPricingInput<V> {
+            pub const PRICE_WIRE_NAMES: &[&str] = &[$($wire,)+ $($later_wire,)+];
+
+            pub fn into_pricing<F, E>(self, mut price: F) -> Result<DeploymentPricing, E>
+            where
+                F: FnMut(&'static str, Option<V>) -> Result<Option<Decimal>, E>,
+            {
+                Ok(DeploymentPricing {
+                    $(
+                        $field: price($wire, self.$field)?,
+                    )+
+                    tiered_pricing: None,
+                    $(
+                        $later: price($later_wire, self.$later)?,
+                    )+
+                })
+            }
         }
 
         fn fill_deployment_pricing(
@@ -24,6 +70,14 @@ macro_rules! deployment_pricing {
             $(
                 if !matches!(deployment.get($wire), None | Some(Scalar::Null)) {
                     pricing.$field = cost_per_unit(deployment, $wire, None)?;
+                }
+            )+
+            if !matches!(deployment.get($tiered_wire), None | Some(Scalar::Null)) {
+                pricing.tiered_pricing = cost_per_unit(deployment, $tiered_wire, None)?;
+            }
+            $(
+                if !matches!(deployment.get($later_wire), None | Some(Scalar::Null)) {
+                    pricing.$later = cost_per_unit(deployment, $later_wire, None)?;
                 }
             )+
             Ok(())
@@ -38,7 +92,7 @@ deployment_pricing!(
     output_character: "output_cost_per_character",
     cache_read_input_token: "cache_read_input_token_cost",
     cache_write_input_token: "cache_creation_input_token_cost",
-    tiered_pricing: "tiered_pricing",
+    [json] tiered_pricing: "tiered_pricing",
     per_second: "cost_per_second",
     input_second: "input_cost_per_second",
     output_second: "output_cost_per_second",
