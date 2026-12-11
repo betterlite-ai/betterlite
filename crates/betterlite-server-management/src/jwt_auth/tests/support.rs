@@ -9,8 +9,7 @@ use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome};
 use betterlite_auth::auth_backend_dispatch::ports::{
     AgentIdentity, AuthBackend, AuthError, AuthenticatedKey, ClaimsVerification, IdentityEvidence,
-    JwtKeyMapping, MappingOutcome, ModelFacts, ModelRequest, ModelResolver, PendingAutoRegister,
-    RegistrationIdentity, RequestContext, UserBudgets,
+    ModelFacts, ModelRequest, ModelResolver, RequestContext, UserBudgets,
 };
 use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
 use betterlite_auth::auth_cache::AuthCacheError;
