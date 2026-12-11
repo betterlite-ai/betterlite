@@ -347,6 +347,21 @@ async fn partial_db_failure() {
 }
 
 #[tokio::test]
+async fn json_text_columns_store_documents() {
+    let harness = Harness::new().await;
+    let returned = harness
+        .run(r#"{"key":"stored-hash","router_settings":{"num_retries":2},"budget_limits":[]}"#)
+        .await
+        .unwrap();
+    let stored = harness.database.key_row("stored-hash").await.unwrap();
+    harness.database.close().await;
+    let settings: JsonData = serde_json::from_str(r#"{"num_retries":2}"#).unwrap();
+    assert_eq!(returned.get("router_settings"), Some(&settings));
+    assert_eq!(stored.get("router_settings"), Some(&settings));
+    assert_eq!(stored.get("budget_limits"), Some(&JsonData::Null));
+}
+
+#[tokio::test]
 async fn team_all_active() {
     let database = TestDatabase::start().await;
     database
