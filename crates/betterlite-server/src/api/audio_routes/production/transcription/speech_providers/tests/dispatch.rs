@@ -19,7 +19,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use crate::api::audio_routes::calls::{AudioCalls as _, SpeechCallInput, TranscriptionCallInput};
 use crate::api::audio_routes::production::ProductionCalls;
@@ -62,11 +62,12 @@ async fn respond(State(upstream): State<Upstream>, request: Request) -> Response
         .unwrap()
 }
 
-async fn serve(upstream: Upstream) -> (String, JoinHandle<()>) {
+async fn serve(upstream: Upstream) -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let router = Router::new().fallback(respond).with_state(upstream);
-    let server = tokio::spawn(async move {
+    let mut server = JoinSet::new();
+    server.spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
     (base, server)
@@ -123,7 +124,7 @@ async fn speech_providers_live_speech(
         body: "audio",
         media: "audio/mpeg",
     };
-    let (base, server) = serve(upstream.clone()).await;
+    let (base, mut server) = serve(upstream.clone()).await;
     let operations = calls(&base, model);
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -145,7 +146,7 @@ async fn speech_providers_live_speech(
     let bytes: Vec<u8> = chunks.into_iter().flat_map(Result::unwrap).collect();
     assert_eq!(bytes, b"audio");
     assert_speech_request(&upstream, model, path, header, expected);
-    server.abort();
+    server.shutdown().await;
 }
 
 fn assert_speech_request(
@@ -174,6 +175,7 @@ fn assert_speech_request(
                 .contains("/eu-west-1/polly/aws4_request")
         );
     }
+    drop(captured);
 }
 
 #[rstest]
@@ -201,7 +203,7 @@ async fn speech_providers_live_transcription(
         body,
         media: "application/json",
     };
-    let (base, server) = serve(upstream.clone()).await;
+    let (base, mut server) = serve(upstream.clone()).await;
     let operations = calls(&base, model);
     let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -218,16 +220,19 @@ async fn speech_providers_live_transcription(
         .await
         .unwrap();
     assert_eq!(reply.response.text.as_deref(), Some("hello"));
-    let captured = upstream.calls.lock().unwrap();
-    let first = captured.first().unwrap();
-    assert_eq!(first.path, path);
-    assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
-    if model.starts_with("elevenlabs/") {
-        assert!(
-            str::from_utf8(&first.body)
-                .unwrap()
-                .contains("language_code")
-        );
+    {
+        let captured = upstream.calls.lock().unwrap();
+        let first = captured.first().unwrap();
+        assert_eq!(first.path, path);
+        assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
+        if model.starts_with("elevenlabs/") {
+            assert!(
+                str::from_utf8(&first.body)
+                    .unwrap()
+                    .contains("language_code")
+            );
+        }
+        drop(captured);
     }
-    server.abort();
+    server.shutdown().await;
 }

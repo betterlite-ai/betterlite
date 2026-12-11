@@ -7,7 +7,6 @@ mod soniox;
 mod speech_providers;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -149,20 +148,18 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         self.mappers.select(provider, config)
     }
 
-    fn transcribe(
+    async fn transcribe(
         &self,
         target: TranscriptionTarget<'_>,
-    ) -> impl Future<Output = Result<TranscriptionAnswer, Self::Error>> + Send {
-        async move {
-            match target {
-                TranscriptionTarget::OpenAi(operation) => http::openai(self, operation).await,
-                TranscriptionTarget::Native(operation) => http::native(self, operation).await,
-                TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
-                TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,
-                TranscriptionTarget::Azure(_)
-                | TranscriptionTarget::Bedrock(_)
-                | TranscriptionTarget::Watsonx(_) => Err(DispatchFailure::Unsupported),
-            }
+    ) -> Result<TranscriptionAnswer, Self::Error> {
+        match target {
+            TranscriptionTarget::OpenAi(operation) => http::openai(self, operation).await,
+            TranscriptionTarget::Native(operation) => http::native(self, operation).await,
+            TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
+            TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,
+            TranscriptionTarget::Azure(_)
+            | TranscriptionTarget::Bedrock(_)
+            | TranscriptionTarget::Watsonx(_) => Err(DispatchFailure::Unsupported),
         }
     }
 }
@@ -174,10 +171,7 @@ impl ClientSource for ServerTranscription<'_> {
     }
 }
 
-pub(super) fn logging(
-    server: &ServerTranscription<'_>,
-    model: &str,
-) -> Result<LoggingState, DispatchFailure> {
+fn logging(server: &ServerTranscription<'_>, model: &str) -> Result<LoggingState, DispatchFailure> {
     call_logging(server.state, "atranscription", model).map_err(|error| DispatchFailure::Provider {
         status: None,
         message: error.to_string(),

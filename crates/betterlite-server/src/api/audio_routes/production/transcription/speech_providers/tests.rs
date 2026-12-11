@@ -19,6 +19,7 @@ use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
 use betterlite_provider::provider::{Adapter as _, speech_providers::SpeechProviders};
+use http::header::CONTENT_TYPE;
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -83,7 +84,7 @@ fn assert_hosted_response_formats(config: &HostedVllmTranscription) {
         .transform_audio_response(&UpstreamResponse {
             status: 200,
             headers: http::HeaderMap::from_iter([(
-                http::header::CONTENT_TYPE,
+                CONTENT_TYPE,
                 http::HeaderValue::from_static("application/json"),
             )]),
             body: br#"{"text":"decoded JSON"}"#.to_vec(),
@@ -150,24 +151,24 @@ fn speech_providers_hosted_json_rejects_malformed_and_empty_replies() {
     let malformed = UpstreamResponse {
         status: 200,
         headers: http::HeaderMap::from_iter([(
-            http::header::CONTENT_TYPE,
+            CONTENT_TYPE,
             http::HeaderValue::from_static("application/json"),
         )]),
         body: b"invalid json".to_vec(),
     };
-    assert!(config.transform_audio_response(&malformed).is_err());
+    config.transform_audio_response(&malformed).unwrap_err();
     let empty = UpstreamResponse {
         status: 200,
         headers: http::HeaderMap::new(),
         body: b"{}".to_vec(),
     };
-    assert!(config.transform_audio_response(&empty).is_err());
+    config.transform_audio_response(&empty).unwrap_err();
     let invalid_utf8 = UpstreamResponse {
         status: 200,
         headers: http::HeaderMap::new(),
         body: vec![0xff_u8],
     };
-    assert!(config.transform_audio_response(&invalid_utf8).is_err());
+    config.transform_audio_response(&invalid_utf8).unwrap_err();
 }
 
 #[rstest]

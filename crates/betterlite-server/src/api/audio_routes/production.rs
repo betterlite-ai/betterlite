@@ -55,8 +55,8 @@ pub(crate) struct ProductionCalls {
 #[async_trait]
 impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let (deployment, model) = route(&self.executor, call.model, SPEECH_PROVIDERS)?;
-        if let Some(model) = model {
+        let (deployment, openai_model) = route(&self.executor, call.model, SPEECH_PROVIDERS)?;
+        if let Some(model) = openai_model {
             let request = SpeechRequest {
                 model,
                 input: call.input,
@@ -78,8 +78,9 @@ impl AudioCalls for ProductionCalls {
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let (deployment, model) = route(&self.executor, call.model, TRANSCRIPTION_PROVIDERS)?;
-        match model {
+        let (deployment, openai_model) =
+            route(&self.executor, call.model, TRANSCRIPTION_PROVIDERS)?;
+        match openai_model {
             None => transcription::transcription(self.state.as_ref(), call, deployment).await,
             Some(model) => openai_transcription(&self.executor, deployment, model, call).await,
         }
