@@ -85,6 +85,25 @@ fn nadir_uses_only_its_explicit_key() {
 }
 
 #[test]
+fn ovhcloud_chat_maps_the_parent_parameter_list() {
+    let selected = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
+        &[("OVHCLOUD_API_BASE", "https://ovh.test/v1")],
+        r#"{"model":"ovh-model"}"#,
+    );
+    let prepared = chat(
+        "ovhcloud",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"temperature":0.5}"#,
+        false,
+    );
+    assert_eq!(
+        body(&prepared).get("temperature"),
+        Some(&serde_json::from_str::<Json>("0.5").unwrap())
+    );
+}
+
+#[test]
 fn moonshot_drops_temperature_for_a_reasoning_model() {
     let selected = deployment_with_catalog(
         "",
