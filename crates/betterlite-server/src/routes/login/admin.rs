@@ -21,11 +21,13 @@ use uuid::Uuid;
 
 pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginError> {
     let caller_auth = admin_identity()?;
+    let hashing = Arc::clone(&state.hashing);
+    let breach = Arc::clone(&state.breach);
     Ok(PostgresUserUpdates {
         store: state.store.as_ref().map(Arc::clone),
         policy: state.server.config.sections.password_policy.clone(),
-        hashing: Arc::clone(&state.hashing),
-        breach: Arc::clone(&state.breach),
+        hashing,
+        breach,
         flags: FeatureFlags {
             otel_v2_enabled: false,
         },
