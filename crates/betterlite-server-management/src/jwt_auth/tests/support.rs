@@ -720,3 +720,39 @@ pub(super) fn managed_backend(
     backend.agents = Some(agents as Arc<dyn AgentIdentity>);
     backend
 }
+
+// The managed backend and both recorders the admission tests inspect.
+pub(super) fn managed_setup(
+    settings: &Settings,
+    mode: Option<ManagedAgentMode>,
+    trusted: bool,
+) -> (Backend, Arc<RecordingAgents>, Arc<RecordingTeam>) {
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(mode.map(managed_agent)));
+    let backend = managed_backend(
+        settings,
+        verified(USER_CLAIMS, settings),
+        trusted,
+        Arc::clone(&agents),
+        team.clone(),
+    );
+    (backend, agents, team)
+}
+
+// A managed refusal: an Http auth failure whose detail and status the caller names.
+pub(super) fn expect_managed_denial(error: AuthError, detail: &str) {
+    let AuthError::Failure(failure) = error else {
+        panic!("a managed denial is an auth failure");
+    };
+    match *failure {
+        AuthFailure::Http {
+            detail: seen,
+            status_code,
+            ..
+        } => {
+            assert_eq!(seen, detail);
+            assert_eq!(status_code, 403);
+        }
+        other => panic!("expected the managed denial, got {other:?}"),
+    }
+}

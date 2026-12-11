@@ -55,7 +55,7 @@ pub async fn resolve_claim_identity(
         .iter()
         .any(|scope| scope.json.as_str() == Some(settings.routes.admin_jwt_scope.as_str()));
     let request = ObjectRequest {
-        user_id: user_id.clone(),
+        user_id,
         user_email: info.user_email.clone(),
         valid_user_email: info.valid_user_email,
         user_id_upsert: Some(false),
@@ -64,12 +64,24 @@ pub async fn resolve_claim_identity(
         end_user_id: None,
         team_id: None,
     };
+    objects_identity(claims, &request, readers, agent_id, is_admin).await
+}
+
+// The object read _resolve_claim_identity performs once the claims named an id and its admin role.
+async fn objects_identity(
+    claims: &JwtClaims<'_>,
+    request: &ObjectRequest,
+    readers: &ObjectReaders,
+    agent_id: Option<String>,
+    is_admin: bool,
+) -> Result<ClaimIdentity, Box<AuthFailure>> {
+    let user_id = request.user_id.clone();
     let reads = ObjectReads {
         orgs: readers.orgs.as_ref(),
         identity: readers.identity.as_ref(),
         end_users: readers.end_users.as_ref(),
     };
-    match get_objects(&request, &reads, &claims.settings).await {
+    match get_objects(request, &reads, &claims.settings).await {
         Ok(objects) => Ok(ClaimIdentity {
             user_id: if is_admin {
                 user_id

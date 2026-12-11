@@ -60,28 +60,13 @@ impl Slot {
 fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     let settings = Arc::new(state.jwt_permissions.settings.clone());
     let claims = ClaimSettings::from_config(&settings);
-    let verifier = state
-        .jwt_verification
-        .verifier
-        .clone()
-        .ok_or_else(|| errors::missing(VERIFIER_MISSING))?;
-    let resolver = state
-        .jwt_keys
-        .resolver
-        .clone()
-        .ok_or_else(|| errors::missing(KEYS_MISSING))?;
-    let authentication: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
-        verifier,
-        source: resolver,
-        settings: claims.clone(),
-        oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
-    });
+    let authenticator = authentication(state, &settings, claims.clone())?;
     let permissions = role_permissions(state.jwt_permissions.role_permissions.as_deref())
         .map_err(|error| errors::missing(&error.to_string()))?;
     let backend = Backend {
         settings: Arc::clone(&settings),
         claims,
-        authentication: Arc::clone(&authentication),
+        authentication: Arc::clone(&authenticator),
         agents: None,
         agent_lookup: None,
         team: Arc::new(MissingTeamStage),
@@ -94,7 +79,7 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     let mapping = mapping(state, &settings)?;
     let verification = mapping
         .as_ref()
-        .map(|_mapping| Arc::new(VerificationPort(authentication)) as Arc<dyn ClaimsVerification>);
+        .map(|_mapping| Arc::new(VerificationPort(authenticator)) as Arc<dyn ClaimsVerification>);
     Ok(Ports {
         backend: Some(Arc::new(backend)),
         mapping,
@@ -105,6 +90,31 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
         models: None,
         budgets: None,
     })
+}
+
+// The dispatch's Authenticator: the configured verifier, the JWKS resolver it reads and the claim settings.
+fn authentication(
+    state: &Arc<ServerState>,
+    settings: &Settings,
+    claims: ClaimSettings,
+) -> Result<Arc<dyn Authenticator>, Box<AuthFailure>> {
+    let verifier = state
+        .jwt_verification
+        .verifier
+        .clone()
+        .ok_or_else(|| errors::missing(VERIFIER_MISSING))?;
+    let resolver = state
+        .jwt_keys
+        .resolver
+        .clone()
+        .ok_or_else(|| errors::missing(KEYS_MISSING))?;
+    let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
+        verifier,
+        source: resolver,
+        settings: claims,
+        oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
+    });
+    Ok(authenticator)
 }
 
 // B766's mapping runs over the services its slot owns; a configured mapping without them is a named refusal.

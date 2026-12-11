@@ -21,10 +21,10 @@ use secrecy::SecretString;
 
 use self::support::{
     ADMIN_CLAIMS, FakeCache, IdentityAnswer, MAPPED_CLAIMS, MAPPER_CACHE_KEY, NoEndUsers, NoOrgs,
-    OPAQUE, PRESENTED, ROUTE, RecordingAgents, RecordingBackend, RecordingBudgets,
-    RecordingIdentity, RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated,
-    claims_settings, context, dispatch_settings, failing_mapping, jwt_authentication, jwt_backend,
-    jwt_dispatch, jwt_flags, key_view, managed_agent, managed_backend, mapping, override_for,
+    OPAQUE, PRESENTED, ROUTE, RecordingBackend, RecordingBudgets, RecordingIdentity,
+    RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated, claims_settings,
+    context, dispatch_settings, expect_managed_denial, failing_mapping, jwt_authentication,
+    jwt_backend, jwt_dispatch, jwt_flags, key_view, managed_setup, mapping, override_for,
     tenant_result, verification_port, verified,
 };
 use super::identity::{ObjectReaders, resolve_claim_identity};
@@ -525,17 +525,8 @@ async fn claim_identity_refuses_a_gone_user_for_a_non_admin() {
 #[tokio::test]
 async fn managed_agent_requires_a_trusted_issuer() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
-        ManagedAgentMode::Delegated,
-    ))));
-    let backend = managed_backend(
-        &settings,
-        verified(USER_CLAIMS, &settings),
-        false,
-        Arc::clone(&agents),
-        team.clone(),
-    );
+    let (backend, agents, team) =
+        managed_setup(&settings, Some(ManagedAgentMode::Delegated), false);
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
@@ -548,23 +539,10 @@ async fn managed_agent_requires_a_trusted_issuer() {
     else {
         panic!("an untrusted managed issuer must not authenticate");
     };
-    let AuthError::Failure(failure) = error else {
-        panic!("a managed denial is an auth failure");
-    };
-    match *failure {
-        AuthFailure::Http {
-            detail,
-            status_code,
-            ..
-        } => {
-            assert_eq!(
-                detail,
-                "Managed agents require trusted JWT issuer and audience validation"
-            );
-            assert_eq!(status_code, 403);
-        }
-        other => panic!("expected the issuer denial, got {other:?}"),
-    }
+    expect_managed_denial(
+        error,
+        "Managed agents require trusted JWT issuer and audience validation",
+    );
     assert_eq!(team.call_count(), 0);
     assert_eq!(agents.recorded(), 0);
 }
@@ -573,17 +551,7 @@ async fn managed_agent_requires_a_trusted_issuer() {
 #[tokio::test]
 async fn managed_agent_route_is_admitted() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
-        ManagedAgentMode::Delegated,
-    ))));
-    let backend = managed_backend(
-        &settings,
-        verified(USER_CLAIMS, &settings),
-        true,
-        Arc::clone(&agents),
-        team.clone(),
-    );
+    let (backend, agents, team) = managed_setup(&settings, Some(ManagedAgentMode::Delegated), true);
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
@@ -604,17 +572,7 @@ async fn managed_agent_route_is_admitted() {
 #[tokio::test]
 async fn managed_agent_route_is_refused() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
-        ManagedAgentMode::Delegated,
-    ))));
-    let backend = managed_backend(
-        &settings,
-        verified(USER_CLAIMS, &settings),
-        true,
-        Arc::clone(&agents),
-        team.clone(),
-    );
+    let (backend, agents, team) = managed_setup(&settings, Some(ManagedAgentMode::Delegated), true);
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
@@ -631,23 +589,10 @@ async fn managed_agent_route_is_refused() {
     else {
         panic!("a managed agent outside its routes must not authenticate");
     };
-    let AuthError::Failure(failure) = error else {
-        panic!("a managed denial is an auth failure");
-    };
-    match *failure {
-        AuthFailure::Http {
-            detail,
-            status_code,
-            ..
-        } => {
-            assert_eq!(
-                detail,
-                "Agent identities can only access inference and agent discovery routes"
-            );
-            assert_eq!(status_code, 403);
-        }
-        other => panic!("expected the route denial, got {other:?}"),
-    }
+    expect_managed_denial(
+        error,
+        "Agent identities can only access inference and agent discovery routes",
+    );
     assert_eq!(team.call_count(), 0);
     assert_eq!(agents.recorded(), 0);
 }
@@ -656,17 +601,8 @@ async fn managed_agent_route_is_refused() {
 #[tokio::test]
 async fn autonomous_managed_agent_skips_the_team_stage() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
-        ManagedAgentMode::Autonomous,
-    ))));
-    let backend = managed_backend(
-        &settings,
-        verified(USER_CLAIMS, &settings),
-        true,
-        Arc::clone(&agents),
-        team.clone(),
-    );
+    let (backend, agents, team) =
+        managed_setup(&settings, Some(ManagedAgentMode::Autonomous), true);
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
@@ -688,15 +624,7 @@ async fn autonomous_managed_agent_skips_the_team_stage() {
 #[tokio::test]
 async fn unmanaged_jwt_skips_the_agent_port() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
-    let agents = Arc::new(RecordingAgents::new(None));
-    let backend = managed_backend(
-        &settings,
-        verified(USER_CLAIMS, &settings),
-        false,
-        Arc::clone(&agents),
-        team.clone(),
-    );
+    let (backend, agents, team) = managed_setup(&settings, None, false);
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
