@@ -15,6 +15,7 @@ steps:
 - request:
     method: POST
     path: /v2/login
+    headers: {}
     body:
       fixture: nlp-cloud-stream.bin
       content_type: application/json
