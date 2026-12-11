@@ -6,6 +6,7 @@ use std::sync::Arc;
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_backend_dispatch::ports::{AgentIdentity as _, AuthError};
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_config::loader::ConfigLoader;
@@ -131,4 +132,17 @@ async fn agent_identity_record_denial_is_403() {
         failure.message,
         "Agent authentication requires a binding revision"
     );
+}
+
+#[tokio::test]
+async fn agent_identity_untyped_claims_are_internal_errors() {
+    let identity = StoreAgentIdentity {
+        client: None,
+        cache: None,
+    };
+    let error = identity.resolve(&verified_claims("[1]")).await.unwrap_err();
+    let AuthError::Failure(failure) = error else {
+        panic!("untyped claims are an internal failure");
+    };
+    assert_eq!(as_proxy_exception(&failure).exception().code, "500");
 }
