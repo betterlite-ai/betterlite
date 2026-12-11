@@ -29,6 +29,7 @@ use tracing::subscriber::set_default;
 use uuid::Uuid;
 
 use super::{ChatError, ChatExecutor};
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
@@ -249,6 +250,69 @@ async fn a_deployment_effort_reaches_the_upstream_body(
     let upstream: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     let observed = upstream.get("reasoning_effort").and_then(Value::as_str);
     assert_eq!(observed, expected);
+}
+
+async fn sent_with_deployment_params(params: &str, body: &str) -> Value {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{params}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_deployments_temperature_and_max_tokens_reach_the_upstream_body() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[]}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.2,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+#[tokio::test]
+async fn the_requests_temperature_wins_and_the_deployments_max_tokens_still_applies() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[],"temperature":0.9}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.9,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+fn merged_with_thinking(effort: Option<&str>) -> ChatRequest {
+    let entries = "[{model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, thinking: {type: enabled, budget_tokens: 1024}}}]";
+    let deployments = resolved_deployments(entries);
+    let body = effort.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    merged_request(&deployments[0], &request)
+}
+
+#[test]
+fn a_request_effort_drops_the_deployments_thinking() {
+    let merged = merged_with_thinking(Some("high"));
+    assert_eq!(merged.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(merged.passthrough.get("thinking"), None);
+}
+
+#[test]
+fn without_a_request_effort_the_deployments_thinking_is_merged() {
+    let merged = merged_with_thinking(None);
+    let expected =
+        serde_json::from_str::<Value>(r#"{"type":"enabled","budget_tokens":1024}"#).unwrap();
+    assert_eq!(merged.passthrough.get("thinking"), Some(&expected));
 }
 
 #[rstest]
