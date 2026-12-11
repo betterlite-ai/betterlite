@@ -1,0 +1,15 @@
+kind: helper
+name: cyberark-config-empty-api-key-needs-certificate-pair
+call:
+  b1648:
+    environment:
+      CYBERARK_API_BASE: "https://boot.example"
+    steps:
+      - {method: POST, role: admin, body: '{}'}
+      - {method: POST, role: admin, body: '{"cyberark_api_key":"new-key"}'}
+      - {method: POST, role: admin, body: '{"cyberark_api_base":""}'}
+      - {method: POST, role: admin, body: '{"cyberark_api_key":""}'}
+      - {method: POST, role: admin, body: '{"client_cert":"/etc/conjur/client.pem","client_key":"/etc/conjur/client.key"}'}
+      - {method: POST, probe: true, role: admin}
+env: {}
+compare: {ignore: []}
