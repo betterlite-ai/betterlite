@@ -43,7 +43,7 @@ pub struct FixtureSeed {
     #[serde(default)]
     pub access_groups: Vec<AccessGroupRow>,
     #[serde(default)]
-    pub jwt_mappings: Vec<JwtMapping>,
+    pub jwt_mappings: Vec<JwtMappingRow>,
     #[serde(default)]
     pub daily_usage: Option<Vec<DailyUsageRow>>,
     #[serde(default)]
@@ -184,6 +184,17 @@ pub struct JwtMapping {
     pub user_id: String,
 }
 
+// subject is LiteLLM's jwt_claim_value; the owner's first key in the seed is the token the row maps to
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtMappingRow {
+    pub subject: String,
+    pub user_id: String,
+    pub jwt_claim_name: String,
+    pub jwt_issuer: String,
+    pub is_active: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallerRole {
@@ -196,26 +207,8 @@ pub enum CallerRole {
     Customer,
 }
 
-impl CallerRole {
-    #[must_use]
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::ProxyAdmin => "proxy_admin",
-            Self::ProxyAdminViewer => "proxy_admin_viewer",
-            Self::OrgAdmin => "org_admin",
-            Self::InternalUser => "internal_user",
-            Self::InternalUserViewer => "internal_user_viewer",
-            Self::Team => "team",
-            Self::Customer => "customer",
-        }
-    }
-}
-
 impl FixtureSeed {
     pub fn validate(&self) -> Result<(), FixtureError> {
-        if !self.jwt_mappings.is_empty() {
-            return Err(FixtureError::UnsupportedJwtMappings);
-        }
         self.validate_identities()?;
         let mut roles = BTreeMap::new();
         for key in &self.keys {
@@ -264,7 +257,13 @@ impl FixtureSeed {
             "access group name",
         )?;
         unique(
-            self.jwt_mappings.iter().map(|row| row.subject.as_str()),
+            self.jwt_mappings.iter().map(|row| {
+                (
+                    row.jwt_issuer.as_str(),
+                    row.jwt_claim_name.as_str(),
+                    row.subject.as_str(),
+                )
+            }),
             "JWT mapping",
         )?;
         Ok(())

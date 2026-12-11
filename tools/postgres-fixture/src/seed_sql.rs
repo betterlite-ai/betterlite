@@ -8,7 +8,7 @@ use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
-    seed::{CallerRole, FixtureSeed, TeamRow},
+    seed::{CallerRole, FixtureSeed, JwtMappingRow, TeamRow},
     sql::BASELINE,
 };
 
@@ -60,6 +60,8 @@ const ROLE_UPDATE: &str =
 
 const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
 
+const JWT_MAPPING_INSERT: &str = "INSERT INTO \"LiteLLM_JWTKeyMapping\" (\"id\",\"jwt_issuer\",\"jwt_claim_name\",\"jwt_claim_value\",\"token\",\"is_active\") VALUES ($1,$2,$3,$4,$5,$6)";
+
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
@@ -68,6 +70,7 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.budgets, BUDGET_INSERT, budget_id, max_budget, soft_budget, user_id, user_id);
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
+    seed_jwt_mappings(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
@@ -145,7 +148,8 @@ async fn seed_pinned_columns(client: &Client, seed: &FixtureSeed) -> Result<(), 
 }
 
 pub(crate) async fn schema_statements(seed: &FixtureSeed) -> Result<Vec<String>, FixtureError> {
-    if seed.dashboard.is_some() {
+    // the baseline schema has no jwt key mapping table, so a seed with mappings rides the pinned migrations
+    if seed.dashboard.is_some() || !seed.jwt_mappings.is_empty() {
         return Ok(pinned_schema::statements().await?);
     }
     if seed.daily_usage.is_some() || seed.finops.is_some() {
@@ -193,6 +197,61 @@ async fn seed_organization_memberships(
         .await?;
     }
     Ok(())
+}
+
+async fn seed_jwt_mappings(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
+    for (index, mapping) in seed.jwt_mappings.iter().enumerate() {
+        let hash = owner_key_hash(seed, &mapping.user_id)?;
+        insert_jwt_mapping(client, index, mapping, &hash).await?;
+    }
+    Ok(())
+}
+
+// a mapping points at its owner's first seeded key, so the hashed token it names exists before the row
+fn owner_key_hash(seed: &FixtureSeed, user_id: &str) -> Result<String, FixtureError> {
+    let key = seed
+        .keys
+        .iter()
+        .find(|key| key.user_id == user_id)
+        .ok_or_else(|| FixtureError::MissingReference {
+            relation: "JWT mapping",
+            kind: "key",
+            identity: user_id.to_owned(),
+        })?;
+    Ok(FixtureSeed::key_hash(key.token.expose_secret()))
+}
+
+async fn insert_jwt_mapping(
+    client: &Client,
+    index: usize,
+    mapping: &JwtMappingRow,
+    hash: &str,
+) -> Result<(), FixtureError> {
+    let id = format!("jwt-mapping-{index}");
+    let params: &[&(dyn ToSql + Sync)] = &[
+        &id,
+        &mapping.jwt_issuer,
+        &mapping.jwt_claim_name,
+        &mapping.subject,
+        &hash,
+        &mapping.is_active,
+    ];
+    execute(client, JWT_MAPPING_INSERT, params).await
+}
+
+impl CallerRole {
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::ProxyAdmin => "proxy_admin",
+            Self::ProxyAdminViewer => "proxy_admin_viewer",
+            Self::OrgAdmin => "org_admin",
+            Self::InternalUser => "internal_user",
+            Self::InternalUserViewer => "internal_user_viewer",
+            Self::Team => "team",
+            Self::Customer => "customer",
+        }
+    }
 }
 
 async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
