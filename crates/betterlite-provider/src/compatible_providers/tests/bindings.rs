@@ -99,6 +99,8 @@ async fn host_binding_preserves_endpoint_headers_and_body(
         r#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2}"#,
     );
     assert_eq!(prepared.http.url.path(), path);
+    // the deployment's own base wins over the provider default the identity would otherwise resolve
+    assert_eq!(prepared.http.url.host_str(), Some("mock.test"));
     assert_eq!(
         prepared.http.headers.get("authorization").unwrap(),
         "Bearer fixture-secret"
