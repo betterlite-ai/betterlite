@@ -1,0 +1,7 @@
+model_list:
+  - model_name: bedrock-invoke-unrelated
+    litellm_params:
+      model: bedrock/ai21.j2
+      bedrock_invoke_request_extra: 4
+litellm_settings:
+  cohere_unknown: true
