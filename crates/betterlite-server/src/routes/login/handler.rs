@@ -4,7 +4,7 @@ use crate::state::auth_key_lookup::Slot;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, header, request::Parts};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoRuntime, is_provider_configured};
 use betterlite_auth::trusted_network::request::NetworkRequest;
 use betterlite_redis::redis_cache::RedisCache;
@@ -17,12 +17,12 @@ use betterlite_server_management::login_routes::flow::{
 };
 use betterlite_server_management::login_throttle::redis::{LoginRedis, RedisLogin};
 use betterlite_server_management::login_throttle::throttle::LoginThrottle;
+use betterlite_server_management::password_login::PasswordLogin;
 use betterlite_server_management::password_login::admin::AdminUpdate;
 use betterlite_server_management::password_login::error::rejection;
 use betterlite_server_management::password_login::maintenance::Maintenance;
 use betterlite_server_management::password_login::ports::LoginRows;
 use betterlite_server_management::password_login::postgres::PostgresLoginRows;
-use betterlite_server_management::password_login::{PasswordAuthenticator, PasswordLogin};
 use betterlite_server_management::sso_pkce::OsEntropy;
 use betterlite_server_management::user_update::service::UpdateSettings;
 use betterlite_server_management::user_update::store::PostgresUserUpdates;
@@ -96,7 +96,9 @@ async fn dispatch(state: &LoginState, parts: &Parts, route: Route, bytes: &[u8])
             .map(|cookie| cookie.value_trimmed().as_bytes()),
         network,
     };
-    respond(state, context, bytes).await
+    respond(state, context, bytes)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
 }
 
 fn return_cookie(headers: &HeaderMap) -> Option<Cookie<'_>> {
@@ -110,55 +112,56 @@ fn return_cookie(headers: &HeaderMap) -> Option<Cookie<'_>> {
         .last()
 }
 
-async fn respond(state: &LoginState, context: RequestContext<'_>, bytes: &[u8]) -> Response {
+async fn respond(
+    state: &LoginState,
+    context: RequestContext<'_>,
+    bytes: &[u8],
+) -> Result<Response, RouteError> {
     let _installed = Slot::install(&state.server).await;
-    let effects = match admin::effects(state) {
-        Ok(effects) => effects,
-        Err(error) => return RouteError::Login(error).into_response(),
-    };
+    let effects = admin::effects(state)?;
     let rows = state
         .store
         .as_deref()
         .map(|store| PostgresLoginRows { store });
     let reader = rows.as_ref().map(|row| -> &dyn LoginRows { row });
     let auth = service(state, &effects, reader);
-    run_flow(state, context, bytes, &auth).await
-}
-
-async fn run_flow(
-    state: &LoginState,
-    context: RequestContext<'_>,
-    bytes: &[u8],
-    auth: &dyn PasswordAuthenticator,
-) -> Response {
-    let settings = &state.server.config.sections;
-    let Ok(remote) = state
-        .redis
-        .get_or_try_init(|| redis::build(&state.server))
-        .await
-    else {
-        return RouteError::Proxy(Box::new(rejection(500, "None", "Login cache unavailable.")))
-            .into_response();
-    };
-    let mut runtime = state.throttle.clone();
-    runtime.redis = remote
-        .as_ref()
-        .map(|cache| -> Arc<dyn LoginRedis> { Arc::new(RedisLogin::new(Arc::clone(cache))) });
-    let throttle =
-        LoginThrottle::from_request(&context.network, &settings.login_throttle, &runtime);
+    let (remote, throttle) = login_runtime(state, &context.network).await?;
     let local = Slot::composed(&state.server.auth_key_lookup).map_or_else(
         || Arc::clone(&state.cache),
         |composed| Arc::clone(&composed.cache),
     );
     let flow = Flow::<RedisCache, _, _> {
-        settings: &settings.login_return,
+        settings: &state.server.config.sections.login_return,
         trusted: &state.server.trusted_network.settings,
         urls: &state.urls,
-        redis: remote.as_deref(),
+        redis: remote,
         local: local.as_ref(),
         entropy: &OsEntropy,
     };
-    flow.handle(context, bytes, auth, &throttle).await
+    Ok(flow.handle(context, bytes, &auth, &throttle).await)
+}
+
+async fn login_runtime<'state>(
+    state: &'state LoginState,
+    network: &NetworkRequest<'_>,
+) -> Result<(Option<&'state RedisCache>, LoginThrottle), RouteError> {
+    let remote = state
+        .redis
+        .get_or_try_init(|| redis::build(&state.server))
+        .await
+        .map_err(|_error| {
+            RouteError::Proxy(Box::new(rejection(500, "None", "Login cache unavailable.")))
+        })?;
+    let mut runtime = state.throttle.clone();
+    runtime.redis = remote
+        .as_ref()
+        .map(|cache| -> Arc<dyn LoginRedis> { Arc::new(RedisLogin::new(Arc::clone(cache))) });
+    let throttle = LoginThrottle::from_request(
+        network,
+        &state.server.config.sections.login_throttle,
+        &runtime,
+    );
+    Ok((remote.as_deref(), throttle))
 }
 
 fn service<'state>(
