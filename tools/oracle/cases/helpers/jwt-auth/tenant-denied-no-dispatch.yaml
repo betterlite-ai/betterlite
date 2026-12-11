@@ -3,7 +3,6 @@ name: jwt-auth-tenant-denied-no-dispatch
 call:
   jwt_auth:
     token: scripted-user-jwt
-    is_proxy_admin: false
     claims: {sub: user-1, email: a@other.test}
     mode: resolve_identity
     settings:

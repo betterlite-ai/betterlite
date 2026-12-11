@@ -3,8 +3,7 @@ name: jwt-auth-verified-seed
 call:
   jwt_auth:
     token: scripted-user-jwt
-    is_proxy_admin: false
     claims: {sub: user-1}
-    user_id: user-1
+    settings: {user_id_jwt_field: sub}
 env: {}
 compare: {ignore: []}

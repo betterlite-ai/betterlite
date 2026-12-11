@@ -1,12 +1,8 @@
 import asyncio
+from logging import WARNING, Handler, LogRecord, Logger, getLogger
 from typing import Final, Literal
 
-from litellm.proxy._types import (
-    JWTAuthBuilderResult,
-    LiteLLM_JWTAuth,
-    LiteLLM_UserTable,
-    ProxyException,
-)
+from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException
 from litellm.proxy.auth import handle_jwt
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler, JWTIdentity
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
@@ -16,6 +12,9 @@ from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict, override
 
 JsonRow = dict[str, JsonValue]
+
+# LiteLLM's verbose_proxy_logger writes to the logger named "LiteLLM Proxy"
+PROXY_LOGGER: Final = "LiteLLM Proxy"
 
 
 class Row(TypedDict):
@@ -43,35 +42,19 @@ class HandlerSettings(TypedDict, total=False):
 
 class Input(TypedDict):
     token: str
-    is_proxy_admin: bool
     claims: JsonRow
-    team_id: NotRequired[str]
-    user_id: NotRequired[str]
-    user_email: NotRequired[str]
-    org_id: NotRequired[str]
-    end_user_id: NotRequired[str]
-    agent_id: NotRequired[str]
-    mode: NotRequired[Literal["authorize_result", "resolve_identity"]]
+    mode: NotRequired[Literal["compose", "resolve_identity"]]
     settings: NotRequired[HandlerSettings]
 
 
-def builder_result(input_value: Input) -> JWTAuthBuilderResult:
-    return JWTAuthBuilderResult(
-        is_proxy_admin=input_value["is_proxy_admin"],
-        team_object=None,
-        user_object=None,
-        end_user_object=None,
-        org_object=None,
-        token=input_value["token"],
-        team_id=input_value.get("team_id"),
-        user_id=input_value.get("user_id"),
-        user_email=input_value.get("user_email"),
-        end_user_id=input_value.get("end_user_id"),
-        org_id=input_value.get("org_id"),
-        team_membership=None,
-        jwt_claims=input_value["claims"],
-        agent_id=input_value.get("agent_id"),
-    )
+class WarningCapture(Handler):
+    def __init__(self) -> None:
+        super().__init__(level=WARNING)
+        self.messages: list[str] = []
+
+    @override
+    def emit(self, record: LogRecord) -> None:
+        self.messages.append(record.getMessage())
 
 
 class ScriptedHandler(JWTHandler):
@@ -91,6 +74,7 @@ class Resolve:
     def __init__(self, input_value: Input) -> None:
         self.input = input_value
         self.events: list[str] = []
+        self.warnings = WarningCapture()
         given = input_value.get("settings")
         settings: HandlerSettings = HandlerSettings() if given is None else given
         self.jwtauth = LiteLLM_JWTAuth(
@@ -99,7 +83,7 @@ class Resolve:
             user_allowed_email_domain=settings.get("user_allowed_email_domain"),
         )
 
-    async def absent_user(
+    async def absent_user(  # noqa: FBT001, PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2616-L2626
         self,
         user_id: str | None,
         prisma_client: PrismaClient | None,
@@ -119,31 +103,81 @@ class Resolve:
 
     async def value(self) -> JsonRow:
         cache = UserApiKeyCache()
-        logging = ProxyLogging(user_api_key_cache=cache)
         handler = ScriptedHandler(self.input["claims"], self.events)
         handler.update_environment(
             prisma_client=None,
             user_api_key_cache=cache,
             litellm_jwtauth=self.jwtauth,
         )
+        logging = ProxyLogging(user_api_key_cache=cache)
+        logger: Logger = getLogger(PROXY_LOGGER)
+        logger.addHandler(self.warnings)
         original = handle_jwt.get_user_object
         handle_jwt.get_user_object = self.absent_user
+        try:
+            if self.input.get("mode", "compose") == "resolve_identity":
+                payload = await self.resolved(handler, cache, logging)
+            else:
+                payload = await self.composed(handler, cache, logging)
+        finally:
+            handle_jwt.get_user_object = original
+            logger.removeHandler(self.warnings)
+        return payload
+
+    async def composed(
+        self,
+        handler: ScriptedHandler,
+        cache: UserApiKeyCache,
+        logging: ProxyLogging,
+    ) -> JsonRow:
+        try:
+            result = await JWTAuthManager.auth_builder(
+                api_key=self.input["token"],
+                jwt_handler=handler,
+                request_data={},
+                general_settings={},
+                route="/v1/chat/completions",
+                prisma_client=None,
+                user_api_key_cache=cache,
+                parent_otel_span=None,
+                proxy_logging_obj=logging,
+                request_headers=None,
+                request_method="POST",
+            )
+            auth = JWTAuthManager.user_api_key_auth_from_result(result)
+        except ProxyException as error:
+            return self.auth_payload(None, error_fields(error))
+        fields = JSON.validate_python(ROW.validate_json(auth.model_dump_json()))
+        return self.auth_payload(fields, None)
+
+    async def resolved(
+        self,
+        handler: ScriptedHandler,
+        cache: UserApiKeyCache,
+        logging: ProxyLogging,
+    ) -> JsonRow:
         try:
             identity = await JWTAuthManager.resolve_identity(
                 self.input["token"], handler, None, cache, None, logging
             )
         except ProxyException as error:
-            return self.payload(identity=None, error=error_fields(error))
-        finally:
-            handle_jwt.get_user_object = original
-        return self.payload(identity=identity_fields(identity), error=None)
+            return self.identity_payload(None, error_fields(error))
+        return self.identity_payload(identity_fields(identity), None)
 
-    def payload(self, *, identity: JsonRow | None, error: JsonRow | None) -> JsonRow:
-        warnings: list[str] = []
+    def auth_payload(self, fields: JsonValue, error: JsonRow | None) -> JsonRow:
+        payload: JsonRow = {
+            "auth": fields,
+            "error": error,
+            "warnings": JSON.validate_python(self.warnings.messages),
+            "effects": JSON.validate_python(self.events),
+        }
+        return payload
+
+    def identity_payload(self, identity: JsonRow | None, error: JsonRow | None) -> JsonRow:
         payload: JsonRow = {
             "identity": identity,
             "error": error,
-            "warnings": JSON.validate_python(warnings),
+            "warnings": JSON.validate_python(self.warnings.messages),
             "effects": JSON.validate_python(self.events),
         }
         return payload
@@ -174,8 +208,4 @@ def identity_fields(identity: JWTIdentity) -> JsonRow:
 
 
 def run(input_value: Input) -> JsonValue:
-    mode = input_value.get("mode", "authorize_result")
-    if mode == "resolve_identity":
-        return JSON.validate_python(asyncio.run(Resolve(input_value).value()))
-    auth = JWTAuthManager.user_api_key_auth_from_result(builder_result(input_value))
-    return JSON.validate_python(ROW.validate_json(auth.model_dump_json()))
+    return JSON.validate_python(asyncio.run(Resolve(input_value).value()))
