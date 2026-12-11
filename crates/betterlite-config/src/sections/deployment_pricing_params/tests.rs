@@ -5,9 +5,11 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
+use betterlite_models::decisions::Json;
 use betterlite_models::token_rates::deployment::DeploymentPricing;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde_json::Number;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::deployment_pricing_params::Settings;
@@ -87,7 +89,7 @@ model_list:
   - model_name: bare
 ";
     let loaded = settings(source, &[]).unwrap();
-    assert_eq!(loaded.deployments, [DeploymentPricing::default(); 3]);
+    assert_eq!(loaded.deployments, vec![DeploymentPricing::default(); 3]);
 }
 
 #[rstest]
@@ -116,7 +118,23 @@ fn a_price_that_is_not_a_number_names_its_path(#[case] value: &str) {
 }
 
 #[test]
-fn a_tiered_pricing_table_is_claimed_and_the_prices_still_read() {
+fn a_long_fractional_price_keeps_every_digit() {
+    let source = "\
+model_list:
+  - model_name: precise
+    litellm_params:
+      model: openai/precise
+      input_cost_per_token: 0.1234567890123456789
+";
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(
+        loaded.deployments[0].input_token,
+        Some(money("0.1234567890123456789"))
+    );
+}
+
+#[test]
+fn a_tiered_pricing_table_is_kept_with_every_tier() {
     let source = "\
 model_list:
   - model_name: tiered
@@ -131,6 +149,63 @@ model_list:
     let loaded = settings(source, &[]).unwrap();
     assert_eq!(loaded.deployments.len(), 1);
     assert_eq!(loaded.deployments[0].input_token, Some(money("0.0000015")));
+    let Some(Json::List(tiers)) = &loaded.deployments[0].tiered_pricing else {
+        panic!("tiered_pricing is kept as its list of tables");
+    };
+    assert_eq!(tiers.len(), 1);
+    let Json::Object(tier) = &tiers[0] else {
+        panic!("a tier is kept as a mapping");
+    };
+    assert_eq!(tier.len(), 3);
+    assert_eq!(
+        tier.get("input_cost_per_token"),
+        Some(&Json::Number(
+            Number::from_f64(0.000003_f64).expect("a tier price is finite")
+        ))
+    );
+    assert_eq!(
+        tier.get("output_cost_per_token"),
+        Some(&Json::Number(
+            Number::from_f64(0.000006_f64).expect("a tier price is finite")
+        ))
+    );
+    assert_eq!(
+        tier.get("range"),
+        Some(&Json::List(vec![
+            Json::Number(Number::from(0_u64)),
+            Json::Number(Number::from(128_000_u64)),
+        ]))
+    );
+}
+
+#[test]
+fn a_search_context_query_table_is_kept_as_a_mapping() {
+    let source = "\
+model_list:
+  - model_name: search
+    litellm_params:
+      model: openai/search
+      search_context_cost_per_query:
+        search_context_size_low: 0.005
+        search_context_size_high: 0.01
+";
+    let loaded = settings(source, &[]).unwrap();
+    let Some(Json::Object(prices)) = &loaded.deployments[0].search_context_query else {
+        panic!("search_context_cost_per_query is kept as its mapping");
+    };
+    assert_eq!(prices.len(), 2);
+    assert_eq!(
+        prices.get("search_context_size_low"),
+        Some(&Json::Number(
+            Number::from_f64(0.005_f64).expect("a size price is finite")
+        ))
+    );
+    assert_eq!(
+        prices.get("search_context_size_high"),
+        Some(&Json::Number(
+            Number::from_f64(0.01_f64).expect("a size price is finite")
+        ))
+    );
 }
 
 #[test]

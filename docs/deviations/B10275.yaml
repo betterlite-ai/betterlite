@@ -1,3 +1,17 @@
 task: B10275
-deviations: []
+deviations:
+  - what: >-
+      A deployment price written in a YAML form other than a decimal number or
+      string stops the load: an explicit tag such as !!int 5 or !!float 1e-6
+      fails with a YAML parse error, and a base-16, base-8 or base-2 integer such
+      as 0x10 fails with the invalid-scalar error naming the path.
+    why: >-
+      The loader reads each price's own scalar text before Decimal parsing, and
+      serde-saphyr hands a tagged scalar to a string field only through a custom
+      enum visitor, while rust_decimal's parser does not read a radix prefix.
+      LiteLLM's PyYAML resolves both forms before the value reaches its float
+      field, so it accepts them; no config in LiteLLM's examples or the config
+      corpus writes a price either way, and a plain number, a numeric string and
+      an os.environ/ reference load.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3727-L3742
 kept_bugs: []

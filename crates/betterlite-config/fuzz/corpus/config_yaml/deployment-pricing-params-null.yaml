@@ -10,4 +10,6 @@ model_list:
       tiered_pricing:
         - input_cost_per_token: 0.000003
           range: [0, 128000]
+      search_context_cost_per_query:
+        search_context_size_low: 0.005
   - model_name: deployment-bare

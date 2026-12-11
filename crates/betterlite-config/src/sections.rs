@@ -488,6 +488,11 @@ use crate::sso_status_debug;
 pub trait Section: DeserializeOwned + Default {
     type Settings;
 
+    // A section whose keys need the document's own scalar text reads the file itself; every other view parses once.
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        parse_view(source)
+    }
+
     fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup;
@@ -522,9 +527,9 @@ fn parse_section<Raw>(
     ignored: &mut Vec<BTreeSet<String>>,
 ) -> Result<Box<Raw>, ConfigError>
 where
-    Raw: DeserializeOwned,
+    Raw: Section,
 {
-    let (raw, paths) = parse_view(source)?;
+    let (raw, paths) = <Raw as Section>::parse(source)?;
     ignored.push(paths);
     Ok(Box::new(raw))
 }
