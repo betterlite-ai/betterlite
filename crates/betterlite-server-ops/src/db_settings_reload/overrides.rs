@@ -1,3 +1,4 @@
+use crate::settings_api::override_environment::snapshot_mapping;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_faults::DbError;
 use betterlite_db::database_faults::reconnect::{
@@ -72,7 +73,7 @@ where
     if matches!(kind, OverrideKind::CyberArk) {
         snapshot_cyberark_boot_env(&mut reloader.state, &reloader.environment.snapshot());
     }
-    let previous = snapshot_mapping(reloader, kind);
+    let previous = snapshot_mapping(kind, &reloader.environment.snapshot());
     reloader
         .environment
         .apply(&project_environment(kind, &decrypted));
@@ -151,23 +152,6 @@ where
         OverrideKind::HashicorpVault => reloader.state.vault_last_config.as_ref(),
         OverrideKind::CyberArk => reloader.state.cyberark_last_config.as_ref(),
     }
-}
-
-fn snapshot_mapping<Client>(reloader: &SettingsReloader<Client>, kind: OverrideKind) -> JsonMap
-where
-    Client: Send,
-{
-    let snapshot = reloader.environment.snapshot();
-    let mut mapping = JsonMap::new();
-    for field in kind.fields() {
-        let stored = snapshot
-            .values
-            .get(field.env_var)
-            .cloned()
-            .map_or(JsonValue::Null, JsonValue::String);
-        mapping.insert(field.name.to_owned(), stored);
-    }
-    mapping
 }
 
 async fn read_override<Db, Client>(
