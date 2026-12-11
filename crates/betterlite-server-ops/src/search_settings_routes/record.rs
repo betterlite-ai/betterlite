@@ -21,10 +21,10 @@ impl SettingsRecord for Record {
     fn values(&self) -> BTreeMap<String, JsonValue> {
         self.values.clone()
     }
-    fn field_default(&self, name: &str) -> Option<JsonValue> {
+    fn field_default(&self, field_name: &str) -> Option<JsonValue> {
         self.schema
             .properties
-            .get(name)
+            .get(field_name)
             .and_then(|field| field.passthrough.get("default"))
             .cloned()
     }
@@ -84,6 +84,30 @@ impl SearchKind {
             Self::ToolSearch => {
                 "MCP tool search settings updated successfully. Changes will be applied across all pods within 10 seconds."
             }
+        }
+    }
+
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Semantic => &[
+                "enabled",
+                "embedding_model",
+                "top_k",
+                "similarity_threshold",
+            ],
+            Self::WebSearch => &[
+                "enabled",
+                "enabled_providers",
+                "search_tool_name",
+                "max_agentic_loops",
+            ],
+            Self::ToolSearch => &[
+                "embedding_model",
+                "top_k",
+                "similarity_threshold",
+                "core_tools",
+            ],
         }
     }
 }

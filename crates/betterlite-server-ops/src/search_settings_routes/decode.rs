@@ -77,29 +77,3 @@ pub fn decode_search_settings(
         SearchKind::ToolSearch => SearchSettings::ToolSearch(serde_json::from_value(normalized)?),
     })
 }
-
-impl SearchKind {
-    #[must_use]
-    pub const fn fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Semantic => &[
-                "enabled",
-                "embedding_model",
-                "top_k",
-                "similarity_threshold",
-            ],
-            Self::WebSearch => &[
-                "enabled",
-                "enabled_providers",
-                "search_tool_name",
-                "max_agentic_loops",
-            ],
-            Self::ToolSearch => &[
-                "embedding_model",
-                "top_k",
-                "similarity_threshold",
-                "core_tools",
-            ],
-        }
-    }
-}

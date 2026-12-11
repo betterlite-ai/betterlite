@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::super::{
     decode::SearchKind,
-    reload::{Reloads, SearchReload},
+    reload::{Reloads, SearchReload as _},
 };
 use crate::db_settings_reload::{
     SettingsReloader,
@@ -31,6 +31,7 @@ use tokio::sync::Mutex;
 #[derive(Default)]
 struct Ports {
     reads: AtomicUsize,
+    unexpected: Arc<AtomicUsize>,
 }
 #[async_trait]
 impl SettingsRows for Ports {
@@ -62,7 +63,10 @@ impl SecretManagerSelection for Ports {
         _kind: KeyManagementSystem,
         _environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        panic!("search reloads do not initialize secret managers")
+        self.unexpected.fetch_add(1, Ordering::SeqCst);
+        Err(SecretManagerInitError {
+            message: "search reloads do not initialize secret managers".to_owned(),
+        })
     }
 }
 #[tokio::test]
@@ -79,7 +83,10 @@ async fn adapter_invokes_b8383() {
                 diagnostics: TracingDiagnostics,
             },
             environment: RuntimeEnvironment::default(),
-            control: Box::new(Ports::default()),
+            control: Box::new(Ports {
+                reads: AtomicUsize::new(0),
+                unexpected: Arc::clone(&ports.unexpected),
+            }),
             warnings: Warnings::default(),
             state: OverrideRuntimeState::default(),
             reconnect: None,
@@ -97,4 +104,5 @@ async fn adapter_invokes_b8383() {
     assert_eq!(ports.reads.load(Ordering::SeqCst), 2);
     reload.reload(SearchKind::ToolSearch).await.unwrap();
     assert_eq!(ports.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(ports.unexpected.load(Ordering::SeqCst), 0);
 }

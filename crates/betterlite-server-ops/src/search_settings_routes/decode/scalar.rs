@@ -106,7 +106,7 @@ fn number(value: &JsonValue, integer: bool) -> Result<f64, Issue> {
             numeric_text(text)
                 .ok_or(parsing)?
                 .parse::<f64>()
-                .map_err(|_| parsing)?
+                .map_err(|_error| parsing)?
         }
         JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => {
             return Err(if integer {

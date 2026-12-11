@@ -21,21 +21,26 @@ struct RouteState {
     overlay: Arc<dyn ConfigOverlayPort>,
 }
 pub fn router(state: SearchState, overlay: Arc<dyn ConfigOverlayPort>) -> Router {
+    let semantic = RouteState {
+        kind: SearchKind::Semantic,
+        state,
+        overlay,
+    };
+    let web = RouteState {
+        kind: SearchKind::WebSearch,
+        ..semantic.clone()
+    };
+    let tool = RouteState {
+        kind: SearchKind::ToolSearch,
+        ..semantic.clone()
+    };
     let mut result = Router::new();
-    for kind in [
-        SearchKind::Semantic,
-        SearchKind::WebSearch,
-        SearchKind::ToolSearch,
-    ] {
-        let route = RouteState {
-            kind,
-            state: state.clone(),
-            overlay: Arc::clone(&overlay),
-        };
+    for route in [semantic, web, tool] {
+        let endpoint = route.kind.endpoint();
         result = result.merge(
             Router::new()
-                .route(&format!("/get/{}", kind.endpoint()), get(read))
-                .route(&format!("/update/{}", kind.endpoint()), patch(update))
+                .route(&format!("/get/{endpoint}"), get(read))
+                .route(&format!("/update/{endpoint}"), patch(update))
                 .with_state(route),
         );
     }

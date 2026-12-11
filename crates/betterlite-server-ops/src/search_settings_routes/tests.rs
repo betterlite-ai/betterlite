@@ -55,7 +55,7 @@ fn coerces_and_ignores_extras(#[case] kind: SearchKind, #[case] body: &str) {
 #[case::syntax(SearchKind::Semantic, "{")]
 #[case::shape(SearchKind::Semantic, "[]")]
 fn rejects_invalid_settings(#[case] kind: SearchKind, #[case] body: &str) {
-    assert!(decode_search_settings(body.as_bytes(), kind).is_err());
+    decode_search_settings(body.as_bytes(), kind).unwrap_err();
 }
 
 #[rstest]

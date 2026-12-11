@@ -37,12 +37,12 @@ where
                         self.filter.as_deref(),
                         self.router.as_deref(),
                     )
-                    .await
+                    .await;
             }
             SearchKind::WebSearch => {
                 reloader
                     .reload_websearch(self.rows.as_ref(), self.websearch.as_ref())
-                    .await
+                    .await;
             }
             SearchKind::ToolSearch => (),
         }
