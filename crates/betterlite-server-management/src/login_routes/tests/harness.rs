@@ -31,7 +31,7 @@ pub(super) type Local = AuthCache<DualCache<LocalMemoryOps>>;
 pub(super) const CREDENTIALS: &[u8] = br#"{"username":"admin","password":"master"}"#;
 
 pub(super) struct Harness {
-    pub sections: Sections,
+    pub sections: Box<Sections>,
     pub fixture: Fixture,
     pub master: SecretString,
     pub throttle: LoginThrottle,
@@ -49,7 +49,7 @@ impl Default for Harness {
         let now = Arc::new(AtomicU32::new(0));
         let (throttle, local) = caches(&now);
         Self {
-            sections: *config.sections,
+            sections: config.sections,
             fixture: Fixture {
                 row: None,
                 failure: None,
