@@ -463,14 +463,7 @@ async fn assert_pinned_write(db: &TestDatabase, hashed: &str) {
         ),
     ]);
     let expected = values.clone();
-    let write = KeyPatchWrite {
-        key: "sk-live",
-        soft_budget: Some(Amount::Finite(Decimal::new(5, 0))),
-        values,
-        existing_budget_id: Some("budget-1"),
-        changed_by: "admin",
-        now: Utc::now(),
-    };
+    let write = budget_write("sk-live", Decimal::new(5, 0), values);
     let outcome = update_key_row_with_soft_budget(db.prisma(), &write)
         .await
         .unwrap();
@@ -490,6 +483,17 @@ async fn assert_pinned_write(db: &TestDatabase, hashed: &str) {
         Some(JsonData::Object(_))
     ));
     assert_eq!(hash_token_if_needed(hashed), hashed);
+}
+
+fn budget_write(key: &str, soft_budget: Decimal, values: Row) -> KeyPatchWrite<'_> {
+    KeyPatchWrite {
+        key,
+        soft_budget: Some(Amount::Finite(soft_budget)),
+        values,
+        existing_budget_id: Some("budget-1"),
+        changed_by: "admin",
+        now: Utc::now(),
+    }
 }
 
 async fn prepare_permission(db: &TestDatabase) {
@@ -513,17 +517,11 @@ async fn assert_rollback(db: &TestDatabase, hashed: &str) {
         .budget_row("budget-1")
         .await
         .expect("the initial budget row");
-    let write = KeyPatchWrite {
-        key: "sk-fail",
-        soft_budget: Some(Amount::Finite(Decimal::new(9, 0))),
-        values: Row::from([(
-            "key_alias".to_owned(),
-            JsonData::String("rejected".to_owned()),
-        )]),
-        existing_budget_id: Some("budget-1"),
-        changed_by: "admin",
-        now: Utc::now(),
-    };
+    let values = Row::from([(
+        "key_alias".to_owned(),
+        JsonData::String("rejected".to_owned()),
+    )]);
+    let write = budget_write("sk-fail", Decimal::new(9, 0), values);
     update_key_row_with_soft_budget(db.prisma(), &write)
         .await
         .err()
