@@ -224,6 +224,42 @@ async fn registration_error() {
     assert_eq!(*failure, creation);
 }
 
+#[tokio::test]
+async fn admin_mapping_cache_preserves_write_failure() {
+    let settings = claims_settings();
+    let failure = AuthFailure::Other {
+        message: "cache write failed".to_owned(),
+        param: Some("cache".to_owned()),
+    };
+    let mut cache = FakeCache::new(BTreeMap::new());
+    cache.write_failure = Some(failure.clone());
+    let key_mapping = mapping(&settings, cache, failure.clone());
+    let error = key_mapping
+        .remember_proxy_admin(MAPPER_CACHE_KEY, "__JWT_PROXY_ADMIN__", 60.0_f64)
+        .await
+        .unwrap_err();
+    assert_eq!(error, AuthError::Failure(Box::new(failure)));
+    assert_eq!(key_mapping.cache.get(MAPPER_CACHE_KEY).await, None);
+}
+
+#[tokio::test]
+async fn admin_mapping_cache_records_the_sentinel() {
+    let settings = claims_settings();
+    let unused = AuthFailure::Other {
+        message: "identity is not read for the admin sentinel".to_owned(),
+        param: None,
+    };
+    let key_mapping = mapping(&settings, FakeCache::new(BTreeMap::new()), unused);
+    key_mapping
+        .remember_proxy_admin(MAPPER_CACHE_KEY, "__JWT_PROXY_ADMIN__", 60.0_f64)
+        .await
+        .unwrap();
+    assert_eq!(
+        key_mapping.cache.get(MAPPER_CACHE_KEY).await.as_deref(),
+        Some("__JWT_PROXY_ADMIN__")
+    );
+}
+
 // LiteLLM's OSS build answers "JWT Auth is an enterprise only feature"; the MIT rewrite authenticates.
 #[tokio::test]
 async fn native_license_checks_and_paid_tier_quotas_are_absent_the_mit_behavior_is_ava() {

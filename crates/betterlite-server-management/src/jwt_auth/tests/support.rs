@@ -372,22 +372,33 @@ impl UserBudgets for RecordingBudgets {
 }
 
 pub(super) struct FakeCache {
-    values: BTreeMap<String, String>,
+    values: Mutex<BTreeMap<String, String>>,
+    pub(super) write_failure: Option<AuthFailure>,
 }
 
 impl FakeCache {
     pub(super) fn new(values: BTreeMap<String, String>) -> Self {
-        Self { values }
+        Self {
+            values: Mutex::new(values),
+            write_failure: None,
+        }
     }
 }
 
 #[async_trait]
 impl MappingCache for FakeCache {
     async fn get(&self, key: &str) -> Option<String> {
-        self.values.get(key).cloned()
+        self.values.lock().unwrap().get(key).cloned()
     }
 
-    async fn set(&self, _key: &str, _value: &str, _ttl: f64) -> Result<(), AuthFailure> {
+    async fn set(&self, key: &str, value: &str, _ttl: f64) -> Result<(), AuthFailure> {
+        if let Some(failure) = &self.write_failure {
+            return Err(failure.clone());
+        }
+        self.values
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_owned());
         Ok(())
     }
 
