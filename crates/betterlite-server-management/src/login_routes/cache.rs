@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
 use betterlite_auth::auth_cache::{AuthCache, AuthCacheError};
 use betterlite_cache::dual_cache::DualCacheError;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
@@ -22,7 +23,7 @@ pub enum CacheError {
         param: Option<String>,
     },
     #[error("cache request refused")]
-    Proxy(Box<betterlite_error::proxy_exception::ProxyException>),
+    Proxy(Box<ProxyException>),
     #[error("login code has missing or invalid fields")]
     Malformed,
     #[error("login code write failed")]
@@ -96,10 +97,9 @@ pub trait ExchangeCache: LoginCodeCache {
 #[async_trait]
 impl<T: AuthCacheTier> ExchangeCache for AuthCache<T> {
     async fn read(&self, key: &str) -> Result<Option<StoredCode>, CacheError> {
-        match self.async_get(key, false).await {
-            Some(value) => StoredCode::from_cached(&value),
-            None => Ok(None),
-        }
+        self.async_get(key, false)
+            .await
+            .map_or_else(|| Ok(None), |value| StoredCode::from_cached(&value))
     }
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         self.tier(key).async_delete(key).await?;

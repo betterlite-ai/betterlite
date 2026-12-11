@@ -51,7 +51,7 @@ pub(super) async fn handle(
     if let Err(error) = check_enabled(route, &state.server.config.sections.login_return) {
         return error.into_response();
     }
-    let bytes = match to_bytes(body, 1_048_576).await {
+    let bytes = match to_bytes(body, 0x0010_0000).await {
         Ok(bytes) => bytes,
         Err(_) => return RouteError::Decode(DecodeError::Limit).into_response(),
     };

@@ -1,11 +1,13 @@
 #![cfg(test)]
-use super::{LoginCacheEvents, redis_family};
+use super::{LoginCacheEvents, SetupError, redis_family};
 use crate::routes::tests::state_for;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_redis::redis_client_reuse::{
     service_event::ServiceEvent, service_hooks::ServiceHooks as _, transport::RedisCacheFamily,
 };
+use betterlite_redis_fixture::server::RedisFixture;
 use std::collections::BTreeMap;
+use std::io::Error;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,7 +47,7 @@ fn redis_failure_logs_without_credentials() {
             duration: Duration::ZERO,
             key: Some("secret-code".to_owned()),
         };
-        LoginCacheEvents.failure(&event, &std::io::Error::other("secret-password"));
+        LoginCacheEvents.failure(&event, &Error::other("secret-password"));
     });
     let bytes = captured.lock().unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
@@ -66,14 +68,15 @@ async fn inferred_redis_failure_falls_back() {
         .load("general_settings: {coordination_redis: {url: invalid-url}}")
         .unwrap();
     let required = state_for(&explicit);
-    assert!(super::build(&required).await.is_err());
+    assert!(matches!(
+        super::build(&required).await,
+        Err(SetupError::Connection(_))
+    ));
 }
 
 #[tokio::test]
 async fn inferred_redis_reachable_is_selected() {
-    let fixture = betterlite_redis_fixture::server::RedisFixture::start()
-        .await
-        .unwrap();
+    let fixture = RedisFixture::start().await.unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
     }

@@ -6,7 +6,9 @@ use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::custom_url::CustomUrls;
@@ -21,6 +23,7 @@ use betterlite_server_management::password_policy::breach::{
 use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHasher};
 use jiff::tz::TimeZoneDatabase;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 pub(super) struct LoginState {
     pub(super) server: Arc<ServerState>,
@@ -32,7 +35,7 @@ pub(super) struct LoginState {
     pub(super) breach: Arc<BreachChecker>,
     pub(super) zones: TimeZoneDatabase,
     pub(super) urls: CustomUrls,
-    pub(super) redis: tokio::sync::OnceCell<Option<Arc<betterlite_redis::redis_cache::RedisCache>>>,
+    pub(super) redis: OnceCell<Option<Arc<RedisCache>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -40,7 +43,7 @@ pub(super) enum BuildError {
     #[error("login throttle could not start")]
     Throttle(#[from] LoginThrottleError),
     #[error("HIBP client could not start")]
-    Http(#[from] betterlite_http::error::HttpError),
+    Http(#[from] HttpError),
     #[error("login cache could not start")]
     Cache,
 }
@@ -63,7 +66,7 @@ impl LoginState {
                 max_ui_session_budget: sections.session_token_codec.max_ui_session_budget,
                 cli_expiration_hours: sections.session_token_codec.cli_expiration_hours,
             },
-            redis: tokio::sync::OnceCell::new(),
+            redis: OnceCell::new(),
             store: cli_writer_store(server),
             cache: production_cache(&sections.auth_cache).ok_or(BuildError::Cache)?,
             throttle: ThrottleRuntime {

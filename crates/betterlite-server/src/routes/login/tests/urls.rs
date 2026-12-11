@@ -62,11 +62,9 @@ fn proxy_base_override() {
         ),
         "https://public.example/base/ui?login=success"
     );
-    assert!(
-        loader
-            .load("general_settings: {control_plane_url: os.environ/MISSING}")
-            .is_err()
-    );
+    loader
+        .load("general_settings: {control_plane_url: os.environ/MISSING}")
+        .unwrap_err();
 }
 
 #[test]

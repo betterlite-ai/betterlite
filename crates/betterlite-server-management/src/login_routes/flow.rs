@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::trusted_network::request::{NetworkRequest, is_request_https};
@@ -10,7 +10,7 @@ use betterlite_server_base::custom_url::CustomUrls;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 
-use super::cache::{ExchangeCache, TokenResponse};
+use super::cache::{CacheError, ExchangeCache, TokenResponse};
 use super::error::{RouteError, authentication_failure};
 use super::{TypedValue, decode_login_request};
 use crate::login_return::cache::{
@@ -74,7 +74,7 @@ impl<Redis: ExchangeCache, Local: ExchangeCache, Entropy: VerifierEntropy>
             return self
                 .exchange(&context, decoded)
                 .await
-                .unwrap_or_else(axum::response::IntoResponse::into_response);
+                .unwrap_or_else(IntoResponse::into_response);
         }
         let result = match auth
             .authenticate(
@@ -93,7 +93,7 @@ impl<Redis: ExchangeCache, Local: ExchangeCache, Entropy: VerifierEntropy>
         };
         self.success(&context, token)
             .await
-            .unwrap_or_else(axum::response::IntoResponse::into_response)
+            .unwrap_or_else(IntoResponse::into_response)
     }
 
     async fn success(
@@ -140,7 +140,7 @@ impl<Redis: ExchangeCache, Local: ExchangeCache, Entropy: VerifierEntropy>
                     .await
             }
         }
-        .map_err(super::cache::CacheError::Store)?;
+        .map_err(CacheError::Store)?;
         Ok(Json(CodeResponse {
             code,
             expires_in: 60,
@@ -259,7 +259,7 @@ pub fn check_enabled(route: Route, settings: &Settings) -> Result<(), RouteError
             .is_none_or(String::is_empty)
     {
         let mut exception = rejection(404, "control_plane_url", "Control-plane login is disabled.");
-        exception.error_type = "not_found_error".to_owned();
+        "not_found_error".clone_into(&mut exception.error_type);
         return Err(RouteError::Proxy(Box::new(exception)));
     }
     Ok(())

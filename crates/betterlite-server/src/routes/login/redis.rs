@@ -7,6 +7,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
+use betterlite_router::redis_failure_policy::Settings as FailureSettings;
 use betterlite_server_ops::coord_redis_boot::{build::env_family, error::CoordRedisError};
 use std::collections::BTreeMap;
 mod tests;
@@ -60,9 +61,7 @@ async fn connect(state: &ServerState) -> Result<Option<Arc<RedisCache>>, SetupEr
         factory: Arc::new(LiveClientFactory::new(None)),
         store: Arc::new(RedisClientStore::new()),
         hooks: Arc::new(LoginCacheEvents),
-        policy: betterlite_router::redis_failure_policy::Settings::from(
-            &state.config.sections.redis_failure_policy,
-        ),
+        policy: FailureSettings::from(&state.config.sections.redis_failure_policy),
         clock: Arc::new(move || started.elapsed()),
         default_ttl: 60,
         default_major_version: 7,

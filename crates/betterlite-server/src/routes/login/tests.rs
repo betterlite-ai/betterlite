@@ -9,7 +9,10 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
+use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_redis_fixture::server::RedisFixture;
 use std::sync::{Arc, atomic::AtomicBool};
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 #[rstest::rstest]
@@ -123,12 +126,12 @@ async fn password_login_routes_database() {
     .claims;
     assert_eq!(claims.user_role, "proxy_admin");
     assert!(claims.key.starts_with("sk-"));
-    let hashed = betterlite_db::key_user_writes::hash::hash_token(&claims.key);
+    let hashed = hash_token(&claims.key);
     let (client, connection) =
         tokio_postgres::connect(fixture.options.url.expose_secret(), tokio_postgres::NoTls)
             .await
             .unwrap();
-    let mut driver = tokio::task::JoinSet::new();
+    let mut driver = JoinSet::new();
     driver.spawn(async move {
         connection.await.unwrap();
     });
@@ -167,9 +170,7 @@ fn session_failures_preserve_http_status() {
 async fn redis_configuration_is_used() {
     use betterlite_server_management::login_return::cache::{LoginCode, LoginCodeCache as _};
     use betterlite_server_management::login_routes::cache::ExchangeCache as _;
-    let fixture = betterlite_redis_fixture::server::RedisFixture::start()
-        .await
-        .unwrap();
+    let fixture = RedisFixture::start().await.unwrap();
     let yaml = format!(
         "general_settings:\n  coordination_redis:\n    url: {}\n",
         fixture.as_ref()

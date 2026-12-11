@@ -20,18 +20,18 @@ fn json_scalar_coercion() {
 #[tokio::test]
 async fn login_body_limits() {
     let mut at_limit = b"{}".to_vec();
-    at_limit.resize(1_048_576, b' ');
+    at_limit.resize(0x0010_0000, b' ');
     decode_login_request(&at_limit).unwrap();
-    let form = format!("\0username={}", "a".repeat(1_048_567));
+    let form = format!("\0username={}", "a".repeat(0x000F_FFF7));
     assert_eq!(
         decode_login_request(form.as_bytes())
             .unwrap()
             .username
             .expose_secret()
             .len(),
-        1_048_567
+        0x000F_FFF7
     );
-    let oversized = vec![b' '; 1_048_577];
+    let oversized = vec![b' '; 0x0010_0001];
     assert!(matches!(
         decode_login_request(&oversized),
         Err(DecodeError::Limit)
@@ -667,7 +667,7 @@ async fn redis_exchange_adapter(#[case] payload: &str) {
     let fixture = betterlite_redis_fixture::server::RedisFixture::start()
         .await
         .unwrap();
-    let cache = self::redis::cache(&fixture).await;
+    let cache = redis::cache(&fixture).await;
     let value: &RawValue = serde_json::from_str(payload).unwrap();
     cache
         .values

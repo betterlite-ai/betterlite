@@ -49,7 +49,7 @@ impl Default for Harness {
         let now = Arc::new(AtomicU32::new(0));
         let (throttle, local) = caches(&now);
         Self {
-            sections: config.sections,
+            sections: *config.sections,
             fixture: Fixture {
                 row: None,
                 failure: None,
@@ -141,7 +141,7 @@ pub(super) async fn body<T>(response: Response) -> T
 where
     T: DeserializeOwned,
 {
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 

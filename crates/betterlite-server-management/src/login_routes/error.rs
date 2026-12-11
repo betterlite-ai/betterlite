@@ -1,3 +1,4 @@
+use axum::http::header::{CONTENT_TYPE, InvalidHeaderValue};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use betterlite_error::proxy_exception::ProxyException;
@@ -16,9 +17,9 @@ pub enum RouteError {
     #[error("login request cannot be decoded")]
     Decode(#[from] DecodeError),
     #[error("login code cache failed")]
-    Cache(#[from] super::cache::CacheError),
+    Cache(#[from] CacheError),
     #[error("response header is invalid")]
-    Header(#[from] axum::http::header::InvalidHeaderValue),
+    Header(#[from] InvalidHeaderValue),
     #[error("login code entropy failed")]
     Entropy(#[from] getrandom::Error),
     #[error("login request refused")]
@@ -30,8 +31,8 @@ impl IntoResponse for RouteError {
         let exception = match self {
             Self::Proxy(proxy)
             | Self::Login(LoginError::Proxy(proxy))
-            | Self::Cache(CacheError::Proxy(proxy)) => *proxy,
-            Self::Login(LoginError::User(UserUpdateError::Proxy(proxy))) => *proxy,
+            | Self::Cache(CacheError::Proxy(proxy))
+            | Self::Login(LoginError::User(UserUpdateError::Proxy(proxy))) => *proxy,
             Self::Login(LoginError::User(UserUpdateError::Http { status, detail })) => {
                 rejection(i64::from(status), "None", &detail.message())
             }
@@ -77,7 +78,7 @@ pub(super) fn authentication_failure(error: LoginError, form: bool) -> Response 
         let rendered = (StatusCode::TOO_MANY_REQUESTS, Html(html)).into_response();
         *response.body_mut() = rendered.into_body();
         response.headers_mut().insert(
-            axum::http::header::CONTENT_TYPE,
+            CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
         return response;
