@@ -37,9 +37,12 @@ impl ReloadError for cost::ConfigOverlayPortError {
     const PASS_THROUGH: Self = Self::Reload;
 }
 
-pub(super) async fn reload<Failure: ReloadError>(
+pub(super) async fn reload<Failure>(
     port: &dyn ConfigOverlayPort,
-) -> Result<ConfigWithBaseline, Failure> {
+) -> Result<ConfigWithBaseline, Failure>
+where
+    Failure: ReloadError,
+{
     port.reload_config().await.map_err(|error| match error {
         ConfigOverlayPortError::DatabaseUnavailable => Failure::DATABASE,
         ConfigOverlayPortError::Reload => Failure::RELOAD,
