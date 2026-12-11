@@ -127,11 +127,11 @@ fn outcome_value(
         Ok(identity) => Ok(identity_value(&identity, effects)),
         Err(failure) => match *failure {
             AuthFailure::Proxy { exception, .. } => Ok(denied_value(&exception, effects)),
-            failure @ (AuthFailure::BudgetExceeded { .. }
+            other @ (AuthFailure::BudgetExceeded { .. }
             | AuthFailure::ModelAccessDenied { .. }
             | AuthFailure::Http { .. }
             | AuthFailure::Database(_)
-            | AuthFailure::Other { .. }) => Err(envelope(&failure)),
+            | AuthFailure::Other { .. }) => Err(envelope(&other)),
         },
     }
 }

@@ -1,7 +1,6 @@
 import asyncio
 from typing import Final, Literal
 
-import litellm
 from litellm.proxy._types import JWTAuthBuilderResult, LiteLLM_JWTAuth, ProxyException
 from litellm.proxy.auth import handle_jwt
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler, JWTIdentity
