@@ -16,8 +16,7 @@ use crate::coordination_redis_routes::reply::{ADMIN_REQUIRED, decode_settings, o
 use crate::coordination_redis_routes::save;
 use crate::coordination_redis_routes::state::CoordinationRedisRoutesState;
 use crate::coordination_redis_routes::test_connection;
-
-const CHANGED_BY_HEADER: &str = "litellm-changed-by";
+use crate::settings_api::audit_header::changed_by_header;
 
 pub fn router(state: CoordinationRedisRoutesState) -> Router {
     Router::new()
@@ -89,16 +88,4 @@ async fn test_settings(
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(error) => error.into_response(),
     }
-}
-
-// Starlette decodes header bytes as latin-1, so every byte becomes one character.
-fn changed_by_header(headers: &HeaderMap) -> Option<String> {
-    headers.get(CHANGED_BY_HEADER).map(|value| {
-        value
-            .as_bytes()
-            .iter()
-            .copied()
-            .map(char::from)
-            .collect::<String>()
-    })
 }

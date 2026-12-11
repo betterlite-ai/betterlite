@@ -1,0 +1,18 @@
+task: B067
+deviations:
+  - what: Body validation problems use B1231's native decoder diagnostic in detail, without pydantic's location prefix and wording.
+    why: The route preserves the shared typed decoder's error and the management problem status, type and title. Exact diagnostic differences are asserted in the HTTP oracle case.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/list_api/common.py#L67-L79
+  - what: Management completion uses B865's no-effect dependencies and emits no management OpenTelemetry span.
+    why: B865's production span transport is not composed into ServerState; this uses the same completion wiring as B1222.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/teams.py#L35
+  - what: Enabled audit callbacks cause a 500 problem before mutation. PostgreSQL audit records remain enabled.
+    why: B2330 has no production callback registry composed into ServerState. Unsupported destinations are refused rather than silently discarded, as in B1222.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L140-L147
+  - what: Bulk removal does not publish the team-member Prometheus gauge.
+    why: ServerState has no composed Prometheus collectors. The service receives the same absent gauge used by B1222.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_deletion.py#L291-L298
+  - what: Budget updates invalidate the auth-key cache using an empty membership in-flight registry, without reaching admission's private membership cache.
+    why: Admission exposes only its MembershipSource reader; its cache and in-flight registry are private. This is the existing B1222 wiring limitation and needs changes outside B067's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2928-L2933
+kept_bugs: []
