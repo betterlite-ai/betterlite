@@ -188,11 +188,12 @@ fn validate_config_loads_the_named_file() {
 }
 
 #[test]
-fn setup_without_the_wizard_exits_one() {
+fn setup_runs_before_database_startup() {
     let recorder = Recorder::default();
     let outcome = run(&["--setup"], &[], &database_parts(&recorder));
-    assert_eq!(outcome.code, ExitCode::from(1));
-    assert!(outcome.stderr.contains("the setup wizard is not installed"));
+    assert_eq!(outcome.code, ExitCode::from(0));
+    assert!(outcome.output.contains("Lets get started."));
+    assert!(outcome.output.contains("Setup cancelled."));
     assert!(recorder.entries().is_empty());
 }
 
