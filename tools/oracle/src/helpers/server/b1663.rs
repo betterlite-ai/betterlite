@@ -137,11 +137,9 @@ fn state(input: &Input, fake: &Arc<Fixture>) -> SearchState {
             CallbackList::Callbacks,
         );
     }
-    let database: Option<Arc<dyn ConfigStateDatabase>> = if input.connected {
-        Some(Arc::<Fixture>::clone(fake))
-    } else {
-        None
-    };
+    let database = input
+        .connected
+        .then(|| -> Arc<dyn ConfigStateDatabase> { Arc::<Fixture>::clone(fake) });
     SearchState {
         config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), true)),
         database,
