@@ -21,6 +21,7 @@ class Auth:
     def __init__(
         self,
         uri: str,
+        *,
         use_ssl: bool,
         metadata_args: list[tuple[str, str]],
     ) -> None:
@@ -32,7 +33,10 @@ class Auth:
 class Config(dict[str, object]):
     def __init__(self, **values: object) -> None:
         super().__init__(values)
-        self.endpointing_config = SimpleNamespace(CopyFrom=lambda _: None)
+        self.endpointing_config = SimpleNamespace(CopyFrom=self.copy_endpointing)
+
+    def copy_endpointing(self, endpointing: dict[str, object]) -> None:
+        self["endpointing_config"] = endpointing
 
 
 class AudioEncoding:
@@ -65,7 +69,7 @@ class ASRService:
             timeout=timeout,
         )
         response.raise_for_status()
-        payload = TypeAdapter(Reply).validate_python(response.json())
+        payload = TypeAdapter(Reply).validate_json(response.content)
         results = [
             SimpleNamespace(
                 is_final=item["is_final"],
@@ -91,7 +95,13 @@ for name, value in {
 }.items():
     setattr(client, name, value)
 
-riva = ModuleType("riva")
-setattr(riva, "client", client)
+
+class RivaModule(ModuleType):
+    def __init__(self, client: ModuleType) -> None:
+        super().__init__("riva")
+        self.client = client
+
+
+riva = RivaModule(client)
 sys.modules["riva"] = riva
 sys.modules["riva.client"] = client

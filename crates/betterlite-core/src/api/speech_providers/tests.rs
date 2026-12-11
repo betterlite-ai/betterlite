@@ -29,7 +29,9 @@ use super::settings::SpeechProviderSettings;
 use super::soniox::{DEFAULT_CONFIG, HandlerCall, plan};
 use crate::api::speech_call::operations::SpeechMappingOptions;
 use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource};
-use crate::api::speech_call::operations::{SpeechOperation, SpeechOperationKind};
+use crate::api::speech_call::operations::{
+    SpeechOperation, SpeechOperationKind, SpeechOperations as _,
+};
 use crate::api::transcription_call::call::SuppliedClientKind;
 
 fn headers(pairs: &[(&str, &str)]) -> Headers {
@@ -100,7 +102,9 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
             optional_params: object(
                 r#"{"stability":0.5,"__elevenlabs_query_params__":{"output_format":"pcm_44100"}}"#,
             ),
-            litellm_params: object(r#"{"__elevenlabs_voice_id__":"voice-id"}"#),
+            litellm_params: object(
+                r#"{"__elevenlabs_voice_id__":"voice-id","api_key":"test-elevenlabs-key"}"#,
+            ),
             timeout_seconds: 1.0,
             extra_headers: None,
             api_base: None,
