@@ -2,12 +2,14 @@ use super::{error::BulkError, selection::Query};
 use crate::key_patch_fields::Row;
 use betterlite_db::{
     auxiliary_repository::repository::PrismaClient,
-    budget_permission_rows::JsonData,
+    budget_permission_rows::{JsonData, Timestamp},
     identity_rows::key::LiteLLMVerificationToken,
     key_repository::{decode::decode_mapping, table::RawTokenRow},
     postgres_store::errors::backend,
     table_ops::DEFAULT_QUERY_TIMEOUT,
 };
+use betterlite_server_base::audit_events::record::timestamp_text;
+use chrono::NaiveDateTime;
 use serde_json::Number;
 use tokio::time::timeout;
 use tokio_postgres::types::ToSql;
@@ -85,16 +87,13 @@ pub fn prisma_record(mut fields: Row) -> Row {
     fields
 }
 
-// Prisma hands a Float column to Python as a float and a DateTime column as an aware UTC datetime, so a response writes 0.0, six fraction digits and a Z suffix where jsonb writes 0, up to three digits and no zone.
+// Prisma hands a Float column to Python as a float and a DateTime column as an aware UTC datetime, so a response writes 0.0 and pydantic's timestamp text where jsonb writes 0 and a zone-less timestamp.
 fn prisma_values(fields: &mut Row, names: &str) {
     for name in names.split_whitespace() {
         if let Some(JsonData::String(text)) = fields.get_mut(name)
-            && text.contains('T')
+            && let Ok(naive) = NaiveDateTime::parse_from_str(text.as_str(), "%Y-%m-%dT%H:%M:%S%.f")
         {
-            if let Some((_, fraction)) = text.split_once('.') {
-                text.push_str(&"0".repeat(6_usize.saturating_sub(fraction.len())));
-            }
-            text.push('Z');
+            *text = timestamp_text(Timestamp::Naive(naive).utc().fixed_offset(), "Z");
         }
         if let Some(JsonData::Number(number)) = fields.get_mut(name) {
             if let Some(value) = number.as_f64().and_then(Number::from_f64) {
