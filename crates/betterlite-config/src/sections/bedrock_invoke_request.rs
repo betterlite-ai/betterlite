@@ -4,13 +4,13 @@ pub mod values;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use serde::Deserialize;
-use values::{RawValues, Values};
+use values::{CohereValues, RawCohere, RawValues, Values};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Raw {
     model_list: Vec<Deployment>,
-    litellm_settings: RawValues,
+    litellm_settings: RawCohere,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -22,7 +22,7 @@ struct Deployment {
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub deployments: Vec<Values>,
-    pub litellm_settings: Values,
+    pub litellm_settings: CohereValues,
 }
 
 impl Settings {
@@ -30,9 +30,7 @@ impl Settings {
     #[must_use]
     pub fn resolve(&self, index: usize) -> Values {
         let mut values = self.deployments.get(index).cloned().unwrap_or_default();
-        let mut cohere = self.litellm_settings.cohere.clone();
-        cohere.update(&values.cohere);
-        values.cohere = cohere;
+        values.cohere.fill_from(&self.litellm_settings);
         values
     }
 }
@@ -43,18 +41,16 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let deployments = self
-            .model_list
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| {
-                item.litellm_params
-                    .resolve(&format!("model_list.{index}.litellm_params"), lookup)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut deployments = Vec::with_capacity(self.model_list.len());
+        for (index, item) in self.model_list.into_iter().enumerate() {
+            let prefix = format!("model_list.{index}.litellm_params");
+            deployments.push(item.litellm_params.resolve(&prefix, lookup)?);
+        }
         Ok(Settings {
             deployments,
-            litellm_settings: self.litellm_settings.resolve("litellm_settings", lookup)?,
+            litellm_settings: self
+                .litellm_settings
+                .into_values("litellm_settings", lookup)?,
         })
     }
 }

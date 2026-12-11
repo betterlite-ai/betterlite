@@ -2,6 +2,7 @@
 
 use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
+use betterlite_env::EnvError;
 use rstest::rstest;
 use std::collections::BTreeMap;
 
@@ -102,9 +103,16 @@ fn prompts(key: &str, value: &str) {
     let configured = load(&format!("{key}: {value}"), "", &BTreeMap::new()).resolve(0);
     let expected = serde_json::from_str(&format!("{{\"{key}\":{value}}}")).unwrap();
     assert_eq!(configured, expected);
-    // custom_prompt_dict and hf_model_name are deployment inputs, so a global value is not read.
-    let global_only = load("", &format!("{key}: {value}"), &BTreeMap::new()).resolve(0);
-    assert_eq!(global_only, empty);
+    // custom_prompt_dict and hf_model_name are deployment inputs, so a global key is unsupported.
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("litellm_settings: {{{key}: {value}}}"))
+    .unwrap_err();
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected an unsupported key error");
+    };
+    assert_eq!(paths, [format!("litellm_settings.{key}")]);
 }
 
 #[test]
@@ -124,10 +132,47 @@ fn reports_a_missing_environment_reference() {
         "model_list:\n- model_name: unit\n  litellm_params: {model: bedrock/unit, max_tokens: os.environ/ABSENT}\n",
     )
     .unwrap_err();
-    assert!(matches!(
-        error,
-        ConfigError::MissingEnvironment { ref variable, .. } if variable == "ABSENT"
-    ));
+    let ConfigError::MissingEnvironment { variable, .. } = error else {
+        panic!("expected a missing environment error");
+    };
+    assert_eq!(variable, "ABSENT");
+}
+
+#[test]
+fn reads_the_shared_environment_spellings() {
+    let environment = BTreeMap::from([
+        ("FLAG".to_owned(), "yes".to_owned()),
+        ("TOKENS".to_owned(), "1".to_owned()),
+    ]);
+    let configured = load(
+        "search_queries_only: os.environ/FLAG, temperature: os.environ/TOKENS",
+        "",
+        &environment,
+    )
+    .resolve(0);
+    let expected =
+        serde_json::from_str("{\"search_queries_only\":true,\"temperature\":1}").unwrap();
+    assert_eq!(configured.cohere, expected);
+}
+
+#[test]
+fn reports_an_invalid_environment_spelling() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::from([("FLAG".to_owned(), "maybe".to_owned())]),
+    }
+    .load(
+        "model_list:\n- model_name: unit\n  litellm_params: {model: bedrock/unit, raw_prompting: os.environ/FLAG}\n",
+    )
+    .unwrap_err();
+    let ConfigError::Environment { source } = error else {
+        panic!("expected an environment error");
+    };
+    assert_eq!(
+        source,
+        EnvError::Bool {
+            name: "FLAG".to_owned()
+        }
+    );
 }
 
 #[test]
