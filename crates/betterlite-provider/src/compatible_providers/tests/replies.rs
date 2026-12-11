@@ -2,7 +2,9 @@
 
 use super::super::{Compatible, CompatiblePrepared};
 use super::bindings::{deployment, prepare};
-use crate::operation::{ChatCompletion, EmbeddingOperation, OperationRequest, OperationResult};
+use crate::operation::{
+    ChatCompletion, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
+};
 use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use betterlite_http::proxy::UpstreamResponse;
@@ -61,6 +63,51 @@ fn assert_embedding_request(http: &PreparedHttp) {
         Some(&serde_json::from_str::<Json>(r#"["text"]"#).unwrap())
     );
     assert_eq!(http.headers.get("accept").unwrap(), "application/json");
+}
+
+#[rstest]
+#[case::cometapi("cometapi", true)]
+#[case::openai_like("openai_like", false)]
+#[tokio::test]
+async fn a_missing_key_reaches_only_the_cometapi_embedding_handler(
+    #[case] slug: &str,
+    #[case] cometapi: bool,
+) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"embedding-model","api_base":"https://mock.test/v1"}"#,
+    );
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("embedding-model"),
+        request: serde_json::from_str(r#"{"model":"alias","input":["text"]}"#).unwrap(),
+    }));
+    let prepared = Compatible::from_slug(slug).unwrap().prepare(
+        &operation,
+        &selected,
+        &CatalogCapabilities {
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
+        },
+    );
+    if cometapi {
+        let PreparedRequest::Compatible(binding) = prepared.unwrap() else {
+            panic!("compatible request")
+        };
+        let PreparedRequest::Embedding(embedding) = *binding.inner else {
+            panic!("embedding request")
+        };
+        assert_eq!(
+            embedding.http.url.as_str(),
+            "https://mock.test/v1/embeddings"
+        );
+        assert_eq!(
+            embedding.http.headers.get("authorization").unwrap(),
+            "Bearer None"
+        );
+    } else {
+        assert!(matches!(prepared, Err(OperationError::MissingApiKey)));
+    }
 }
 
 #[rstest]

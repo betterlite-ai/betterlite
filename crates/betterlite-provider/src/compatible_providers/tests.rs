@@ -204,3 +204,42 @@ fn parameter_support_distinguishes_native_hosts(
     };
     assert_eq!(parameters.supported().contains(&parameter), supported);
 }
+
+#[test]
+fn json_parameter_policies_keep_the_parent_list_minus_tool_params() {
+    use super::parameters::Parameters;
+    use betterlite_models::json_provider_registry::JSONProviderRegistry;
+    use betterlite_openai::json_provider_policy::{ChatCapabilities, ChatPolicy};
+    use betterlite_openai::openai_base_config::{
+        ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
+    };
+    let parent = OpenAiConfig {
+        family: ConfigFamily::Other,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    };
+    let catalog = CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    };
+    let policy = ChatPolicy {
+        descriptor: JSONProviderRegistry::load()
+            .get("publicai")
+            .unwrap()
+            .clone(),
+    };
+    let parameters = Parameters {
+        provider: "publicai".parse().unwrap(),
+        model: "gpt-4o",
+        parent: &parent,
+        catalog: &catalog,
+        json: Some(&policy),
+        capabilities: ChatCapabilities::default(),
+        supports_vision: false,
+    };
+    let supported = parameters.supported();
+    assert!(supported.contains(&"temperature"));
+    assert!(!supported.contains(&"tools"));
+    assert!(!supported.contains(&"reasoning_effort"));
+}
