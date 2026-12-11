@@ -26,7 +26,6 @@ pub fn missing(message: &str) -> Box<AuthFailure> {
     })
 }
 
-// A JWT auth failure is returned exactly as raised; B8646's identity failure keeps its 503 or 403 status.
 #[must_use]
 pub fn denied(error: AuthError) -> Box<AuthFailure> {
     match error {

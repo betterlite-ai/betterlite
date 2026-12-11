@@ -37,7 +37,6 @@ mod requests;
 
 const AGENT_IDENTITY_MISSING: &str = "general_settings.enable_jwt_auth is set with a database but no agent identity implementation was installed";
 
-// The identity authorize_jwt resolves before its admin branch, in LiteLLM's read order.
 pub(super) struct PolicyContext {
     pub(super) scopes: Vec<String>,
     pub(super) user_id: Option<String>,
@@ -49,7 +48,6 @@ pub(super) struct PolicyContext {
     pub(super) agent_id: Option<String>,
 }
 
-// The policy result and the request parts both later stages read.
 struct PostPolicy<'a, 'parts> {
     claims: &'a VerifiedClaims,
     context: PolicyContext,
@@ -59,7 +57,6 @@ struct PostPolicy<'a, 'parts> {
     managed: Option<ManagedAgentContext>,
 }
 
-// JWTAuthManager.auth_builder behind B875's port: authenticate, managed identity, policy, then the admin or team result.
 pub struct Backend {
     pub settings: Arc<Settings>,
     pub claims: ClaimSettings,
@@ -132,7 +129,6 @@ impl Backend {
         agents.resolve(claims).await
     }
 
-    // issue validation, route admission and the recorded evidence, then the autonomous early result.
     async fn check_managed(
         &self,
         agent: &ManagedAgentContext,
@@ -158,7 +154,6 @@ impl Backend {
         Ok(())
     }
 
-    // check_rbac_role then the scope mappings: the two policy checks authorize_jwt runs before any identity read.
     fn policy(
         &self,
         view: &JwtClaims<'_>,
@@ -257,7 +252,6 @@ fn request_facts(request: &RequestContext<'_>, headers: &BTreeMap<String, String
 }
 
 impl PostPolicy<'_, '_> {
-    // The admin branch's input, read from the stage the policy checks left behind.
     fn admin_input(&self, settings: &Settings) -> AdminInput<'_> {
         AdminInput {
             claims: self.claims,

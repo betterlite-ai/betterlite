@@ -14,7 +14,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::settings::ClaimSettings;
 
-// authenticate_jwt: the OIDC UserInfo document for an opaque access token, the verified JWT claims otherwise.
 #[async_trait]
 pub trait Authenticator: Send + Sync {
     async fn authenticate(&self, token: &SecretString) -> Result<VerifiedClaims, Box<AuthFailure>>;
@@ -59,7 +58,6 @@ impl Authenticator for JwtAuthentication {
         ))
     }
 
-    // managed_issuer_is_trusted over the token's own iss claim: an absent or non-text claim trusts nothing.
     fn managed_issuer_trusted(&self, claims: &VerifiedClaims) -> bool {
         let Some(issuer) = claims.as_ref().json.get("iss") else {
             return false;
@@ -74,7 +72,6 @@ impl Authenticator for JwtAuthentication {
     }
 }
 
-// B875's mapping pre-check runs over the same authenticator the backend does not rebuild.
 pub struct VerificationPort(pub Arc<dyn Authenticator>);
 
 #[async_trait]

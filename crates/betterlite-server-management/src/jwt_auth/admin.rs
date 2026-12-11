@@ -16,7 +16,6 @@ const USER_LOOKUP_MISSING: &str = "the JWT admin path needs a user lookup but no
 const IDENTITY_LOADER_MISSING: &str =
     "the JWT admin path needs its claim identity loader but none was installed";
 
-// _attach_team_from_header_for_admin: only an LLM API route honours x-litellm-team-id, and a miss keeps admin access.
 #[async_trait]
 pub trait AdminTeamAttach: Send + Sync {
     async fn attach(
@@ -27,7 +26,6 @@ pub trait AdminTeamAttach: Send + Sync {
     ) -> Option<AttachedTeam>;
 }
 
-// get_user_object for the admin branch: a proved absence answers None, any other failure keeps its typed answer.
 #[async_trait]
 pub trait AdminUsers: Send + Sync {
     async fn admin_user(
@@ -37,7 +35,6 @@ pub trait AdminUsers: Send + Sync {
     ) -> Result<Option<LiteLLMUserTable>, Box<AuthFailure>>;
 }
 
-// The provisioning=None branch of the admin result: _resolve_claim_identity only for its user row.
 #[async_trait]
 pub trait ClaimIdentitySource: Send + Sync {
     async fn user_object(
@@ -68,7 +65,6 @@ pub struct AdminDependencies<'deps> {
     pub database: bool,
 }
 
-// check_admin_access, then the admin header's team, then the user row the branch attaches.
 pub async fn identity_admin(
     input: AdminInput<'_>,
     deps: &AdminDependencies<'_>,

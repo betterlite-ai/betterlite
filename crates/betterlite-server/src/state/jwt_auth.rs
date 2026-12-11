@@ -1,6 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
+use self::admin::AdminReaders;
+use crate::state::auth_key_lookup::Slot as KeySlot;
+use crate::state::jwt_provisioning::build::build;
+use crate::state::jwt_team_authorization::backend::TeamBackend;
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_backend_dispatch::ports::{ClaimsVerification, JwtKeyMapping, Ports};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -10,10 +13,10 @@ use betterlite_config::types::Config;
 use betterlite_server_management::jwt_auth::backend::Backend;
 use betterlite_server_management::jwt_auth::mapping::Mapping;
 use betterlite_server_management::jwt_auth::settings::ClaimSettings;
-use betterlite_server_management::jwt_auth::team::MissingTeamStage;
 use betterlite_server_management::jwt_auth::verification::{
     Authenticator, JwtAuthentication, VerificationPort,
 };
+use tokio::sync::Mutex;
 
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -23,65 +26,57 @@ const VERIFIER_MISSING: &str =
 const KEYS_MISSING: &str =
     "general_settings.enable_jwt_auth is set but no JWKS resolver was configured";
 
-// The B875 ports the JWT stage reads, composed once from the state every request already shares.
 pub struct Slot {
-    installed: AtomicBool,
+    installed: Mutex<bool>,
 }
 
 impl Slot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
+    pub fn new(_config: &Config, _shared: &Shared) -> Self {
         Self {
-            installed: AtomicBool::new(false),
+            installed: Mutex::new(false),
         }
     }
 
-    // The first JWT request composes the ports; a later one reuses what the dispatch slot accepted.
-    pub fn install(&self, state: &Arc<ServerState>) -> Result<(), Box<AuthFailure>> {
-        if self.installed.load(Ordering::Acquire) {
+    pub async fn install(&self, state: &Arc<ServerState>) -> Result<(), Box<AuthFailure>> {
+        let mut installed = self.installed.lock().await;
+        if *installed || state.auth_backend_dispatch.ports().backend.is_some() {
+            *installed = true;
             return Ok(());
         }
-        // a backend another composition installed is the dispatch's answer, and this slot leaves it alone
-        if state.auth_backend_dispatch.ports().backend.is_some() {
-            self.installed.store(true, Ordering::Release);
-            return Ok(());
+        if state.auth_backend_dispatch.database {
+            KeySlot::install(state)
+                .await
+                .ok_or_else(|| errors::missing("JWT database services could not be installed"))?;
         }
-        let ports = compose(state)?;
+        let server = Arc::clone(state);
+        let ports = state
+            .auth_key_lookup
+            .tasks
+            .spawn_blocking(move || compose(&server))
+            .await
+            .map_err(|error| errors::missing(&error.to_string()))??;
         state
             .auth_backend_dispatch
             .install(ports)
             .map_err(|error| errors::missing(&error.to_string()))?;
-        self.installed.store(true, Ordering::Release);
+        *installed = true;
         Ok(())
     }
 }
 
-// authorize_jwt's collaborators: the verifier, the claim settings, the permission list and, when configured, the mapping.
 fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     let settings = Arc::new(state.jwt_permissions.settings.clone());
     let claims = ClaimSettings::from_config(&settings);
     let authenticator = authentication(state, &settings, claims.clone())?;
-    let permissions = role_permissions(state.jwt_permissions.role_permissions.as_deref())
-        .map_err(|error| errors::missing(&error.to_string()))?;
-    // B8646's agent identity and every collaborator the dispatch slot already holds stay installed
     let installed = state.auth_backend_dispatch.ports();
-    let backend = Backend {
-        settings: Arc::clone(&settings),
-        claims,
-        authentication: Arc::clone(&authenticator),
-        agents: installed.agents.clone(),
-        agent_lookup: None,
-        team: Arc::new(MissingTeamStage),
-        attach: None,
-        users: None,
-        admin_identity: None,
-        permissions,
-        database: state.auth_backend_dispatch.database,
-    };
+    let backend = backend(state, &settings, claims, &authenticator, &installed)?;
     let mapping = mapping(state, &settings)?;
     let verification = mapping
         .as_ref()
-        .map(|_mapping| Arc::new(VerificationPort(authenticator)) as Arc<dyn ClaimsVerification>);
+        .map(|_mapping| -> Arc<dyn ClaimsVerification> {
+            Arc::new(VerificationPort(authenticator))
+        });
     Ok(Ports {
         backend: Some(Arc::new(backend)),
         mapping,
@@ -94,7 +89,6 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     })
 }
 
-// The dispatch's Authenticator: the configured verifier, the JWKS resolver it reads and the claim settings.
 fn authentication(
     state: &Arc<ServerState>,
     settings: &Settings,
@@ -110,16 +104,14 @@ fn authentication(
         .resolver
         .clone()
         .ok_or_else(|| errors::missing(KEYS_MISSING))?;
-    let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
+    Ok(Arc::new(JwtAuthentication {
         verifier,
         source: resolver,
         settings: claims,
         oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
-    });
-    Ok(authenticator)
+    }))
 }
 
-// B766's mapping runs over the services its slot owns; a configured mapping without them is a named refusal.
 fn mapping(
     state: &Arc<ServerState>,
     settings: &Arc<Settings>,
@@ -147,3 +139,32 @@ fn mapping(
         mappings: Arc::clone(&services.mappings),
     })))
 }
+
+fn backend(
+    state: &Arc<ServerState>,
+    settings: &Arc<Settings>,
+    claims: ClaimSettings,
+    authenticator: &Arc<dyn Authenticator>,
+    installed: &Ports,
+) -> Result<Backend, Box<AuthFailure>> {
+    let permissions = role_permissions(state.jwt_permissions.role_permissions.as_deref())
+        .map_err(|error| errors::missing(&error.to_string()))?;
+    let built = build(state)?;
+    let team = state.jwt_team_authorization.compose(state, &built);
+    Ok(Backend {
+        settings: Arc::clone(settings),
+        claims,
+        authentication: Arc::clone(authenticator),
+        agents: installed.agents.clone(),
+        agent_lookup: None,
+        team: Arc::<TeamBackend>::clone(&team),
+        attach: Some(team),
+        users: Some(Arc::new(AdminReaders(built.users))),
+        admin_identity: None,
+        permissions,
+        database: state.auth_backend_dispatch.database,
+    })
+}
+
+mod admin;
+mod tests;

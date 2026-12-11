@@ -20,7 +20,6 @@ use super::super::identity::{claim_failure, selection_failure};
 use super::super::result::{BuilderResult, user_api_key_auth};
 use super::{Backend, PolicyContext};
 
-// The ids authorize_jwt reads after the policy checks: object id, user info, org, end user, RBAC overrides and the agent.
 pub(super) fn identity_context(
     backend: &Backend,
     view: &JwtClaims<'_>,
@@ -84,7 +83,6 @@ fn managed_info(agent: &ManagedAgentContext) -> UserInfo {
     }
 }
 
-// A team-role token asserts its team id, an internal-user token its user id, and an admin token neither.
 fn object_identity(
     role: Option<RbacRole>,
     object_id: Option<String>,

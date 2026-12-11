@@ -10,7 +10,6 @@ use secrecy::SecretString;
 
 use super::result::BuilderResult;
 
-// authorize_jwt's team stage input: the validated claim identity and the team seed the RBAC block may have set.
 pub struct TeamRequest {
     pub claims: TypedValue,
     pub identity: ObjectRequest,
@@ -21,7 +20,6 @@ pub struct TeamRequest {
     pub provisioning: Option<bool>,
 }
 
-// B877's authorize behind one typed seam, so the builder's team half is composed rather than rebuilt.
 #[async_trait]
 pub trait TeamStage: Send + Sync {
     async fn authorize(
@@ -47,21 +45,5 @@ pub fn builder_result(authorized: Authorization) -> BuilderResult {
         claims: authorized.claims,
         agent_id: authorized.agent_id,
         managed: authorized.managed,
-    }
-}
-
-// The response the stage owes when no implementation is installed: a named server error, never a pass-through.
-pub struct MissingTeamStage;
-
-#[async_trait]
-impl TeamStage for MissingTeamStage {
-    async fn authorize(
-        &self,
-        _input: TeamRequest,
-        _request: &RequestFacts,
-    ) -> Result<BuilderResult, Box<AuthFailure>> {
-        Err(betterlite_auth::auth_backend_dispatch::errors::missing(
-            "the JWT auth path needs its team authorization stage but none was installed",
-        ))
     }
 }

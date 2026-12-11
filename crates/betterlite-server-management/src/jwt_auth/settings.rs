@@ -1,7 +1,6 @@
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_config::sections::jwt_settings::Settings;
 
-// The typed claim names and trusted issuers one request reads, built from the jwt_settings section.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaimSettings {
     pub auth: JwtAuthSettings,

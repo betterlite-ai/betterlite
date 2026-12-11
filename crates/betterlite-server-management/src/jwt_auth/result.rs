@@ -18,7 +18,6 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use secrecy::SecretString;
 use serde::Serialize;
 
-// JWTAuthBuilderResult: what authorize_jwt resolved, before user_api_key_auth_from_result turns it into a key.
 #[derive(Clone, Debug)]
 pub struct BuilderResult {
     pub is_proxy_admin: bool,
@@ -36,19 +35,20 @@ pub struct BuilderResult {
     pub managed: Option<ManagedAgentContext>,
 }
 
-// user_api_key_auth_from_result: the role, ids, limits, team grants and managed context on one resolved key.
 pub fn user_api_key_auth(result: &BuilderResult) -> Result<UserAPIKeyAuth, Box<AuthFailure>> {
     let role = user_role(result)?;
     let fields = key_fields(result, role)?;
     let key = managed_token(fields, result.managed.clone()).map_err(construction_failure)?;
-    Ok(if is_delegated(result) {
-        key.verified_delegation()
-    } else {
-        key
-    })
+    if result
+        .managed
+        .as_ref()
+        .is_some_and(|agent| agent.mode == ManagedAgentMode::Delegated)
+    {
+        return Ok(key.verified_delegation());
+    }
+    Ok(key)
 }
 
-// The role order LiteLLM applies: the admin flag, then a managed identity, then the user row's own role.
 fn user_role(result: &BuilderResult) -> Result<UserRole, Box<AuthFailure>> {
     if result.is_proxy_admin {
         return Ok(UserRole::ProxyAdmin);
@@ -85,7 +85,6 @@ struct KeyFields<'result> {
     user_model_max_budget: Option<&'result Payload>,
 }
 
-// The user's limits are read only for a non-admin caller with a row, as LiteLLM does; team grants follow the team object.
 fn key_fields(
     result: &BuilderResult,
     role: UserRole,
@@ -116,18 +115,7 @@ fn key_fields(
         user_model_max_budget: model_max,
     };
     let text = serde_json::to_string(&fields).map_err(construction_failure)?;
-    let mut map = match serde_json::from_str::<JsonData>(&text).map_err(construction_failure)? {
-        JsonData::Object(map) => map,
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Array(_) => {
-            return Err(errors::missing(
-                "the resolved JWT identity did not serialize as an object",
-            ));
-        }
-    };
+    let mut map = serde_json::from_str(&text).map_err(construction_failure)?;
     add_team_grants(&mut map, result)?;
     Ok(map)
 }
@@ -145,26 +133,9 @@ fn add_team_grants(
         result.user_id.as_deref(),
     );
     let text = serde_json::to_string(&grants).map_err(construction_failure)?;
-    match serde_json::from_str::<JsonData>(&text).map_err(construction_failure)? {
-        JsonData::Object(mut grants) => {
-            fields.append(&mut grants);
-            Ok(())
-        }
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Array(_) => Err(errors::missing(
-            "the team grants did not serialize as an object",
-        )),
-    }
-}
-
-fn is_delegated(result: &BuilderResult) -> bool {
-    result
-        .managed
-        .as_ref()
-        .is_some_and(|agent| agent.mode == ManagedAgentMode::Delegated)
+    let mut decoded = serde_json::from_str(&text).map_err(construction_failure)?;
+    fields.append(&mut decoded);
+    Ok(())
 }
 
 fn construction_failure<E>(error: E) -> Box<AuthFailure>

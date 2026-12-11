@@ -18,14 +18,12 @@ use betterlite_config::sections::auth_user_lookup::RbacRole;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
-// The reads resolve_claim_identity performs, held by the server that composed them.
 pub struct ObjectReaders {
     pub orgs: Arc<dyn OrgReader>,
     pub identity: Arc<dyn IdentityReader>,
     pub end_users: Arc<dyn EndUserRead>,
 }
 
-// JWTIdentity: the id the token names or the database canonicalized, the row when one was found, and the agent binding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClaimIdentity {
     pub user_id: Option<String>,
@@ -33,7 +31,6 @@ pub struct ClaimIdentity {
     pub agent_id: Option<String>,
 }
 
-// _resolve_claim_identity: the claim identity without the team stage's team, organization alias or provisioning writes.
 pub async fn resolve_claim_identity(
     claims: &JwtClaims<'_>,
     settings: &Settings,
@@ -67,7 +64,6 @@ pub async fn resolve_claim_identity(
     objects_identity(claims, &request, readers, agent_id, is_admin).await
 }
 
-// The object read _resolve_claim_identity performs once the claims named an id and its admin role.
 async fn objects_identity(
     claims: &JwtClaims<'_>,
     request: &ObjectRequest,

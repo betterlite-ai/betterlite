@@ -17,7 +17,6 @@ use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::Settings;
 
-// B766's claim-to-key lookup and after-policy registration behind B875's one mapping port.
 pub struct Mapping {
     pub settings: Arc<Settings>,
     pub source: Option<Arc<dyn JwtMappingSource>>,

@@ -1,5 +1,5 @@
 mod budget;
-mod engine;
+pub(crate) mod engine;
 mod respond;
 mod service;
 
@@ -218,5 +218,19 @@ fn management_call<'call>(
         user_api_key_dict: source,
         parent_otel_span: None,
         http_request: None,
+    }
+}
+
+impl Engine {
+    pub(crate) async fn add_member(
+        &self,
+        request: &TeamMemberAddRequest,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(), MemberWriteError> {
+        let prepared = prepare(self, Some(auth))?;
+        service::AddWiring::new(self, &prepared.store)?
+            .add(request, &prepared.auth)
+            .await?;
+        Ok(())
     }
 }

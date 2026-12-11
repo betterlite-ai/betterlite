@@ -134,6 +134,7 @@ async fn jwt(
     state
         .jwt_auth
         .install(state)
+        .await
         .map_err(|failure| dispatch_failure(failure.as_ref()))?;
     let slot = &state.auth_backend_dispatch;
     let outcome = dispatch_jwt(
