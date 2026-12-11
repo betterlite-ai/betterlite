@@ -38,5 +38,11 @@ async fn preflight_unexpected_500() {
     let response = error(&BulkError::ResponseShape);
     assert_eq!(response.status(), 500);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert_eq!(serde_json::from_slice::<JsonData>(&bytes).unwrap(), serde_json::from_str::<JsonData>(r#"{"error":{"message":"the update response is not a mapping","type":"internal_server_error"}}"#).unwrap());
+    assert_eq!(
+        serde_json::from_slice::<JsonData>(&bytes).unwrap(),
+        serde_json::from_str::<JsonData>(
+            r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+        )
+        .unwrap()
+    );
 }

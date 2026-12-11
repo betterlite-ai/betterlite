@@ -19,7 +19,7 @@ struct Unexpected {
 }
 #[derive(Serialize)]
 struct UnexpectedDetail {
-    message: String,
+    message: &'static str,
     r#type: &'static str,
 }
 
@@ -47,7 +47,7 @@ pub(super) fn error(error: &BulkError) -> Response {
             status,
             Json(Unexpected {
                 error: UnexpectedDetail {
-                    message: error.to_string(),
+                    message: "Internal server error",
                     r#type: "internal_server_error",
                 },
             }),
