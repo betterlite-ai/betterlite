@@ -1,5 +1,5 @@
-# A signed JWT the JWKS resolves authenticates the caller on both proxies and the request reaches the
-# provider. The routes below the auth stage are the real ones; only the provider is echoed back.
+# A missing bearer is refused, a verified ordinary user outside the requested team is denied that team,
+# and the team owner (also its org's admin) selects its claimed team and reaches the provider.
 name: auth-jwt-auth-verified-jwt-request
 native_feature_eligibility: true
 config: |
@@ -8,6 +8,7 @@ config: |
     enable_jwt_auth: true
     litellm_jwtauth:
       user_id_jwt_field: sub
+      team_ids_jwt_field: teams
   model_list:
     - model_name: jwt-verified-model
       litellm_params:
@@ -17,26 +18,34 @@ config: |
 env:
   JWT_AUDIENCE: "litellm-proxy"
   JWT_PUBLIC_KEY_URL: "{{upstream}}/jwks"
-request:
-  method: POST
-  path: /v1/chat/completions
-  headers:
-    content-type: application/json
-    authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS1rZXkiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTYwMDAwMDAwMCwibmJmIjoxNjAwMDAwMDAwLCJhdWQiOiJsaXRlbGxtLXByb3h5In0.lmtuoI42BHAJO7eRUfyQuRDrqtqFJFvh7El5zvxfuAmysIPQOgKKwU029eH27EJxdk_-EZbcT8u-HzBaJODYSA_4YtzFcmK32xZSoGNDfXykWXAxEg_5EdGZ6f22mUnR3ANFa2-mx4RbOa0pdYXv6QVhqUL1nlDesO5NABl18M2b3xrhDF93Qi0-ebKzNg7FBbTF6wTox6Q8xUuw4jbZjxFEYe6523OPMDfBd4qRn0tEmDjzmFncEz08CkJY7gtGI30mBBt_Y_XtROy0ix9ayJOvRnH_9CTR_sgHb0EkIQGtIONz9egztReqqSxt2TrI_G8ymZpKpENjf3pC_h0Mfw
-    x-litellm-call-id: oracle-call-jwt-verified
-  body:
-    model: jwt-verified-model
-    messages:
-      - {role: user, content: Say hello.}
-    stream: false
 database:
   seed:
-    users: [{user_id: user-1}]
+    users:
+      - {user_id: team-owner}
+      - {user_id: outsider}
+    keys:
+      - {token: sk-jwt-team-owner, user_id: team-owner, team_id: team-1, role: internal_user}
+      - {token: sk-jwt-outsider, user_id: outsider, team_id: team-2, role: internal_user}
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+      - {team_id: team-2, team_alias: Team Two}
+    memberships:
+      - {user_id: team-owner, team_id: team-1}
+      - {user_id: outsider, team_id: team-2}
+    budgets:
+      - {budget_id: budget-team, user_id: team-owner}
+    finops:
+      organizations:
+        - {organization_id: org-1, organization_alias: Org One, budget_id: budget-team, created_by: team-owner, updated_by: team-owner}
+      key_metadata:
+        - {token: sk-jwt-team-owner, team_organization_id: org-1}
+    organization_memberships:
+      - {user_id: team-owner, organization_id: org-1, user_role: org_admin}
 upstream:
-  # the provider publishes the key the token was signed with
+  # the provider publishes the key the tokens were signed with; every later step reuses the cached keys
   - status: 200
     headers: {content-type: application/json}
-    body: {"keys": [{"kty":"RSA","kid":"rsa-key","n":"qBV4uuD4ho4EljGE_P0Mkeu4ez_KwlFScpDLtRQDxOg8Xmq-QcuML77h593QZ-K_rbWxHqD_VVHUQLKTiLuIJNeUS6QXqpbbkvwhJpNNyUFBr0d46RnnU6kQF5wH4KIfWYs2ns97lceqOLc40a8eppoap6k1aXr2l_b2NuJvKPB7qmeAbGu9qvLKzOIhqUGCjcVZFr75IXrVDrX8VXkN3LIBgtdFIbz89AGfh8hV4iNbGmCGWJxadJENmbNCmqNt0GS1zJsl9fK7ivXVnZbT8psHOxnmipU_DjXvxhIoBSZH9b1F0mrBdejxM3rP8BZPPpcZPC_sKzMyNwxTeRJQhw","e":"AQAB"}]}
+    body: {"keys": [{"kty":"RSA","kid":"team-key","n":"uQkedTFNZHy2p52u9uhU4pzGLfHNRr5BHxBvgPkoerZsORbC6R_Kgo-eMutYTSRsvsuNCTF7cmALqPh3cOkDaH94NCfW4Y5tSVHHSNN-kDuj1lLnxwXva82_RGncYgs52pENJiicLa4361lFMfi3F6krURfzETgl1yJPe8kudfzD0aWqtbxcdLPAVAnRmUhYIF4qHmIrNgvMLMnqlZF1Xs7KndsQdZbrZU37GhZ13vW6ehXY_inJWbAZofh9oI1hhksGBmfBodEUHErjHHwDfmv-UXNiXLsFvP9-CPfwC0qwbK25AvxnFpkCRPAFivo4sscMMjDDVI4FU2JGtpD1yw","e":"AQAB"}]}
   - status: 200
     headers: {content-type: application/json, x-request-id: upstream-request-jwt-verified}
     body:
@@ -57,4 +66,60 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+steps:
+  # no credential at all: both proxies refuse the request before the JWT stage
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+      body:
+        model: jwt-verified-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+  # a verified ordinary user from team-2 asks for team-1, which its token does not claim
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6InRlYW0ta2V5IiwidHlwIjoiSldUIn0.eyJzdWIiOiJvdXRzaWRlciIsInRlYW1zIjpbInRlYW0tMiJdLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTYwMDAwMDAwMCwibmJmIjoxNjAwMDAwMDAwLCJhdWQiOiJsaXRlbGxtLXByb3h5In0.Rc-cy5cKuC1Qq0BMD6k6cEGw_PUEbtVmob0Myi6xmuAZFB9ZM1fmsgqhvjMZpuqY3dIvNlr8aUBFs5Y2PS_ANFZEqDAjD6tJOiQuSofyzRH8Vc8ECRwuNrWtKKVb3HIB4lq0CZrYLkXWpkKbXv8E1pL5cjYksoS1X6M3XEgn5GsA-xcTRy2MLQ_24VD3L-5VmsYoqd1cT0b0MCZmZYfN-afVc1jxy83GJPmKQJA0A-XKZ-S26AZt_N-iPnd7OeNe4b7wKGDLz4Rrd7CuCJkwLdwHAzIDO8khT93Ffr4GCwRvjkQl8Y2paGkBaiv9dIsFbdUHJ7TymrpCWxm1I2edyQ
+        x-litellm-team-id: team-1
+      body:
+        model: jwt-verified-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+  # the team's owner, an org admin, selects the team its token claims and the request reaches the provider
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6InRlYW0ta2V5IiwidHlwIjoiSldUIn0.eyJzdWIiOiJ0ZWFtLW93bmVyIiwidGVhbXMiOlsidGVhbS0xIl0sImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNjAwMDAwMDAwLCJuYmYiOjE2MDAwMDAwMDAsImF1ZCI6ImxpdGVsbG0tcHJveHkifQ.K4WGRFpxEXwEab5RoA0Yj-NZdoxo6GVXiGpN3VgwJpLxf_z8MWDr8RspoPXVXBf_wjkAfLjhBinTqPHEf5GPRXrPkMXteTI7HCNlUQvCsHtl70goeC7mTH2n7k6o4kGEQXxrsGEwOZgYsp_7wg8y5wVYnOusbUeLK5ef3CUX7Eb8mEmURrWF8fuDjYCtkEejPEBg3TS53FKiMZDty7enGmhX3wpnL3a0i95VSC0ukJcL3r4qBU1T18GNvTcUIkD1MezmaBl0aDExfI1eMOfEpK8iobcpA-NLGUuRZMmezSZKqrF_t_LdP5W-7LUCi2MoASKKlKbCpVhkUowHmLr_CQ
+        x-litellm-team-id: team-1
+      body:
+        model: jwt-verified-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
