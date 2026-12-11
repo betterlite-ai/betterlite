@@ -448,7 +448,7 @@ fn internal_role_defaults() {
     assert!(user_update_defaults(USER_UPDATE_SETTINGS, &mut values));
     assert_eq!(
         values.get("max_budget"),
-        Some(&JsonData::Number(Number::from_f64(20.0).expect("a number")))
+        Some(&JsonData::Number(Number::from(20_u64)))
     );
     assert_eq!(
         values.get("budget_duration"),
@@ -482,9 +482,10 @@ fn explicit_null_suppresses_defaults() {
 
 #[test]
 fn default_duration_errors() {
+    // B2317 rejects a month interval other than 1, where an unrecognized spec falls back to the next midnight
     let mut values = BTreeMap::new();
     let settings = user_update_settings(
-        "litellm_settings:\n  max_internal_user_budget: 20.0\n  internal_user_budget_duration: not-a-duration\n",
+        "litellm_settings:\n  max_internal_user_budget: 20.0\n  internal_user_budget_duration: 2mo\n",
     );
     let database = TimeZoneDatabase::from_env();
     settings
@@ -497,10 +498,10 @@ fn default_duration_errors() {
             )
             .map(|reset| JsonData::String(reset.instant.to_rfc3339()))
         })
-        .expect_err("the invalid configured duration is not replaced");
+        .expect_err("the configured duration's B2317 error propagates");
     assert_eq!(
         values.get("budget_duration"),
-        Some(&JsonData::String("not-a-duration".to_owned()))
+        Some(&JsonData::String("2mo".to_owned()))
     );
     assert_eq!(values.get("budget_reset_at"), None);
 }
