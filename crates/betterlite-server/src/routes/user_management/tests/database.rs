@@ -27,11 +27,11 @@ struct Environment {
 }
 
 pub(super) struct Database {
-    fixture: PostgresFixture,
-    pub pool: Pool,
-    pub state: Arc<ServerState>,
-    router: Router,
-    tasks: TaskTracker,
+    pub(super) fixture: PostgresFixture,
+    pub(super) pool: Pool,
+    pub(super) state: Arc<ServerState>,
+    pub(super) router: Router,
+    pub(super) tasks: TaskTracker,
 }
 
 impl Database {

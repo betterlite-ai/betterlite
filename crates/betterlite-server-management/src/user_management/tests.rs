@@ -18,7 +18,7 @@ fn request_defaults_and_password422() {
     );
     assert_eq!(fields.get("user_id"), Some(&JsonData::Null));
     let password: JsonValue = serde_json::from_str(r#"{"password":"secret"}"#).unwrap();
-    assert!(NewUserRequest::from_value(&password).is_err());
+    NewUserRequest::from_value(&password).unwrap_err();
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn response_fields_no_token_id_key_default() {
 #[test]
 fn present_null_token_is_rejected() {
     let input = decode_key_request(br#"{"token":null}"#).unwrap();
-    assert!(response_fields(input.object().unwrap(), None).is_err());
+    response_fields(input.object().unwrap(), None).unwrap_err();
 }
 
 mod support;
@@ -80,8 +80,10 @@ async fn duration_before_duplicate_id_before_duplicate_email(
     #[case] duplicate: Option<DuplicateField>,
     #[case] calls: Vec<String>,
 ) {
-    let mut harness = Harness::default();
-    harness.duplicate = duplicate;
+    let harness = Harness {
+        duplicate,
+        ..Harness::default()
+    };
     let error = harness
         .run(input, Some(UserRole::ProxyAdmin), true)
         .await
@@ -130,8 +132,10 @@ async fn permission_delegation_before_any_write() {
 
 #[tokio::test]
 async fn object_permission_written_before_generation() {
-    let mut harness = Harness::default();
-    harness.fail_generation = true;
+    let harness = Harness {
+        fail_generation: true,
+        ..Harness::default()
+    };
     let error = harness
         .run(IDENTITY, Some(UserRole::ProxyAdmin), true)
         .await
@@ -195,12 +199,15 @@ async fn legacy_team_id_precedes_teams() {
     assert!(!sent.contains_key("password"));
     assert!(!sent.contains_key("organizations"));
     assert!(!sent.contains_key("teams"));
+    drop(sent);
 }
 
 #[tokio::test]
 async fn response_validation_before_scheduled_user_hook() {
-    let mut harness = Harness::default();
-    harness.null_token = true;
+    let harness = Harness {
+        null_token: true,
+        ..Harness::default()
+    };
     let error = harness
         .run(IDENTITY, Some(UserRole::ProxyAdmin), true)
         .await
@@ -258,6 +265,7 @@ async fn password_removed_and_orgs_not_forwarded() {
     assert!(!fields.contains_key("password"));
     assert!(!fields.contains_key("organizations"));
     assert!(!fields.contains_key("auto_create_key"));
+    drop(fields);
 }
 
 #[tokio::test]

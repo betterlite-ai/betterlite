@@ -53,8 +53,10 @@ impl Harness {
     ) -> Result<Fields, CreateError<GenerationFailure>> {
         let request = NewUserRequest::from_value(&serde_json::from_str(input).unwrap()).unwrap();
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
-        let mut caller = CreateCaller::default();
-        caller.user_role = role;
+        let caller = CreateCaller {
+            user_role: role,
+            ..CreateCaller::default()
+        };
         let defaults = user_fields::Settings::default();
         let teams = default_user_teams::Settings {
             teams: Teams::Configured(vec![DefaultTeam::Id("default".to_owned())]),
@@ -64,7 +66,7 @@ impl Harness {
         let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
         let run = CreateRun {
             effects: self,
-            duplicates: if database { Some(self) } else { None },
+            duplicates: database.then_some(self),
             team_rows: self,
             team_adder: self,
             org_adder: self,
