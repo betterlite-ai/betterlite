@@ -46,12 +46,14 @@ impl CapabilityPredicates for Capabilities {
 pub(super) struct Fetcher<'input>(pub &'input BTreeMap<String, String>);
 impl Fetcher<'_> {
     fn lookup(&self, url: &str) -> Result<&str, ImageFetchError> {
-        match self.0.get(url) {
-            Some(data) => Ok(data.as_str()),
-            None => Err(ImageFetchError::Disabled {
-                url: url.to_owned(),
-            }),
-        }
+        self.0.get(url).map_or_else(
+            || {
+                Err(ImageFetchError::Disabled {
+                    url: url.to_owned(),
+                })
+            },
+            |data| Ok(data.as_str()),
+        )
     }
 }
 

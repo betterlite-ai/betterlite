@@ -136,7 +136,7 @@ async fn run(input: &Input) -> HelperResult {
     Ok(json!(output))
 }
 
-fn mapping_error(error: MappingError) -> Box<HelperError> {
+fn mapping_error(error: &MappingError) -> Box<HelperError> {
     Box::new(HelperError {
         class: "UnsupportedParamsError".to_owned(),
         status: Some(MappingError::STATUS_CODE),
@@ -216,5 +216,5 @@ async fn mapping(
         capabilities,
     )
     .await
-    .map_err(mapping_error)
+    .map_err(|error| mapping_error(&error))
 }
