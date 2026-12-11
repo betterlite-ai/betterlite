@@ -197,8 +197,9 @@ impl ChatExecutor {
         request: &ChatRequest,
         model: &str,
     ) -> Result<Map<String, Value>, ChatError> {
+        let merged = deployment.merged_request(request);
         let Value::Object(mut requested) =
-            serde_json::to_value(request).map_err(|source| ChatError::Encode { source })?
+            serde_json::to_value(merged).map_err(|source| ChatError::Encode { source })?
         else {
             return Ok(Map::new());
         };
@@ -210,15 +211,6 @@ impl ChatExecutor {
         // the mock control fields are read here and never reach the provider
         requested.remove("mock_response");
         requested.remove("mock_tool_calls");
-        // LiteLLM merges the deployment's params under the request's kwargs, so the caller's own effort wins
-        if let Some(effort) = &deployment.request_params.reasoning_effort
-            && !requested.contains_key("reasoning_effort")
-        {
-            requested.insert(
-                String::from("reasoning_effort"),
-                Value::String(effort.clone()),
-            );
-        }
         let (known, forwarded): (Map<String, Value>, Map<String, Value>) = requested
             .into_iter()
             .partition(|(name, _)| KNOWN_PARAMS.split(' ').any(|known| known == name));
