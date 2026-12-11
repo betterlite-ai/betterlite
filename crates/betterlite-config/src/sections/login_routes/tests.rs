@@ -170,3 +170,31 @@ fn redis_environment_and_explicit_precedence() {
     assert!(inferred.sections.login_routes.redis.is_some());
     assert_eq!(inferred.sections.login_routes.redis.unwrap().host, None);
 }
+
+#[rstest::rstest]
+#[case::empty("")]
+#[case::false_value("false")]
+#[case::malformed("not-json")]
+#[case::empty_list("[]")]
+#[case::null("null")]
+fn invalid_inferred_redis_is_disabled(#[case] nodes: &str) {
+    use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("REDIS_HOST".to_owned(), String::new()),
+            ("REDIS_PORT".to_owned(), String::new()),
+            ("REDIS_CLUSTER_NODES".to_owned(), nodes.to_owned()),
+        ]),
+    };
+    let config = loader.load("{}").unwrap();
+    let settings = &config.sections.login_routes;
+    assert!(settings.redis.is_none());
+    assert!(!settings.required);
+    assert_eq!(settings.lookup("REDIS_HOST"), None);
+    assert_eq!(settings.lookup("REDIS_PORT"), None);
+    let explicit = loader
+        .load("general_settings: {coordination_redis: {}}")
+        .unwrap();
+    assert!(explicit.sections.login_routes.redis.is_some());
+    assert!(explicit.sections.login_routes.required);
+}

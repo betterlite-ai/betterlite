@@ -228,3 +228,42 @@ async fn enabled_v3_authenticates() {
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
     assert!(std::str::from_utf8(&bytes).unwrap().contains("master_key"));
 }
+
+#[rstest::rstest]
+#[case::form("/login", 500, "master_key")]
+#[case::v2("/v2/login", 500, "master_key")]
+#[case::v3("/v3/login", 500, "master_key")]
+#[case::exchange("/v3/login/exchange", 400, "code")]
+#[tokio::test]
+async fn redis_env_does_not_block_login(
+    #[case] path: &str,
+    #[case] status: u16,
+    #[case] param: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("REDIS_HOST".to_owned(), String::new()),
+            ("REDIS_CLUSTER_NODES".to_owned(), "false".to_owned()),
+        ]),
+    }
+    .load("general_settings: {control_plane_url: 'https://cp.example'}")
+    .unwrap();
+    let application = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = application
+        .oneshot(
+            Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
+    assert!(std::str::from_utf8(&bytes).unwrap().contains(param));
+}

@@ -16,9 +16,31 @@ use betterlite_server_ops::redis_cache_wiring::build::{
 };
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
 
 pub(super) async fn build(state: &ServerState) -> Result<Option<Arc<RedisCache>>, SetupError> {
+    let settings = &state.config.sections.login_routes;
+    if settings.redis.is_none() {
+        return Ok(None);
+    }
+    if settings.required {
+        return connect(state).await;
+    }
+    let inferred = async {
+        let cache = connect(state).await.ok()??;
+        cache.admin.ping(None).await.ok()?.then_some(cache)
+    };
+    match timeout(Duration::from_secs(2), inferred).await {
+        Ok(Some(cache)) => Ok(Some(cache)),
+        Ok(None) | Err(_) => {
+            tracing::warn!("Inferred Redis unavailable; login codes stay in memory");
+            Ok(None)
+        }
+    }
+}
+
+async fn connect(state: &ServerState) -> Result<Option<Arc<RedisCache>>, SetupError> {
     let settings = &state.config.sections.login_routes;
     let Some(mut overrides) = settings.redis.clone() else {
         return Ok(None);

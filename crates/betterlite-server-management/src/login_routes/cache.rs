@@ -54,7 +54,10 @@ pub enum StoredCode {
 }
 
 impl StoredCode {
-    pub fn from_cached<T: Serialize>(value: &T) -> Result<Option<Self>, CacheError> {
+    pub fn from_cached<T>(value: &T) -> Result<Option<Self>, CacheError>
+    where
+        T: Serialize,
+    {
         let encoded = serde_json::to_string(value)?;
         let Ok(fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(&encoded) else {
             return Ok(None);

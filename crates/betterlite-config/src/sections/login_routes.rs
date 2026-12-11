@@ -1,8 +1,9 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as RedisEnvironment;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::os_environ::resolve_overrides_os_environ;
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,7 +21,8 @@ struct General {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub redis: Option<RedisOverrides>,
-    environment: BTreeMap<String, SecretString>,
+    pub environment: BTreeMap<String, SecretString>,
+    pub required: bool,
 }
 impl RedisEnvironment for Settings {
     fn lookup(&self, name: &str) -> Option<String> {
@@ -37,35 +39,52 @@ impl<L: EnvironmentLookup> RedisEnvironment for Lookup<'_, L> {
 }
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let environment = REDIS_ENV
             .iter()
             .filter_map(|name| {
                 lookup
                     .lookup(name)
+                    .filter(|text| !text.is_empty())
                     .map(|text| ((*name).to_owned(), SecretString::from(text)))
             })
             .collect();
         let mut settings = Settings {
+            required: self.general_settings.coordination_redis.is_some(),
             redis: self
                 .general_settings
                 .coordination_redis
                 .map(|overrides| resolve_overrides_os_environ(overrides, &Lookup(lookup)).0),
             environment,
         };
-        if settings.redis.is_none()
-            && [
-                "REDIS_HOST",
-                "REDIS_URL",
-                "REDIS_CLUSTER_NODES",
-                "REDIS_SENTINEL_NODES",
-            ]
-            .iter()
-            .any(|name| settings.environment.contains_key(*name))
-        {
-            settings.redis = Some(RedisOverrides::default());
+        if settings.redis.is_none() {
+            settings.redis = inferred_redis(&settings);
         }
         Ok(settings)
+    }
+}
+fn inferred_redis(settings: &Settings) -> Option<RedisOverrides> {
+    if ![
+        "REDIS_HOST",
+        "REDIS_URL",
+        "REDIS_CLUSTER_NODES",
+        "REDIS_SENTINEL_NODES",
+    ]
+    .iter()
+    .any(|name| settings.environment.contains_key(*name))
+    {
+        return None;
+    }
+    let overrides = RedisOverrides::default();
+    match resolve_redis_kwargs(overrides.clone(), ClientKind::Async, settings) {
+        Ok(_) => Some(overrides),
+        Err(_) => {
+            tracing::warn!("Invalid inferred Redis settings; login codes stay in memory");
+            None
+        }
     }
 }
 const REDIS_ENV: &[&str] = &[

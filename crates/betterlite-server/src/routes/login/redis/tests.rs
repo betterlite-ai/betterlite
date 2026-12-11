@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::{LoginCacheEvents, redis_family};
+use crate::routes::tests::state_for;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_redis::redis_client_reuse::{
     service_event::ServiceEvent, service_hooks::ServiceHooks as _, transport::RedisCacheFamily,
@@ -51,4 +52,34 @@ fn redis_failure_logs_without_credentials() {
     assert!(text.contains("login Redis operation failed"));
     assert!(!text.contains("secret-code"));
     assert!(!text.contains("secret-password"));
+}
+
+#[tokio::test]
+async fn inferred_redis_failure_falls_back() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([("REDIS_URL".to_owned(), "invalid-url".to_owned())]),
+    };
+    let inferred = loader.load("{}").unwrap();
+    let state = state_for(&inferred);
+    assert!(super::build(&state).await.unwrap().is_none());
+    let explicit = loader
+        .load("general_settings: {coordination_redis: {url: invalid-url}}")
+        .unwrap();
+    let required = state_for(&explicit);
+    assert!(super::build(&required).await.is_err());
+}
+
+#[tokio::test]
+async fn inferred_redis_reachable_is_selected() {
+    let fixture = betterlite_redis_fixture::server::RedisFixture::start()
+        .await
+        .unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
+    }
+    .load("{}")
+    .unwrap();
+    let state = state_for(&config);
+    let cache = super::build(&state).await.unwrap().unwrap();
+    assert!(cache.admin.ping(None).await.unwrap());
 }

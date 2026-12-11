@@ -137,7 +137,10 @@ impl VerifierEntropy for FixedEntropy {
     }
 }
 
-pub(super) async fn body<T: DeserializeOwned>(response: Response) -> T {
+pub(super) async fn body<T>(response: Response) -> T
+where
+    T: DeserializeOwned,
+{
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }

@@ -54,6 +54,7 @@ async fn login_body_limits() {
     assert!(harness.fixture.effects.lock().unwrap().is_empty());
 }
 
+mod cache;
 mod harness;
 
 use self::cache::RecordingCache;
