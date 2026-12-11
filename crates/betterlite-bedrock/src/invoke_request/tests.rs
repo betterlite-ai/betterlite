@@ -107,7 +107,7 @@ fn classic_defaults() -> Resolved {
         ai21: serde_json::from_str(r#"{"maxTokens":11,"temperature":0.5,"stopSequences":["END"]}"#)
             .expect("the ai21 defaults parse"),
         cohere: serde_json::from_str(r#"{"max_tokens":55}"#).expect("the cohere defaults parse"),
-        llama: serde_json::from_str(r#"{"maxTokenCount":44,"top_p":0.8}"#)
+        llama: serde_json::from_str(r#"{"maxTokenCount":44,"topP":0.8}"#)
             .expect("the llama defaults parse"),
         mistral: serde_json::from_str(r#"{"max_tokens":22,"top_p":0.9,"stop":["STOP"]}"#)
             .expect("the mistral defaults parse"),
@@ -164,7 +164,7 @@ fn classic_body_defaults() {
         let outcome = run(&mut input, &setup);
         assert_eq!(
             outcome.body(),
-            &json(r#"{"prompt":"caller","maxTokenCount":44,"top_p":0.8}"#),
+            &json(r#"{"prompt":"caller","maxTokenCount":44,"topP":0.8}"#),
             "{model}"
         );
     }
@@ -305,7 +305,7 @@ fn unknown_provider() {
     assert_eq!(error.error.status_code, 404);
     assert_eq!(
         error.error.message,
-        "Bedrock Invoke HTTPX: Unknown provider=None, model=unknown-model. Try calling via converse route - `bedrock/converse/unknown-model`."
+        "Bedrock Invoke HTTPX: Unknown provider=None, model=unknown-model. Try calling via converse route - `bedrock/converse/<model>`."
     );
 
     for (model, provider) in [
@@ -323,7 +323,7 @@ fn unknown_provider() {
         assert_eq!(
             error.error.message,
             format!(
-                "Bedrock Invoke HTTPX: Unknown provider={provider}, model={model}. Try calling via converse route - `bedrock/converse/{model}`."
+                "Bedrock Invoke HTTPX: Unknown provider={provider}, model={model}. Try calling via converse route - `bedrock/converse/<model>`."
             )
         );
     }
