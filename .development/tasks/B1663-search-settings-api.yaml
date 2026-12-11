@@ -51,6 +51,8 @@ description: >-
   This bundle also calls B1656's shared update, so take the same ConfigOverlayPort Arc that settings_api hands to the other bundles.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections.rs"
+    - "crates/betterlite-config/src/lib.rs"
     - crates/betterlite-server-mcp/src/mcp/tool_search/settings.rs
     - crates/betterlite-server-ops/src/search_settings_routes.rs
     - crates/betterlite-server-ops/src/search_settings_routes/**
