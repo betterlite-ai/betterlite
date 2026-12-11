@@ -65,6 +65,7 @@ async fn postgres_encryption_null_and_delete() {
     );
     assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
     assert!(store.fetch().await.unwrap().is_none());
+    assert_eq!(fixture.audit.0.lock().unwrap().len(), 2);
     pool.close();
     database.close_async().await.unwrap();
 }

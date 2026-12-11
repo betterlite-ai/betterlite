@@ -5,12 +5,42 @@ pub(crate) mod fixtures;
 mod postgres;
 mod probe;
 mod restoration;
-use super::{PATH, router};
+use super::{PATH, error::RouteError, router};
+use crate::db_settings_reload::ports::SecretManagerSelection as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use fixtures::{Fixture, request};
 use rstest::rstest;
 use std::sync::atomic::Ordering;
+
+#[test]
+fn fresh_fixture_starts_without_a_manager() {
+    let fixture = Fixture::new();
+    let runtime = fixture.state.runtime.lock().unwrap();
+    assert!(runtime.control.active_manager().is_none());
+    assert!(runtime.control.cyberark_client().is_none());
+}
+
+#[test]
+fn route_error_debug_prints_only_the_detail() {
+    let error = RouteError::Address;
+    assert_eq!(format!("{error:?}"), "CyberArk API Base is required");
+}
+
+#[tokio::test]
+async fn delete_null_row_audits_without_before() {
+    let fixture = Fixture::new();
+    *fixture.store.row.lock().unwrap() = Some(JsonValue::Null);
+    let app = router(fixture.state.clone());
+    assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
+    let audits = fixture.audit.0.lock().unwrap();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].action, AuditAction::Deleted);
+    assert_eq!(
+        audits[0].before_value,
+        Some(JsonValue::String(r#"{"config":{}}"#.to_owned()))
+    );
+}
 
 #[tokio::test]
 async fn edits_preserve_clear_encrypt_and_restore_boot() {
@@ -87,6 +117,11 @@ async fn edits_preserve_clear_encrypt_and_restore_boot() {
     assert_eq!(audits[0].action, AuditAction::Created);
     assert_eq!(audits[1].action, AuditAction::Updated);
     assert_eq!(audits[2].action, AuditAction::Deleted);
+    assert_eq!(audits[0].id, "audit-id");
+    assert_eq!(
+        audits[0].updated_at.to_rfc3339(),
+        "2026-01-01T00:00:00+00:00"
+    );
     assert_eq!(audits[0].changed_by.as_deref(), Some("operator"));
     assert!(
         !audits[0]
