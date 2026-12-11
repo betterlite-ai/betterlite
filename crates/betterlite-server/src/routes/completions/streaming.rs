@@ -78,14 +78,14 @@ pub(crate) async fn provider_stream(
     inputs.regional = route.regional.cloned();
     inputs.self_hosted = route.self_hosted.cloned();
     inputs.subscription = route.subscription.cloned();
-    let mut chat = request.clone();
+    let mut chat = deployment.merged_request(request);
     // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
     if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
     #[rustfmt::skip] // one line for the fallback keeps this dispatch within clippy's line limit
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let operation = match vertex_operation(executor, deployment, &chat, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };

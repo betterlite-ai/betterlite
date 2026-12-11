@@ -98,11 +98,12 @@ async fn provider_chat(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let merged = deployment.merged_request(request);
+    let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Chat(Box::new(ChatOperation {
             model: inputs.model.clone(),
-            request: request.clone(),
+            request: merged,
             control,
         })),
     };
