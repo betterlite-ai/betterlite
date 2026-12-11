@@ -54,6 +54,8 @@ description: >-
   orchestration lines, 220 test lines and 80 configuration lines, capped at 600. All wire parsing stays in the leaves.
 scope:
   paths:
+    - "crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs"
+    - "crates/betterlite-provider/src/compatible_providers/tests.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/compatible_providers_m_z.rs
     - crates/betterlite-provider/src/compatible_providers_m_z/**
