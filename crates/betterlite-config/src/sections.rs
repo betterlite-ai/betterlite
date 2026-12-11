@@ -177,6 +177,7 @@ pub mod deployment_catalog;
 pub mod deployment_clients;
 pub mod deployment_construction;
 pub mod deployment_identity;
+pub mod deployment_pricing_params;
 pub mod detailed_timing;
 pub mod drop_params;
 pub mod dynamic_rate_limit_health;
@@ -364,6 +365,7 @@ pub mod rag_records_and_chunking;
 pub mod rate_limit_usage;
 pub mod rate_limiter_settings;
 pub mod rds_credentials;
+pub mod realtime_deployments;
 pub mod redis_cache;
 pub mod redis_cache_primitives;
 pub mod redis_credentials;
@@ -481,9 +483,15 @@ use crate::api::responses_poll_state;
 use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
     type Settings;
+
+    // A section whose keys need the document's own scalar text reads the file itself; every other view parses once.
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        parse_view(source)
+    }
 
     fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
@@ -519,9 +527,9 @@ fn parse_section<Raw>(
     ignored: &mut Vec<BTreeSet<String>>,
 ) -> Result<Box<Raw>, ConfigError>
 where
-    Raw: DeserializeOwned,
+    Raw: Section,
 {
-    let (raw, paths) = parse_view(source)?;
+    let (raw, paths) = <Raw as Section>::parse(source)?;
     ignored.push(paths);
     Ok(Box::new(raw))
 }
@@ -609,7 +617,7 @@ sections! {
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
     deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
-    deployment_clients, deployment_construction, deployment_identity, detailed_timing,
+    deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, detailed_timing,
     drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
     embedding_host_settings,
     embedding_provider_settings, end_user_registry, enkryptai_detection, env_credential_login,
@@ -642,7 +650,7 @@ sections! {
     prometheus_exporter, prometheus_request_budget, prompt_affinity, prompt_cache_accounting, prompt_injection, prompt_repositories, prompt_runtime, provider_resolution,
     provider_url_destination, proxy_base_url, proxy_custom_dispatch, proxy_hook_selection, proxy_provider_options, public_discovery, public_router_presets,
     quality_router, rag_records_and_chunking, rate_limit_usage, rate_limiter_settings,
-    rds_credentials, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
+    rds_credentials, realtime_deployments, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
     request_body, request_body_safety, request_form, request_headers, request_intake,
     request_metadata_safety, request_model_overrides, request_records, request_root_paths,
     request_scheduler, request_setup, request_setup_options, request_size_limit, resource_sdk_settings,
@@ -652,7 +660,7 @@ sections! {
     routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
     session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
-    sso_callback_input, sso_presence, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
+    sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
     team_admin_fields, team_create, team_fields, team_limits, team_state, tier_artifact_predictor,
     tier_definitions, tinyfish_route, token_counting, tokenizer_engines, transcription_call, trusted_network,
     two_solver_classifier, ui_discovery, ui_session_cleanup, ui_session_token, usage_routing, usage_routing_v2,

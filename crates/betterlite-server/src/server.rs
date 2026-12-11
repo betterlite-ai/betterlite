@@ -3,10 +3,9 @@ pub mod chat_setup;
 use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::middleware::request_stack;
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routes::chat::CallContext;
-use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::streaming::ChatCalls;
+use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::embeddings::embedding_routes;
 use crate::routes::{self, guarded};
 use crate::server::connections::{
@@ -15,22 +14,20 @@ use crate::server::connections::{
 };
 use crate::server::filter::filter_route;
 use crate::shutdown::build_shutdown_signal;
-use crate::state::ServerState;
+use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router};
 use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::types::Config;
-use betterlite_error::envelope::EnvelopeError;
-use betterlite_error::envelope::error_body_call_id;
+use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
 use betterlite_logging::logging_service_events::middleware::{ServiceEventState, service_events};
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatError;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
@@ -139,7 +136,8 @@ pub async fn serve_config(
         Arc::clone(&shutting_down),
         &tasks,
         python_hooks,
-    )?
+    )
+    .await?
     .layer(Extension(intake_recorder))
     .layer(from_fn_with_state(events, service_events));
     let background = Background { outbound, tasks };
@@ -197,7 +195,7 @@ async fn serve(
     Ok(())
 }
 
-pub(crate) fn application(
+pub(crate) async fn application(
     config: &Config,
     chat: ChatExecutor,
     shutting_down: Arc<AtomicBool>,
@@ -212,6 +210,8 @@ pub(crate) fn application(
     installed.vertex_chat = vertex_chat;
     let executor = Arc::new(installed);
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
+    let shared_cache = Slot::install(&state).await.is_some();
+    tracing::debug!(shared_cache, "the shared key cache is ready at startup");
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();

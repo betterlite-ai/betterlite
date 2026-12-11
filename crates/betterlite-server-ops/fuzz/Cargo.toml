@@ -140,3 +140,10 @@ path = "fuzz_targets/tool_report.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "signup_defaults"
+path = "fuzz_targets/signup_defaults.rs"
+test = false
+doc = false
+bench = false

@@ -1,13 +1,13 @@
 id: B10271
 milestone: R2 bug fixes
 title: The loader accepts the model_info keys the health probe reads
-status: todo
+status: done
 depends_on: [B4441, B4443]
 file: tasks/B10271-health-probe-model-info.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3986

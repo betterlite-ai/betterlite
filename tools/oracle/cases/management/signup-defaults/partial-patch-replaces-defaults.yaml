@@ -1,0 +1,7 @@
+kind: helper
+name: signup-defaults-partial-patch-replaces-defaults
+call: {"b1657": {"path": "/update/internal_user_settings", "body": "{}", "config": {"litellm_settings": {"default_internal_user_params": {"models": ["old"]}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+calls:
+  - {"b1657": {"path": "/update/default_team_settings", "body": "{}", "config": {"litellm_settings": {"default_team_params": {"max_budget": 90}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+env: {}
+compare: {ignore: []}

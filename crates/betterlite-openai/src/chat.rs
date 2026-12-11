@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use serde_with::skip_serializing_none;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -41,6 +41,8 @@ pub type MockEmbeddingBuilder =
 #[derive(Debug, Clone, Default)]
 pub struct MockSettings {
     pub responses: BTreeMap<String, MockResponse>,
+    // the model ids whose deployment sets litellm_params.mock_timeout, beside its mock response
+    pub mock_timeouts: BTreeSet<String>,
     pub usage: UsageDefaults,
     pub permission: MockPermission,
 }

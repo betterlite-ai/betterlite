@@ -18,6 +18,7 @@ pub mod media_optional_params;
 pub mod non_default_params;
 pub mod owned_parameter_names;
 pub mod provider_message_primitives;
+pub mod reasoning_override;
 pub mod request_records;
 pub mod resource_config_selection;
 pub mod service_trace_id_cache;

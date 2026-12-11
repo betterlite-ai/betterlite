@@ -24,7 +24,7 @@ call:
         headers: {x-litellm-team-id: ghost}
         fields: {fallback_to_db_teams: true}
         database: false
-      # a row that exists but does not decode is a read failure, not an absent team
+      # a NULL models row decodes, so the header id is taken provisionally like any other existing row
       - function: header
         headers: {x-litellm-team-id: broken}
         fields: {fallback_to_db_teams: true}
@@ -43,7 +43,7 @@ call:
         headers: {x-litellm-team-id: team-a}
         allowed_team_ids: [team-a]
         fields: {fallback_to_db_teams: true}
-      # a 5xx from the alias lookup propagates instead of becoming a denial
+      # an alias whose row has a NULL models column resolves to its team id
       - function: header
         headers: {x-litellm-team-id: alias-broken}
         fields: {fallback_to_db_teams: true}
@@ -51,5 +51,4 @@ call:
           alias-broken: [{team_id: broken, models: null}]
 env: {}
 compare:
-  ignore:
-    - {pointer: /value/scenarios/7/error/message, why: B737 renders the alias read failure as text where LiteLLM attaches the same text inside a detail object}
+  ignore: []

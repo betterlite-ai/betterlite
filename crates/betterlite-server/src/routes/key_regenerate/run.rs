@@ -129,13 +129,23 @@ async fn with_database(
     call: Call<'_>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
     let state = collabs.server.as_ref();
+    let Some(invalidation) = collabs.invalidation.as_deref() else {
+        return Err(plain_exception(
+            "the shared auth invalidation could not be built",
+        ));
+    };
+    let Some(cache) = collabs.cache.as_ref() else {
+        return Err(plain_exception(
+            "the shared gateway cache could not be built",
+        ));
+    };
     let availability = Availability::default();
     let prisma = prisma_client(store, &availability);
     let rows = PostgresKeyRows { store };
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let teams = team_lookup(store, deadline, call.tasks.clone());
-    let parts = row_parts(state, collabs, store, call.auth, prisma);
-    let runtime = row_runtime(state, store, call.tasks, &collabs.cache, prisma);
+    let parts = row_parts(state, invalidation, store, call.auth, prisma);
+    let runtime = row_runtime(state, store, call.tasks, cache, prisma);
     let effects = row_effects(&parts, &runtime, cipher);
     let randomness = SystemRandom;
     let settings = rotation_settings(state, &randomness);
@@ -173,7 +183,7 @@ const fn prisma_client<'deps>(
 #[cfg_attr(test, mutants::skip)]
 fn row_parts<'deps>(
     state: &'deps ServerState,
-    collabs: &'deps Collaborators,
+    invalidation: &'deps AuthInvalidation,
     store: &'deps PostgresStore,
     auth: &'deps UserAPIKeyAuth,
     prisma: PrismaClient<'deps>,
@@ -201,7 +211,7 @@ fn row_parts<'deps>(
         registry,
         mcp_rows,
         alias_rule: sections.key_policy_fields.alias_rule(),
-        invalidation: &collabs.invalidation,
+        invalidation,
     }
 }
 

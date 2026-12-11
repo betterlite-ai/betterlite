@@ -1,0 +1,13 @@
+id: B10279
+milestone: R2 bug fixes
+title: The router's pre-call checks drop deployments at their rpm limit
+status: todo
+depends_on: [B10276]
+file: tasks/B10279-pre-call-rpm-check.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

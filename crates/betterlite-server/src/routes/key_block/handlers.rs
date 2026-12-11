@@ -68,7 +68,7 @@ struct ValidationBody {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn mount(state: Arc<KeyBlockState>) -> Router {
+pub(in crate::routes) fn mount(state: Arc<KeyBlockState>) -> Router {
     Router::new()
         .route(BLOCK_PATH, post(change))
         .route(UNBLOCK_PATH, post(change))
