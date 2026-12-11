@@ -120,7 +120,7 @@ fn services(
         }),
         writes: Arc::new(ServerWrites {
             members: Arc::new(Members {
-                add: team_member_writes::engine::build(state),
+                add: team_member_writes::enrollment(state).0,
                 remove: team_member_delete::engine::build(state),
             }),
             store: store.clone(),

@@ -34,7 +34,7 @@ async fn team_creation_uses_the_production_database_requirement() {
 async fn roster_uses_production_add_and_remove_errors() {
     let state = state_for(&empty_config());
     let members = Members {
-        add: team_member_writes::engine::build(&state),
+        add: team_member_writes::enrollment(&state).0,
         remove: team_member_delete::engine::build(&state),
     };
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();

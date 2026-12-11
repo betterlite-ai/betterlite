@@ -1,0 +1,39 @@
+model_list:
+  - model_name: nulled
+    litellm_params:
+      model: openai/gpt-nulled
+      reasoning_effort: null
+      temperature: null
+      top_p: null
+      "n": null
+      stop: null
+      max_tokens: null
+      max_completion_tokens: null
+      presence_penalty: null
+      frequency_penalty: null
+      logit_bias: null
+      user: null
+      response_format: null
+      seed: null
+      tools: null
+      tool_choice: null
+      parallel_tool_calls: null
+      logprobs: null
+      top_logprobs: null
+      modalities: null
+      prediction: null
+      audio: null
+      functions: null
+      function_call: null
+      thinking: null
+      web_search_options: null
+      service_tier: null
+      prompt_cache_key: null
+      prompt_cache_retention: null
+      safety_identifier: null
+      verbosity: null
+      store: null
+      metadata: null
+      reasoning: null
+      output_config: null
+      extra_body: null

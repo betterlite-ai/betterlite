@@ -21,6 +21,7 @@ use betterlite_server_management::scim_access_reconciliation::membership::{
     RosterWrite, RosterWrites,
 };
 use betterlite_server_management::team_member_writes::error::MemberWriteError;
+use betterlite_server_management::user_fields::membership::TeamAddCall;
 
 use crate::state::shared::Shared;
 
@@ -179,7 +180,7 @@ mod readers;
 mod teams;
 
 pub(super) struct Members {
-    pub(super) add: team_member_writes::engine::Engine,
+    pub(super) add: Arc<team_member_writes::NativeEnrollment>,
     pub(super) remove: team_member_delete::engine::Engine,
 }
 
@@ -191,7 +192,13 @@ impl TeamMembershipWrite for Members {
         auth: &UserAPIKeyAuth,
     ) -> Result<(), RosterWriteError> {
         match MemberRequest::from(write) {
-            MemberRequest::Add(request) => self.add.add_member(&request, auth).await?,
+            MemberRequest::Add(request) => {
+                let call = TeamAddCall {
+                    request: &request,
+                    caller: auth,
+                };
+                self.add.add_native(&call).await?;
+            }
             MemberRequest::Remove(request) => self.remove.remove_member(&request, auth).await?,
         }
         Ok(())

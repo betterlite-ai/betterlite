@@ -23,7 +23,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
-const USER_ROUTE: &str = "/user/new";
+// an admin-viewer route no production router serves, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/audit";
 const MASTER_KEY: &str = "secret-master-key";
 
 fn loaded() -> Config {
@@ -77,7 +78,7 @@ fn rule(role: Option<RbacRole>, scopes: Vec<String>) -> JwtPermissionRule {
 fn role_config() -> Config {
     config(&format!(
         "general_settings:\n  master_key: {MASTER_KEY}\n  litellm_jwtauth:\n    enforce_rbac: true\n  \
-         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/user/new']\n"
+         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/audit']\n"
     ))
 }
 
@@ -254,7 +255,7 @@ async fn role_permissions_from_config() {
     let (status, body, reached) = run_request(
         &configuration,
         rule(Some(RbacRole::InternalUser), Vec::new()),
-        USER_ROUTE,
+        PROBE_ROUTE,
         r#"{"model":"gpt-4o"}"#,
     )
     .await;
@@ -263,7 +264,7 @@ async fn role_permissions_from_config() {
     let (denied_status, denied_body, denied_reached) = run_request(
         &configuration,
         rule(Some(RbacRole::InternalUser), Vec::new()),
-        USER_ROUTE,
+        PROBE_ROUTE,
         r#"{"model":"gpt-4o-mini"}"#,
     )
     .await;
@@ -279,7 +280,7 @@ async fn scope_mappings_from_config() {
     let (status, body, reached) = run_request(
         &configuration,
         rule(None, vec!["chat".to_owned()]),
-        USER_ROUTE,
+        PROBE_ROUTE,
         r#"{"model":"gpt-4o"}"#,
     )
     .await;
@@ -288,7 +289,7 @@ async fn scope_mappings_from_config() {
     let (denied_status, denied_body, denied_reached) = run_request(
         &configuration,
         rule(None, vec!["chat".to_owned()]),
-        USER_ROUTE,
+        PROBE_ROUTE,
         r#"{"model":"gpt-4o-mini"}"#,
     )
     .await;
