@@ -39,6 +39,7 @@ description: >-
   operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/studio_dispatch.rs
     - crates/betterlite-provider/src/studio_dispatch/**
