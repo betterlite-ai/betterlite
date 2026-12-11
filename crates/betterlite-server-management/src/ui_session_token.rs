@@ -1,6 +1,5 @@
 mod tests;
 
-use betterlite_auth::sso_types::identity::ReturnedUiTokenObject;
 use betterlite_config::sections::key_access::KeyGeneration;
 use betterlite_config::sections::ui_session_token::Settings;
 use betterlite_core::duration::error::DurationError;
@@ -28,9 +27,9 @@ pub enum UiSessionTokenError {
 
 // every field of the token object in its serde order, then the expiry LiteLLM appends to the claims
 #[derive(Serialize)]
-struct UiSessionClaims<'token> {
+struct UiSessionClaims<'token, T: Serialize> {
     #[serde(flatten)]
-    token: &'token ReturnedUiTokenObject,
+    token: &'token T,
     exp: i64,
 }
 
@@ -49,8 +48,8 @@ pub fn ui_session_exp_timestamp(
     Ok(expiry.timestamp())
 }
 
-pub fn encode_ui_session_jwt(
-    token: &ReturnedUiTokenObject,
+pub fn encode_ui_session_jwt<T: Serialize>(
+    token: &T,
     master_key: &SecretString,
     settings: &Settings,
     now: DateTime<Utc>,
