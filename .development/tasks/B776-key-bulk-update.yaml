@@ -84,6 +84,7 @@ description: >-
   B1100 registers routes/key_bulk_update.rs as a stub, so fill only crates/betterlite-server/src/routes/key_bulk_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/key_update_write/columns.rs"
     - crates/betterlite-server-management/src/key_bulk_update.rs
     - crates/betterlite-server-management/src/key_bulk_update/**
     - crates/betterlite-server/Cargo.toml
