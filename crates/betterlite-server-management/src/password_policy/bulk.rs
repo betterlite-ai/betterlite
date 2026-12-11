@@ -35,16 +35,20 @@ pub async fn validate_passwords_bulk(
             error: strength::validate(password, settings).err(),
         })
         .collect();
-    let screened: Vec<&mut Verdict> = verdicts
-        .iter_mut()
+    let pending: Vec<&SecretString> = verdicts
+        .iter()
         .filter(|verdict| verdict.error.is_none())
+        .map(|verdict| &verdict.password)
         .collect();
-    let breached: Vec<bool> = stream::iter(screened.iter())
-        .map(|verdict| checker.is_breached(&verdict.password))
+    let breached: Vec<bool> = stream::iter(pending)
+        .map(|password| checker.is_breached(password))
         .buffered(MAX_CONCURRENT_LOOKUPS)
         .collect()
         .await;
-    for (verdict, is_breached) in screened.into_iter().zip(breached) {
+    let mut screened = verdicts
+        .iter_mut()
+        .filter(|verdict| verdict.error.is_none());
+    for (verdict, is_breached) in screened.zip(breached) {
         if is_breached {
             verdict.error = Some(PasswordError::Breached);
         }
