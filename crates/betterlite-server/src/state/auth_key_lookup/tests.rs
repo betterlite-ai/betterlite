@@ -513,6 +513,15 @@ async fn installs_once() {
 }
 
 // The accessors only read what the one installation stored, so a concurrent caller never builds a second composition.
+fn assert_composition_fields_share_slot(state: &Arc<ServerState>) {
+    let composition = Slot::composed(&state.auth_key_lookup).expect("the slot composes");
+    let installed = Arc::clone(&composition.invalidation);
+    let observed =
+        Slot::composed(&state.auth_key_lookup).expect("the accessor returns the composition");
+    assert!(Arc::ptr_eq(&observed.cache, &composition.cache));
+    assert!(Arc::ptr_eq(&observed.invalidation, &installed));
+}
+
 #[tokio::test]
 async fn accessors_share_the_one_installation() {
     let state = state_for(&shared_config());
@@ -521,12 +530,7 @@ async fn accessors_share_the_one_installation() {
     let built = left_result.expect("the first install builds the composition");
     let shared = right_result.expect("the second install shares the composition");
     assert!(Arc::ptr_eq(&built, &shared));
-    let composition = Slot::composed(&state.auth_key_lookup).expect("the slot composes");
-    let installed = Arc::clone(&composition.invalidation);
-    let observed =
-        Slot::composed(&state.auth_key_lookup).expect("the accessor returns the composition");
-    assert!(Arc::ptr_eq(&observed.cache, &composition.cache));
-    assert!(Arc::ptr_eq(&observed.invalidation, &installed));
+    assert_composition_fields_share_slot(&state);
 }
 
 // A budget reset evicts the membership the central checks read, not a cache of the route's own.
