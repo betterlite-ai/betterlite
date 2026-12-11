@@ -737,6 +737,24 @@ fn prisma_float_columns_stay_floats() {
     );
 }
 
+#[test]
+fn prisma_timestamp_columns_mark_utc() {
+    let fields = serde_json::from_str(
+        r#"{"expires":"2100-01-01T00:00:00","created_at":null,"litellm_budget_table":{"temp_budget_expiry":"2100-01-01T00:00:00"}}"#,
+    )
+    .unwrap();
+    let record = super::rows::prisma_record(fields);
+    assert_eq!(
+        record["expires"],
+        JsonData::String(String::from("2100-01-01T00:00:00Z"))
+    );
+    assert_eq!(record["created_at"], JsonData::Null);
+    assert_eq!(
+        serde_json::to_string(&record["litellm_budget_table"]).unwrap(),
+        r#"{"temp_budget_expiry":"2100-01-01T00:00:00Z"}"#
+    );
+}
+
 #[tokio::test]
 async fn timeout_preserves_source() {
     let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
