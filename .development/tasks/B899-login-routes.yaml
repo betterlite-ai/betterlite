@@ -118,6 +118,8 @@ description: >-
   B1100 registers routes/login.rs as a stub, so fill only crates/betterlite-server/src/routes/login.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__multi_instance_simple_config_yaml.snap"
+    - "crates/betterlite-config/tests/config_tests/mod.rs"
     - "crates/betterlite-server/src/routes.rs"
     - crates/betterlite-server-management/src/login_routes.rs
     - crates/betterlite-server-management/src/login_routes/**
