@@ -11,8 +11,13 @@ use axum::{
 use std::sync::{Arc, atomic::AtomicBool};
 use tower::ServiceExt as _;
 
+#[rstest::rstest]
+#[case::form("/login", 500, "master_key")]
+#[case::v2("/v2/login", 500, "master_key")]
+#[case::v3("/v3/login", 404, "control_plane_url")]
+#[case::exchange("/v3/login/exchange", 404, "control_plane_url")]
 #[tokio::test]
-async fn public_login_paths() {
+async fn public_login_paths(#[case] path: &str, #[case] status: u16, #[case] param: &str) {
     let config = empty_config();
     let application = router(
         state_for(&config),
@@ -20,27 +25,20 @@ async fn public_login_paths() {
         Router::new(),
         Router::new(),
     );
-    for (path, status, param) in [
-        ("/login", 500_u16, "master_key"),
-        ("/v2/login", 500, "master_key"),
-        ("/v3/login", 404, "control_plane_url"),
-        ("/v3/login/exchange", 404, "control_plane_url"),
-    ] {
-        let response = application
-            .clone()
-            .oneshot(
-                Request::post(path)
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status().as_u16(), status);
-        let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
-        let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(text.contains(param), "{path}: {text}");
-    }
+    let response = application
+        .clone()
+        .oneshot(
+            Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains(param), "{path}: {text}");
 }
 
 use betterlite_config::loader::ConfigLoader;
@@ -88,6 +86,7 @@ async fn password_login_routes_database() {
         Router::new(),
     );
     let response = application
+        .clone()
         .oneshot(
             Request::post("/v2/login")
                 .header("host", "proxy.example")
@@ -98,6 +97,16 @@ async fn password_login_routes_database() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
+    let resumed = application.oneshot(
+        Request::post("/login")
+            .header("host", "proxy.example")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", "other=ignored; litellm_cp_return_to=/ignored; litellm_cp_return_to=\"/ui/models?view=mine\"")
+            .body(Body::from("username=admin&password=password")).unwrap()
+    ).await.unwrap();
+    assert_eq!(resumed.status(), 303);
+    assert_eq!(resumed.headers()["location"], "/ui/models?view=mine");
+    assert_eq!(resumed.headers().get_all("set-cookie").iter().count(), 2);
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
     let payload: LoginPayload = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(

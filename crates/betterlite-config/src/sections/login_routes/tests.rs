@@ -11,6 +11,7 @@ fn login_url_defaults() {
     .load("{}")
     .unwrap();
     assert_eq!(config.sections.login_return.control_plane_url, None);
+    assert!(config.sections.login_routes.redis.is_none());
     let urls = CustomUrls {
         proxy_base_url: config.sections.proxy_base_url.proxy_base_url,
     };

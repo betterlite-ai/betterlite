@@ -133,15 +133,17 @@ async fn throttle_default_text_only() {
     assert_error(ordinary, 429, "auth_error", "login").await;
 }
 
+#[rstest::rstest]
+#[case::form(Route::Form)]
+#[case::v2(Route::V2)]
+#[case::v3(Route::V3)]
 #[tokio::test]
-async fn bad_credentials_passthrough() {
+async fn bad_credentials_passthrough(#[case] route: Route) {
     let harness = Harness::default();
-    for route in [Route::Form, Route::V2, Route::V3] {
-        let response = harness
-            .request(route, br#"{"username":"no","password":"wrong"}"#)
-            .await;
-        assert_error(response, 401, "auth_error", "invalid_credentials").await;
-    }
+    let response = harness
+        .request(route, br#"{"username":"no","password":"wrong"}"#)
+        .await;
+    assert_error(response, 401, "auth_error", "invalid_credentials").await;
 }
 
 #[tokio::test]
@@ -206,21 +208,22 @@ async fn v3_unexpected_500() {
     .await;
 }
 
+#[rstest::rstest]
+#[case::v3_missing(Route::V3, None)]
+#[case::v3_empty(Route::V3, Some(String::new()))]
+#[case::exchange_missing(Route::Exchange, None)]
+#[case::exchange_empty(Route::Exchange, Some(String::new()))]
 #[tokio::test]
-async fn v3_disabled_404() {
+async fn v3_disabled_404(#[case] route: Route, #[case] disabled: Option<String>) {
     let mut harness = Harness::default();
-    for disabled in [None, Some(String::new())] {
-        harness.sections.login_return.control_plane_url = disabled;
-        for route in [Route::V3, Route::Exchange] {
-            assert_error(
-                harness.request(route, b"not JSON").await,
-                404,
-                "not_found_error",
-                "control_plane_url",
-            )
-            .await;
-        }
-    }
+    harness.sections.login_return.control_plane_url = disabled;
+    assert_error(
+        harness.request(route, b"not JSON").await,
+        404,
+        "not_found_error",
+        "control_plane_url",
+    )
+    .await;
     assert!(harness.fixture.effects.lock().unwrap().is_empty());
 }
 
@@ -274,45 +277,38 @@ async fn exchange_cookie() {
     assert!(!payload.token.expose_secret().is_empty());
 }
 
+#[rstest::rstest]
+#[case::absent(b"{}")]
+#[case::null(br#"{"code":null}"#)]
+#[case::empty(br#"{"code":""}"#)]
+#[case::false_value(br#"{"code":false}"#)]
+#[case::zero(br#"{"code":0}"#)]
 #[tokio::test]
-async fn exchange_missing_code() {
-    let harness = Harness::default();
-    for bytes in [
-        b"{}".as_slice(),
-        br#"{"code":null}"#,
-        br#"{"code":""}"#,
-        br#"{"code":false}"#,
-        br#"{"code":0}"#,
-    ] {
-        assert_error(
-            harness.request(Route::Exchange, bytes).await,
-            400,
-            "auth_error",
-            "code",
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn exchange_unknown_code() {
+async fn exchange_missing_code(#[case] bytes: &[u8]) {
     let harness = Harness::default();
     assert_error(
-        harness.request(Route::Exchange, &exchange("unknown")).await,
+        harness.request(Route::Exchange, bytes).await,
+        400,
+        "auth_error",
+        "code",
+    )
+    .await;
+}
+
+#[rstest::rstest]
+#[case::text(br#"{"code":"unknown"}"#)]
+#[case::number(br#"{"code":1}"#)]
+#[case::boolean(br#"{"code":true}"#)]
+#[tokio::test]
+async fn exchange_unknown_code(#[case] bytes: &[u8]) {
+    let harness = Harness::default();
+    assert_error(
+        harness.request(Route::Exchange, bytes).await,
         401,
         "auth_error",
         "code",
     )
     .await;
-    for input in [br#"{"code":1}"#.as_slice(), br#"{"code":true}"#] {
-        assert_error(
-            harness.request(Route::Exchange, input).await,
-            401,
-            "auth_error",
-            "code",
-        )
-        .await;
-    }
 }
 
 #[tokio::test]
@@ -349,24 +345,29 @@ async fn exchange_expired_code() {
     .await;
 }
 
+#[rstest::rstest]
+#[case::null("null")]
+#[case::boolean("false")]
+#[case::number("12")]
+#[case::array("[]")]
+#[case::empty_object("{}")]
+#[case::string("\"wrong\"")]
 #[tokio::test]
-async fn exchange_bad_cached_type() {
+async fn exchange_bad_cached_type(#[case] text: &str) {
     let harness = Harness::default();
-    for text in ["null", "false", "12", "[]", "{}", "\"wrong\""] {
-        let value: &RawValue = serde_json::from_str(text).unwrap();
-        harness
-            .local
-            .async_set(Some("login_code:bad"), &value, WriteOptions::default())
-            .await
-            .unwrap();
-        assert_error(
-            harness.request(Route::Exchange, &exchange("bad")).await,
-            401,
-            "auth_error",
-            "code",
-        )
-        .await;
-    }
+    let value: &RawValue = serde_json::from_str(text).unwrap();
+    harness
+        .local
+        .async_set(Some("login_code:bad"), &value, WriteOptions::default())
+        .await
+        .unwrap();
+    assert_error(
+        harness.request(Route::Exchange, &exchange("bad")).await,
+        401,
+        "auth_error",
+        "code",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -526,41 +527,40 @@ async fn local_code_other_worker() {
     );
 }
 
+#[rstest::rstest]
+#[case::http("http", false)]
+#[case::https("https", true)]
 #[tokio::test]
-async fn secure_cookie_attributes() {
+async fn secure_cookie_attributes(#[case] scheme: &str, #[case] secure: bool) {
     let mut harness = Harness::default();
-    for scheme in ["http", "https"] {
-        let response = browser(&harness, None, scheme, None).await;
-        assert_token_cookie(&token_cookie(&response), scheme == "https");
-    }
+    let response = browser(&harness, None, scheme, None).await;
+    assert_token_cookie(&token_cookie(&response), secure);
     harness.trusted.proxy_base_url = "https://public.example".to_owned();
-    let response = browser(&harness, None, "http", None).await;
-    assert_token_cookie(&token_cookie(&response), true);
+    let proxied = browser(&harness, None, "http", None).await;
+    assert_token_cookie(&token_cookie(&proxied), true);
 }
 
+#[rstest::rstest]
+#[case::external(b"https://evil.example/")]
+#[case::invalid(b"\xff")]
+#[case::scheme_relative(b"//evil.example/")]
 #[tokio::test]
-async fn stale_return_to_fallback() {
+async fn stale_return_to_fallback(#[case] destination: &[u8]) {
     let harness = Harness::default();
-    for destination in [
-        b"https://evil.example/".as_slice(),
-        b"\xff",
-        b"//evil.example/",
-    ] {
-        let response = browser(&harness, Some(destination), "http", None).await;
-        assert_eq!(response.status(), 303);
-        assert_eq!(
-            response.headers()["location"],
-            "http://proxy/ui?login=success"
-        );
-        assert_token_cookie(&token_cookie(&response), false);
-        assert!(
-            response
-                .headers()
-                .get_all("set-cookie")
-                .iter()
-                .any(|value| value.to_str().unwrap().contains("Max-Age=0"))
-        );
-    }
+    let response = browser(&harness, Some(destination), "http", None).await;
+    assert_eq!(response.status(), 303);
+    assert_eq!(
+        response.headers()["location"],
+        "http://proxy/ui?login=success"
+    );
+    assert_token_cookie(&token_cookie(&response), false);
+    assert!(
+        response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .any(|value| value.to_str().unwrap().contains("Max-Age=0"))
+    );
 }
 
 #[tokio::test]
@@ -618,21 +618,15 @@ fn replays_the_login_routes_corpus() {
     assert!(count >= 5);
 }
 
+#[rstest::rstest]
+#[case::form(Route::Form, b"\0username=admin&password=master", 303)]
+#[case::v2(Route::V2, CREDENTIALS, 200)]
+#[case::v3(Route::V3, CREDENTIALS, 200)]
 #[tokio::test]
-async fn public_login_paths() {
+async fn public_login_paths(#[case] route: Route, #[case] bytes: &[u8], #[case] status: u16) {
     let harness = Harness::default();
-    for route in [Route::Form, Route::V2, Route::V3] {
-        let bytes = if route == Route::Form {
-            b"\0username=admin&password=master".as_slice()
-        } else {
-            CREDENTIALS
-        };
-        let response = harness.request(route, bytes).await;
-        assert_eq!(
-            response.status().as_u16(),
-            if route == Route::Form { 303 } else { 200 }
-        );
-    }
+    let response = harness.request(route, bytes).await;
+    assert_eq!(response.status().as_u16(), status);
     let code = issue(&harness).await;
     assert_eq!(
         harness
@@ -659,21 +653,25 @@ async fn multipart_form_and_duplicate_fields() {
 
 mod redis;
 
+#[rstest::rstest]
+#[case::null("null")]
+#[case::boolean("false")]
+#[case::array("[]")]
+#[case::empty_object("{}")]
+#[case::string("\"wrong\"")]
 #[tokio::test]
-async fn redis_exchange_adapter() {
+async fn redis_exchange_adapter(#[case] payload: &str) {
     let fixture = betterlite_redis_fixture::server::RedisFixture::start()
         .await
         .unwrap();
     let cache = self::redis::cache(&fixture).await;
-    for payload in ["null", "false", "[]", "{}", "\"wrong\""] {
-        let value: &RawValue = serde_json::from_str(payload).unwrap();
-        cache
-            .values
-            .async_set_cache(Some("login_code:test"), &value, Some(60.0_f64), false)
-            .await
-            .unwrap();
-        assert!(cache.read("login_code:test").await.unwrap().is_none());
-    }
+    let value: &RawValue = serde_json::from_str(payload).unwrap();
+    cache
+        .values
+        .async_set_cache(Some("login_code:test"), &value, Some(60.0_f64), false)
+        .await
+        .unwrap();
+    assert!(cache.read("login_code:test").await.unwrap().is_none());
     let value: &RawValue =
         serde_json::from_str(r#"{"token":"signed","redirect_url":"/ui"}"#).unwrap();
     cache
