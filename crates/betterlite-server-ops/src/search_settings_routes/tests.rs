@@ -242,7 +242,7 @@ fn byte_limit_and_default_metadata() {
 }
 
 #[rstest]
-#[case::null("null", "missing")]
+#[case::null("null", "model_attributes_type")]
 #[case::empty("", "missing")]
 #[case::list("[]", "model_attributes_type")]
 #[case::text(r#""text""#, "model_attributes_type")]

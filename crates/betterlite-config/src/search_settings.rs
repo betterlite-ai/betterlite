@@ -20,7 +20,10 @@ pub struct Settings {
 
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, _lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, _lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         Ok(self.litellm_settings)
     }
 }

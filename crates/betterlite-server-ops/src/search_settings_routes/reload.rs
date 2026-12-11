@@ -12,7 +12,10 @@ pub trait SearchReload: Send + Sync {
     async fn reload(&self, kind: SearchKind) -> Result<(), SettingsReloadError>;
 }
 
-pub struct Reloads<Router: Send + Sync> {
+pub struct Reloads<Router>
+where
+    Router: Send + Sync,
+{
     pub reloader: Mutex<SettingsReloader>,
     pub rows: Arc<dyn SettingsRows>,
     pub filter: Option<Arc<dyn SemanticFilterReload<Router>>>,
@@ -20,7 +23,10 @@ pub struct Reloads<Router: Send + Sync> {
     pub websearch: Arc<dyn WebsearchInterception>,
 }
 #[async_trait]
-impl<Router: Send + Sync> SearchReload for Reloads<Router> {
+impl<Router> SearchReload for Reloads<Router>
+where
+    Router: Send + Sync,
+{
     async fn reload(&self, kind: SearchKind) -> Result<(), SettingsReloadError> {
         let mut reloader = self.reloader.lock().await;
         match kind {

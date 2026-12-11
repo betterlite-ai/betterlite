@@ -22,7 +22,7 @@ fn loads_search_settings(#[case] source: &str, #[case] present: bool) {
     assert_eq!(settings.websearch_interception_params.is_some(), present);
     assert_eq!(settings.mcp_tool_search.is_some(), present);
     if present {
-        assert_eq!(settings.mcp_tool_search.as_ref().unwrap()["top_k"], 100);
+        assert_eq!(settings.mcp_tool_search.as_ref().unwrap()["top_k"], 100_i64);
         assert_eq!(
             settings.mcp_semantic_tool_filter.as_ref().unwrap()["enabled"],
             true

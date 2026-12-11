@@ -177,7 +177,7 @@ async fn saves_replace_and_reload_best_effort(
     assert_eq!(body["message"], kind.message());
     assert_eq!(body["status"], "success");
     assert!(body["settings"].get("unknown").is_none());
-    assert_ne!(body["settings"]["top_k"], 88);
+    assert_ne!(body["settings"]["top_k"], 88_i64);
     assert_eq!(reload.calls.lock().unwrap().len(), count);
     assert_eq!(
         *fake.observed.events.lock().unwrap(),

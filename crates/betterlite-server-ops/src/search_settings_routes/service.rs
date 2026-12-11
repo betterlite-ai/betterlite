@@ -122,7 +122,15 @@ pub(super) async fn update(
         success_message: kind.message(),
         admin: &identity,
     };
-    let mut current = snapshot(&state.config);
+    let mut current = ProxyConfigState {
+        general_settings: state.config.general_settings.clone(),
+        router_settings: state.config.router_settings.clone(),
+        litellm_settings: state.config.litellm_settings.clone(),
+        environment_variables: state.config.environment_variables.clone(),
+        config_file_path: state.config.config_file_path.clone(),
+        store_model_in_db: state.config.store_model_in_db,
+        snapshot: state.config.snapshot.clone(),
+    };
     let response = update_litellm_setting(ports, &mut current, &command).await?;
     if kind != SearchKind::ToolSearch
         && state.database.is_some()
@@ -131,17 +139,4 @@ pub(super) async fn update(
         tracing::warn!(%error, "could not immediately reload search settings");
     }
     Ok(response)
-}
-
-fn snapshot(original: &ProxyConfigState) -> ProxyConfigState {
-    let mut current = ProxyConfigState::new(
-        original.config_file_path.clone(),
-        original.store_model_in_db,
-    );
-    current.general_settings = original.general_settings.clone();
-    current.router_settings = original.router_settings.clone();
-    current.litellm_settings = original.litellm_settings.clone();
-    current.environment_variables = original.environment_variables.clone();
-    current.snapshot = original.snapshot.clone();
-    current
 }

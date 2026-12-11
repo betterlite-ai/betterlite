@@ -1,9 +1,7 @@
 use super::{error::SearchError, record::schema};
 use crate::settings_services::schema::resolve_non_null_variant;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_management::ui_settings_routes::decode::{
-    PatchBodyError, decode_ui_settings_patch,
-};
+use betterlite_server_management::ui_settings_routes::decode::decode_ui_settings_patch;
 use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
 use serde::{Deserialize, Serialize};
 mod scalar;
@@ -56,9 +54,6 @@ pub fn decode_search_settings(
 ) -> Result<SearchSettings, SearchError> {
     if bytes.len() > 0x0010_0000 {
         return Err(SearchError::TooLarge);
-    }
-    if bytes.trim_ascii() == b"null" {
-        return Err(SearchError::Body(PatchBodyError::Missing));
     }
     let mut fields = decode_ui_settings_patch(bytes).map_err(SearchError::Body)?;
     let root = schema(kind)?;
