@@ -13,6 +13,7 @@ use betterlite_auth::jwt_provisioning::objects::ObjectRequest;
 use betterlite_auth::jwt_team_authorization::managed::Delegation;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server_management::jwt_auth::admin::{AdminTeamAttach as _, AdminUsers as _};
 use betterlite_server_management::jwt_auth::team::{TeamRequest, TeamStage as _};
 use secrecy::SecretString;
@@ -214,4 +215,50 @@ async fn production_end_user_and_role_writes_require_database() {
         .await
         .unwrap_err();
     assert_eq!(error.into_proxy_exception().code, "401");
+}
+
+#[tokio::test]
+async fn production_mapping_requires_its_resolution_services() {
+    let state = state_for(&empty_config());
+    let mut settings = state.jwt_permissions.settings.clone();
+    settings.virtual_keys.virtual_key_claim_field = Some(String::from("client_id"));
+    let Err(error) = super::mapping(&state, &Arc::new(settings)) else {
+        panic!("a configured mapping must require its services");
+    };
+    assert_eq!(as_proxy_exception(&error).exception().code, "500");
+    assert_eq!(
+        as_proxy_exception(&error).exception().error_type,
+        "internal_server_error"
+    );
+}
+
+#[tokio::test]
+async fn production_admin_header_attaches_cached_team() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/test"));
+    let state = state_for(&config);
+    let built = build(&state).unwrap();
+    let cached = LiteLLMTeamTableCachedObj {
+        team: serde_json::from_str(r#"{"team_id":"team","team_alias":"Tenant"}"#).unwrap(),
+        last_refreshed_at: None,
+    };
+    built
+        .central
+        .team_lookup
+        .cache
+        .write_team("team_id:team", &cached, 60.0)
+        .await
+        .unwrap();
+    let backend = state.jwt_team_authorization.compose(&state, &built);
+    let headers = BTreeMap::from([(String::from("x-litellm-team-id"), String::from("team"))]);
+    let attached = backend
+        .attach("/v1/chat/completions", &headers, Some(false))
+        .await
+        .unwrap();
+    assert_eq!(attached.team_id, "team");
+    assert_eq!(
+        attached.team.fields.base.team_alias.as_deref(),
+        Some("Tenant")
+    );
 }
