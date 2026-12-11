@@ -7,6 +7,7 @@ config: |-
   general_settings: {master_key: sk-test}
 env: {SONIOX_API_KEY: sx-key}
 steps:
+  # one Soniox transcription is upload, create, poll, fetch, then deletes of the transcription and the file
   - name: versioned-transcription
     request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
     upstream:
@@ -14,7 +15,9 @@ steps:
       - {status: 200, headers: {content-type: application/json}, body: {id: trans-id}}
       - {status: 200, headers: {content-type: application/json}, body: {status: completed}}
       - {status: 200, headers: {content-type: application/json}, body: {tokens: [{text: hello}]}}
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: []}
+      - {status: 200, headers: {content-type: application/json}, body: {deleted: true}}
+      - {status: 200, headers: {content-type: application/json}, body: {deleted: true}}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: [{pointer: /usage, why: "LiteLLM serializes the handler's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}]}
   - name: unversioned-transcription
     request: {method: POST, path: /audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
     upstream:
@@ -22,4 +25,6 @@ steps:
       - {status: 200, headers: {content-type: application/json}, body: {id: trans-id}}
       - {status: 200, headers: {content-type: application/json}, body: {status: completed}}
       - {status: 200, headers: {content-type: application/json}, body: {tokens: [{text: hello}]}}
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: []}
+      - {status: 200, headers: {content-type: application/json}, body: {deleted: true}}
+      - {status: 200, headers: {content-type: application/json}, body: {deleted: true}}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: [{pointer: /usage, why: "LiteLLM serializes the handler's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}]}
