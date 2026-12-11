@@ -38,7 +38,7 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
         Ok(AudioTranscriptionRequestData {
             data: AudioTranscriptionData::Bytes(audio_file.content.to_vec()),
             files: None,
-            content_type: None,
+            content_type: Some(String::from("application/octet-stream")),
         })
     }
     fn transform_audio_response(

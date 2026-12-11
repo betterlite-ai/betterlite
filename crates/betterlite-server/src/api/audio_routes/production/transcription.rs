@@ -105,6 +105,7 @@ fn request(
     let mut fields: Params =
         serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
+    fields.remove("user");
     Ok(TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),

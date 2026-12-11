@@ -29,6 +29,7 @@ use crate::state::ServerState;
 
 struct Captured {
     path: String,
+    query: Option<String>,
     headers: HeaderMap,
     body: Vec<u8>,
 }
@@ -42,6 +43,7 @@ struct Upstream {
 
 async fn respond(State(upstream): State<Upstream>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
+    let query = request.uri().query().map(str::to_owned);
     let headers = request.headers().clone();
     let body = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
     let response = match path.as_str() {
@@ -52,6 +54,7 @@ async fn respond(State(upstream): State<Upstream>, request: Request) -> Response
     };
     upstream.calls.lock().unwrap().push(Captured {
         path,
+        query,
         headers,
         body: body.to_vec(),
     });
@@ -205,7 +208,9 @@ async fn speech_providers_live_transcription(
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = calls(&base, model);
-    let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
+    let data: JsonObject =
+        serde_json::from_str(r#"{"model":"model","language":"en","user":"default_user_id"}"#)
+            .unwrap();
     let upload = ProcessedAudioFile {
         filename: String::from("audio.wav"),
         file_content: b"wave".to_vec(),
@@ -234,6 +239,19 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
             str::from_utf8(&first.body)
                 .unwrap()
                 .contains("language_code")
+        );
+        assert!(
+            !str::from_utf8(&first.body)
+                .unwrap()
+                .contains("name=\"user\"")
+        );
+    }
+    if model.starts_with("deepgram/") {
+        assert_eq!(first.query.as_deref(), Some("model=nova-2"));
+        assert_eq!(first.body, b"wave");
+        assert_eq!(
+            first.headers.get("content-type").unwrap(),
+            "application/octet-stream"
         );
     }
     drop(captured);
