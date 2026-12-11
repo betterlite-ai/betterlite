@@ -211,7 +211,9 @@ fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
             &GlobalCredentials {
                 api_key: lookup.settings.common.api_key.clone(),
                 api_base: lookup.settings.common.api_base.clone(),
-                ..GlobalCredentials::default()
+                xai_key: None,
+                inception_key: None,
+                lemonade_key: None,
             },
             &lookup.environment,
         )
@@ -232,11 +234,9 @@ fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
         .ok()
         .map(Resolved::from)
     };
-    let resolved = outcome.unwrap_or_default();
-    Resolved {
-        base: resolved.base,
-        key: resolved.key.or_else(|| fallback_key(lookup.settings)),
-    }
+    let mut resolved = outcome.unwrap_or_default();
+    resolved.key = resolved.key.or_else(|| fallback_key(lookup.settings));
+    resolved
 }
 
 fn fallback_key(settings: &Settings) -> Option<SecretString> {
