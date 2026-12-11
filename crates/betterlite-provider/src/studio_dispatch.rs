@@ -8,6 +8,7 @@ use crate::provider::Adapter;
 use crate::vertex_dispatch::VertexAi;
 
 pub(super) mod embedding;
+pub mod media;
 pub mod native;
 mod tests;
 

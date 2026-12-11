@@ -47,6 +47,7 @@ use super::native::unbuilt::UnbuiltOperation;
 use super::native::video;
 use super::{Gemini, GeminiRequest};
 
+mod media;
 mod native_families;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
@@ -115,6 +116,7 @@ fn unsupported_names(error: OperationError) -> Vec<String> {
 struct Capture {
     request: Mutex<Option<OutboundRequest>>,
     status: u16,
+    headers: HeaderMap,
     body: Vec<u8>,
 }
 
@@ -124,10 +126,19 @@ impl Capture {
     }
 
     fn with_status(status: u16, body: &str) -> Self {
+        Self::with_reply(status, HeaderMap::new(), body.as_bytes().to_vec())
+    }
+
+    fn with_bytes(status: u16, body: Vec<u8>) -> Self {
+        Self::with_reply(status, HeaderMap::new(), body)
+    }
+
+    fn with_reply(status: u16, headers: HeaderMap, body: Vec<u8>) -> Self {
         Self {
             request: Mutex::new(None),
             status,
-            body: body.as_bytes().to_vec(),
+            headers,
+            body,
         }
     }
 
@@ -143,7 +154,7 @@ impl Capture {
         *self.request.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
         Ok(UpstreamResponse {
             status: self.status,
-            headers: HeaderMap::new(),
+            headers: self.headers.clone(),
             body: self.body.clone(),
         })
     }

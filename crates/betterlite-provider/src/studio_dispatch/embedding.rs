@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_error::facts::ProviderErrorFacts;
-use betterlite_error::vertex_errors::map_vertex_exception;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
@@ -209,20 +207,8 @@ fn failure(error: GeminiEmbeddingCallError) -> OperationError {
 
 // The async transport raises a status-bearing error whose message is the body, so the vertex mapper reads both
 fn vertex_response(status: u16, text: String) -> UpstreamResponse {
-    let facts = ProviderErrorFacts {
-        status_code: Some(status),
-        status_code_is_synthesized: false,
-        message: None,
-        body: None,
-        headers: None,
-        response: None,
-        litellm_response_headers: None,
-        request: None,
-    };
-    let status = map_vertex_exception(&facts, &text, "gemini", None)
-        .map_or(500, |class| class.metadata().status_code);
     UpstreamResponse {
-        status,
+        status: super::media::mapped_status(status, &text).unwrap_or(500),
         headers: HeaderMap::new(),
         body: text.into_bytes(),
     }
