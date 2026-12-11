@@ -3,10 +3,8 @@ use crate::key_patch_fields::Row;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_repository::table::columns::{TokenColumn, TokenSqlType};
 use betterlite_db::key_repository::table::{TokenValue, TokenWrite};
-use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use serde::de::DeserializeOwned;
 
-// Unlike out-of-scope server key_persistence::writes::key_write, updates jsonify objects and preserve serde field errors and Timestamp decoding; direct reuse cycles crates (comparison in report).
 const COLUMNS: &[TokenColumn] = &[
     TokenColumn::Token,
     TokenColumn::KeyName,
@@ -58,10 +56,10 @@ const COLUMNS: &[TokenColumn] = &[
     TokenColumn::BudgetLimits,
 ];
 
-// The prepared patch has already passed B894; B124 stringifies top-level objects before binding.
+// The prepared patch has passed B894; Json text is the document itself, as the Prisma protocol sends it.
 pub(super) fn token_write(patch: &Row) -> Result<TokenWrite, UpdateError> {
     let mut fields = TokenWrite::default();
-    for (name, value) in jsonify_object(patch, &SerdeJsonEncoder) {
+    for (name, value) in patch {
         let column = COLUMNS
             .iter()
             .copied()
@@ -75,7 +73,10 @@ pub(super) fn token_write(patch: &Row) -> Result<TokenWrite, UpdateError> {
                 TokenSqlType::Boolean => TokenValue::Bool(convert(&name, &value)?),
                 TokenSqlType::BigInt => TokenValue::Integer(convert(&name, &value)?),
                 TokenSqlType::DoublePrecision => TokenValue::Number(convert(&name, &value)?),
-                TokenSqlType::Json => TokenValue::Json(value),
+                TokenSqlType::Json => match value {
+                    JsonData::String(text) => TokenValue::Text(text.clone()),
+                    other => TokenValue::Json(other.clone()),
+                },
                 TokenSqlType::Timestamp => TokenValue::Timestamp(convert(&name, &value)?),
                 TokenSqlType::TextArray => TokenValue::TextArray(convert(&name, &value)?),
             }

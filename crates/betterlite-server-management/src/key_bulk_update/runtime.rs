@@ -21,20 +21,19 @@ impl BulkRuntime for NativeRuntime<'_> {
         existing: Option<LiteLLMVerificationToken>,
     ) -> Result<Row, BulkError> {
         let data = UpdateKeyRequest::read(&item.fields)?;
-        let original = &self.context;
         let context = UpdateContext {
-            deps: original.deps,
-            teams: original.teams,
-            hooks: original.hooks,
-            upperbound: original.upperbound,
+            deps: self.context.deps,
+            teams: self.context.teams,
+            hooks: self.context.hooks,
+            upperbound: self.context.upperbound,
             time: TimeContext {
-                now: original.time.now,
-                timezone: original.time.timezone,
-                database: original.time.database,
+                now: self.context.time.now,
+                timezone: self.context.time.timezone,
+                database: self.context.time.database,
             },
             existing,
-            effects: original.effects,
-            changed_by: original.changed_by,
+            effects: self.context.effects,
+            changed_by: self.context.changed_by,
         };
         Ok(rows::prisma_record(
             Box::pin(process(&data, context)).await?,
