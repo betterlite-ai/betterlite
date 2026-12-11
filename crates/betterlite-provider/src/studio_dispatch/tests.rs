@@ -388,6 +388,18 @@ async fn studio_embeddings_carry_the_provider_specific_parameters() {
     assert_eq!(first.get("title").unwrap().as_str(), Some("a note"));
 }
 
+// LiteLLM's provider copy skips a None value, so a null title never reaches the batch filter
+#[test]
+fn studio_embeddings_skip_a_null_provider_parameter() {
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request
+        .passthrough
+        .insert(String::from("title"), serde_json::Value::Null);
+    let prepared =
+        embedding::prepare(&embedding_operation(request), &deployment(None, "")).unwrap();
+    assert!(!prepared.optional_params.contains_key("title"));
+}
+
 // main.py merges headers and then extra_headers, and the batch handler puts them over the auth headers.
 #[tokio::test]
 async fn studio_embeddings_forward_the_callers_headers() {
