@@ -49,3 +49,669 @@ fn bulk_item_contract_rejects_missing_key() {
     let input = decode_key_request(br#"{"keys":[{"tags":[]}]}"#).unwrap();
     assert!(request::ordinary(&input).is_err());
 }
+
+#[rstest]
+#[case::bulk_admin_only(false, false, 0, 403)]
+#[case::bulk_no_db(true, false, 0, 500)]
+#[case::bulk_empty(true, true, 0, 400)]
+#[case::bulk_over_500(true, true, 501, 400)]
+#[case::bulk_over_501(true, true, 502, 400)]
+fn bulk_admission(
+    #[case] admin: bool,
+    #[case] database: bool,
+    #[case] count: usize,
+    #[case] status: u16,
+) {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin,
+        database,
+        now: Utc::now(),
+    };
+    let error = super::admit(&batch, count).unwrap_err();
+    assert!(
+        matches!(error, super::error::BulkError::Http { status: actual, .. } if actual == status)
+    );
+}
+
+#[test]
+fn bulk_exactly_500() {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    super::admit(&batch, 500).unwrap();
+}
+
+#[path = "fixtures/mod.rs"]
+mod fixtures;
+use super::error::BulkError;
+use super::{Batch, bulk_update_keys, team::bulk_update_team_keys};
+use betterlite_server_base::key_fields::bulk::BulkUpdateTeamKeysRequest;
+use chrono::Utc;
+use fixtures::{Runtime, principal};
+use secrecy::ExposeSecret as _;
+
+#[tokio::test]
+async fn bulk_mixed_success() {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let response = bulk_update_keys(
+        &decode_key_request(br#"{"keys":[{"key":"ok"},{"key":"fail"},{"key":"later"}]}"#).unwrap(),
+        &batch,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.total_requested, 3);
+    assert_eq!(response.successful_updates.len(), 2);
+    assert_eq!(response.failed_updates.len(), 1);
+    assert_eq!(
+        response.failed_updates.first().unwrap().key.expose_secret(),
+        "fail"
+    );
+    let info = &response
+        .failed_updates
+        .first()
+        .unwrap()
+        .key_info
+        .as_ref()
+        .unwrap()
+        .0;
+    assert!(!info.contains_key("token"));
+    assert_eq!(
+        info.get("key_alias"),
+        Some(&JsonData::String(String::from("after")))
+    );
+    assert_eq!(
+        *runtime.calls.lock().unwrap(),
+        [
+            "update:ok:false",
+            "update:fail:false",
+            "refetch:fail",
+            "update:later:false"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn result_order() {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let response = bulk_update_keys(
+        &input(
+            r#"{"keys":[{"key":"fail-a"},{"key":"z"},{"key":"fail-b"},{"key":"a"},{"key":"z"}]}"#,
+        ),
+        &batch,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.total_requested, 5);
+    assert_eq!(
+        response
+            .successful_updates
+            .iter()
+            .map(|entry| entry.key.expose_secret())
+            .collect::<Vec<_>>(),
+        ["z", "a", "z"]
+    );
+    assert_eq!(
+        response
+            .failed_updates
+            .iter()
+            .map(|entry| entry.key.expose_secret())
+            .collect::<Vec<_>>(),
+        ["fail-a", "fail-b"]
+    );
+    assert_eq!(
+        runtime
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.as_str() == "update:z:false")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn duplicate_selection() {
+    let hash = betterlite_server_base::key_fields::shared::hash_token_if_needed("sk-secret");
+    let ids = vec![
+        String::from("sk-secret"),
+        hash,
+        String::from("other"),
+        String::from("other"),
+    ];
+    let unique = super::selection::deduplicate(&ids);
+    assert_eq!(
+        unique
+            .iter()
+            .map(ExposeSecret::expose_secret)
+            .collect::<Vec<_>>(),
+        ["sk-secret", "other"]
+    );
+}
+
+#[rstest]
+#[case::absent(r#"{"team_id":"t","update_fields":{"tags":[]}}"#)]
+#[case::both(
+    r#"{"team_id":"t","key_ids":["x"],"all_keys_in_team":true,"update_fields":{"tags":[]}}"#
+)]
+#[case::empty(r#"{"team_id":"t","key_ids":[],"update_fields":{"tags":[]}}"#)]
+fn team_selection_required(#[case] document: &str) {
+    assert!(
+        BulkUpdateTeamKeysRequest::read(&decode_key_request(document.as_bytes()).unwrap()).is_err()
+    );
+}
+
+#[tokio::test]
+async fn non_admin_selection_denied() {
+    let mut runtime = Runtime::default();
+    runtime.deny = true;
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: false,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error, BulkError::Http { status: 403, .. }));
+    assert_eq!(
+        *runtime.calls.lock().unwrap(),
+        ["active:t", "authorize:__team_scope_auth_check__"]
+    );
+}
+
+#[tokio::test]
+async fn team_failure_uses_snapshot() {
+    let mut runtime = Runtime::default();
+    runtime.rows = vec![fixtures::stored(
+        r#"{"token":"fail","team_id":"t","key_alias":"before","organization_id":"org","policies":["p"],"aliases":"{\"alias\":\"model\"}"}"#,
+    )];
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","key_ids":["fail","missing","fail"],"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    let response = bulk_update_team_keys(&data, &batch).await.unwrap();
+    assert_eq!(response.total_requested, 2);
+    assert!(response.successful_updates.is_empty());
+    assert_eq!(response.failed_updates.len(), 2);
+    let snapshot = &response
+        .failed_updates
+        .first()
+        .unwrap()
+        .key_info
+        .as_ref()
+        .unwrap()
+        .0;
+    assert_eq!(
+        snapshot.get("key_alias"),
+        Some(&JsonData::String(String::from("before")))
+    );
+    assert!(!snapshot.contains_key("token"));
+    assert!(!snapshot.contains_key("org_id"));
+    assert_eq!(
+        snapshot.get("organization_id"),
+        Some(&JsonData::String(String::from("org")))
+    );
+    assert_eq!(
+        snapshot.get("aliases"),
+        Some(&JsonData::String(String::from(r#"{"alias":"model"}"#)))
+    );
+    assert!(response.failed_updates.last().unwrap().key_info.is_none());
+    assert_eq!(
+        *runtime.calls.lock().unwrap(),
+        ["explicit:t:fail,missing", "update:fail:true"]
+    );
+}
+
+#[tokio::test]
+async fn failure_refetch_swallowed() {
+    let mut runtime = Runtime::default();
+    runtime.refetch_error = true;
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let response = bulk_update_keys(
+        &decode_key_request(br#"{"keys":[{"key":"fail"}]}"#).unwrap(),
+        &batch,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.failed_updates.len(), 1);
+    assert!(response.failed_updates.first().unwrap().key_info.is_none());
+}
+
+#[tokio::test]
+async fn partial_db_failure() {
+    let mut harness = crate::key_update_write::fixtures::harness::Harness::new().await;
+    harness.existing = None;
+    harness.database.execute(r#"ALTER TABLE "LiteLLM_VerificationToken" ADD CONSTRAINT reject_budget CHECK (max_budget IS DISTINCT FROM 13)"#,&[]).await;
+    let runtime = fixtures::PostgresRuntime(harness);
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let response = bulk_update_keys(&decode_key_request(br#"{"keys":[{"key":"stored-hash","max_budget":10},{"key":"stored-hash","max_budget":13},{"key":"stored-hash","max_budget":20}]}"#).unwrap(),&batch).await.unwrap();
+    assert_eq!(response.total_requested, 3);
+    assert_eq!(response.successful_updates.len(), 2);
+    assert_eq!(response.failed_updates.len(), 1);
+    let failed = response
+        .failed_updates
+        .first()
+        .unwrap()
+        .key_info
+        .as_ref()
+        .unwrap();
+    let budget: Decimal =
+        serde_json::from_str(&serde_json::to_string(failed.0.get("max_budget").unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(budget, Decimal::from(10));
+    let final_row = runtime.0.database.key_row("stored-hash").await.unwrap();
+    let final_budget: Decimal =
+        serde_json::from_str(&serde_json::to_string(final_row.get("max_budget").unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(final_budget, Decimal::from(20));
+    runtime.0.database.close().await;
+}
+
+#[tokio::test]
+async fn team_all_active() {
+    let database = crate::key_patch_fields::fixtures::database::TestDatabase::start().await;
+    database
+        .execute(
+            r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN blocked BOOLEAN"#,
+            &[],
+        )
+        .await;
+    let now = Utc::now();
+    database.execute(r#"INSERT INTO "LiteLLM_VerificationToken" (token,team_id,blocked,expires) VALUES ('z','t',false,NULL),('a','t',NULL,NULL),('blocked','t',true,NULL),('equal','t',false,$1),('expired','t',false,$1 - INTERVAL '1 second'),('future','t',false,$1 + INTERVAL '1 second'),('other','elsewhere',false,NULL)"#,&[&now.naive_utc()]).await;
+    let found = super::rows::select(
+        Some(database.prisma()),
+        super::selection::Query::Active { team_id: "t", now },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|row| row.row.token.as_ref().unwrap().expose_secret())
+            .collect::<Vec<_>>(),
+        ["a", "future", "z"]
+    );
+    let hashes = vec![
+        String::from("blocked"),
+        String::from("equal"),
+        String::from("expired"),
+        String::from("other"),
+    ];
+    let explicit = super::rows::select(
+        Some(database.prisma()),
+        super::selection::Query::Explicit {
+            team_id: "t",
+            hashes: &hashes,
+        },
+    )
+    .await
+    .unwrap();
+    let names: std::collections::BTreeSet<&str> = explicit
+        .iter()
+        .map(|row| row.row.token.as_ref().unwrap().expose_secret())
+        .collect();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["blocked", "equal", "expired"])
+    );
+    database.close().await;
+}
+
+#[rstest]
+#[case::limit(500, true)]
+#[case::over(501, false)]
+#[case::over_501(502, false)]
+#[tokio::test]
+async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
+    let mut runtime = Runtime::default();
+    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#)];
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let mut data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","key_ids":["same"],"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    data.key_ids = Some(vec![String::from("same"); count]);
+    let outcome = bulk_update_team_keys(&data, &batch).await;
+    if accepted {
+        assert_eq!(outcome.unwrap().total_requested, 1);
+    } else {
+        assert!(matches!(
+            outcome.err().unwrap(),
+            BulkError::Http { status: 400, .. }
+        ));
+        assert!(runtime.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn team_all_over_limit() {
+    let mut runtime = Runtime::default();
+    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 501];
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: false,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error, BulkError::Http { status: 400, .. }));
+    assert_eq!(*runtime.calls.lock().unwrap(), ["active:t"]);
+}
+
+#[rstest]
+#[case::http_dict(crate::key_management::error::DetailValue::Error(String::from("detail")))]
+#[case::http_string(crate::key_management::error::DetailValue::Text(String::from("detail")))]
+fn failure_http_detail(#[case] detail: crate::key_management::error::DetailValue) {
+    let error = BulkError::from(crate::key_update_write::error::UpdateError::Http {
+        status: 400,
+        detail,
+    });
+    let failed = super::failure::failed(secrecy::SecretString::from("key"), &error, None);
+    assert_eq!(failed.failed_reason, "detail");
+    assert!(failed.key_info.is_none());
+}
+
+#[test]
+fn failure_proxy_message() {
+    let access = betterlite_server_base::team_access::error::TeamAccessError::NotTeamMember {
+        team_id: String::from("t"),
+        route: String::from("/key/update"),
+    };
+    let proxy = access.proxy_exception().unwrap();
+    let message = proxy.message.clone();
+    let failure = crate::key_management::error::CaughtFailure::Proxy(Box::new(proxy));
+    let error = BulkError::from(crate::key_update_write::error::UpdateError::Validation(
+        failure,
+    ));
+    let failed = super::failure::failed(secrecy::SecretString::from(""), &error, None);
+    assert_eq!(failed.failed_reason, message);
+}
+
+#[test]
+fn bulk_logs_redacted() {
+    let (capture, _guard) =
+        crate::key_regenerate::tests::log_capture::capture(tracing::Level::ERROR);
+    let key = "sk-very-secret-credential";
+    let hash = betterlite_server_base::key_fields::shared::hash_token_if_needed(key);
+    let detail = crate::key_management::error::DetailValue::Error(format!("rejected {key} {hash}"));
+    let error = BulkError::from(crate::key_update_write::error::UpdateError::Http {
+        status: 400,
+        detail,
+    });
+    let failure = super::failure::failed(secrecy::SecretString::from(key), &error, None);
+    assert_eq!(failure.failed_reason, "rejected [redacted] [redacted]");
+    let text = capture.contents();
+    assert!(text.contains("a bulk key update failed"));
+    assert!(!text.contains(key));
+    assert!(!text.contains(&hash));
+    assert!(!text.contains(hash.get(..12).unwrap()));
+}
+
+#[tokio::test]
+async fn passthrough_before_empty() {
+    let runtime = Runtime::default();
+    let mut identity = principal();
+    identity.roles.clear();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: false,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&decode_key_request(br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"metadata":{"allowed_passthrough_routes":["/private"]}}}"#).unwrap()).unwrap();
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error, BulkError::Guard(_)));
+    assert_eq!(
+        *runtime.calls.lock().unwrap(),
+        ["active:t", "authorize:__team_scope_auth_check__"]
+    );
+}
+
+#[tokio::test]
+async fn empty_team_still_authorizes() {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: false,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error, BulkError::Http { status: 404, .. }));
+    assert_eq!(
+        *runtime.calls.lock().unwrap(),
+        ["active:t", "authorize:__team_scope_auth_check__"]
+    );
+}
+
+#[tokio::test]
+async fn native_executor_ports() {
+    let identity = principal();
+    fixtures::native::exercise(&identity).await;
+}
+
+#[tokio::test]
+async fn team_all_exactly_500() {
+    let mut runtime = Runtime::default();
+    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 500];
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    let response = bulk_update_team_keys(&data, &batch).await.unwrap();
+    assert_eq!(response.total_requested, 500);
+    assert_eq!(response.successful_updates.len(), 500);
+    assert!(response.failed_updates.is_empty());
+    assert_eq!(
+        response
+            .successful_updates
+            .first()
+            .unwrap()
+            .key
+            .expose_secret(),
+        "same"
+    );
+}
+
+#[rstest]
+#[case::database_first(false, "", 500)]
+#[case::empty_team(true, "", 400)]
+#[tokio::test]
+async fn team_admission_order(#[case] database: bool, #[case] team_id: &str, #[case] status: u16) {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database,
+        now: Utc::now(),
+    };
+    let mut data = BulkUpdateTeamKeysRequest::read(&input(
+        r#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+    ))
+    .unwrap();
+    data.team_id = team_id.to_owned();
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error,BulkError::Http {status:actual,..} if actual==status));
+    assert!(runtime.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn team_scan_caps_at_501() {
+    let database = crate::key_patch_fields::fixtures::database::TestDatabase::start().await;
+    database
+        .execute(
+            r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN blocked BOOLEAN"#,
+            &[],
+        )
+        .await;
+    database.execute(r#"INSERT INTO "LiteLLM_VerificationToken" (token,team_id,blocked) SELECT lpad(i::text,4,'0'), 't', false FROM generate_series(1,502) i"#,&[]).await;
+    let selected = super::rows::select(
+        Some(database.prisma()),
+        super::selection::Query::Active {
+            team_id: "t",
+            now: Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(selected.len(), 501);
+    assert_eq!(
+        selected
+            .first()
+            .unwrap()
+            .row
+            .token
+            .as_ref()
+            .unwrap()
+            .expose_secret(),
+        "0001"
+    );
+    assert_eq!(
+        selected
+            .last()
+            .unwrap()
+            .row
+            .token
+            .as_ref()
+            .unwrap()
+            .expose_secret(),
+        "0501"
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn team_input_limit_even_all() {
+    let runtime = Runtime::default();
+    let identity = principal();
+    let batch = Batch {
+        runtime: &runtime,
+        principal: &identity,
+        admin: true,
+        database: true,
+        now: Utc::now(),
+    };
+    let mut data = BulkUpdateTeamKeysRequest::read(
+        &decode_key_request(
+            br#"{"team_id":"t","all_keys_in_team":true,"update_fields":{"tags":[]}}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    data.key_ids = Some(vec![String::from("same"); 501]);
+    let error = bulk_update_team_keys(&data, &batch).await.err().unwrap();
+    assert!(matches!(error, BulkError::Http { status: 400, .. }));
+    assert!(runtime.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn prisma_snapshot_preserves_relations() {
+    let fields = serde_json::from_str(
+        r#"{"organization_id":"org","policies":["p"],"object_permission":{"mcp_servers":["mcp"]}}"#,
+    )
+    .unwrap();
+    let record = super::rows::prisma_record(fields);
+    assert_eq!(
+        record.get("organization_id"),
+        Some(&JsonData::String(String::from("org")))
+    );
+    assert_eq!(record.get("litellm_budget_table"), Some(&JsonData::Null));
+    assert_eq!(record.get("litellm_project_table"), Some(&JsonData::Null));
+    assert_eq!(
+        record.get("litellm_organization_table"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(record.get("jwt_key_mappings"), Some(&JsonData::Null));
+    assert!(matches!(
+        record.get("object_permission"),
+        Some(JsonData::Object(_))
+    ));
+    assert_eq!(
+        record.get("policies"),
+        Some(&JsonData::Array(vec![JsonData::String(String::from("p"))]))
+    );
+}

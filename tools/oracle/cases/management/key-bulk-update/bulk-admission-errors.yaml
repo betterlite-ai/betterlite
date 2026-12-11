@@ -1,0 +1,1699 @@
+{
+  "name": "b776-bulk-admission-errors",
+  "config": "general_settings:\n  master_key: oracle-master\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "keys": []
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "keys": [
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            },
+            {
+              "key": "sk-target"
+            }
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer sk-outsider"
+        },
+        "body": {
+          "keys": [
+            {
+              "key": "sk-target"
+            }
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/detail/error",
+            "why": "Diagnostic wording differs."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/bulk_update",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "keys": [
+            {
+              "key": "sk-target"
+            }
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/error/message",
+            "why": "Diagnostic wording differs while status and envelope fields are compared."
+          }
+        ]
+      }
+    }
+  ],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "users": [
+        {
+          "user_id": "owner"
+        },
+        {
+          "user_id": "outsider"
+        },
+        {
+          "user_id": "admin"
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "t"
+        },
+        {
+          "team_id": "empty"
+        },
+        {
+          "team_id": "other"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-second",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-outsider",
+          "user_id": "outsider"
+        },
+        {
+          "token": "sk-team-admin",
+          "user_id": "admin",
+          "team_id": "t"
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "t",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              },
+              {
+                "user_id": "owner",
+                "role": "user"
+              }
+            ]
+          },
+          {
+            "team_id": "empty",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
