@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
@@ -35,7 +36,7 @@ mod tests;
 
 // _user_api_key_auth_builder.backend_dispatch: OAuth2, then the proxy, then the JWT builder, then the key path.
 pub(crate) async fn run(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     parts: &Parts,
     body: &JsonObject,
     credential: Option<&SecretString>,
@@ -111,7 +112,7 @@ fn proxy(
 
 // The JWT half of the builder: mapping first, then the standard builder with its budget sequence.
 async fn jwt(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     parts: &Parts,
     route: &str,
     body: &JsonObject,
@@ -130,6 +131,10 @@ async fn jwt(
         query: &query,
         body,
     };
+    state
+        .jwt_auth
+        .install(state)
+        .map_err(|failure| dispatch_failure(failure.as_ref()))?;
     let slot = &state.auth_backend_dispatch;
     let outcome = dispatch_jwt(
         JwtDispatch {
