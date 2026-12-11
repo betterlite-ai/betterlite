@@ -24,6 +24,7 @@ use betterlite_openai::image_generation::call::{
 use betterlite_openai::image_generation::request::send_image_generation;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::message_content::{Message, get_str_from_messages};
+use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
@@ -221,6 +222,11 @@ impl GenerationPort for ImageCalls {
         prompt: &str,
         optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        if let Some(model) = media::studio_model(&deployment) {
+            return self
+                .studio_image(model, prompt, optional_params, &deployment)
+                .await;
+        }
         let prepared = prepare_image_call(SdkImageGenerationCall {
             model: provider_model(&deployment),
             prompt: prompt.to_owned(),
@@ -246,5 +252,33 @@ impl GenerationPort for ImageCalls {
             reply: outcome.reply,
             body: outcome.original_response,
         })
+    }
+}
+
+impl ImageCalls {
+    // a gemini/ model_list entry goes to the Studio generation call, whose projected reply is the route's body
+    async fn studio_image(
+        &self,
+        model: &str,
+        prompt: &str,
+        optional_params: &IndexMap<String, Json>,
+        deployment: &ChatDeployment,
+    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        let input = media::StudioImageInput {
+            model,
+            prompt,
+            optional_params,
+            api_key: deployment.api_key.as_ref(),
+            api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.as_str()),
+            created: now_seconds(),
+            timeout: deployment.timeout,
+        };
+        media::generate_image(
+            &self.executor.client,
+            &self.executor.vertex_dispatch_settings,
+            &input,
+        )
+        .await
+        .map_err(|failure| error::provider_failure(failure.status, failure.message))
     }
 }

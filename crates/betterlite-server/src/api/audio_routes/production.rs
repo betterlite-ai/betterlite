@@ -25,6 +25,7 @@ use betterlite_openai::transcription::logging::{
 };
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -56,8 +57,11 @@ impl AudioCalls for ProductionCalls {
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let (deployment, model) = openai_deployment(&self.executor, call.model)?;
-        let request = transcription_request(model, &call);
+        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        if let Some(model) = media::studio_model(deployment) {
+            return studio_transcription(self, deployment, model, &call).await;
+        }
+        let request = transcription_request(openai_model(deployment)?, &call);
         let exchange = TranscriptionCall {
             input: call.upload.filename.clone(),
             file: call.upload,
@@ -78,13 +82,54 @@ fn openai_deployment<'executor>(
     model: &str,
 ) -> Result<(&'executor ChatDeployment, &'executor str), AudioFailure> {
     let deployment = pick_deployment(executor, model).map_err(call_failure)?;
+    Ok((deployment, openai_model(deployment)?))
+}
+fn openai_model(deployment: &ChatDeployment) -> Result<&str, AudioFailure> {
     let Provider::OpenAi {
         model: provider_model,
     } = &deployment.provider
     else {
         return Err(unsupported(deployment));
     };
-    Ok((deployment, provider_model.as_str()))
+    Ok(provider_model.as_str())
+}
+// LiteLLM copies the exception's own message and status; GeminiError has no type or param, so both read "None".
+async fn studio_transcription(
+    calls: &ProductionCalls,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: &TranscriptionCallInput<'_>,
+) -> Result<ServedTranscription, AudioFailure> {
+    let input = media::StudioTranscriptionInput {
+        model,
+        audio: call.upload,
+        data: call.data,
+        api_key: deployment.api_key.as_ref(),
+        api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.as_str()),
+        timeout: deployment.timeout,
+    };
+    let reply = media::transcribe(
+        &calls.executor.client,
+        &calls.executor.vertex_dispatch_settings,
+        &input,
+    )
+    .await
+    .map_err(studio_failure)?;
+    Ok(ServedTranscription {
+        response: reply.response,
+        additional_headers: reply.additional_headers,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
+}
+fn studio_failure(error: media::StudioFailure) -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        error.message,
+        None,
+        None,
+        Some(error.status),
+        None,
+    ))
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
