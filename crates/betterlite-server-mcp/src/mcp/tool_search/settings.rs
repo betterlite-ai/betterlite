@@ -16,7 +16,6 @@ pub struct MCPToolSearchSettings {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawSettings {
     embedding_model: Option<String>,
     top_k: Option<i64>,
