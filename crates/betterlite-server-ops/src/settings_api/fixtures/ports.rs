@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+use crate::{
+    db_settings_reload::SettingsReloadError,
+    search_settings_routes::{decode::SearchKind, reload::SearchReload},
+};
 use async_trait::async_trait;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -155,4 +159,11 @@ impl theme::ThemeStorage for Ports {
 #[async_trait]
 impl theme::ThemeAudit for Ports {
     async fn record_theme_update(&self, _entry: theme::ThemeAuditEntry) {}
+}
+
+#[async_trait]
+impl SearchReload for Ports {
+    async fn reload(&self, _kind: SearchKind) -> Result<(), SettingsReloadError> {
+        panic!("the construction fixture must not reinitialize search settings")
+    }
 }

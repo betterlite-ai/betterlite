@@ -3,6 +3,7 @@ use crate::{
     callback_metadata_routes,
     config_overlay_port::ConfigOverlayPort,
     coordination_redis_routes::{route as redis_routes, state::CoordinationRedisRoutesState},
+    search_settings_routes::{routes as search_routes, state::SearchState},
     signup_defaults_routes::{routes as signup_routes, state::SignupState},
     vault_config_routes::{self, state::VaultState},
 };
@@ -37,6 +38,7 @@ pub struct SettingsState {
     pub cost: Arc<dyn CostPort>,
     pub coordination: CoordinationRedisRoutesState,
     pub signup: SignupState,
+    pub search: SearchState,
     pub allowed_ips: AllowedIpState,
     pub ui: UiSettingsRoutesState,
     pub sso: SsoSettingsState,
@@ -52,6 +54,7 @@ pub struct SettingsRouters {
 }
 
 pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> SettingsRouters {
+    state.search.callbacks = Arc::clone(&state.callbacks);
     let cost = Arc::new(CostOverlay {
         reload: Arc::clone(&overlay),
         effects: state.cost,
@@ -70,6 +73,7 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         .merge(redis_routes::router(state.coordination))
         .merge(state.parent.compliance)
         .merge(state.parent.releases)
+        .merge(search_routes::router(state.search, Arc::clone(&overlay)))
         .merge(signup_routes::router(state.signup, overlay))
         .merge(allowed_ip_routes::routes(state.allowed_ips))
         .route_service(ui_routes::UPDATE_UI_SETTINGS_PATH, ui.clone())

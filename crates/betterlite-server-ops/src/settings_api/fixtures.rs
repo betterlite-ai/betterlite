@@ -4,6 +4,7 @@ pub(super) mod ports;
 mod redis;
 use self::ports::Ports;
 use super::{ParentRoutes, SettingsState};
+use crate::search_settings_routes::state::SearchState;
 use crate::vault_config_routes::tests::fixtures::Fixture as VaultFixture;
 use crate::{
     coordination_redis_routes::state::CoordinationRedisRoutesState,
@@ -38,7 +39,8 @@ use uuid::Uuid;
 pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     let ports = Arc::new(Ports::default());
     let signup = state(fake, false);
-    let (ui, sso, theme, banner) = management(&ports);
+    let (ui, theme, banner) = management(&ports);
+    let (allowed_ips, sso) = access(&ports);
     SettingsState {
         parent: ParentRoutes {
             estimates: Router::new().route("/cost/estimate", post(|| async { "estimates" })),
@@ -58,14 +60,16 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             cache_is_redis: false,
             environment: Arc::new(BTreeMap::new()),
         },
-        signup,
-        allowed_ips: AllowedIpState {
-            overlay: Arc::<Ports>::clone(&ports),
-            general_settings: Arc::new(Mutex::new(SettingsStore::from(Section::GeneralSettings))),
-            audit: Arc::<Ports>::clone(&ports),
-            database_connected: false,
-            store_model_in_db: false,
+        search: SearchState {
+            config: Arc::clone(&signup.config),
+            database: signup.database.clone(),
+            runtime: Arc::clone(&signup.runtime),
+            audit: Arc::clone(&signup.audit),
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(10))),
+            reinitialize: Arc::<Ports>::clone(&ports),
         },
+        signup,
+        allowed_ips,
         ui,
         sso,
         theme,
@@ -75,14 +79,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     }
 }
 
-fn management(
-    ports: &Arc<Ports>,
-) -> (
-    UiSettingsRoutesState,
-    SsoSettingsState,
-    UiThemeState,
-    BannerState,
-) {
+fn management(ports: &Arc<Ports>) -> (UiSettingsRoutesState, UiThemeState, BannerState) {
     let ui = UiSettingsRoutesState {
         store: Some(Arc::<Ports>::clone(ports)),
         config: Arc::new(SharedSettingsStore::new(
@@ -92,6 +89,28 @@ fn management(
         cache: Arc::<Ports>::clone(ports),
         audit: Arc::<Ports>::clone(ports),
         ptu: Arc::<Ports>::clone(ports),
+    };
+    let theme = UiThemeState {
+        environment: Arc::new(AsyncMutex::new(RuntimeEnvironment::default())),
+        storage: Arc::<Ports>::clone(ports),
+        audit: Arc::<Ports>::clone(ports),
+        uploads: PathBuf::from("unused"),
+    };
+    let banner = BannerState {
+        store: None,
+        audit: Arc::<Ports>::clone(ports),
+        revision: Arc::new(Uuid::new_v4),
+    };
+    (ui, theme, banner)
+}
+
+fn access(ports: &Arc<Ports>) -> (AllowedIpState, SsoSettingsState) {
+    let allowed_ips = AllowedIpState {
+        overlay: Arc::<Ports>::clone(ports),
+        general_settings: Arc::new(Mutex::new(SettingsStore::from(Section::GeneralSettings))),
+        audit: Arc::<Ports>::clone(ports),
+        database_connected: false,
+        store_model_in_db: false,
     };
     let sso = SsoSettingsState {
         database: None,
@@ -107,16 +126,5 @@ fn management(
         audit: Arc::<Ports>::clone(ports),
         store_model_in_db: Arc::<Ports>::clone(ports),
     };
-    let theme = UiThemeState {
-        environment: Arc::new(AsyncMutex::new(RuntimeEnvironment::default())),
-        storage: Arc::<Ports>::clone(ports),
-        audit: Arc::<Ports>::clone(ports),
-        uploads: PathBuf::from("unused"),
-    };
-    let banner = BannerState {
-        store: None,
-        audit: Arc::<Ports>::clone(ports),
-        revision: Arc::new(Uuid::new_v4),
-    };
-    (ui, sso, theme, banner)
+    (allowed_ips, sso)
 }

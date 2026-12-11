@@ -15,6 +15,12 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]
+#[case::semantic_get("GET", "/get/mcp_semantic_filter_settings")]
+#[case::semantic_patch("PATCH", "/update/mcp_semantic_filter_settings")]
+#[case::websearch_get("GET", "/get/websearch_interception_settings")]
+#[case::websearch_patch("PATCH", "/update/websearch_interception_settings")]
+#[case::toolsearch_get("GET", "/get/mcp_tool_search_settings")]
+#[case::toolsearch_patch("PATCH", "/update/mcp_tool_search_settings")]
 #[case::vault_read("GET", "/config_overrides/hashicorp_vault")]
 #[case::vault_save("POST", "/config_overrides/hashicorp_vault")]
 #[case::vault_delete("DELETE", "/config_overrides/hashicorp_vault")]
