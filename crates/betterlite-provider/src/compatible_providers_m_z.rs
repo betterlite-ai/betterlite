@@ -1,12 +1,10 @@
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
 use crate::compatible_providers::Compatible;
-use crate::openai_dispatch::OpenAi;
-use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
+use crate::operation::{OperationError, OperationRequest, RequestKind};
+use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
-use crate::provider::Adapter;
 
 mod chat;
 mod embedding;
@@ -31,53 +29,33 @@ impl Compatible {
         "meta_llama",
         "sambanova",
     ];
+}
 
-    // The slugs this module owns run here; every other compatible host keeps B038's Adapter path.
-    pub(crate) fn prepare(
-        self,
-        request: &OperationRequest,
-        deployment: &Deployment,
-        catalog: &CatalogCapabilities,
-    ) -> Result<PreparedRequest, OperationError> {
-        if !Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
-            return <Self as Adapter>::prepare(&self, request, deployment, catalog);
-        }
-        match request.kind() {
-            RequestKind::Chat(chat) => {
-                chat::prepare(self.provider, chat, deployment, catalog, false)
-            }
-            RequestKind::Stream(chat) => {
-                chat::prepare(self.provider, chat, deployment, catalog, true)
-            }
-            RequestKind::Embedding(_) if embedding::handles(self.provider) => {
-                embedding::prepare(self.provider, request, deployment, catalog)
-            }
-            RequestKind::Embedding(_) | RequestKind::Other => {
-                <Self as Adapter>::prepare(&self, request, deployment, catalog)
-            }
-        }
-    }
+// These leaves prepare bare requests, so a listed host runs its own execution only when the binding is theirs.
+pub(crate) const fn owns(prepared: &PreparedRequest) -> bool {
+    matches!(
+        prepared,
+        PreparedRequest::Chat(_) | PreparedRequest::Stream(_) | PreparedRequest::Embedding(_)
+    )
+}
 
-    pub(crate) async fn execute(
-        &self,
-        client: &ProxiedClient,
-        prepared: &PreparedRequest,
-        deployment: &Deployment,
-    ) -> Result<Upstream, OperationError> {
-        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
-            return OpenAi.execute(client, prepared, deployment).await;
+// The kinds a listed host runs here; every other kind keeps B038's compatible binding.
+pub(crate) fn prepare(
+    provider: ProviderId,
+    request: &OperationRequest,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+) -> Result<Option<PreparedRequest>, OperationError> {
+    match request.kind() {
+        RequestKind::Chat(chat) => {
+            chat::prepare(provider, chat, deployment, catalog, false).map(Some)
         }
-        <Self as Adapter>::execute(self, client, prepared, deployment).await
-    }
-
-    pub(crate) fn decode(
-        self,
-        prepared: &PreparedRequest,
-        upstream: Upstream,
-    ) -> Result<OperationResult, OperationError> {
-        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
-            return OpenAi.decode(prepared, upstream);
+        RequestKind::Stream(chat) => {
+            chat::prepare(provider, chat, deployment, catalog, true).map(Some)
         }
-        <Self as Adapter>::decode(&self, prepared, upstream)
+        RequestKind::Embedding(_) if embedding::handles(provider) => {
+            embedding::prepare(provider, request, deployment, catalog).map(Some)
+        }
+        RequestKind::Embedding(_) | RequestKind::Other => Ok(None),
     }
 }
