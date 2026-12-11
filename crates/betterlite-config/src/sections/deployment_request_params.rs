@@ -143,8 +143,8 @@ where
 {
     let mut params = DeploymentRequestParams::default();
     fill_numbers(&mut params, &mut raw, prefix, lookup)?;
-    fill_texts_and_flags(&mut params, &mut raw, prefix, lookup)?;
-    fill_structured(&mut params, raw, prefix)?;
+    fill_texts(&mut params, &mut raw, prefix, lookup)?;
+    fill_shapes_and_flags(&mut params, raw, prefix, lookup)?;
     Ok(params)
 }
 
@@ -197,8 +197,8 @@ where
     Ok(())
 }
 
-// both the texts and the flags read the same way across their fields, so one table per kind names each field once
-fn fill_texts_and_flags<L>(
+// the text params read the same way across their fields, so one table names each field once
+fn fill_texts<L>(
     params: &mut DeploymentRequestParams,
     raw: &mut RawParams,
     prefix: &str,
@@ -239,25 +239,19 @@ where
     ] {
         *slot = text_param(value, &path(key), lookup)?;
     }
-    for (value, key, slot) in [
-        (
-            raw.parallel_tool_calls.take(),
-            "parallel_tool_calls",
-            &mut params.parallel_tool_calls,
-        ),
-        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
-        (raw.store.take(), "store", &mut params.store),
-    ] {
-        *slot = flag_param(value, &path(key), lookup)?;
-    }
     Ok(())
 }
 
-fn fill_structured(
+// the flag params read the same way across their fields, so one table names each field once
+fn fill_shapes_and_flags<L>(
     params: &mut DeploymentRequestParams,
-    raw: RawParams,
+    mut raw: RawParams,
     prefix: &str,
-) -> Result<(), ConfigError> {
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
     let path = |key: &str| format!("{prefix}.{key}");
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
@@ -284,5 +278,16 @@ fn fill_structured(
     params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
+    for (value, key, slot) in [
+        (
+            raw.parallel_tool_calls.take(),
+            "parallel_tool_calls",
+            &mut params.parallel_tool_calls,
+        ),
+        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
+        (raw.store.take(), "store", &mut params.store),
+    ] {
+        *slot = flag_param(value, &path(key), lookup)?;
+    }
     Ok(())
 }
