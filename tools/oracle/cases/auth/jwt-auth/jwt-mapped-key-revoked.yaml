@@ -1,13 +1,43 @@
-kind: helper
+# The token verifies, but its sub claim has only an inactive mapping in the database, so both proxies
+# answer the same 403 auth_error before the request can reach a provider.
 name: auth-jwt-auth-jwt-mapped-key-revoked
-call:
-  jwt_key_resolution:
-    fields:
-      virtual_key_claim_field: role
-      virtual_key_mapping_cache_ttl: 1.5
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      virtual_key_claim_field: sub
       unregistered_jwt_client_behavior: reject
-    claims: {role: revoked}
-    mappings:
-      - {jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: revoked, token: hash-revoked-team, is_active: false}
-env: {}
-compare: {ignore: []}
+  model_list:
+    - model_name: jwt-mapped-model
+      litellm_params:
+        model: openai/jwt-mapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env:
+  JWT_AUDIENCE: "litellm-proxy"
+  JWT_PUBLIC_KEY_URL: "{{upstream}}/jwks"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS1rZXkiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTYwMDAwMDAwMCwibmJmIjoxNjAwMDAwMDAwLCJhdWQiOiJsaXRlbGxtLXByb3h5In0.lmtuoI42BHAJO7eRUfyQuRDrqtqFJFvh7El5zvxfuAmysIPQOgKKwU029eH27EJxdk_-EZbcT8u-HzBaJODYSA_4YtzFcmK32xZSoGNDfXykWXAxEg_5EdGZ6f22mUnR3ANFa2-mx4RbOa0pdYXv6QVhqUL1nlDesO5NABl18M2b3xrhDF93Qi0-ebKzNg7FBbTF6wTox6Q8xUuw4jbZjxFEYe6523OPMDfBd4qRn0tEmDjzmFncEz08CkJY7gtGI30mBBt_Y_XtROy0ix9ayJOvRnH_9CTR_sgHb0EkIQGtIONz9egztReqqSxt2TrI_G8ymZpKpENjf3pC_h0Mfw
+  body:
+    model: jwt-mapped-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: user-1}]
+    keys: [{token: sk-jwt-mapped-team, user_id: user-1}]
+    jwt_mappings:
+      - {subject: user-1, user_id: user-1, jwt_claim_name: sub, jwt_issuer: '', is_active: false}
+upstream:
+  # the provider publishes the key the token was signed with; the mapping denial lands before any completion
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"keys": [{"kty":"RSA","kid":"rsa-key","n":"qBV4uuD4ho4EljGE_P0Mkeu4ez_KwlFScpDLtRQDxOg8Xmq-QcuML77h593QZ-K_rbWxHqD_VVHUQLKTiLuIJNeUS6QXqpbbkvwhJpNNyUFBr0d46RnnU6kQF5wH4KIfWYs2ns97lceqOLc40a8eppoap6k1aXr2l_b2NuJvKPB7qmeAbGu9qvLKzOIhqUGCjcVZFr75IXrVDrX8VXkN3LIBgtdFIbz89AGfh8hV4iNbGmCGWJxadJENmbNCmqNt0GS1zJsl9fK7ivXVnZbT8psHOxnmipU_DjXvxhIoBSZH9b1F0mrBdejxM3rP8BZPPpcZPC_sKzMyNwxTeRJQhw","e":"AQAB"}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
