@@ -36,12 +36,4 @@ deviations:
       Maritalk's own parameter list, so an ordinary request through the documented parameters is
       unaffected.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/chat/handler.py#L259-L275
-  - what: >-
-      A model_list entry that routes audio transcription to OVHCloud or Scaleway is rejected by
-      the audio route as an unsupported provider; LiteLLM's transcription handlers accept those
-      slugs. The oracle cases therefore model transcription with an openai/whisper-1 deployment.
-    why: >-
-      betterlite's audio route builds its transcription connection from OpenAI deployments only.
-      The compatible transcription handlers are not part of this task.
-    link: ""
 kept_bugs: []

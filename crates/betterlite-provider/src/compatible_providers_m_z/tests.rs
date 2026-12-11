@@ -270,6 +270,24 @@ fn maritalk_ignores_litellm_headers() {
 }
 
 #[test]
+fn maritalk_runs_the_generic_openai_content_transform() {
+    let selected = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
+    );
+    let prepared = chat(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}],"tool_choice":"auto"}"#,
+    );
+    let prepared_body = body(&prepared);
+    let messages = list(prepared_body.get("messages"));
+    assert!(!object(&messages[0]).contains_key("cache_control"));
+    assert!(prepared_body.get("tool_choice").is_none());
+}
+
+#[test]
 fn nadir_base_from_environment_and_headers_from_litellm() {
     let selected = deployment(
         "litellm_settings:\n  headers:\n    x-tenant: tenant\n",
