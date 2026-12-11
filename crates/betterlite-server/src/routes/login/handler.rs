@@ -169,7 +169,7 @@ fn service<'state>(
     effects: &'state PostgresUserUpdates,
     reader: Option<&'state dyn LoginRows>,
 ) -> PasswordLogin<'state> {
-    let settings = &state.server.config.sections;
+    let settings = &state.sections;
     let update = UpdateSettings {
         config: &settings.user_update,
         budget_reset: &settings.budget_reset,

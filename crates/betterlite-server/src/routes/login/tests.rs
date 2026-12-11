@@ -101,10 +101,16 @@ async fn login_database() -> (PostgresFixture, Router) {
         .resolve()
         .await
         .unwrap();
-    let config = ConfigLoader { lookup: BTreeMap::from([
-        ("DATABASE_URL".to_owned(), fixture.options.url.expose_secret().to_owned()),
-        ("UI_PASSWORD".to_owned(), "password".to_owned()),
-    ]) }.load("general_settings:\n  master_key: master\n  database_url: os.environ/DATABASE_URL\n  password_policy_check_breached_passwords: false\n  control_plane_url: https://cp.example\n").unwrap();
+    // the literal config URL must count as configured without DATABASE_URL in the environment
+    let yaml = format!(
+        "general_settings:\n  master_key: master\n  database_url: '{}'\n  password_policy_check_breached_passwords: false\n  control_plane_url: https://cp.example\n",
+        fixture.options.url.expose_secret()
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("UI_PASSWORD".to_owned(), "password".to_owned())]),
+    }
+    .load(&yaml)
+    .unwrap();
     let application = router(
         state_for(&config),
         Arc::new(AtomicBool::new(false)),

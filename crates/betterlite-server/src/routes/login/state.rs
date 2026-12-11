@@ -5,6 +5,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::sections::Sections;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -27,6 +28,8 @@ use tokio::sync::OnceCell;
 
 pub(super) struct LoginState {
     pub(super) server: Arc<ServerState>,
+    // the configured sections with the database flag set from the store this process actually uses
+    pub(super) sections: Sections,
     pub(super) codec: SessionTokenCodec<OsNonces, TracingDiagnostics>,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -50,7 +53,8 @@ pub(super) enum BuildError {
 
 impl LoginState {
     pub(super) fn build(server: &Arc<ServerState>) -> Result<Self, BuildError> {
-        let sections = &server.config.sections;
+        let store = cli_writer_store(server);
+        let sections = login_sections(server, store.is_some());
         let clock = system_clock();
         let stores =
             local_stores_with_limits(Arc::clone(&clock), MAX_TRACKED_COUNTERS, MAX_TRACKED_BLOCKS)?;
@@ -67,7 +71,7 @@ impl LoginState {
                 cli_expiration_hours: sections.session_token_codec.cli_expiration_hours,
             },
             redis: OnceCell::new(),
-            store: cli_writer_store(server),
+            store,
             cache: production_cache(&sections.auth_cache).ok_or(BuildError::Cache)?,
             throttle: ThrottleRuntime {
                 stores,
@@ -85,6 +89,14 @@ impl LoginState {
             urls: CustomUrls {
                 proxy_base_url: sections.proxy_base_url.proxy_base_url.clone(),
             },
+            sections,
         })
     }
+}
+
+fn login_sections(server: &ServerState, database_configured: bool) -> Sections {
+    // the CLI exports general_settings.database_url as DATABASE_URL before the proxy reads it
+    let mut sections = server.config.sections.as_ref().clone();
+    sections.password_login.database_configured = database_configured;
+    sections
 }
