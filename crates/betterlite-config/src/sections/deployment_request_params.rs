@@ -26,21 +26,9 @@ struct RawDeployment {
     litellm_params: RawParams,
 }
 
-// every OpenAI chat request param a deployment may carry, split by how its value reads
+// every OpenAI chat request param a deployment may carry; a flattened group would hide an unknown key from serde_ignored
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
-    #[serde(flatten)]
-    numbers: RawNumbers,
-    #[serde(flatten)]
-    texts: RawTexts,
-    #[serde(flatten)]
-    flags: RawFlags,
-    #[serde(flatten)]
-    structured: RawStructured,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawNumbers {
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
     #[serde(rename = "n")]
@@ -51,10 +39,6 @@ struct RawNumbers {
     frequency_penalty: Option<RawParam>,
     seed: Option<RawParam>,
     top_logprobs: Option<RawParam>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawTexts {
     reasoning_effort: Option<RawParam>,
     user: Option<RawParam>,
     service_tier: Option<RawParam>,
@@ -62,18 +46,9 @@ struct RawTexts {
     prompt_cache_retention: Option<RawParam>,
     safety_identifier: Option<RawParam>,
     verbosity: Option<RawParam>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawFlags {
     parallel_tool_calls: Option<RawParam>,
     logprobs: Option<RawParam>,
     store: Option<RawParam>,
-}
-
-// the structured params stay the JSON LiteLLM forwards, so each needs only its shape checked
-#[derive(Debug, Default, Deserialize)]
-struct RawStructured {
     stop: Option<Json>,
     logit_bias: Option<Json>,
     response_format: Option<Json>,
@@ -159,7 +134,7 @@ impl Section for Raw {
 }
 
 fn deployment_params<L>(
-    raw: RawParams,
+    mut raw: RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<DeploymentRequestParams, ConfigError>
@@ -167,16 +142,16 @@ where
     L: EnvironmentLookup,
 {
     let mut params = DeploymentRequestParams::default();
-    fill_numbers(&mut params, raw.numbers, prefix, lookup)?;
-    fill_texts(&mut params, raw.texts, prefix, lookup)?;
-    fill_flags(&mut params, raw.flags, prefix, lookup)?;
-    fill_structured(&mut params, raw.structured, prefix)?;
+    fill_numbers(&mut params, &mut raw, prefix, lookup)?;
+    fill_texts(&mut params, &mut raw, prefix, lookup)?;
+    fill_flags(&mut params, &mut raw, prefix, lookup)?;
+    fill_structured(&mut params, raw, prefix)?;
     Ok(params)
 }
 
 fn fill_numbers<L>(
     params: &mut DeploymentRequestParams,
-    raw: RawNumbers,
+    raw: &mut RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<(), ConfigError>
@@ -184,32 +159,38 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
-    params.temperature = resolved_scalar(raw.temperature, &path("temperature"), lookup, number)?;
-    params.top_p = resolved_scalar(raw.top_p, &path("top_p"), lookup, number)?;
-    params.choice_count = resolved_scalar(raw.choice_count, &path("n"), lookup, parse_integer)?;
-    params.max_tokens =
-        resolved_scalar(raw.max_tokens, &path("max_tokens"), lookup, parse_integer)?;
+    params.temperature =
+        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
+    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
+    params.choice_count =
+        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
+    params.max_tokens = resolved_scalar(
+        raw.max_tokens.take(),
+        &path("max_tokens"),
+        lookup,
+        parse_integer,
+    )?;
     params.max_completion_tokens = resolved_scalar(
-        raw.max_completion_tokens,
+        raw.max_completion_tokens.take(),
         &path("max_completion_tokens"),
         lookup,
         parse_integer,
     )?;
     params.presence_penalty = resolved_scalar(
-        raw.presence_penalty,
+        raw.presence_penalty.take(),
         &path("presence_penalty"),
         lookup,
         number,
     )?;
     params.frequency_penalty = resolved_scalar(
-        raw.frequency_penalty,
+        raw.frequency_penalty.take(),
         &path("frequency_penalty"),
         lookup,
         number,
     )?;
-    params.seed = resolved_scalar(raw.seed, &path("seed"), lookup, parse_seed)?;
+    params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
     params.top_logprobs = resolved_scalar(
-        raw.top_logprobs,
+        raw.top_logprobs.take(),
         &path("top_logprobs"),
         lookup,
         parse_integer,
@@ -219,7 +200,7 @@ where
 
 fn fill_texts<L>(
     params: &mut DeploymentRequestParams,
-    raw: RawTexts,
+    raw: &mut RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<(), ConfigError>
@@ -228,19 +209,20 @@ where
 {
     let path = |key: &str| format!("{prefix}.{key}");
     let read = |value, key: &str| text_param(value, &path(key), lookup);
-    params.reasoning_effort = read(raw.reasoning_effort, "reasoning_effort")?;
-    params.user = read(raw.user, "user")?;
-    params.service_tier = read(raw.service_tier, "service_tier")?;
-    params.prompt_cache_key = read(raw.prompt_cache_key, "prompt_cache_key")?;
-    params.prompt_cache_retention = read(raw.prompt_cache_retention, "prompt_cache_retention")?;
-    params.safety_identifier = read(raw.safety_identifier, "safety_identifier")?;
-    params.verbosity = read(raw.verbosity, "verbosity")?;
+    params.reasoning_effort = read(raw.reasoning_effort.take(), "reasoning_effort")?;
+    params.user = read(raw.user.take(), "user")?;
+    params.service_tier = read(raw.service_tier.take(), "service_tier")?;
+    params.prompt_cache_key = read(raw.prompt_cache_key.take(), "prompt_cache_key")?;
+    params.prompt_cache_retention =
+        read(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
+    params.safety_identifier = read(raw.safety_identifier.take(), "safety_identifier")?;
+    params.verbosity = read(raw.verbosity.take(), "verbosity")?;
     Ok(())
 }
 
 fn fill_flags<L>(
     params: &mut DeploymentRequestParams,
-    raw: RawFlags,
+    raw: &mut RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<(), ConfigError>
@@ -249,18 +231,18 @@ where
 {
     let path = |key: &str| format!("{prefix}.{key}");
     params.parallel_tool_calls = flag_param(
-        raw.parallel_tool_calls,
+        raw.parallel_tool_calls.take(),
         &path("parallel_tool_calls"),
         lookup,
     )?;
-    params.logprobs = flag_param(raw.logprobs, &path("logprobs"), lookup)?;
-    params.store = flag_param(raw.store, &path("store"), lookup)?;
+    params.logprobs = flag_param(raw.logprobs.take(), &path("logprobs"), lookup)?;
+    params.store = flag_param(raw.store.take(), &path("store"), lookup)?;
     Ok(())
 }
 
 fn fill_structured(
     params: &mut DeploymentRequestParams,
-    raw: RawStructured,
+    raw: RawParams,
     prefix: &str,
 ) -> Result<(), ConfigError> {
     let path = |key: &str| format!("{prefix}.{key}");
