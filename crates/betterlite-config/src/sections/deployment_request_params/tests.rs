@@ -581,6 +581,28 @@ model_list:
     );
 }
 
+// an unknown deployment param must not ride along with the params this section reads
+#[test]
+fn an_unknown_litellm_param_stays_unsupported() {
+    let source = "\
+model_list:
+  - model_name: probe
+    litellm_params:
+      model: openai/probe
+      reasoning_effort: low
+      max_agentic_loop: 5
+";
+    match settings(source, &[]) {
+        Err(ConfigError::Unsupported { paths }) => {
+            assert_eq!(
+                paths,
+                &["model_list.0.litellm_params.max_agentic_loop".to_owned()]
+            );
+        }
+        other => panic!("an unknown litellm_params key should stay unsupported, got {other:?}"),
+    }
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(
