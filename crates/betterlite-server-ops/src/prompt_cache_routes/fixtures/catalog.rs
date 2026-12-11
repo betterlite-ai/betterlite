@@ -36,6 +36,12 @@ impl ModelCatalog for Fixture {
         ]))
     }
     fn model_list(&self) -> Result<Vec<DeploymentRecord>, CatalogError> {
-        Ok(Vec::new())
+        let mut records = Vec::new();
+        for id in ["current", "candidate"] {
+            if let Some(record) = self.deployment(id)? {
+                records.push(record);
+            }
+        }
+        Ok(records)
     }
 }

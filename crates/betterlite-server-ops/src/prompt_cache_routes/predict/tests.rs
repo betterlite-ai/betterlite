@@ -337,7 +337,7 @@ async fn prediction_fixture_contracts() {
             .into_iter()
             .collect()
     );
-    assert!(host.model_list().unwrap().is_empty());
+    assert_eq!(host.model_list().unwrap().len(), 2);
     assert!(host.get("observation").await.is_none());
     assert!(!host.has_redis());
     assert!(host.resolve_model("claude", Some("anthropic")).is_none());
