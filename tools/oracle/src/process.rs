@@ -1,5 +1,5 @@
 use reqwest::blocking::Client;
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -62,7 +62,16 @@ impl Gateway {
             .ok_or(OracleError::ProcessTimeout)?;
         while Instant::now().checked_duration_since(deadline).is_none() {
             if let Some(status) = self.child.try_wait().map_err(OracleError::ProcessStop)? {
-                return Err(OracleError::ProcessExited(status));
+                let log = fs::read_to_string(&self.log_path).map_err(|source| {
+                    OracleError::ProcessLog {
+                        path: self.log_path.clone(),
+                        source,
+                    }
+                })?;
+                // the log is in a temporary folder that CI does not keep, so the error carries its last lines
+                let skipped = log.lines().count().saturating_sub(40);
+                let log = log.lines().skip(skipped).collect::<Vec<_>>().join("\n");
+                return Err(OracleError::ProcessExited { status, log });
             }
             match http::ready(client, &self.base_url) {
                 Ok(true) => return Ok(()),
