@@ -1,4 +1,5 @@
 use super::readers::{EndUsers, Identity};
+use super::teams::lookup;
 use super::{Members, ServerWrites, Services};
 use crate::app::spend::cli_writer_store;
 use crate::routes::{team_member_delete, team_member_writes};
@@ -12,6 +13,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
+use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::end_user_registry::EndUserRegistry;
 use betterlite_auth::membership_load::MembershipLookup;
@@ -29,6 +31,7 @@ pub(crate) struct Built {
     pub services: Arc<Services>,
     pub users: Arc<UserLookup>,
     pub memberships: Arc<MembershipLookup>,
+    pub teams: Arc<TeamLookup>,
     pub central: Arc<CentralPorts>,
 }
 
@@ -54,21 +57,18 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
         tasks: tasks.clone(),
     });
+    let teams = lookup(state, &central.team_lookup);
     let identity = Identity {
         users: Arc::clone(&users),
-        teams: Arc::clone(&central.team_lookup),
+        teams: Arc::clone(&teams),
         memberships: Arc::clone(&memberships),
     };
     let services = services(state, store, cache, identity, Arc::clone(&central.org));
-    let mut installed = state
-        .jwt_provisioning
-        .services
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     Ok(Built {
-        services: Arc::clone(installed.get_or_insert(services)),
+        services,
         users,
         memberships,
+        teams,
         central,
     })
 }
@@ -99,7 +99,7 @@ fn services(
 ) -> Arc<Services> {
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
-    Arc::new(Services {
+    let composed = Arc::new(Services {
         orgs,
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
@@ -120,5 +120,11 @@ fn services(
         }),
         cache,
         database_connected: store.is_some(),
-    })
+    });
+    let mut installed = state
+        .jwt_provisioning
+        .services
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(installed.get_or_insert(composed))
 }

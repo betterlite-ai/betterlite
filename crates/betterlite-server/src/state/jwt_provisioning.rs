@@ -176,6 +176,7 @@ mod tests;
 
 pub(crate) mod build;
 mod readers;
+mod teams;
 
 pub(super) struct Members {
     pub(super) add: team_member_writes::engine::Engine,

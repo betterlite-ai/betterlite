@@ -94,7 +94,7 @@ mod tag_reads;
 mod tag_writes;
 mod team_activity;
 mod team_callbacks;
-mod team_create;
+pub(crate) mod team_create;
 mod team_delete;
 mod team_info;
 mod team_lists;

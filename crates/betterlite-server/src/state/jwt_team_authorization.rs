@@ -57,7 +57,7 @@ impl Slot {
         let mut installed = self.services.lock().unwrap_or_else(PoisonError::into_inner);
         let services = installed.get_or_insert_with(|| {
             Arc::new(Services {
-                lookup: Arc::clone(&built.central.team_lookup),
+                lookup: Arc::clone(&built.teams),
                 memberships: Arc::clone(&built.memberships),
                 registry: state.virtual_key_routes.registry_snapshot(),
                 identity: Arc::clone(&built.services),
