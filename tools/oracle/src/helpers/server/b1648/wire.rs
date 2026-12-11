@@ -15,7 +15,7 @@ use serde_json::json;
 use super::failure;
 
 // Mirrors tools/oracle/helpers/b1648/fixtures/world.py's Answer.
-pub(super) fn answer(fixture: &Fixture, responses: Vec<JsonValue>) -> HelperResult {
+pub(super) fn answer(fixture: &Fixture, responses: &[JsonValue]) -> HelperResult {
     Ok(json!({
         "responses": responses,
         "environment": environment(fixture),
@@ -104,9 +104,8 @@ fn authorization(headers: &[(&'static str, RequestHeader)]) -> Option<String> {
 
 const fn verify_tls(tls: &TlsVerification) -> bool {
     match tls {
-        TlsVerification::Enabled => true,
+        TlsVerification::Enabled | TlsVerification::CaFile(_) => true,
         TlsVerification::Disabled => false,
-        TlsVerification::CaFile(_) => true,
     }
 }
 

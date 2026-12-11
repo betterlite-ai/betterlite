@@ -58,7 +58,7 @@ async fn execute(input: &Input) -> HelperResult {
             .map_err(|error| failure(error.to_string()))?;
         responses.push(response_answer(reply).await?);
     }
-    answer(&fixture, responses)
+    answer(&fixture, &responses)
 }
 
 fn seed(fixture: &Fixture, value: &JsonValue) -> Result<(), Box<HelperError>> {
