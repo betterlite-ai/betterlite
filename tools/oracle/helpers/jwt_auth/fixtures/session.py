@@ -1,11 +1,17 @@
 import asyncio
 from typing import Final, Literal
 
-from litellm.proxy._types import JWTAuthBuilderResult, LiteLLM_JWTAuth, ProxyException
+from litellm.proxy._types import (
+    JWTAuthBuilderResult,
+    LiteLLM_JWTAuth,
+    LiteLLM_UserTable,
+    ProxyException,
+)
 from litellm.proxy.auth import handle_jwt
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler, JWTIdentity
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-from litellm.proxy.utils import ProxyLogging
+from litellm.proxy.utils import PrismaClient, ProxyLogging
+from opentelemetry.trace import Span
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict, override
 
@@ -93,9 +99,23 @@ class Resolve:
             user_allowed_email_domain=settings.get("user_allowed_email_domain"),
         )
 
-    async def absent_user(self, *, user_id: str | None, **_kwargs: object) -> None:
+    async def absent_user(
+        self,
+        user_id: str | None,
+        prisma_client: PrismaClient | None,
+        user_api_key_cache: UserApiKeyCache,
+        user_id_upsert: bool,
+        parent_otel_span: Span | None = None,
+        proxy_logging_obj: ProxyLogging | None = None,
+        sso_user_id: str | None = None,
+        user_email: str | None = None,
+        check_db_only: bool | None = None,
+    ) -> LiteLLM_UserTable | None:
+        del prisma_client, user_api_key_cache, user_id_upsert, parent_otel_span
+        del proxy_logging_obj, sso_user_id, user_email, check_db_only
         if user_id is not None:
             self.events.append("identity")
+        return None
 
     async def value(self) -> JsonRow:
         cache = UserApiKeyCache()
@@ -106,13 +126,16 @@ class Resolve:
             user_api_key_cache=cache,
             litellm_jwtauth=self.jwtauth,
         )
-        object.__setattr__(handle_jwt, "get_user_object", self.absent_user)
+        original = handle_jwt.get_user_object
+        handle_jwt.get_user_object = self.absent_user
         try:
             identity = await JWTAuthManager.resolve_identity(
                 self.input["token"], handler, None, cache, None, logging
             )
         except ProxyException as error:
             return self.payload(identity=None, error=error_fields(error))
+        finally:
+            handle_jwt.get_user_object = original
         return self.payload(identity=identity_fields(identity), error=None)
 
     def payload(self, *, identity: JsonRow | None, error: JsonRow | None) -> JsonRow:
