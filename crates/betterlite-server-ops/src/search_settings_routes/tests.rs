@@ -90,6 +90,7 @@ fn replays_the_search_settings_corpus(
     "max_agentic_loops",
     "1"
 )]
+#[case::integer_decimal_string(SearchKind::Semantic, r#"{"top_k":"100.0"}"#, "top_k", "100")]
 #[case::boolean_number(SearchKind::Semantic, r#"{"enabled":1.0}"#, "enabled", "true")]
 #[case::boolean_false(SearchKind::WebSearch, r#"{"enabled":"off"}"#, "enabled", "false")]
 #[case::bool_integer(SearchKind::ToolSearch, r#"{"top_k":true}"#, "top_k", "1")]
