@@ -9,7 +9,7 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use serde_json::Number;
 
-use crate::loader::{ConfigError, ConfigLoader};
+use crate::loader::{ConfigError, ConfigLoader, parse_view};
 use crate::sections::Section as _;
 use crate::sections::deployment_request_params::{DeploymentRequestParams, Settings};
 
@@ -485,7 +485,8 @@ fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
 #[test]
 fn a_metadata_that_is_not_a_mapping_is_refused_with_its_path() {
     let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      metadata: 5\n";
-    let (raw, _paths) = super::Raw::parse(source).expect("this section reads metadata as any JSON");
+    let (raw, _ignored) =
+        parse_view::<super::Raw>(source).expect("this section reads metadata as any JSON");
     let lookup: BTreeMap<String, String> = BTreeMap::new();
     let error = raw.convert(&lookup).unwrap_err();
     assert_eq!(error_path(&error), "model_list.0.litellm_params.metadata");
