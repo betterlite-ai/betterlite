@@ -12,7 +12,6 @@ use betterlite_server_management::{
     key_bulk_update::error::BulkError, key_update_write::error::UpdateError,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn response(error: &BulkError) -> Response {
@@ -54,12 +53,6 @@ struct Issue {
     loc: Vec<String>,
     msg: String,
     input: JsonData,
-    ctx: Context,
-}
-
-#[derive(Serialize)]
-struct Context {
-    error: BTreeMap<String, String>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -73,9 +66,6 @@ pub(super) fn validation(error: &DecodeError, input: Option<&JsonData>) -> Respo
         loc,
         msg: error.to_string(),
         input: input.cloned().unwrap_or(JsonData::Null),
-        ctx: Context {
-            error: BTreeMap::new(),
-        },
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,

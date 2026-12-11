@@ -242,5 +242,6 @@
         ]
       }
     }
-  }
+  },
+  "native_feature_eligibility": true
 }

@@ -1072,6 +1072,13 @@
             "pointer": "/successful_updates/0/key_info/settings_updated_at",
             "why": "Each fixture and write has its own timestamp."
           }
+        ],
+        "numeric": [
+          {
+            "pointer": "/successful_updates/0/key_info/max_budget",
+            "absolute_tolerance": 0,
+            "why": "Compare the exact budget value; docs/compatibility.md excludes integral float formatting from the wire contract."
+          }
         ]
       }
     }
@@ -1151,5 +1158,6 @@
         ]
       }
     }
-  }
+  },
+  "native_feature_eligibility": true
 }
