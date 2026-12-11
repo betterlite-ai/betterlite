@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "the request doubles stay in one place"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -50,7 +55,7 @@ use tokio::runtime::Builder;
 
 use crate::bedrock_model_capabilities::ModelInfoLookup;
 use crate::claude_invoke::request::{ClaudeInvokeRequest, TransformSources};
-use crate::converse_request::{ConverseMedia, ConverseMessageSettings, ConverseSettings};
+use crate::converse_request::{ConverseMessageSettings, ConverseSettings};
 use crate::invoke_request::Call;
 use crate::invoke_request::defaults::CohereDefaults;
 use crate::invoke_request::error::InvokeError;

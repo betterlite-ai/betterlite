@@ -1,9 +1,15 @@
 #![cfg(test)]
+#![allow(
+    clippy::cognitive_complexity,
+    clippy::shadow_unrelated,
+    clippy::too_many_lines,
+    reason = "each case function reads as one request scenario end to end"
+)]
 
 mod support;
 
 use betterlite_config::sections::bedrock_invoke_request::values::CohereValues;
-use betterlite_config::sections::bedrock_legacy_models::families::Resolved;
+use betterlite_config::sections::bedrock_legacy_models::families::{AnthropicValues, Resolved};
 use betterlite_models::decisions::Json as ClassJson;
 use betterlite_prompts::arguments::json::Json;
 use betterlite_prompts::error::FactoryError;
@@ -126,7 +132,7 @@ fn classic_defaults() -> Resolved {
             .expect("the mistral defaults parse"),
         titan: serde_json::from_str(r#"{"maxTokenCount":33,"temperature":0.7}"#)
             .expect("the titan defaults parse"),
-        anthropic: Default::default(),
+        anthropic: AnthropicValues::default(),
     }
 }
 
@@ -330,9 +336,11 @@ fn unknown_provider_case(model: &str) -> Outcome {
 
 fn unknown_provider() {
     let outcome = unknown_provider_case("unknown-model");
-    let error = match outcome.error() {
-        InvokeError::Preparation(PreparationError::Unknown(error)) => error,
-        other => panic!("the request should fail as unknown, got {other:?}"),
+    let InvokeError::Preparation(PreparationError::Unknown(error)) = outcome.error() else {
+        panic!(
+            "the request should fail as unknown, got {:?}",
+            outcome.error()
+        );
     };
     assert_eq!(error.error.status_code, 404);
     assert_eq!(
@@ -347,9 +355,8 @@ fn unknown_provider() {
         ("moonshot.kimi", "moonshot"),
     ] {
         let outcome = unknown_provider_case(model);
-        let error = match outcome.error() {
-            InvokeError::Preparation(PreparationError::Unknown(error)) => error,
-            other => panic!("{model} should fail as unknown, got {other:?}"),
+        let InvokeError::Preparation(PreparationError::Unknown(error)) = outcome.error() else {
+            panic!("{model} should fail as unknown, got {:?}", outcome.error());
         };
         assert_eq!(error.error.status_code, 404);
         assert_eq!(
@@ -494,7 +501,7 @@ fn cohere_class_defaults() {
         cohere: shared,
         builtin_cache: true,
     };
-    for _ in 0..2 {
+    for _ in 0_i32..2_i32 {
         let mut input = call("cohere.command-r-plus", "{}", "{}");
         let outcome = run(&mut input, &setup);
         assert_eq!(

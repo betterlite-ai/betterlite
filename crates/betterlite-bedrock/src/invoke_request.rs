@@ -44,24 +44,15 @@ pub async fn prepare(
     prompts: &PromptFactory,
     now: DateTime<Utc>,
 ) -> Result<Prepared, PreparationError> {
-    let stream = matches!(
-        call.optional_params.shift_remove("stream"),
-        Some(Json::Bool(true))
-    );
+    let stream = call.optional_params.shift_remove("stream") == Some(Json::Bool(true));
     let custom = call.litellm_params.shift_remove("custom_prompt_dict");
     let templates: BTreeMap<String, CustomPromptEntry> = match custom {
-        Some(value) if value.is_truthy() => {
-            let encoded = serde_json::to_string(&value)?;
-            serde_json::from_str(&encoded)?
-        }
+        Some(value) if value.is_truthy() => serde_json::from_str(&serde_json::to_string(&value)?)?,
         Some(_) | None => BTreeMap::new(),
     };
     let alias: Option<String> = match call.litellm_params.get("hf_model_name") {
         None => None,
-        Some(value) => {
-            let encoded = serde_json::to_string(value)?;
-            serde_json::from_str(&encoded)?
-        }
+        Some(value) => serde_json::from_str(&serde_json::to_string(value)?)?,
     };
     let provider = invoke_provider(&call.model);
     let prompt = convert_messages_to_prompt(PromptConversion {
@@ -111,8 +102,8 @@ pub fn classic_body(
         Some(Provider::Qwen2 | Provider::Qwen3 | Provider::Stability | Provider::Moonshot)
         | None => return Err(PreparationError::unknown(prepared.provider, &call.model)?),
     };
-    for (name, value) in attributes {
-        if let ClassAttribute::Value(value) = value {
+    for (name, attribute) in attributes {
+        if let ClassAttribute::Value(value) = attribute {
             let encoded = serde_json::to_string(&value)?;
             prepared
                 .inference
@@ -155,7 +146,9 @@ fn assemble(call: &Call, prepared: Prepared) -> Result<Object, PreparationError>
             let encoded = serde_json::to_string(&history)?;
             body.insert("chat_history".to_owned(), serde_json::from_str(&encoded)?);
         }
-    } else if provider == Some(Provider::Cohere) && stream {
+    }
+    // command-r never reaches the stream key, whether or not the caller asked for it
+    if !command && provider == Some(Provider::Cohere) && stream {
         body.insert("stream".to_owned(), Json::Bool(true));
     }
     Ok(body)
