@@ -35,7 +35,7 @@ impl Maintenance<'_> {
         {
             return Ok(false);
         }
-        let breached = self.breach.is_breached(password).await;
+        let breached = self.breach.screen(password).await;
         if let Err(_error) = rows.stamp(&user.user_id, (self.clock)(), breached).await {
             tracing::warn!("Login-time breach screening could not update the user");
         }
@@ -46,7 +46,7 @@ impl Maintenance<'_> {
 #[async_trait]
 pub trait LoginBreachCheck: Send + Sync {
     fn enabled(&self) -> bool;
-    async fn is_breached(&self, password: &SecretString) -> bool;
+    async fn screen(&self, password: &SecretString) -> bool;
 }
 
 #[async_trait]
@@ -54,7 +54,7 @@ impl LoginBreachCheck for BreachChecker {
     fn enabled(&self) -> bool {
         self.enabled
     }
-    async fn is_breached(&self, password: &SecretString) -> bool {
+    async fn screen(&self, password: &SecretString) -> bool {
         self.is_breached(password).await
     }
 }

@@ -153,7 +153,7 @@ async fn invoke(
     let maintenance = Maintenance {
         hashing: &hashing,
         breach: fixture,
-        rehash_rows: fixture.rows(input.database.global_db),
+        rehash_rows: input.database.global_db.then_some(fixture),
         clock: &now,
     };
     let settings = UpdateSettings {
@@ -166,7 +166,7 @@ async fn invoke(
         sections,
         master_key: input.master.as_ref(),
         sso_ready: input.gates.sso_ready,
-        rows: fixture.rows(input.database.db_client),
+        rows: input.database.db_client.then_some(fixture),
         admin: AdminUpdate {
             settings,
             effects: fixture,

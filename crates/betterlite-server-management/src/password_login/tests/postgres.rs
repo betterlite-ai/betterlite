@@ -2,6 +2,7 @@
 
 use crate::password_login::ports::LoginRows as _;
 use crate::password_login::postgres::PostgresLoginRows;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, Utc};
@@ -11,7 +12,8 @@ use tokio_postgres::NoTls;
 
 #[tokio::test]
 async fn case_insensitive_lookup_and_password_writes() {
-    let url = std::env::var("POSTGRES_TEST_URL")
+    let url = process_environment()
+        .remove("POSTGRES_TEST_URL")
         .map(SecretString::from)
         .unwrap();
     let fixture = PostgresFixture::provision_with_statements(Some(&url), vec![r#"CREATE TABLE "LiteLLM_UserTable" (user_id text PRIMARY KEY, user_email text, password text, password_reset_required boolean, last_breach_check_at timestamp)"#.to_owned()]).resolve().await.unwrap();

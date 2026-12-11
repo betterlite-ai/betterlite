@@ -33,9 +33,9 @@ async fn production_breach_adapter() {
     };
     let password = SecretString::from("password");
     assert!(LoginBreachCheck::enabled(&checker));
-    assert!(LoginBreachCheck::is_breached(&checker, &password).await);
+    assert!(LoginBreachCheck::screen(&checker, &password).await);
     checker.enabled = false;
     assert!(!LoginBreachCheck::enabled(&checker));
-    assert!(!LoginBreachCheck::is_breached(&checker, &password).await);
+    assert!(!LoginBreachCheck::screen(&checker, &password).await);
     tasks.shutdown().await;
 }

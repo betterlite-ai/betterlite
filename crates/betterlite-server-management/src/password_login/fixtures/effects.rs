@@ -16,16 +16,6 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-#[cfg_attr(test, mutants::skip)]
-impl Fixture {
-    fn fail(&self, name: &str) -> Result<(), LoginError> {
-        if self.failure.as_deref() == Some(name) {
-            return Err(LoginError::User(UserUpdateError::Plain(name.to_owned())));
-        }
-        Ok(())
-    }
-}
-
 #[async_trait]
 #[cfg_attr(test, mutants::skip)]
 impl LoginRows for Fixture {
@@ -102,7 +92,7 @@ impl LoginBreachCheck for Fixture {
     fn enabled(&self) -> bool {
         self.check_enabled
     }
-    async fn is_breached(&self, _password: &SecretString) -> bool {
+    async fn screen(&self, _password: &SecretString) -> bool {
         self.record(Effect::Screen);
         self.breached
     }

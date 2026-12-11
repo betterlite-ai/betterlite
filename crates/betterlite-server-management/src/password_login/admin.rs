@@ -26,8 +26,10 @@ impl AdminUpdate<'_> {
         let mut request: UpdateUserRequest =
             serde_json::from_str(&serde_json::to_string(&fields)?)?;
         request.fields.supplied.insert("user_role".to_owned());
-        let mut authority = CreateCaller::default();
-        authority.user_role = Some(UserRole::ProxyAdmin);
+        let authority = CreateCaller {
+            user_role: Some(UserRole::ProxyAdmin),
+            ..CreateCaller::default()
+        };
         let caller = UpdateCaller {
             caller: &authority,
             changed_by: None,

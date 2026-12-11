@@ -5,7 +5,7 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 #[derive(Clone, Default)]
-pub struct Warnings(pub Arc<Mutex<Vec<String>>>);
+pub(super) struct Warnings(pub(super) Arc<Mutex<Vec<String>>>);
 
 impl<S> Layer<S> for Warnings
 where

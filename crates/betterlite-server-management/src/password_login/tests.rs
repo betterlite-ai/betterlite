@@ -14,8 +14,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 #[case::empty(Some(""), "")]
 #[case::configured(Some("custom"), "custom")]
 fn ui_credential_absent_vs_empty(#[case] password: Option<&str>, #[case] expected: &str) {
-    let mut settings = Settings::default();
-    settings.password = password.map(SecretString::from);
+    let mut settings = Settings {
+        password: password.map(SecretString::from),
+        ..Settings::default()
+    };
     let master = SecretString::from("master");
     let (name, secret) = get_ui_credentials(&settings, Some(&master)).unwrap();
     assert_eq!(name, "admin");
@@ -31,15 +33,17 @@ fn ui_credential_absent_vs_empty(#[case] password: Option<&str>, #[case] expecte
 }
 
 #[rstest]
-#[case::exact("Älice", "päss", true)]
-#[case::case("älice", "päss", false)]
-#[case::space("Älice ", "päss", false)]
-#[case::password("Älice", "pass", false)]
-#[case::normalization("A\u{308}lice", "päss", false)]
+#[case::exact("\u{c4}lice", "p\u{e4}ss", true)]
+#[case::case("\u{e4}lice", "p\u{e4}ss", false)]
+#[case::space("\u{c4}lice ", "p\u{e4}ss", false)]
+#[case::password("\u{c4}lice", "pass", false)]
+#[case::normalization("A\u{308}lice", "p\u{e4}ss", false)]
 fn ui_exact_unicode_comparison(#[case] name: &str, #[case] password: &str, #[case] expected: bool) {
-    let mut settings = Settings::default();
-    settings.username = "Älice".to_owned();
-    settings.password = Some(SecretString::from("päss"));
+    let settings = Settings {
+        username: "\u{c4}lice".to_owned(),
+        password: Some(SecretString::from("p\u{e4}ss")),
+        ..Settings::default()
+    };
     assert_eq!(
         matches_credentials(&settings, None, name, &SecretString::from(password)).unwrap(),
         expected
@@ -57,8 +61,15 @@ async fn breach_due_boundary(#[case] elapsed: Option<i64>, #[case] expected: boo
     let mut input = database_user();
     input.config = "{}".to_owned();
     input.now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
-    input.row.as_mut().unwrap().last_breach_check_at = elapsed
-        .map(|seconds| Timestamp::Aware((input.now - TimeDelta::seconds(seconds)).fixed_offset()));
+    input.row.as_mut().unwrap().last_breach_check_at = elapsed.map(|seconds| {
+        Timestamp::Aware(
+            input
+                .now
+                .checked_sub_signed(TimeDelta::seconds(seconds))
+                .unwrap()
+                .fixed_offset(),
+        )
+    });
     let outcome = run(&input).await.unwrap();
     assert!(outcome.error.is_none());
     assert_eq!(
@@ -96,9 +107,12 @@ async fn gate_order(
     #[case] param: &str,
 ) {
     let (block_sso, ready, master, blocked) = flags;
-    let mut input = Scenario::default();
-    input.config =
-        format!("general_settings: {{disable_password_login_when_sso_enabled: {block_sso}}}");
+    let mut input = Scenario {
+        config: format!(
+            "general_settings: {{disable_password_login_when_sso_enabled: {block_sso}}}"
+        ),
+        ..Scenario::default()
+    };
     input.gates.sso_ready = ready;
     if !master {
         input.master = None;
@@ -129,8 +143,10 @@ async fn gate_order(
 #[case::admin_return_id_vs_key_owner("{}", false)]
 #[tokio::test]
 async fn admin_key_arguments(#[case] config: &str, #[case] ready: bool) {
-    let mut input = Scenario::default();
-    input.config = config.to_owned();
+    let mut input = Scenario {
+        config: config.to_owned(),
+        ..Scenario::default()
+    };
     input.gates.sso_ready = ready;
     input
         .env
@@ -151,7 +167,7 @@ async fn admin_key_arguments(#[case] config: &str, #[case] ready: bool) {
         outcome.effects.iter().map(Effect::name).collect::<Vec<_>>(),
         ["email", "admin", "key"]
     );
-    let Effect::Admin { user_id } = outcome.effects.get(1).unwrap() else {
+    let Effect::Admin { user_id } = &outcome.effects[1] else {
         panic!("admin write missing")
     };
     assert_eq!(user_id, "owner");
@@ -191,8 +207,10 @@ async fn admin_failure_order(
     #[case] database: bool,
     #[case] effects: Vec<&str>,
 ) {
-    let mut input = Scenario::default();
-    input.failure = failure.map(str::to_owned);
+    let mut input = Scenario {
+        failure: failure.map(str::to_owned),
+        ..Scenario::default()
+    };
     if !database {
         input.env.remove("DATABASE_URL");
     }
@@ -207,11 +225,12 @@ async fn admin_failure_order(
 }
 
 fn database_user() -> Scenario {
-    let mut input = Scenario::default();
-    input.username = "alice@example.com".to_owned();
-    input.password = SecretString::from("Tr0ub4dor&3-horse");
-    input.row = Some(serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice","user_email":"alice@example.com","user_role":"internal_user","password":"ed959ca4a127cf7607afafe90c900b004d51ae2e40be4d1419114915a1f3db01"}"#).unwrap());
-    input
+    Scenario {
+        username: "alice@example.com".to_owned(),
+        password: SecretString::from("Tr0ub4dor&3-horse"),
+        row: Some(serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice","user_email":"alice@example.com","user_role":"internal_user","password":"ed959ca4a127cf7607afafe90c900b004d51ae2e40be4d1419114915a1f3db01"}"#).unwrap()),
+        ..Scenario::default()
+    }
 }
 
 #[rstest]
@@ -394,8 +413,10 @@ async fn invalid_message_matches_env_policy(#[case] disabled: bool) {
 
 #[tokio::test]
 async fn ui_token_fields() {
-    let mut input = Scenario::default();
-    input.config = "general_settings: {litellm_key_header_name: null}\nlitellm_settings: {key_generation_settings: {personal_key_generation: {allowed_user_roles: [proxy_admin]}}}".to_owned();
+    let mut input = Scenario {
+        config: "general_settings: {litellm_key_header_name: null}\nlitellm_settings: {key_generation_settings: {personal_key_generation: {allowed_user_roles: [proxy_admin]}}}".to_owned(),
+        ..Scenario::default()
+    };
     input
         .env
         .insert("SERVER_ROOT_PATH".to_owned(), "/proxy".to_owned());
@@ -415,7 +436,10 @@ fn check_ui_claims(claims: JsonData) {
         fields.get("server_root_path"),
         Some(&JsonData::String("/proxy".to_owned()))
     );
-    assert_eq!(fields.get("exp"), Some(&JsonData::Number(Number::from(30))));
+    assert_eq!(
+        fields.get("exp"),
+        Some(&JsonData::Number(Number::from(30_i64)))
+    );
     assert_eq!(
         fields.get("disabled_non_admin_personal_key_creation"),
         Some(&JsonData::Bool(true))
@@ -455,13 +479,15 @@ mod native;
 mod postgres;
 
 #[rstest]
-#[case::configured("operator", "päss")]
+#[case::configured("operator", "p\u{e4}ss")]
 #[case::explicit_empty("", "")]
 #[tokio::test]
 async fn configured_credential_flow(#[case] username: &str, #[case] password: &str) {
-    let mut input = Scenario::default();
-    input.username = username.to_owned();
-    input.password = SecretString::from(password);
+    let mut input = Scenario {
+        username: username.to_owned(),
+        password: SecretString::from(password),
+        ..Scenario::default()
+    };
     input
         .env
         .insert("UI_USERNAME".to_owned(), username.to_owned());
@@ -480,9 +506,11 @@ async fn configured_credential_flow(#[case] username: &str, #[case] password: &s
 
 #[tokio::test]
 async fn disabled_env_admin_is_counted() {
-    let mut input = Scenario::default();
-    input.config = "general_settings: {disable_env_credential_login: true}".to_owned();
-    input.previous_failure = false;
+    let input = Scenario {
+        config: "general_settings: {disable_env_credential_login: true}".to_owned(),
+        previous_failure: false,
+        ..Scenario::default()
+    };
     let outcome = run(&input).await.unwrap();
     assert_eq!(
         outcome.error.unwrap().param.as_deref(),

@@ -2,7 +2,9 @@ mod effects;
 pub mod scenario;
 mod warnings;
 
-use super::ports::{LoginRows, SessionRequest};
+use super::error::LoginError;
+use super::ports::SessionRequest;
+use crate::user_update::error::UserUpdateError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use serde::Serialize;
@@ -45,9 +47,11 @@ pub struct Fixture {
 
 #[cfg_attr(test, mutants::skip)]
 impl Fixture {
-    #[must_use]
-    pub fn rows(&self, enabled: bool) -> Option<&dyn LoginRows> {
-        if enabled { Some(self) } else { None }
+    fn fail(&self, name: &str) -> Result<(), LoginError> {
+        if self.failure.as_deref() == Some(name) {
+            return Err(LoginError::User(UserUpdateError::Plain(name.to_owned())));
+        }
+        Ok(())
     }
 
     pub fn record(&self, effect: Effect) {
