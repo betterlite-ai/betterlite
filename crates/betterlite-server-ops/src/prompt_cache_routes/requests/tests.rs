@@ -2,6 +2,7 @@
 
 use super::query::decode_requests_query;
 use rstest::rstest;
+use std::{fs, path::PathBuf};
 
 #[rstest]
 #[case::naive("2026-01-02T03:04:05", "2026-01-02T03:04:05+00:00")]
@@ -50,14 +51,12 @@ fn page_bounds(#[case] size: u16) {
     assert_eq!(query.cursor_request_id.as_deref(), Some("id"));
 }
 
-#[test]
-fn replays_the_caching_requests_query_corpus() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/caching_requests_query");
-    for entry in std::fs::read_dir(path).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        let _result = decode_requests_query(&bytes);
-    }
+#[rstest]
+fn replays_the_caching_requests_query_corpus(
+    #[files("fuzz/corpus/caching_requests_query/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).unwrap();
+    let _result = decode_requests_query(&bytes);
 }
 
 use super::{RawRows, RequestsState, page, rows::Row, validate};

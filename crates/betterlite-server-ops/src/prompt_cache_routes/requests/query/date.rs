@@ -1,9 +1,9 @@
 use betterlite_server_base::json_body::BodyError;
 use chrono::{DateTime, Utc};
-use speedate::{
-    Date, DateTime as ParsedDateTime, DateTimeConfig, MicrosecondsPrecisionOverflowBehavior,
-    TimeConfig,
-};
+use speedate::{Date, DateTime as ParsedDateTime, DateTimeConfig, TimeConfig};
+// speedate's public type retains its upstream name; use a shorter local name.
+// ast-grep-ignore: no-long-names
+use speedate::MicrosecondsPrecisionOverflowBehavior as PrecisionOverflow;
 
 pub(in crate::prompt_cache_routes) fn datetime(
     raw: Option<&str>,
@@ -12,7 +12,7 @@ pub(in crate::prompt_cache_routes) fn datetime(
     let text =
         raw.ok_or_else(|| BodyError::value_error(&["query", name], "Field required".to_owned()))?;
     let precision = TimeConfig::builder()
-        .microseconds_precision_overflow_behavior(MicrosecondsPrecisionOverflowBehavior::Truncate)
+        .microseconds_precision_overflow_behavior(PrecisionOverflow::Truncate)
         .build();
     let config = DateTimeConfig::builder().time_config(precision).build();
     let parsed = ParsedDateTime::parse_str_with_config(text, &config)

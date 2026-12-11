@@ -1,6 +1,7 @@
 pub mod query;
 mod rows;
 mod sql;
+#[path = "requests/sql/tests.rs"]
 mod sql_tests;
 mod tests;
 
