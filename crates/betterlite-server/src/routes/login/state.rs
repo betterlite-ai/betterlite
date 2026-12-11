@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 pub(super) struct LoginState {
     pub(super) server: Arc<ServerState>,
-    pub(super) codec: SessionTokenCodec,
+    pub(super) codec: SessionTokenCodec<OsNonces, TracingDiagnostics>,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub(super) throttle: ThrottleRuntime,
