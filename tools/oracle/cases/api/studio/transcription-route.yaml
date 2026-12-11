@@ -71,7 +71,7 @@ steps:
       headers_present: []
       upstream_headers: [x-goog-api-key, content-type, api-revision]
       ignore:
-        - {pointer: /error/message, why: "LiteLLM prefixes the mapped exception name, betterlite words the provider message"}
-        - {pointer: /error/type, why: "LiteLLM's mapped exception carries its own type field"}
-        - {pointer: /error/param, why: "LiteLLM's mapped exception carries its own param field"}
+        - {pointer: /error/message, why: "LiteLLM prefixes litellm.AuthenticationError: GeminiException - where betterlite answers the provider text (docs/deviations/B035.yaml)"}
+        - {pointer: /error/type, why: "LiteLLM's mapped exception carries None, so its body writes null; the audio route answers the string None (docs/deviations/B083.yaml)"}
+        - {pointer: /error/param, why: "LiteLLM's mapped exception carries None, so its body writes null; the audio route answers the string None (docs/deviations/B083.yaml)"}
       body: whole

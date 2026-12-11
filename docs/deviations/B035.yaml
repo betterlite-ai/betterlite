@@ -20,13 +20,24 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/audio_transcription/transformation.py#L85-L90
   - what: >-
       A rejected Studio image or transcription call answers the provider's own response text as the
-      error message and the mapped status, type, param and code that LiteLLM's conversion produces;
-      LiteLLM's message also carries the "litellm.<Class>: <Provider>Exception - " prefix that its
-      exception mapping adds while it re-raises the error as an OpenAI-shaped exception.
+      error message; LiteLLM's message also carries the "litellm.<Class>: <Provider>Exception - "
+      prefix that its exception mapping adds while it re-raises the error as an OpenAI-shaped
+      exception. The status and code are the mapped ones on both routes.
     why: >-
-      The mounted routes read the status, type, param and code from the mapped exception and use the
-      provider's text as the message; reproducing LiteLLM's per-class message prefixes would copy the
-      exception classes this task does not own. The oracle cases cover the successful media calls, so
-      this difference shows only on provider failures.
+      The mounted routes read the status and code from the mapped exception and use the provider's
+      text as the message; reproducing LiteLLM's per-class message prefixes would copy the exception
+      classes this task does not own. The booted transcription case ignores this message on its
+      rejected step, and the image case's keyless step answers the same text on both sides.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L1192-L1198
+  - what: >-
+      A rejected Studio transcription answers the strings "None" for error.type and error.param
+      where LiteLLM's transcription route writes null for both, because that route reads the two
+      attributes off the mapped exception and they are None there.
+    why: >-
+      The error envelope is the audio route's, and B083 records the same difference for every
+      provider failure on it; its ProxyException carries error_type as a string that generic_failure
+      fills with the literal "None". Both files are outside this task's scope, so the booted
+      transcription case compares the status, the code and the upstream headers and ignores the two
+      fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12794-L12803
 kept_bugs: []
