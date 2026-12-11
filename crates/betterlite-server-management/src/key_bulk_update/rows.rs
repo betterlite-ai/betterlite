@@ -21,7 +21,7 @@ pub struct StoredKey {
 const ACTIVE: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND (blocked = false OR blocked IS NULL) AND (expires IS NULL OR expires > $2) ORDER BY token ASC LIMIT 501";
 const EXPLICIT: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND token = ANY($2)";
 pub(super) const UNIQUE: &str = "SELECT row_to_json(x)::text FROM (SELECT v.*, to_jsonb(b.*) AS litellm_budget_table FROM \"LiteLLM_VerificationToken\" v LEFT JOIN \"LiteLLM_BudgetTable\" b ON v.budget_id = b.budget_id WHERE v.token = $1) x";
-const KEY_VALUES: &str = "spend total_spend max_budget expires budget_reset_at created_at updated_at settings_updated_at last_active";
+const KEY_VALUES: &str = "spend total_spend max_budget expires budget_reset_at created_at updated_at settings_updated_at last_active last_rotation_at key_rotation_at";
 const BUDGET_VALUES: &str = "max_budget soft_budget temp_budget_increase budget_reset_at created_at updated_at temp_budget_expiry";
 const ABSENT_RELATIONS: &str = "litellm_budget_table litellm_organization_table litellm_project_table object_permission jwt_key_mappings";
 
