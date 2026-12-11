@@ -143,8 +143,7 @@ where
 {
     let mut params = DeploymentRequestParams::default();
     fill_numbers(&mut params, &mut raw, prefix, lookup)?;
-    fill_texts(&mut params, &mut raw, prefix, lookup)?;
-    fill_flags(&mut params, &mut raw, prefix, lookup)?;
+    fill_texts_and_flags(&mut params, &mut raw, prefix, lookup)?;
     fill_structured(&mut params, raw, prefix)?;
     Ok(params)
 }
@@ -198,7 +197,8 @@ where
     Ok(())
 }
 
-fn fill_texts<L>(
+// both the texts and the flags read the same way across their fields, so one table per kind names each field once
+fn fill_texts_and_flags<L>(
     params: &mut DeploymentRequestParams,
     raw: &mut RawParams,
     prefix: &str,
@@ -208,35 +208,48 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
-    let read = |value, key: &str| text_param(value, &path(key), lookup);
-    params.reasoning_effort = read(raw.reasoning_effort.take(), "reasoning_effort")?;
-    params.user = read(raw.user.take(), "user")?;
-    params.service_tier = read(raw.service_tier.take(), "service_tier")?;
-    params.prompt_cache_key = read(raw.prompt_cache_key.take(), "prompt_cache_key")?;
-    params.prompt_cache_retention =
-        read(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
-    params.safety_identifier = read(raw.safety_identifier.take(), "safety_identifier")?;
-    params.verbosity = read(raw.verbosity.take(), "verbosity")?;
-    Ok(())
-}
-
-fn fill_flags<L>(
-    params: &mut DeploymentRequestParams,
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let path = |key: &str| format!("{prefix}.{key}");
-    params.parallel_tool_calls = flag_param(
-        raw.parallel_tool_calls.take(),
-        &path("parallel_tool_calls"),
-        lookup,
-    )?;
-    params.logprobs = flag_param(raw.logprobs.take(), &path("logprobs"), lookup)?;
-    params.store = flag_param(raw.store.take(), &path("store"), lookup)?;
+    for (value, key, slot) in [
+        (
+            raw.reasoning_effort.take(),
+            "reasoning_effort",
+            &mut params.reasoning_effort,
+        ),
+        (raw.user.take(), "user", &mut params.user),
+        (
+            raw.service_tier.take(),
+            "service_tier",
+            &mut params.service_tier,
+        ),
+        (
+            raw.prompt_cache_key.take(),
+            "prompt_cache_key",
+            &mut params.prompt_cache_key,
+        ),
+        (
+            raw.prompt_cache_retention.take(),
+            "prompt_cache_retention",
+            &mut params.prompt_cache_retention,
+        ),
+        (
+            raw.safety_identifier.take(),
+            "safety_identifier",
+            &mut params.safety_identifier,
+        ),
+        (raw.verbosity.take(), "verbosity", &mut params.verbosity),
+    ] {
+        *slot = text_param(value, &path(key), lookup)?;
+    }
+    for (value, key, slot) in [
+        (
+            raw.parallel_tool_calls.take(),
+            "parallel_tool_calls",
+            &mut params.parallel_tool_calls,
+        ),
+        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
+        (raw.store.take(), "store", &mut params.store),
+    ] {
+        *slot = flag_param(value, &path(key), lookup)?;
+    }
     Ok(())
 }
 
