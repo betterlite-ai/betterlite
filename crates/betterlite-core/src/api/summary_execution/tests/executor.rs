@@ -69,6 +69,7 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
         next_id: fixed_id,
         mock: MockSettings {
             responses,
+            mock_timeouts: BTreeSet::new(),
             usage,
             permission: MockPermission::default(),
         },

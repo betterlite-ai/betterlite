@@ -24,11 +24,11 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::subscriber::set_default;
 use uuid::Uuid;
 
-use super::ChatExecutor;
+use super::{ChatError, ChatExecutor};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
@@ -133,6 +133,7 @@ fn executor(
         next_id: fixed_id,
         mock: MockSettings {
             responses,
+            mock_timeouts: BTreeSet::new(),
             usage: UsageDefaults::default(),
             permission,
         },
@@ -527,6 +528,77 @@ async fn mock_calls_behavior_tests_behavior(
             assert!(!sent.contains("mock_tool_calls"), "{sent}");
         }
     }
+}
+
+// LiteLLM sleeps the deployment timeout and answers its timeout when litellm_params.mock_timeout is exactly True
+#[tokio::test(start_paused = true)]
+async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream() {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(&entries, 1, None, MockPermission::default());
+    let deployment = chat.deployments.first().unwrap();
+    let wait = deployment.timeout;
+    let model_id = deployment.model_id.clone();
+    chat.mock.mock_timeouts.insert(model_id);
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let started = Instant::now();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the mock timeout fails the call");
+    assert_eq!(started.elapsed(), wait);
+    assert!(matches!(error, ChatError::Timeout));
+    let failure = error.failure(&chat.redactor);
+    assert_eq!(failure.status, 408);
+    assert_eq!(failure.error_type, "invalid_request_error");
+    let connected = timeout(Duration::from_millis(200), listener.accept()).await;
+    connected.unwrap_err();
+}
+
+// LiteLLM checks mock_timeout before mock_completion, so a deployment carrying both answers the timeout
+#[tokio::test(start_paused = true)]
+async fn a_mock_timeout_deployment_answers_the_timeout_before_its_mock_response() {
+    let (_listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(
+        &entries,
+        1,
+        Some(MockResponse::Text(String::from("hello"))),
+        MockPermission::default(),
+    );
+    let deployment = chat.deployments.first().unwrap();
+    chat.mock.mock_timeouts.insert(deployment.model_id.clone());
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the timeout answers over the mock response");
+    assert!(matches!(error, ChatError::Timeout));
+}
+
+// the flag names one deployment's model id, so its neighbour in the same model group still calls the provider
+#[tokio::test]
+async fn a_deployment_without_the_mock_timeout_flag_still_reaches_the_provider() {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: timed, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 0.05}}}}, {{model_name: plain, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 0.05}}}}]"
+    );
+    let mut chat = executor(&entries, 1, None, MockPermission::default());
+    let timed_id = chat.deployments[0].model_id.clone();
+    chat.mock.mock_timeouts.insert(timed_id);
+    let request = ChatRequest::parse(br#"{"model":"plain","messages":[]}"#).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, UPSTREAM_ANSWER, Duration::ZERO),
+        chat.send(&chat.deployments[1], &request)
+    );
+    drop(answered.expect("an unflagged deployment reaches the provider"));
+    assert!(sent.contains(r#""model":"up""#), "{sent}");
 }
 
 #[tokio::test]
