@@ -7,7 +7,8 @@ use crate::resolve::parse_integer;
 use crate::sections::Section;
 
 use convert::{
-    RawModalities, RawParam, flag_param, number, parse_seed, resolved_scalar, text_param,
+    RawModalities, RawParam, Shape, check_shape, flag_param, number, parse_seed, resolved_scalar,
+    text_param,
 };
 
 mod convert;
@@ -150,7 +151,7 @@ where
         temperature: resolved_scalar(raw.temperature, &path("temperature"), lookup, number)?,
         top_p: resolved_scalar(raw.top_p, &path("top_p"), lookup, number)?,
         choice_count: resolved_scalar(raw.choice_count, &path("n"), lookup, parse_integer)?,
-        stop: raw.stop,
+        stop: check_shape(raw.stop, &path("stop"), Shape::Stop)?,
         max_tokens: resolved_scalar(raw.max_tokens, &path("max_tokens"), lookup, parse_integer)?,
         max_completion_tokens: resolved_scalar(
             raw.max_completion_tokens,
@@ -170,12 +171,12 @@ where
             lookup,
             number,
         )?,
-        logit_bias: raw.logit_bias,
+        logit_bias: check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?,
         user: text_param(raw.user, &path("user"), lookup)?,
-        response_format: raw.response_format,
+        response_format: check_shape(raw.response_format, &path("response_format"), Shape::Object)?,
         seed: resolved_scalar(raw.seed, &path("seed"), lookup, parse_seed)?,
-        tools: raw.tools,
-        tool_choice: raw.tool_choice,
+        tools: check_shape(raw.tools, &path("tools"), Shape::List)?,
+        tool_choice: check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?,
         parallel_tool_calls: flag_param(
             raw.parallel_tool_calls,
             &path("parallel_tool_calls"),
@@ -189,12 +190,20 @@ where
             parse_integer,
         )?,
         modalities,
-        prediction: raw.prediction,
-        audio: raw.audio,
-        functions: raw.functions,
-        function_call: raw.function_call,
-        thinking: raw.thinking,
-        web_search_options: raw.web_search_options,
+        prediction: check_shape(raw.prediction, &path("prediction"), Shape::Object)?,
+        audio: check_shape(raw.audio, &path("audio"), Shape::Object)?,
+        functions: check_shape(raw.functions, &path("functions"), Shape::List)?,
+        function_call: check_shape(
+            raw.function_call,
+            &path("function_call"),
+            Shape::TextOrObject,
+        )?,
+        thinking: check_shape(raw.thinking, &path("thinking"), Shape::Object)?,
+        web_search_options: check_shape(
+            raw.web_search_options,
+            &path("web_search_options"),
+            Shape::Object,
+        )?,
         service_tier: text_param(raw.service_tier, &path("service_tier"), lookup)?,
         prompt_cache_key: text_param(raw.prompt_cache_key, &path("prompt_cache_key"), lookup)?,
         prompt_cache_retention: text_param(
@@ -205,6 +214,6 @@ where
         safety_identifier: text_param(raw.safety_identifier, &path("safety_identifier"), lookup)?,
         verbosity: text_param(raw.verbosity, &path("verbosity"), lookup)?,
         store: flag_param(raw.store, &path("store"), lookup)?,
-        metadata: raw.metadata,
+        metadata: check_shape(raw.metadata, &path("metadata"), Shape::Object)?,
     })
 }

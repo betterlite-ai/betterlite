@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use betterlite_models::decisions::Json;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Number;
@@ -112,4 +113,37 @@ pub(super) fn number(text: &str, path: &str) -> Result<Number, ConfigError> {
         path: path.to_owned(),
         value: false,
     })
+}
+
+// the JSON kind an OpenAI param declares, so a wrongly shaped structured value fails at load
+pub(super) enum Shape {
+    Object,
+    List,
+    TextOrObject,
+    Stop,
+}
+
+pub(super) fn check_shape(
+    raw: Option<Json>,
+    path: &str,
+    shape: Shape,
+) -> Result<Option<Json>, ConfigError> {
+    let accepted = raw.as_ref().is_none_or(|value| shape_accepts(value, shape));
+    if accepted {
+        return Ok(raw);
+    }
+    Err(ConfigError::InvalidScalar {
+        path: path.to_owned(),
+        value: false,
+    })
+}
+
+fn shape_accepts(value: &Json, shape: Shape) -> bool {
+    match (value, shape) {
+        (Json::Object(_), Shape::Object | Shape::TextOrObject)
+        | (Json::Text(_), Shape::TextOrObject | Shape::Stop)
+        | (Json::List(_), Shape::List) => true,
+        (Json::List(items), Shape::Stop) => items.iter().all(|item| matches!(item, Json::Text(_))),
+        _ => false,
+    }
 }
