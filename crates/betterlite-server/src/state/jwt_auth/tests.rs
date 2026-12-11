@@ -327,6 +327,26 @@ async fn production_key_resolution_keeps_unconfigured_key_creation_failing() {
 }
 
 #[tokio::test]
+async fn production_key_resolution_fails_registration_on_unreachable_database() {
+    let services = installed_key_resolution_services(Some("postgresql://localhost:1/test")).await;
+    let error = services
+        .keys
+        .create(NewKey {
+            team_id: None,
+            user_id: Some("mapping-user"),
+            organization_id: None,
+            agent_id: None,
+            metadata_claim_field: "sub",
+            metadata_claim_value: "mapping-user",
+        })
+        .await
+        .unwrap_err();
+    let public = as_proxy_exception(&error);
+    assert_eq!(public.exception().code, "401");
+    assert_eq!(public.exception().error_type, "auth_error");
+}
+
+#[tokio::test]
 async fn production_key_resolution_keeps_unconfigured_mapping_writes_failing() {
     let services = installed_key_resolution_services(None).await;
     let error = services
