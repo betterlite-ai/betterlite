@@ -39,8 +39,7 @@ const FIELDS: [&str; 10] = [
     "user_rpm_limit",
 ];
 
-// auth_builder with prisma_client=None: the production backend composes authenticate_jwt,
-// authorize_jwt's identity and admin gates, and the team stage the server would install.
+// auth_builder with prisma_client=None: the production backend composes authenticate_jwt, the identity/admin gates and the team stage.
 pub(super) fn composed(input: &Input, warnings: &Warnings) -> HelperResult {
     let runtime = Builder::new_current_thread()
         .build()

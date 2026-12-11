@@ -42,8 +42,7 @@ impl Authenticator for ScriptedAuthenticator {
     }
 }
 
-// auth_builder's team stage with the identity loader swapped for a recorded no-op, so the
-// result carries the same fields a verified token gets and the effects stay observable.
+// auth_builder's team stage with the identity loader swapped for a recorded no-op: a verified token's fields, observable effects.
 pub(super) struct ScriptedTeamStage {
     pub(super) effects: Effects,
 }
