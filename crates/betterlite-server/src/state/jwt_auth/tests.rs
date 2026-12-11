@@ -239,6 +239,7 @@ async fn production_admin_header_attaches_cached_team() {
         Some(SecretString::from("postgresql://localhost:1/test"));
     let state = state_for(&config);
     let built = build(&state).unwrap();
+    assert!(built.memberships.rows.is_some());
     let cached = LiteLLMTeamTableCachedObj {
         team: serde_json::from_str(r#"{"team_id":"team","team_alias":"Tenant"}"#).unwrap(),
         last_refreshed_at: None,

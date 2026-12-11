@@ -5,7 +5,7 @@ use std::str::FromStr as _;
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::identity_grants::team_grants::team_grants;
+use betterlite_auth::identity_grants::team_grants::{TeamGrants, team_grants};
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::managed_admission::managed_token;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -83,6 +83,8 @@ struct KeyFields<'result> {
     user_tpm_limit: Option<i64>,
     user_rpm_limit: Option<i64>,
     user_model_max_budget: Option<&'result Payload>,
+    #[serde(flatten)]
+    team: Option<TeamGrants>,
 }
 
 fn key_fields(
@@ -113,29 +115,16 @@ fn key_fields(
         user_tpm_limit: tpm,
         user_rpm_limit: rpm,
         user_model_max_budget: model_max,
+        team: result.team_object.as_ref().map(|team| {
+            team_grants(
+                team,
+                result.team_membership.as_ref(),
+                result.user_id.as_deref(),
+            )
+        }),
     };
     let text = serde_json::to_string(&fields).map_err(construction_failure)?;
-    let mut map = serde_json::from_str(&text).map_err(construction_failure)?;
-    add_team_grants(&mut map, result)?;
-    Ok(map)
-}
-
-fn add_team_grants(
-    fields: &mut BTreeMap<String, JsonData>,
-    result: &BuilderResult,
-) -> Result<(), Box<AuthFailure>> {
-    let Some(team) = result.team_object.as_ref() else {
-        return Ok(());
-    };
-    let grants = team_grants(
-        team,
-        result.team_membership.as_ref(),
-        result.user_id.as_deref(),
-    );
-    let text = serde_json::to_string(&grants).map_err(construction_failure)?;
-    let mut decoded = serde_json::from_str(&text).map_err(construction_failure)?;
-    fields.append(&mut decoded);
-    Ok(())
+    serde_json::from_str(&text).map_err(construction_failure)
 }
 
 fn construction_failure<E>(error: E) -> Box<AuthFailure>

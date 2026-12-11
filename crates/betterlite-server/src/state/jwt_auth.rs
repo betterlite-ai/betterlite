@@ -68,7 +68,20 @@ impl Slot {
 fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     let settings = Arc::new(state.jwt_permissions.settings.clone());
     let claims = ClaimSettings::from_config(&settings);
-    let authenticator = authentication(state, &settings, claims.clone())?;
+    let authenticator: Arc<dyn Authenticator> = Arc::new(JwtAuthentication {
+        verifier: state
+            .jwt_verification
+            .verifier
+            .clone()
+            .ok_or_else(|| errors::missing(VERIFIER_MISSING))?,
+        source: state
+            .jwt_keys
+            .resolver
+            .clone()
+            .ok_or_else(|| errors::missing(KEYS_MISSING))?,
+        settings: claims.clone(),
+        oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
+    });
     let installed = state.auth_backend_dispatch.ports();
     let backend = backend(state, &settings, claims, &authenticator, &installed)?;
     let mapping = mapping(state, &settings)?;
@@ -87,29 +100,6 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
         models: installed.models,
         budgets: installed.budgets,
     })
-}
-
-fn authentication(
-    state: &Arc<ServerState>,
-    settings: &Settings,
-    claims: ClaimSettings,
-) -> Result<Arc<dyn Authenticator>, Box<AuthFailure>> {
-    let verifier = state
-        .jwt_verification
-        .verifier
-        .clone()
-        .ok_or_else(|| errors::missing(VERIFIER_MISSING))?;
-    let resolver = state
-        .jwt_keys
-        .resolver
-        .clone()
-        .ok_or_else(|| errors::missing(KEYS_MISSING))?;
-    Ok(Arc::new(JwtAuthentication {
-        verifier,
-        source: resolver,
-        settings: claims,
-        oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
-    }))
 }
 
 fn mapping(

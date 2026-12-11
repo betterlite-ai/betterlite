@@ -203,6 +203,9 @@ pub(super) struct KeyView {
     pub(super) user_id: Option<String>,
     pub(super) user_email: Option<String>,
     pub(super) team_id: Option<String>,
+    pub(super) team_alias: Option<String>,
+    pub(super) team_tpm_limit: Option<i64>,
+    pub(super) team_models: Vec<String>,
     pub(super) agent_id: Option<String>,
     pub(super) jwt_claims: Option<ClaimsView>,
 }

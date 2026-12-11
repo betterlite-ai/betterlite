@@ -29,6 +29,7 @@ use self::support::{
     verified,
 };
 use super::identity::{ObjectReaders, resolve_claim_identity};
+use super::result::user_api_key_auth;
 use super::settings::ClaimSettings;
 use super::verification::Authenticator as _;
 
@@ -61,6 +62,25 @@ async fn verified_jwt_request() {
     assert_eq!(team.call_count(), 1);
     assert_eq!(team.first_user_id().as_deref(), Some("user-1"));
     assert_eq!(team.first_team_id(), None);
+}
+
+#[test]
+fn team_grants_share_the_identity_document() {
+    let mut result = tenant_result();
+    result.team_object = Some(
+        serde_json::from_str(
+            r#"{"team_id":"team-1","team_alias":"Tenant","tpm_limit":123,"models":["model-a"]}"#,
+        )
+        .unwrap(),
+    );
+    let key = user_api_key_auth(&result).unwrap();
+    let view = key_view(&key);
+    assert_eq!(view.team_alias.as_deref(), Some("Tenant"));
+    assert_eq!(view.team_tpm_limit, Some(123));
+    assert_eq!(view.team_models, vec![String::from("model-a")]);
+    assert_eq!(view.user_id.as_deref(), Some("user-1"));
+    assert_eq!(view.team_id.as_deref(), Some("team-1"));
+    assert_eq!(view.jwt_claims.unwrap().sub.as_deref(), Some("user-1"));
 }
 
 // The team stage's denial stops the dispatch: the caller gets its 403 and no key is built.

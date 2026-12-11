@@ -22,7 +22,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 pub(super) type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 pub(crate) struct Built {
@@ -47,48 +47,41 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         .central_ports
         .install(state, || store.clone(), tasks)
         .ok_or_else(|| errors::missing("JWT shared lookups could not be built"))?;
-    let memberships = memberships(state, &cache, store.as_ref());
+    let inflight = MembershipInflight::<MembershipLoad>::default();
+    let memberships = Arc::new(MembershipLookup {
+        cache: Arc::<GatewayCache>::clone(&cache),
+        rows: membership_rows(state, store.as_ref()),
+        index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
+        tasks: tasks.clone(),
+    });
     let identity = Identity {
         users: Arc::clone(&users),
         teams: Arc::clone(&central.team_lookup),
         memberships: Arc::clone(&memberships),
     };
     let services = services(state, store, cache, identity, Arc::clone(&central.org));
-    let mut installed = state
-        .jwt_provisioning
-        .services
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let effective = Arc::clone(installed.get_or_insert(services));
     Ok(Built {
-        services: effective,
+        services: state.jwt_provisioning.install(services),
         users,
         memberships,
         central,
     })
 }
 
-fn memberships(
+fn membership_rows(
     state: &ServerState,
-    cache: &Arc<GatewayCache>,
     store: Option<&Arc<PostgresStore>>,
-) -> Arc<MembershipLookup> {
+) -> Option<Arc<dyn TeamMembershipRows>> {
     let tasks = &state.auth_key_lookup.tasks;
-    let inflight = MembershipInflight::<MembershipLoad>::default();
-    Arc::new(MembershipLookup {
-        cache: Arc::<GatewayCache>::clone(cache),
-        rows: store.map(|writer| -> Arc<dyn TeamMembershipRows> {
-            Arc::new(DatabaseTeamMembership {
-                writer: Arc::clone(writer),
-                reader: Arc::clone(writer),
-                availability: Arc::new(Availability::default()),
-                default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-                tracker: Arc::new(tracker()),
-                tasks: tasks.clone(),
-            })
-        }),
-        index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
-        tasks: tasks.clone(),
+    store.map(|writer| -> Arc<dyn TeamMembershipRows> {
+        Arc::new(DatabaseTeamMembership {
+            writer: Arc::clone(writer),
+            reader: Arc::clone(writer),
+            availability: Arc::new(Availability::default()),
+            default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
+            tracker: Arc::new(tracker()),
+            tasks: tasks.clone(),
+        })
     })
 }
 
