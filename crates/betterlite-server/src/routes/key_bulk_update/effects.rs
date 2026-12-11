@@ -1,10 +1,7 @@
 use super::run::UNAVAILABLE;
 use super::{events::Diagnostics, run::Executor};
 use crate::{cost_estimate_route::deployments::DeploymentSet, state::auth_key_lookup::Slot};
-use betterlite_auth::{
-    auth_invalidation::AuthInvalidation,
-    auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks},
-};
+use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
 use betterlite_db::{
     key_user_writes::{WritePorts, retry::SystemWriteClock},
     migration_ledger::lock::SystemJitter,
@@ -43,16 +40,6 @@ pub(super) async fn with_models(
     );
     let deployments =
         DeploymentSet::from_config(&executor.state.config).map_err(|_source| UNAVAILABLE)?;
-    with_writes(executor, deps, teams, (&models, &deployments)).await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn with_writes(
-    executor: &Executor<'_>,
-    deps: &PatchDeps<'_>,
-    teams: &TeamServices<'_>,
-    models: (&ModelRepository<'_>, &DeploymentSet),
-) -> Result<BulkUpdateKeyResponse, BulkError> {
     let cipher = StoredCipher {
         settings: executor.state.config.general_settings.cipher.clone(),
         nonces: OsNonces,
@@ -67,24 +54,6 @@ async fn with_writes(
     };
     let composed = Slot::composed(&executor.state.auth_key_lookup).ok_or(UNAVAILABLE)?;
     let publish = PublishTasks::default();
-    with_effects(
-        executor,
-        deps,
-        teams,
-        (&cipher, &writes, &publish),
-        (models, composed.invalidation.as_ref()),
-    )
-    .await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn with_effects(
-    executor: &Executor<'_>,
-    deps: &PatchDeps<'_>,
-    teams: &TeamServices<'_>,
-    ports: EffectPorts<'_>,
-    views: EffectViews<'_>,
-) -> Result<BulkUpdateKeyResponse, BulkError> {
     let groups = PostgresKeyMembership {
         client: deps.client,
     };
@@ -94,8 +63,8 @@ async fn with_effects(
     };
     let effects = ServerEffects {
         store: &executor.services.store,
-        writes: ports.1,
-        cipher: ports.0,
+        writes: &writes,
+        cipher: &cipher,
         clock: KeyClock {
             now: deps.clocks.reset_now,
             reset: deps.reset,
@@ -104,25 +73,15 @@ async fn with_effects(
         flags: FeatureFlags {
             otel_v2_enabled: false,
         },
-        models: Some(views.0.0),
-        configured: Some(&views.0.1.catalog),
+        models: Some(&models),
+        configured: Some(&deployments.catalog),
         registry: &[],
-        invalidation: views.1,
-        tasks: ports.2,
+        invalidation: composed.invalidation.as_ref(),
+        tasks: &publish,
         endpoint: None::<&Arc<RedisAuthPubSub>>,
         groups: &groups,
-        group_cache: views.1,
+        group_cache: composed.invalidation.as_ref(),
         events: &events,
     };
     executor.with_runtime(deps, teams, &effects).await
 }
-
-type EffectPorts<'effects> = (
-    &'effects StoredCipher<OsNonces, TracingDiagnostics>,
-    &'effects WritePorts<'effects>,
-    &'effects PublishTasks,
-);
-type EffectViews<'effects> = (
-    (&'effects ModelRepository<'effects>, &'effects DeploymentSet),
-    &'effects AuthInvalidation,
-);
