@@ -11,17 +11,27 @@ macro_rules! deployment_pricing {
     (
         $( $field:ident: $wire:literal, )+
         [json] tiered_pricing: $tiered_wire:literal,
+        $( $middle:ident: $middle_wire:literal, )+
+        [json] search_context_query: $search_wire:literal,
         $( $later:ident: $later_wire:literal, )+
     ) => {
         // The fields of MirroredPricingParams/CustomPricingLiteLLMParams in litellm/types/utils.py, in order.
-        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+        #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
         pub struct DeploymentPricing {
             $(
                 #[serde(rename = $wire, skip_serializing_if = "Option::is_none")]
                 pub $field: Option<Decimal>,
             )+
+            // LiteLLM keeps tiered_pricing as its list of tables, which never becomes one Decimal rate.
             #[serde(rename = $tiered_wire, skip_serializing_if = "Option::is_none")]
-            pub tiered_pricing: Option<Decimal>,
+            pub tiered_pricing: Option<Json>,
+            $(
+                #[serde(rename = $middle_wire, skip_serializing_if = "Option::is_none")]
+                pub $middle: Option<Decimal>,
+            )+
+            // LiteLLM keeps search_context_cost_per_query as a dict of per-size prices.
+            #[serde(rename = $search_wire, skip_serializing_if = "Option::is_none")]
+            pub search_context_query: Option<Json>,
             $(
                 #[serde(rename = $later_wire, skip_serializing_if = "Option::is_none")]
                 pub $later: Option<Decimal>,
@@ -35,9 +45,15 @@ macro_rules! deployment_pricing {
                 #[serde(rename = $wire)]
                 pub $field: Option<V>,
             )+
-            // LiteLLM reads tiered_pricing as a list of tables, which never becomes one Decimal rate.
+            // The two nested JSON values stay out of V: neither is one price the caller converts.
             #[serde(rename = $tiered_wire)]
             pub tiered_pricing: Option<Json>,
+            $(
+                #[serde(rename = $middle_wire)]
+                pub $middle: Option<V>,
+            )+
+            #[serde(rename = $search_wire)]
+            pub search_context_query: Option<Json>,
             $(
                 #[serde(rename = $later_wire)]
                 pub $later: Option<V>,
@@ -45,7 +61,18 @@ macro_rules! deployment_pricing {
         }
 
         impl<V> DeploymentPricingInput<V> {
-            pub const PRICE_WIRE_NAMES: &[&str] = &[$($wire,)+ $($later_wire,)+];
+            pub const PRICE_WIRE_NAMES: &[&str] = &[$($wire,)+ $($middle_wire,)+ $($later_wire,)+];
+            pub const JSON_WIRE_NAMES: &[&str] = &[$tiered_wire, $search_wire];
+
+            // Every scalar price in field order, so a config view can find the one its text parse refused.
+            pub fn scalar_prices(&self) -> impl Iterator<Item = (&'static str, &Option<V>)> {
+                [
+                    $( ($wire, &self.$field), )+
+                    $( ($middle_wire, &self.$middle), )+
+                    $( ($later_wire, &self.$later), )+
+                ]
+                .into_iter()
+            }
 
             pub fn into_pricing<F, E>(self, mut price: F) -> Result<DeploymentPricing, E>
             where
@@ -55,7 +82,11 @@ macro_rules! deployment_pricing {
                     $(
                         $field: price($wire, self.$field)?,
                     )+
-                    tiered_pricing: None,
+                    tiered_pricing: self.tiered_pricing,
+                    $(
+                        $middle: price($middle_wire, self.$middle)?,
+                    )+
+                    search_context_query: self.search_context_query,
                     $(
                         $later: price($later_wire, self.$later)?,
                     )+
@@ -63,6 +94,7 @@ macro_rules! deployment_pricing {
             }
         }
 
+        // model_info keeps nested tables as opaque scalars, so only a config's litellm_params carries them.
         fn fill_deployment_pricing(
             deployment: &ModelInfo,
             pricing: &mut DeploymentPricing,
@@ -72,9 +104,11 @@ macro_rules! deployment_pricing {
                     pricing.$field = cost_per_unit(deployment, $wire, None)?;
                 }
             )+
-            if !matches!(deployment.get($tiered_wire), None | Some(Scalar::Null)) {
-                pricing.tiered_pricing = cost_per_unit(deployment, $tiered_wire, None)?;
-            }
+            $(
+                if !matches!(deployment.get($middle_wire), None | Some(Scalar::Null)) {
+                    pricing.$middle = cost_per_unit(deployment, $middle_wire, None)?;
+                }
+            )+
             $(
                 if !matches!(deployment.get($later_wire), None | Some(Scalar::Null)) {
                     pricing.$later = cost_per_unit(deployment, $later_wire, None)?;
@@ -185,7 +219,7 @@ deployment_pricing!(
     output_reasoning_priority: "output_cost_per_reasoning_token_priority",
     output_video_second: "output_cost_per_video_per_second",
     output_audio_second: "output_cost_per_audio_per_second",
-    search_context_query: "search_context_cost_per_query",
+    [json] search_context_query: "search_context_cost_per_query",
     google_maps_query: "google_maps_grounding_cost_per_query",
     citation_token: "citation_cost_per_token",
     cache_read_over_272k: "cache_read_input_token_cost_above_272k_tokens",
