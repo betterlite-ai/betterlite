@@ -4,6 +4,7 @@ use super::{
     probe::test_connection,
     state::VaultState,
 };
+use crate::settings_api::audit_header::changed_by_header;
 use axum::{
     Json,
     body::Bytes,
@@ -88,11 +89,8 @@ async fn decode(action: Action, request: Request) -> Result<Command, RouteError>
 }
 
 fn actor(principal: &Principal, headers: &HeaderMap) -> Actor {
-    let changed_by = headers
-        .get("litellm-changed-by")
-        .map(|value| value.as_bytes().iter().copied().map(char::from).collect());
     Actor {
         caller: audit_caller_identity(Some(principal)),
-        changed_by,
+        changed_by: changed_by_header(headers),
     }
 }

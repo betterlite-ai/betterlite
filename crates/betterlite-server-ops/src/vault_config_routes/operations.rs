@@ -2,6 +2,7 @@ use super::{
     error::RouteError,
     state::{ControlBridge, Runtime, VaultState},
 };
+use crate::settings_api::override_environment::snapshot_mapping;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_openai::openai_base_config::Object;
@@ -11,7 +12,7 @@ use betterlite_server_management::{
     config_override_support::{
         audit::{OverrideAuditEntry, submit_override_audit_log},
         decode::decode_stored_override,
-        environment::{EnvironmentSnapshot, project_environment},
+        environment::project_environment,
         masking::mask_sensitive_fields,
         models::{ConfigOverrideSettingsResponse, OverrideKind, field_schema},
         state::{SecretManagerControl as _, clear_hashicorp_vault_state},
@@ -128,21 +129,7 @@ fn prior(state: &VaultState, row: Option<&JsonValue>) -> Result<Object, RouteErr
         ));
     }
     let runtime = state.runtime.lock().unwrap_or_else(PoisonError::into_inner);
-    Ok(environment_values(&runtime.environment.snapshot()))
-}
-
-fn environment_values(snapshot: &EnvironmentSnapshot) -> Object {
-    KIND.fields()
-        .iter()
-        .map(|field| {
-            let value = snapshot
-                .values
-                .get(field.env_var)
-                .cloned()
-                .map_or(JsonValue::Null, JsonValue::String);
-            (field.name.to_owned(), value)
-        })
-        .collect()
+    Ok(snapshot_mapping(KIND, &runtime.environment.snapshot()))
 }
 
 fn validate(values: &Object) -> Result<(), RouteError> {
@@ -160,7 +147,7 @@ fn validate(values: &Object) -> Result<(), RouteError> {
 
 fn initialize(state: &VaultState, values: &Object) -> Result<(), RouteError> {
     let mut runtime = state.runtime.lock().unwrap_or_else(PoisonError::into_inner);
-    let previous = environment_values(&runtime.environment.snapshot());
+    let previous = snapshot_mapping(KIND, &runtime.environment.snapshot());
     runtime
         .environment
         .apply(&project_environment(KIND, values));

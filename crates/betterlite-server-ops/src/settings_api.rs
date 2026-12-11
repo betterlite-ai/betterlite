@@ -22,8 +22,10 @@ use betterlite_server_spend::cost_settings_routes::{
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+pub(crate) mod audit_header;
 mod fixtures;
 mod overlay;
+pub(crate) mod override_environment;
 mod tests;
 
 // These three bundles depend on ServerState in the parent crate; B8675 supplies them without a reverse dependency.
