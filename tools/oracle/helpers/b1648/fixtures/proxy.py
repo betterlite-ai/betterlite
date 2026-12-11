@@ -11,12 +11,7 @@ import litellm
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
-from litellm.proxy._types import (
-    CommonProxyErrors,
-    KeyManagementSystem,
-    LitellmUserRoles,
-    UserAPIKeyAuth,
-)
+from litellm.proxy._types import CommonProxyErrors, LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     decrypt_value_helper,
     encrypt_value_helper,
@@ -24,6 +19,7 @@ from litellm.proxy.common_utils.encrypt_decrypt_utils import (
 from litellm.proxy.db.exception_handler import PrismaDBExceptionHandler
 from litellm.proxy.management_endpoints import config_override_endpoints
 from litellm.secret_managers import cyberark_secret_manager as cyberark
+from litellm.types.secret_managers.main import KeyManagementSystem
 from pydantic import JsonValue
 from typing_extensions import override
 

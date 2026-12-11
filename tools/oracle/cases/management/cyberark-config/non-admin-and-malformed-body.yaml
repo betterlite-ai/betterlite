@@ -17,5 +17,5 @@ call:
 env: {}
 compare:
   ignore:
-    - /value/responses/4/body
-    - /value/responses/5/body
+    - {pointer: /value/responses/4/body, why: "betterlite writes its own 422 detail for a wrong-typed field"}
+    - {pointer: /value/responses/5/body, why: "betterlite writes its own 422 detail for malformed JSON"}

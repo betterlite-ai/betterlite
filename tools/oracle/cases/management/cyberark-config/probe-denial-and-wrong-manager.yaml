@@ -19,6 +19,6 @@ call:
 env: {}
 compare:
   ignore:
-    - /value/responses/4/body/detail
-    - /value/responses/6/body/detail
-    - /value/responses/7/body/detail
+    - {pointer: /value/responses/4/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}
+    - {pointer: /value/responses/6/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}
+    - {pointer: /value/responses/7/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}
