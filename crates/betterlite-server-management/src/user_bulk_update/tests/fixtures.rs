@@ -59,7 +59,7 @@ pub(super) struct Backend {
     pub patch: Mutex<Row>,
     pub audits: Mutex<Vec<UserUpdateAudit>>,
     pub attributions: Mutex<Vec<Option<String>>>,
-    calls: Mutex<Vec<String>>,
+    pub calls: Mutex<Vec<String>>,
 }
 
 impl Backend {

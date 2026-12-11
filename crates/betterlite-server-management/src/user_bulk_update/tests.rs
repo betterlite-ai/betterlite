@@ -4,8 +4,8 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
-use self::fixtures::{Harness, Mode};
 use super::error::BulkError;
+use fixtures::{Harness, Mode};
 
 mod fixtures;
 
@@ -536,7 +536,7 @@ async fn fast_spend_counter_unchanged() {
 
 #[tokio::test]
 async fn postgres_fast_path() {
-    let (_fixture, store) = self::fixtures::postgres::database().await;
+    let (_fixture, store) = fixtures::postgres::database().await;
     let session = store.session().await.unwrap();
     session.execute(r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "created_at") VALUES ('older', '2025-01-01'), ('newer', '2025-02-01')"#, &[]).await.unwrap();
     let mut harness = Harness::new(0);
@@ -575,7 +575,7 @@ async fn postgres_fast_path() {
 
 #[tokio::test]
 async fn postgres_fallback_effects() {
-    let (_fixture, store) = self::fixtures::postgres::database().await;
+    let (_fixture, store) = fixtures::postgres::database().await;
     let session = store.session().await.unwrap();
     session.batch_execute(r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "created_at") VALUES ('first', '2025-02-01'), ('second', '2025-01-01'); CREATE TABLE writes (user_id text); CREATE FUNCTION record_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO writes VALUES (NEW.user_id); RETURN NEW; END $$; CREATE TRIGGER count_writes AFTER UPDATE ON "LiteLLM_UserTable" FOR EACH ROW EXECUTE FUNCTION record_write();"#).await.unwrap();
     let mut harness = Harness::new(0);
@@ -613,7 +613,7 @@ async fn fast_update_all_rows() {
 
 #[tokio::test]
 async fn concurrent_insert_response_snapshot() {
-    let (_fixture, store) = self::fixtures::postgres::database().await;
+    let (_fixture, store) = fixtures::postgres::database().await;
     let session = store.session().await.unwrap();
     session
         .execute(
@@ -651,16 +651,16 @@ async fn concurrent_insert_response_snapshot() {
 async fn per_user_callback_encrypted() {
     use super::postgres::PostgresBulk;
     use tokio_util::task::TaskTracker;
-    let (_fixture, store) = self::fixtures::postgres::target_database().await;
+    let (_fixture, store) = fixtures::postgres::target_database().await;
     let session = store.session().await.unwrap();
     let tasks = TaskTracker::new();
-    let (users, checker) = self::fixtures::single::effects(store, tasks.clone());
+    let (users, checker) = fixtures::single::effects(store, tasks.clone());
     let backend = PostgresBulk {
         users: &users,
         checker: &checker,
     };
     let request = Harness::decode(r#"{"users":[{"user_id":"target","metadata":{"logging":[{"callback_vars":{"api_key":"raw-secret"}}]}}]}"#).unwrap();
-    let response = self::fixtures::single::run(&backend, &request).await;
+    let response = fixtures::single::run(&backend, &request).await;
     assert_eq!(response.successful_updates, 1);
     let metadata: String = session
         .query_one(
@@ -678,14 +678,14 @@ async fn per_user_callback_encrypted() {
 
 #[tokio::test]
 async fn postgres_adapter_effects() {
-    use self::fixtures::live::{Broadcasts, Records, invalidation, sink};
     use super::effects::BulkEffects as _;
     use super::postgres::PostgresBulk;
+    use fixtures::live::{Broadcasts, Records, invalidation, sink};
     use std::sync::Arc;
     use tokio_util::task::TaskTracker;
-    let (_fixture, store) = self::fixtures::postgres::target_database().await;
+    let (_fixture, store) = fixtures::postgres::target_database().await;
     let tasks = TaskTracker::new();
-    let (mut users, checker) = self::fixtures::single::effects(store, tasks.clone());
+    let (mut users, checker) = fixtures::single::effects(store, tasks.clone());
     let broadcasts = Arc::new(Broadcasts::default());
     let records = Arc::new(Records::default());
     users.invalidation = Some(Arc::new(invalidation(&broadcasts)));
@@ -699,13 +699,13 @@ async fn postgres_adapter_effects() {
         backend.snapshot().await.unwrap().first().unwrap().user_id,
         "target"
     );
-    self::fixtures::live::observe_write(&backend).await;
+    fixtures::live::observe_write(&backend).await;
     backend.evict_user("target").await.unwrap();
     assert_eq!(
         *broadcasts.0.lock().unwrap(),
         vec![vec![String::from("target")]]
     );
-    self::fixtures::live::schedule_audit(&backend);
+    fixtures::live::schedule_audit(&backend);
     tasks.close();
     tasks.wait().await;
     assert_eq!(
@@ -739,9 +739,9 @@ async fn non_admin_individual_no_role() {
 async fn postgres_raw_metadata_rejected() {
     use super::store::update_all;
     use crate::key_patch_fields::Row;
-    let (_fixture, store) = self::fixtures::postgres::database().await;
+    let (_fixture, store) = fixtures::postgres::database().await;
     let patch: Row = serde_json::from_str(r#"{"metadata":{"x":1}}"#).unwrap();
-    let columns = self::fixtures::postgres::columns(&patch).unwrap();
+    let columns = fixtures::postgres::columns(&patch).unwrap();
     let failure = update_all(&store, &columns, &patch).await.unwrap_err();
     assert!(matches!(
         failure,
@@ -773,7 +773,7 @@ async fn postgres_adapter_disconnected() {
     use tokio_util::task::TaskTracker;
     let tasks = TaskTracker::new();
     let (mut users, checker) =
-        self::fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
+        fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
     let patch = Row::new();
     users.store = None;
     let disconnected = PostgresBulk {
@@ -799,8 +799,7 @@ async fn postgres_adapter_password_and_result() {
     use secrecy::SecretString;
     use tokio_util::task::TaskTracker;
     let tasks = TaskTracker::new();
-    let (users, checker) =
-        self::fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
+    let (users, checker) = fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
     let backend = PostgresBulk {
         users: &users,
         checker: &checker,
