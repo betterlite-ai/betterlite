@@ -48,7 +48,7 @@ pub struct RegionalRuntime {
     // the six hosted platforms' keys, handler flag and cost map
     pub(crate) hosted: HostedSettings,
     pub(crate) compatible: compatible_provider_settings::Settings,
-    pub compatible_m_z: compatible_providers_m_z::Settings,
+    pub(crate) compatible_m_z: compatible_providers_m_z::Settings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.

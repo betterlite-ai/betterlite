@@ -87,91 +87,119 @@ pub(super) fn supported(
     parent_supported(model, catalog)
 }
 
-pub(super) fn map(
-    provider: ProviderId,
-    model: &str,
-    catalog: &CatalogCapabilities,
-    deployment: &Deployment,
-    settings: &Settings,
-    reasoning: &Reasoning<'_>,
-    listed: &StandardParameters,
-) -> Result<Object, OperationError> {
-    if provider == ProviderId::Maritalk {
-        return copy_supported(
-            &listed.standard,
-            MaritalkConfig::supported_params(),
-            CompletionTokenRename::Keep,
-        );
+pub(super) struct Mapping<'source, 'reasoning> {
+    pub(super) provider: ProviderId,
+    pub(super) model: &'source str,
+    pub(super) catalog: &'source CatalogCapabilities,
+    pub(super) deployment: &'source Deployment,
+    pub(super) settings: &'source Settings,
+    pub(super) reasoning: &'reasoning Reasoning<'source>,
+    pub(super) listed: &'source StandardParameters,
+}
+
+pub(super) fn map(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    if let Some(copied) = copied(request) {
+        return copied;
     }
-    if provider == ProviderId::Morph {
-        return copy_supported(
-            &listed.standard,
-            MorphChatConfig::supported_params(model),
-            CompletionTokenRename::Keep,
-        );
+    if request.provider == ProviderId::Nebius {
+        return nebius(request);
     }
-    if provider == ProviderId::V0 {
-        return copy_supported(
-            &listed.standard,
-            V0ChatConfig::supported_params(model),
-            CompletionTokenRename::Keep,
-        );
+    if request.provider == ProviderId::Moonshot {
+        return moonshot(request);
     }
-    if provider == ProviderId::Nebius {
-        let requested: Object = convert(&listed.standard)?;
-        let mut mapped = Object::new();
-        NebiusConfig::map_openai_params(model, &requested, &mut mapped, catalog);
-        return Ok(mapped);
+    if request.provider == ProviderId::Wandb {
+        return wandb(request);
     }
-    if provider == ProviderId::Sambanova {
-        return copy_supported(
-            &listed.standard,
-            sambanova_chat::supported_openai_params(function_calling(deployment)),
-            CompletionTokenRename::Keep,
-        );
+    if request.provider == ProviderId::Llama {
+        return llama(request);
     }
-    if provider == ProviderId::Moonshot {
-        let requested: Object = convert(&listed.standard)?;
-        let mut mapped = Object::new();
-        moonshot::map_openai_params(reasoning, model, &requested, &mut mapped, catalog);
-        return Ok(mapped);
+    if request.provider == ProviderId::Sail {
+        return sail(request);
     }
-    if provider == ProviderId::Wandb {
-        let requested: Object = convert(&listed.standard)?;
-        let mut mapped = Object::new();
-        WandbConfig::map_openai_params(reasoning, model, &requested, &mut mapped, catalog);
-        return Ok(mapped);
-    }
-    if provider == ProviderId::Llama {
-        let mut mapped = OpenAiObject::new();
-        LlamaAPIConfig::map_openai_params(&listed.standard, &mut mapped, model, catalog);
-        return convert(mapped);
-    }
-    if provider == ProviderId::Sail {
-        let config = SailChatConfig {
-            settings: SailSettings {
-                global_drop_params: settings.drop_params,
-            },
-        };
-        let mut mapped = listed.standard.clone();
-        config
-            .map_openai_params(MapRequest {
-                model,
-                non_default_params: &listed.standard,
-                optional_params: &mut mapped,
-                catalog,
-                drop_params: listed.call_drop || settings.drop_params,
-            })
-            .map_err(rejected)?;
-        return convert(mapped);
-    }
-    if provider == ProviderId::Zai {
-        return copy_supported(
-            &listed.standard,
-            ZaiChatConfig::supported_params(reasoning, model),
-            CompletionTokenRename::Keep,
-        );
-    }
+    parent(request)
+}
+
+fn copied(request: &Mapping<'_, '_>) -> Option<Result<Object, OperationError>> {
+    let supported = if request.provider == ProviderId::Maritalk {
+        MaritalkConfig::supported_params()
+    } else if request.provider == ProviderId::Morph {
+        MorphChatConfig::supported_params(request.model)
+    } else if request.provider == ProviderId::V0 {
+        V0ChatConfig::supported_params(request.model)
+    } else if request.provider == ProviderId::Sambanova {
+        sambanova_chat::supported_openai_params(function_calling(request.deployment))
+    } else if request.provider == ProviderId::Zai {
+        ZaiChatConfig::supported_params(request.reasoning, request.model)
+    } else {
+        return None;
+    };
+    Some(copy_supported(&request.listed.standard, &supported))
+}
+
+fn nebius(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    let requested: Object = convert(&request.listed.standard)?;
+    let mut mapped = Object::new();
+    NebiusConfig::map_openai_params(request.model, &requested, &mut mapped, request.catalog);
+    Ok(mapped)
+}
+
+fn moonshot(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    let requested: Object = convert(&request.listed.standard)?;
+    let mut mapped = Object::new();
+    moonshot::map_openai_params(
+        request.reasoning,
+        request.model,
+        &requested,
+        &mut mapped,
+        request.catalog,
+    );
+    Ok(mapped)
+}
+
+fn wandb(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    let requested: Object = convert(&request.listed.standard)?;
+    let mut mapped = Object::new();
+    WandbConfig::map_openai_params(
+        request.reasoning,
+        request.model,
+        &requested,
+        &mut mapped,
+        request.catalog,
+    );
+    Ok(mapped)
+}
+
+fn llama(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    let mut mapped = OpenAiObject::new();
+    LlamaAPIConfig::map_openai_params(
+        &request.listed.standard,
+        &mut mapped,
+        request.model,
+        request.catalog,
+    );
+    convert(mapped)
+}
+
+fn sail(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+    let config = SailChatConfig {
+        settings: SailSettings {
+            global_drop_params: request.settings.drop_params,
+        },
+    };
+    let mut mapped = request.listed.standard.clone();
+    config
+        .map_openai_params(MapRequest {
+            model: request.model,
+            non_default_params: &request.listed.standard,
+            optional_params: &mut mapped,
+            catalog: request.catalog,
+            drop_params: request.listed.call_drop || request.settings.drop_params,
+        })
+        .map_err(rejected)?;
+    convert(mapped)
+}
+
+fn parent(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
     let parent = OpenAiConfig {
         family: ConfigFamily::Other,
         api_key: None,
@@ -181,21 +209,25 @@ pub(super) fn map(
     let mut mapped = OpenAiObject::new();
     ChatParams {
         config: &parent,
-        catalog,
+        catalog: request.catalog,
         replace_max_completion_tokens: false,
     }
-    .map(model, &listed.standard, &mut mapped);
+    .map(request.model, &request.listed.standard, &mut mapped);
     convert(mapped)
 }
 
 fn copy_supported(
     standard: &OpenAiObject,
-    supported: Vec<&'static str>,
-    completion_tokens: CompletionTokenRename,
+    supported: &[&'static str],
 ) -> Result<Object, OperationError> {
     let requested: Object = convert(standard)?;
     let mut mapped = Object::new();
-    small_chat_hosts::map_supported(&requested, &mut mapped, &supported, completion_tokens);
+    small_chat_hosts::map_supported(
+        &requested,
+        &mut mapped,
+        supported,
+        CompletionTokenRename::Keep,
+    );
     Ok(mapped)
 }
 

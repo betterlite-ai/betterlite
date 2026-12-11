@@ -310,6 +310,7 @@ fn maritalk_runs_the_openai_like_transform_and_forwards_params() {
     let message = object(&messages[0]);
     assert!(message.contains_key("cache_control"));
     let parts = list(message.get("content"));
+    assert_eq!(parts.len(), 2);
     assert!(object(&parts[0]).contains_key("cache_control"));
     let image = object(&object(&parts[1])["image_url"]);
     assert_eq!(
@@ -599,13 +600,13 @@ fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
         &[],
         r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#,
     );
-    let prepared = chat(
+    let morph_prepared = chat(
         "morph",
         &morph,
         r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
         true,
     );
-    assert!(body(&prepared).get("stream_options").is_none());
+    assert!(body(&morph_prepared).get("stream_options").is_none());
 }
 
 #[test]
@@ -727,13 +728,17 @@ fn ovhcloud_embedding_does_not_read_the_chat_key() {
         ],
         r#"{"model":"embed-model"}"#,
     );
-    let prepared = embedding(
+    let environment_prepared = embedding(
         "ovhcloud",
         &from_environment,
         r#"{"model":"alias","input":"hello"}"#,
     );
     assert_eq!(
-        prepared.http.headers.get("authorization").unwrap(),
+        environment_prepared
+            .http
+            .headers
+            .get("authorization")
+            .unwrap(),
         "Bearer environment-key"
     );
 }
@@ -837,94 +842,15 @@ fn an_explicit_content_type_is_not_replaced() {
         &[],
         r#"{"model":"nadir-model"}"#,
     );
-    let prepared = chat(
+    let uppercase_prepared = chat(
         "nadir",
         &uppercase,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
         false,
     );
     assert_eq!(
-        prepared.http.headers.get("Content-Type").unwrap(),
+        uppercase_prepared.http.headers.get("Content-Type").unwrap(),
         "text/upper"
-    );
-}
-
-#[test]
-fn each_chat_host_appends_its_own_endpoint() {
-    let maritalk = deployment(
-        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
-        &[],
-        r#"{"model":"sabia","api_base":"https://mock.test/v1/"}"#,
-    );
-    let prepared = chat(
-        "maritalk",
-        &maritalk,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(
-        prepared.http.url.as_str(),
-        "https://mock.test/v1//chat/completions"
-    );
-    let moonshot = deployment(
-        "",
-        &[],
-        r#"{"model":"kimi","api_base":"https://moonshot.test/v1/","api_key":"moonshot-key"}"#,
-    );
-    let prepared = chat(
-        "moonshot",
-        &moonshot,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(
-        prepared.http.url.as_str(),
-        "https://moonshot.test/v1//chat/completions"
-    );
-    let ovhcloud = deployment(
-        "",
-        &[("OVHCLOUD_API_KEY", "environment-key")],
-        r#"{"model":"ovh-model","api_base":"https://ovh.test/v1/"}"#,
-    );
-    let prepared = chat(
-        "ovhcloud",
-        &ovhcloud,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(
-        prepared.http.url.as_str(),
-        "https://ovh.test/v1/chat/completions"
-    );
-    let sail = deployment(
-        "",
-        &[("SAIL_API_KEY", "environment-key")],
-        r#"{"model":"sail-model","api_base":"https://sail.test/v1/chat/completions"}"#,
-    );
-    let prepared = chat(
-        "sail",
-        &sail,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(
-        prepared.http.url.as_str(),
-        "https://sail.test/v1/chat/completions"
-    );
-    let empty_config_base = deployment(
-        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n  api_base: \"\"\n",
-        &[],
-        r#"{"model":"ovh-model"}"#,
-    );
-    let prepared = chat(
-        "ovhcloud",
-        &empty_config_base,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(
-        prepared.http.url.as_str(),
-        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
     );
 }
 
@@ -950,13 +876,13 @@ fn embedding_hosts_resolve_chat_and_embedding_identity_separately() {
         &[("NEBIUS_API_BASE", "https://env.test/v1")],
         r#"{"model":"embed-model"}"#,
     );
-    let prepared = embedding(
+    let embedding_prepared = embedding(
         "nebius",
         &embedding_deployment,
         r#"{"model":"alias","input":"hello"}"#,
     );
     assert_eq!(
-        prepared.http.url.as_str(),
+        embedding_prepared.http.url.as_str(),
         "https://global.test/v1/embeddings"
     );
 }
@@ -988,3 +914,5 @@ fn a_global_api_key_is_the_last_fallback_for_a_known_host() {
         Some(&serde_json::from_str::<Json>("7").unwrap())
     );
 }
+
+mod endpoints;

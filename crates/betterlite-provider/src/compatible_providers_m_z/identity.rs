@@ -59,22 +59,12 @@ impl OtherDefaultsEnvironment for Environment<'_> {
     }
 }
 
-struct Lookup<'a> {
-    deployment: &'a Deployment,
-    explicit_base: Option<&'a str>,
-    settings: &'a Settings,
-    environment: Environment<'a>,
+struct Lookup<'lookup> {
+    deployment: &'lookup Deployment,
+    explicit_base: Option<&'lookup str>,
+    settings: &'lookup Settings,
+    environment: Environment<'lookup>,
     purpose: Purpose,
-}
-
-impl Lookup<'_> {
-    fn request_parts(&self) -> (String, Option<String>, Option<SecretString>) {
-        (
-            self.deployment.model.clone(),
-            self.explicit_base.map(str::to_owned),
-            self.deployment.api_key.clone(),
-        )
-    }
 }
 
 #[derive(Default)]
@@ -101,6 +91,7 @@ impl From<OtherResolved> for Resolved {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Host {
     Maritalk,
     Nadir,
@@ -110,17 +101,24 @@ enum Host {
 }
 
 fn host_of(provider: ProviderId, purpose: Purpose) -> Host {
-    match provider {
-        ProviderId::Maritalk => Host::Maritalk,
-        ProviderId::Nadir => Host::Nadir,
-        ProviderId::Ovhcloud => Host::Ovhcloud,
-        ProviderId::Nebius | ProviderId::Wandb | ProviderId::Sambanova
-            if purpose == Purpose::Embedding =>
-        {
-            Host::Embedding(provider)
-        }
-        _rest => Host::Other(provider),
+    if provider == ProviderId::Maritalk {
+        return Host::Maritalk;
     }
+    if provider == ProviderId::Nadir {
+        return Host::Nadir;
+    }
+    if provider == ProviderId::Ovhcloud {
+        return Host::Ovhcloud;
+    }
+    if purpose == Purpose::Embedding
+        && matches!(
+            provider,
+            ProviderId::Nebius | ProviderId::Wandb | ProviderId::Sambanova
+        )
+    {
+        return Host::Embedding(provider);
+    }
+    Host::Other(provider)
 }
 
 pub(super) fn effective_deployment(
@@ -184,21 +182,25 @@ fn host_resolution(host: Host, lookup: &Lookup<'_>) -> Resolved {
     }
 }
 
-const fn embedding_names(provider: ProviderId) -> (&'static str, &'static str, &'static str) {
-    match provider {
-        ProviderId::Nebius => (NEBIUS_DEFAULT_BASE, "NEBIUS_API_BASE", "NEBIUS_API_KEY"),
-        ProviderId::Wandb => (WANDB_DEFAULT_BASE, "WANDB_API_BASE", "WANDB_API_KEY"),
-        _rest => (
-            SAMBANOVA_DEFAULT_BASE,
-            "SAMBANOVA_API_BASE",
-            "SAMBANOVA_API_KEY",
-        ),
+fn embedding_names(provider: ProviderId) -> (&'static str, &'static str, &'static str) {
+    if provider == ProviderId::Nebius {
+        return (NEBIUS_DEFAULT_BASE, "NEBIUS_API_BASE", "NEBIUS_API_KEY");
     }
+    if provider == ProviderId::Wandb {
+        return (WANDB_DEFAULT_BASE, "WANDB_API_BASE", "WANDB_API_KEY");
+    }
+    (
+        SAMBANOVA_DEFAULT_BASE,
+        "SAMBANOVA_API_BASE",
+        "SAMBANOVA_API_KEY",
+    )
 }
 
 fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
-    let (model, api_base, api_key) = lookup.request_parts();
-    let resolved = if is_other_defaults(provider) {
+    let model = lookup.deployment.model.clone();
+    let api_base = lookup.explicit_base.map(str::to_owned);
+    let api_key = lookup.deployment.api_key.clone();
+    let outcome = if is_other_defaults(provider) {
         resolve_other(
             OtherRequest {
                 provider,
@@ -209,9 +211,7 @@ fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
             &GlobalCredentials {
                 api_key: lookup.settings.common.api_key.clone(),
                 api_base: lookup.settings.common.api_base.clone(),
-                xai_key: None,
-                inception_key: None,
-                lemonade_key: None,
+                ..GlobalCredentials::default()
             },
             &lookup.environment,
         )
@@ -232,7 +232,7 @@ fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
         .ok()
         .map(Resolved::from)
     };
-    let resolved = resolved.unwrap_or_default();
+    let resolved = outcome.unwrap_or_default();
     Resolved {
         base: resolved.base,
         key: resolved.key.or_else(|| fallback_key(lookup.settings)),

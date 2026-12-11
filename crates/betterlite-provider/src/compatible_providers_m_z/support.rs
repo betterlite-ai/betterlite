@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::io::Error as IoError;
 
 use betterlite_models::params::ParameterError;
@@ -8,7 +9,10 @@ use http::HeaderMap;
 use crate::operation::OperationError;
 
 // A leaf's own error keeps its text but answers as a request error, the way LiteLLM's mappers raise.
-pub(super) fn rejected<E: std::error::Error + Send + Sync + 'static>(error: E) -> OperationError {
+pub(super) fn rejected<E>(error: E) -> OperationError
+where
+    E: Error + Send + Sync + 'static,
+{
     OperationError::Parameters {
         source: ParameterError::Encode {
             source: serde_json::Error::io(IoError::other(error)),
@@ -16,7 +20,10 @@ pub(super) fn rejected<E: std::error::Error + Send + Sync + 'static>(error: E) -
     }
 }
 
-pub(super) fn encoding<E: std::error::Error + Send + Sync + 'static>(error: E) -> OperationError {
+pub(super) fn encoding<E>(error: E) -> OperationError
+where
+    E: Error + Send + Sync + 'static,
+{
     OperationError::Encode {
         source: serde_json::Error::io(IoError::other(error)),
     }

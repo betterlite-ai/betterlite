@@ -1,19 +1,12 @@
-use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use betterlite_openai::ovhcloud_chat::request::{
-    ChatTransform as OvhCloudTransform, complete_url as ovhcloud_complete_url,
-    transform_request as ovhcloud_request,
-};
-use betterlite_openai::sail_chat::SailChatConfig;
-use betterlite_openai::sail_common::{PROVIDER as SAIL_PROVIDER, SailSettings};
-use betterlite_openai::sambanova_chat;
-use betterlite_openai::small_chat_hosts::{moonshot, novita::NovitaConfig};
+use betterlite_openai::ovhcloud_chat::request::complete_url as ovhcloud_complete_url;
+use betterlite_openai::small_chat_hosts::moonshot;
+use betterlite_openai::small_chat_hosts::novita::NovitaConfig;
 use betterlite_prompts::arguments::json::{Json, Object};
 use http::Method;
 use secrecy::ExposeSecret as _;
@@ -27,12 +20,29 @@ use crate::prepared::body::{chat_request_fields, convert, drop_nested_paths};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
-    flatten_extra, gpt_complete_url, openai_body, standard_parameters,
+    flatten_extra, gpt_complete_url, standard_parameters,
 };
 use crate::transform_retry::TransformRetry;
 
+mod bodies;
 mod maritalk;
 mod params;
+
+// The values every stage of one chat request shares; deployment is the effective one.
+struct Context<'request> {
+    provider: ProviderId,
+    chat: &'request ChatOperation,
+    deployment: &'request Deployment,
+    settings: &'request Settings,
+    reasoning: Reasoning<'request>,
+}
+
+// The listed options after the host's mapping, before the body transform.
+struct Mapped {
+    optional: Object,
+    call_drop: bool,
+    stream_options: bool,
+}
 
 pub(super) fn prepare(
     provider: ProviderId,
@@ -47,64 +57,67 @@ pub(super) fn prepare(
         .as_deref()
         .map_or(&fallback, |runtime| &runtime.compatible_m_z);
     let effective = identity::effective_deployment(provider, deployment, settings, Purpose::Chat)?;
-    let runtime = deployment.regional.as_deref();
-    let reasoning = Reasoning {
-        runtime,
-        provider: <&'static str>::from(provider),
-    };
-    let supported = params::supported(provider, &chat.model, catalog, &effective, &reasoning);
-    let mut listed = standard_parameters(&chat.request, &effective, &supported)?;
-    listed.call_drop |= effective.global_drop_params;
-    let mut optional = params::map(
-        provider,
-        &chat.model,
-        catalog,
-        &effective,
-        settings,
-        &reasoning,
-        &listed,
-    )?;
-    optional.extend(listed.provider_fields.clone());
-    // _stream_usage_tracking_updates: an acompletion stream whose model lists stream_options asks for the usage chunk
-    if stream && supported.contains(&"stream_options") {
-        ask_for_usage(&mut optional);
-    }
-    drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    let mut request_params = chat_request_fields(&chat.request)?.params;
-    let explicit = match request_params.shift_remove("extra_headers") {
-        None | Some(JsonValue::Null) => None,
-        Some(value) => Some(convert(value)?),
-    };
-    let headers = headers(provider, settings, &effective, explicit)?;
-    let url = complete_url(provider, &effective)?;
-    let mut body = transform(
+    let context = Context {
         provider,
         chat,
-        &effective,
-        &optional,
+        deployment: &effective,
         settings,
-        &reasoning,
-        listed.call_drop,
-    )?;
+        reasoning: Reasoning {
+            runtime: deployment.regional.as_deref(),
+            provider: <&'static str>::from(provider),
+        },
+    };
+    let mut mapped = mapped_parameters(&context, catalog)?;
+    // _stream_usage_tracking_updates: an acompletion stream whose model lists stream_options asks for the usage chunk
+    if stream && mapped.stream_options {
+        ask_for_usage(&mut mapped.optional);
+    }
+    let explicit = explicit_headers(chat)?;
+    let headers = headers(&context, explicit)?;
+    let url = complete_url(&context)?;
+    let mut body = bodies::transform(&context, &mapped.optional, mapped.call_drop)?;
     // the router passes stream=false for buffered calls and openai_like always writes the flag
     body.insert(String::from("stream"), Json::Bool(stream));
     flatten_extra(&mut body)?;
-    let prepared = Box::new(PreparedChat {
-        http: PreparedHttp {
-            method: Method::POST,
-            url,
-            headers,
-            body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
-            deadline: effective.timeout,
-            body_limit: None,
-        },
-        retry: TransformRetry::DISABLED,
-        client_model: chat.request.model.clone(),
-    });
-    Ok(if stream {
-        PreparedRequest::Stream(prepared)
-    } else {
-        PreparedRequest::Chat(prepared)
+    prepared(&context, url, headers, &body, stream)
+}
+
+fn mapped_parameters(
+    context: &Context<'_>,
+    catalog: &CatalogCapabilities,
+) -> Result<Mapped, OperationError> {
+    let supported = params::supported(
+        context.provider,
+        &context.chat.model,
+        catalog,
+        context.deployment,
+        &context.reasoning,
+    );
+    let mut listed = standard_parameters(&context.chat.request, context.deployment, &supported)?;
+    listed.call_drop |= context.deployment.global_drop_params;
+    let mut optional = params::map(&params::Mapping {
+        provider: context.provider,
+        model: &context.chat.model,
+        catalog,
+        deployment: context.deployment,
+        settings: context.settings,
+        reasoning: &context.reasoning,
+        listed: &listed,
+    })?;
+    optional.extend(listed.provider_fields.clone());
+    drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
+    Ok(Mapped {
+        optional,
+        call_drop: listed.call_drop,
+        stream_options: supported.contains(&"stream_options"),
+    })
+}
+
+fn explicit_headers(chat: &ChatOperation) -> Result<Option<Headers>, OperationError> {
+    let mut request_params = chat_request_fields(&chat.request)?.params;
+    Ok(match request_params.shift_remove("extra_headers") {
+        None | Some(JsonValue::Null) => None,
+        Some(value) => Some(convert(value)?),
     })
 }
 
@@ -123,104 +136,14 @@ fn ask_for_usage(optional: &mut Object) {
     );
 }
 
-fn transform(
-    provider: ProviderId,
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    optional: &Object,
-    settings: &Settings,
-    reasoning: &Reasoning<'_>,
-    drop_params: bool,
-) -> Result<Object, OperationError> {
-    let environment = BTreeMap::<String, String>::new();
-    if provider == ProviderId::Ovhcloud {
-        return ovhcloud_request(&OvhCloudTransform {
-            model: &chat.model,
-            messages: &chat.request.messages,
-            optional_params: optional,
-            environment: &environment,
-            downloads: &RefuseDownloads,
-        })
-        .map_err(rejected);
-    }
-    if provider == ProviderId::Moonshot {
-        let mut mapped = optional.clone();
-        return moonshot::transform_request(
-            reasoning,
-            moonshot::TransformInput {
-                model: &chat.model,
-                messages: &chat.request.messages,
-                optional_params: &mut mapped,
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            },
-            Mode::Sync,
-        )
-        .map_err(rejected);
-    }
-    if provider == ProviderId::Sambanova {
-        let messages =
-            sambanova_chat::transform_messages(&chat.request.messages).map_err(rejected)?;
-        return openai_body(
-            &chat.model,
-            &messages,
-            optional,
-            <&'static str>::from(provider),
-            &deployment.api_base,
-        );
-    }
-    if provider == ProviderId::Sail {
-        let content = ChatContent {
-            model: &chat.model,
-            messages: &chat.request.messages,
-            optional_params: optional,
-            provider: Some(SAIL_PROVIDER),
-            api_base: Some(&deployment.api_base),
-            global_api_base: None,
-            openai_system_messages_first: false,
-            environment: &environment,
-            downloads: &RefuseDownloads,
-        };
-        let config = SailChatConfig {
-            settings: SailSettings {
-                global_drop_params: settings.drop_params,
-            },
-        };
-        return config
-            .transform_request(&content, drop_params)
-            .map_err(rejected);
-    }
-    if provider == ProviderId::Maritalk {
-        return maritalk::body(
-            &chat.model,
-            &chat.request.messages,
-            optional,
-            &deployment.api_base,
-        );
-    }
-    let provider_name = if provider == ProviderId::Zai {
-        // ChatContent strips cache_control from every provider but a non-hosted openai one, and ZaiChatConfig keeps it
-        "openai"
-    } else {
-        <&'static str>::from(provider)
-    };
-    openai_body(
-        &chat.model,
-        &chat.request.messages,
-        optional,
-        provider_name,
-        &deployment.api_base,
-    )
-}
-
-fn complete_url(provider: ProviderId, deployment: &Deployment) -> Result<Url, OperationError> {
-    let base = Some(deployment.api_base.as_str()).filter(|value| !value.is_empty());
-    let text = if provider == ProviderId::Maritalk {
+fn complete_url(context: &Context<'_>) -> Result<Url, OperationError> {
+    let base = Some(context.deployment.api_base.as_str()).filter(|value| !value.is_empty());
+    let text = if context.provider == ProviderId::Maritalk {
         // OpenAILikeBase appends the endpoint with no trailing-slash trim, unless custom_endpoint was set
         format!("{}/chat/completions", base.unwrap_or_default())
-    } else if provider == ProviderId::Moonshot {
+    } else if context.provider == ProviderId::Moonshot {
         moonshot::complete_url(base)
-    } else if provider == ProviderId::Ovhcloud {
+    } else if context.provider == ProviderId::Ovhcloud {
         ovhcloud_complete_url(base)
     } else {
         gpt_complete_url(base)
@@ -231,22 +154,20 @@ fn complete_url(provider: ProviderId, deployment: &Deployment) -> Result<Url, Op
 }
 
 fn headers(
-    provider: ProviderId,
-    settings: &Settings,
-    deployment: &Deployment,
+    context: &Context<'_>,
     explicit: Option<Headers>,
 ) -> Result<http::HeaderMap, OperationError> {
-    let mut headers = if provider == ProviderId::Maritalk {
+    let mut headers = if context.provider == ProviderId::Maritalk {
         // openai_like gets no headers from the dispatcher, not even the context's
         Headers::new()
-    } else if provider == ProviderId::Ovhcloud {
+    } else if context.provider == ProviderId::Ovhcloud {
         // OVHCloud forwards the context headers only, never litellm.headers
         explicit.unwrap_or_default()
     } else {
-        context_headers(explicit, settings)
+        context_headers(explicit, context.settings)
     };
-    if provider == ProviderId::Maritalk {
-        let Some(key) = deployment.api_key.as_ref() else {
+    if context.provider == ProviderId::Maritalk {
+        let Some(key) = context.deployment.api_key.as_ref() else {
             return Err(OperationError::MissingApiKey);
         };
         headers.insert(
@@ -259,12 +180,13 @@ fn headers(
         );
         return sensitive(&headers);
     }
-    if provider == ProviderId::Novita {
-        let validated = NovitaConfig::validate_environment(deployment.api_key.as_ref(), &headers)
-            .map_err(rejected)?;
+    if context.provider == ProviderId::Novita {
+        let validated =
+            NovitaConfig::validate_environment(context.deployment.api_key.as_ref(), &headers)
+                .map_err(rejected)?;
         return sensitive(&validated);
     }
-    if let Some(key) = deployment.api_key.as_ref() {
+    if let Some(key) = context.deployment.api_key.as_ref() {
         headers.insert(
             String::from("Authorization"),
             format!("Bearer {}", key.expose_secret()),
@@ -284,4 +206,31 @@ fn context_headers(explicit: Option<Headers>, settings: &Settings) -> Headers {
         Some(headers) if !headers.is_empty() => headers,
         Some(_) | None => settings.headers.clone().unwrap_or_default(),
     }
+}
+
+fn prepared(
+    context: &Context<'_>,
+    url: Url,
+    headers: http::HeaderMap,
+    body: &Object,
+    stream: bool,
+) -> Result<PreparedRequest, OperationError> {
+    let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
+    let prepared = Box::new(PreparedChat {
+        http: PreparedHttp {
+            method: Method::POST,
+            url,
+            headers,
+            body: encoded,
+            deadline: context.deployment.timeout,
+            body_limit: None,
+        },
+        retry: TransformRetry::DISABLED,
+        client_model: context.chat.request.model.clone(),
+    });
+    Ok(if stream {
+        PreparedRequest::Stream(prepared)
+    } else {
+        PreparedRequest::Chat(prepared)
+    })
 }

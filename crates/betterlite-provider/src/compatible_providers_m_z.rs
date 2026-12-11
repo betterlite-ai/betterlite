@@ -34,13 +34,13 @@ impl Compatible {
 
     // The slugs this module owns run here; every other compatible host keeps B038's Adapter path.
     pub(crate) fn prepare(
-        &self,
+        self,
         request: &OperationRequest,
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         if !Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
-            return <Self as Adapter>::prepare(self, request, deployment, catalog);
+            return <Self as Adapter>::prepare(&self, request, deployment, catalog);
         }
         match request.kind() {
             RequestKind::Chat(chat) => {
@@ -53,7 +53,7 @@ impl Compatible {
                 embedding::prepare(self.provider, request, deployment, catalog)
             }
             RequestKind::Embedding(_) | RequestKind::Other => {
-                <Self as Adapter>::prepare(self, request, deployment, catalog)
+                <Self as Adapter>::prepare(&self, request, deployment, catalog)
             }
         }
     }
@@ -71,13 +71,13 @@ impl Compatible {
     }
 
     pub(crate) fn decode(
-        &self,
+        self,
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
             return OpenAi.decode(prepared, upstream);
         }
-        <Self as Adapter>::decode(self, prepared, upstream)
+        <Self as Adapter>::decode(&self, prepared, upstream)
     }
 }

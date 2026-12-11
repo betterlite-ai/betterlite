@@ -58,43 +58,9 @@ fn own_handler(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let (body, url, headers) = if provider == ProviderId::Sambanova {
-        let input: serde_json::Value = convert(&embedding.request.input)?;
-        let mut requested: OpenAiObject = convert(&embedding.request)?;
-        requested.remove("model");
-        requested.remove("input");
-        let optional = sambanova_embedding::map_openai_params(&requested, OpenAiObject::new());
-        let body =
-            sambanova_embedding::transform_embedding_request(&embedding.model, &input, &optional);
-        let url =
-            sambanova_embedding::get_complete_url(Some(&deployment.api_base)).map_err(rejected)?;
-        let headers = sambanova_embedding::validate_environment(
-            &OpenAiHeaders::new(),
-            deployment.api_key.as_ref(),
-            None,
-        );
-        (
-            serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
-            url,
-            headers,
-        )
+        sambanova_body(embedding, deployment)?
     } else {
-        let input: Json = convert(&embedding.request.input)?;
-        let mut requested: Object = convert(&embedding.request)?;
-        requested.shift_remove("model");
-        requested.shift_remove("input");
-        let optional = ovhcloud::map_openai_params(&requested, Object::new());
-        let body = ovhcloud::transform_embedding_request(&embedding.model, &input, &optional);
-        let url = ovhcloud::complete_url(Some(&deployment.api_base));
-        let headers = ovhcloud::validate_environment(
-            &OpenAiHeaders::new(),
-            deployment.api_key.as_ref(),
-            None,
-        );
-        (
-            serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
-            url,
-            headers,
-        )
+        ovhcloud_body(embedding, deployment)?
     };
     embedding_request(
         deployment,
@@ -103,6 +69,51 @@ fn own_handler(
         &headers,
         body,
     )
+}
+
+fn sambanova_body(
+    embedding: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<(Vec<u8>, String, OpenAiHeaders), OperationError> {
+    let input = convert(&embedding.request.input)?;
+    let mut requested: OpenAiObject = convert(&embedding.request)?;
+    requested.remove("model");
+    requested.remove("input");
+    let optional = sambanova_embedding::map_openai_params(&requested, OpenAiObject::new());
+    let body =
+        sambanova_embedding::transform_embedding_request(&embedding.model, &input, &optional);
+    let url =
+        sambanova_embedding::get_complete_url(Some(&deployment.api_base)).map_err(rejected)?;
+    let headers = sambanova_embedding::validate_environment(
+        &OpenAiHeaders::new(),
+        deployment.api_key.as_ref(),
+        None,
+    );
+    Ok((
+        serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
+        url,
+        headers,
+    ))
+}
+
+fn ovhcloud_body(
+    embedding: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<(Vec<u8>, String, OpenAiHeaders), OperationError> {
+    let input: Json = convert(&embedding.request.input)?;
+    let mut requested: Object = convert(&embedding.request)?;
+    requested.shift_remove("model");
+    requested.shift_remove("input");
+    let optional = ovhcloud::map_openai_params(&requested, Object::new());
+    let body = ovhcloud::transform_embedding_request(&embedding.model, &input, &optional);
+    let url = ovhcloud::complete_url(Some(&deployment.api_base));
+    let headers =
+        ovhcloud::validate_environment(&OpenAiHeaders::new(), deployment.api_key.as_ref(), None);
+    Ok((
+        serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
+        url,
+        headers,
+    ))
 }
 
 fn embedding_request(
