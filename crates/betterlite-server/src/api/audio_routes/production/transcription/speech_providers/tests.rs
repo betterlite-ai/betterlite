@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-#[path = "dispatch_tests.rs"]
+#[path = "tests/dispatch.rs"]
 mod dispatch_tests;
 
 use betterlite_http::proxy::UpstreamResponse;
