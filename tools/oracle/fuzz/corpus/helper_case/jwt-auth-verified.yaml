@@ -1,0 +1,10 @@
+kind: helper
+name: jwt-auth-verified-seed
+call:
+  jwt_auth:
+    token: scripted-user-jwt
+    is_proxy_admin: false
+    claims: {sub: user-1}
+    user_id: user-1
+env: {}
+compare: {ignore: []}

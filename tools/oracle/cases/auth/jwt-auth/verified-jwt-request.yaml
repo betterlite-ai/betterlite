@@ -1,0 +1,11 @@
+kind: helper
+name: auth-jwt-auth-verified-jwt-request
+call:
+  jwt_auth:
+    token: scripted-admin-jwt
+    is_proxy_admin: true
+    claims: {sub: admin-1, email: admin@example.com, scope: litellm_proxy_admin}
+    user_id: admin-1
+    user_email: admin@example.com
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,12 @@
+kind: helper
+name: auth-jwt-auth-tenant-denied-no-dispatch
+call:
+  jwt_provisioning:
+    fields:
+      user_email_jwt_field: email
+      user_allowed_email_domain: denied.test
+      org_id_jwt_field: org_id
+    claims: {email: a@example.com, org_id: org-1}
+    org: {organization_id: org-1, budget_id: budget-1, created_by: admin, updated_by: admin}
+env: {}
+compare: {ignore: []}
