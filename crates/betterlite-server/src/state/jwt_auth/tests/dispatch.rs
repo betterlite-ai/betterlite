@@ -1,9 +1,15 @@
 #![cfg(test)]
 
 use super::super::dispatch::complete;
+use crate::budget_services::tests::support::{
+    cache as budget_cache, disabled_services, seed_spend,
+};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::jwt_provisioning::build::build;
 use betterlite_auth::auth_backend_dispatch::ports::{ModelRequest, Ports, RequestContext};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
+use betterlite_auth::model_budget_values::spend_keys::model_budget_spend_cache_key;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -188,6 +194,52 @@ async fn production_jwt_budget_requires_services_only_for_a_cap(
     } else {
         result.unwrap();
     }
+}
+
+#[tokio::test]
+async fn production_jwt_budget_accepts_spend_below_the_installed_cap() {
+    let ports = installed_budget_ports(4.0_f64);
+    ports
+        .budgets
+        .unwrap()
+        .check(&capped_user_token(), &[String::from("gpt-4o")])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn production_jwt_budget_refuses_spend_at_the_installed_cap() {
+    let ports = installed_budget_ports(5.0_f64);
+    let failure = ports
+        .budgets
+        .unwrap()
+        .check(&capped_user_token(), &[String::from("gpt-4o")])
+        .await
+        .unwrap_err();
+    let AuthFailure::Proxy { exception, .. } = failure else {
+        panic!("an exhausted user cap is a budget denial");
+    };
+    assert_eq!(exception.code, "422");
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert!(exception.param.is_none());
+}
+
+// production dispatch over the same B8481 services the composition root installs, never a fake limiter
+fn installed_budget_ports(spend: f64) -> Ports {
+    let state = state_for(&empty_config());
+    let cache = budget_cache();
+    let spend_key = model_budget_spend_cache_key(BudgetScope::User, "u1", "gpt-4o", "1d");
+    seed_spend(&cache, &spend_key, spend);
+    let cell = &state.virtual_key_auth.central_ports.budget;
+    *cell.lock().unwrap() = Some(Arc::new(disabled_services(&cache)));
+    let mut ports = Ports::default();
+    complete(&state, &mut ports).unwrap();
+    ports
+}
+
+fn capped_user_token() -> UserAPIKeyAuth {
+    let fields = r#"{"user_id":"u1","user_model_max_budget":{"gpt-4o":{"max_budget":5,"budget_duration":"1d"}}}"#;
+    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap()
 }
 
 #[tokio::test]
