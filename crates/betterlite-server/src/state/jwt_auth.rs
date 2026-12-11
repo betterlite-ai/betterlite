@@ -63,11 +63,14 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     let authenticator = authentication(state, &settings, claims.clone())?;
     let permissions = role_permissions(state.jwt_permissions.role_permissions.as_deref())
         .map_err(|error| errors::missing(&error.to_string()))?;
+    // B8646 hands its agent identity to the dispatch slot; the backend reads the same port so the
+    // managed-agent checks run, and every other collaborator the slot already holds stays installed.
+    let installed = state.auth_backend_dispatch.ports();
     let backend = Backend {
         settings: Arc::clone(&settings),
         claims,
         authentication: Arc::clone(&authenticator),
-        agents: None,
+        agents: installed.agents.clone(),
         agent_lookup: None,
         team: Arc::new(MissingTeamStage),
         attach: None,
@@ -83,12 +86,12 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     Ok(Ports {
         backend: Some(Arc::new(backend)),
         mapping,
-        agents: None,
+        agents: installed.agents,
         verification,
-        users: None,
-        projects: None,
-        models: None,
-        budgets: None,
+        users: installed.users,
+        projects: installed.projects,
+        models: installed.models,
+        budgets: installed.budgets,
     })
 }
 

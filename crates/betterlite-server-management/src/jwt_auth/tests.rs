@@ -21,11 +21,12 @@ use secrecy::SecretString;
 
 use self::support::{
     ADMIN_CLAIMS, FakeCache, IdentityAnswer, MAPPED_CLAIMS, MAPPER_CACHE_KEY, NoEndUsers, NoOrgs,
-    OPAQUE, PRESENTED, ROUTE, RecordingBackend, RecordingBudgets, RecordingIdentity,
-    RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated, claims_settings,
-    context, dispatch_settings, expect_managed_denial, failing_mapping, jwt_authentication,
-    jwt_backend, jwt_dispatch, jwt_flags, key_view, managed_setup, mapping, override_for,
-    tenant_result, verification_port, verified,
+    OPAQUE, PRESENTED, ROUTE, RecordingAgents, RecordingBackend, RecordingBudgets,
+    RecordingIdentity, RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated,
+    claims_settings, context, dispatch_settings, expect_managed_denial, failing_mapping,
+    jwt_authentication, jwt_backend, jwt_dispatch, jwt_flags, key_view, managed_agent,
+    managed_backend, managed_setup, mapping, override_for, tenant_result, verification_port,
+    verified,
 };
 use super::identity::{ObjectReaders, resolve_claim_identity};
 use super::settings::ClaimSettings;
@@ -568,6 +569,40 @@ async fn managed_agent_route_is_admitted() {
     assert_eq!(agents.recorded(), 1);
 }
 
+// authorize_jwt never checks admin access for a managed agent: an admin scope cannot turn a delegation into a proxy admin.
+#[tokio::test]
+async fn delegated_managed_agent_with_admin_scope_skips_the_admin_branch() {
+    let mut settings = claims_settings();
+    settings.routes.admin_allowed_routes = vec!["openai_routes".to_owned()];
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
+        ManagedAgentMode::Delegated,
+    ))));
+    let backend = managed_backend(
+        &settings,
+        verified(ADMIN_CLAIMS, &settings),
+        true,
+        Arc::clone(&agents),
+        Arc::clone(&team),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let key = backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+        .unwrap();
+    assert!(!key.is_proxy_admin);
+    assert_eq!(team.call_count(), 1);
+    assert_eq!(team.first_user_id().as_deref(), Some("agent-owner"));
+    assert_eq!(team.first_agent_id().as_deref(), Some("agent-1"));
+    assert!(team.first_managed());
+    assert_eq!(agents.recorded(), 1);
+}
+
 // A managed agent outside the inference and discovery routes is refused before its evidence is written.
 #[tokio::test]
 async fn managed_agent_route_is_refused() {
@@ -637,4 +672,39 @@ async fn unmanaged_jwt_skips_the_agent_port() {
         .unwrap();
     assert_eq!(team.first_user_id().as_deref(), Some("user-1"));
     assert_eq!(agents.recorded(), 0);
+}
+
+// A database without B8646's agent identity port is a named failure: no managed agent may pass as unmanaged.
+#[tokio::test]
+async fn missing_agent_identity_with_a_database_is_an_explicit_failure() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let mut backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team);
+    backend.database = true;
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let Err(error) = backend
+        .jwt(
+            SecretString::from(PRESENTED.to_owned()),
+            context(&headers, &query, &body),
+        )
+        .await
+    else {
+        panic!("a database without the agent identity port must not authenticate a JWT");
+    };
+    let AuthError::Failure(failure) = error else {
+        panic!("the missing agent identity is an auth failure");
+    };
+    let AuthFailure::Proxy {
+        exception,
+        invalid_virtual_key,
+    } = *failure
+    else {
+        panic!("the missing agent identity is the named server error");
+    };
+    assert_eq!(exception.error_type, "internal_server_error");
+    assert_eq!(exception.code, "500");
+    assert!(exception.message.contains("agent identity implementation"));
+    assert!(!invalid_virtual_key);
 }

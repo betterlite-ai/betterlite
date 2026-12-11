@@ -35,6 +35,8 @@ use super::verification::Authenticator;
 
 mod requests;
 
+const AGENT_IDENTITY_MISSING: &str = "general_settings.enable_jwt_auth is set with a database but no agent identity implementation was installed";
+
 // The identity authorize_jwt resolves before its admin branch, in LiteLLM's read order.
 pub(super) struct PolicyContext {
     pub(super) scopes: Vec<String>,
@@ -97,7 +99,10 @@ impl AuthBackend for Backend {
             token,
             managed,
         };
-        if let Some(result) = self.admin(&stage).await? {
+        // authorize_jwt never checks admin access for a managed agent, so its admin scope cannot skip the team stage
+        if stage.managed.is_none()
+            && let Some(result) = self.admin(&stage).await?
+        {
             return authenticated(result);
         }
         authenticated(self.team_authorize(stage).await?)
@@ -118,6 +123,11 @@ impl Backend {
         claims: &VerifiedClaims,
     ) -> Result<Option<ManagedAgentContext>, AuthError> {
         let Some(agents) = self.agents.as_deref() else {
+            // without a database resolve_managed_agent answers None; with one it must read the store,
+            // so a missing port is a named failure rather than every managed agent passing as unmanaged
+            if self.database {
+                return Err(AuthError::Failure(errors::missing(AGENT_IDENTITY_MISSING)));
+            }
             return Ok(None);
         };
         agents.resolve(claims).await

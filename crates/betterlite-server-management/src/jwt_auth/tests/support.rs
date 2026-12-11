@@ -229,6 +229,8 @@ impl Authenticator for FakeAuthenticator {
 struct TeamSeen {
     user_id: Option<String>,
     team_id: Option<String>,
+    agent_id: Option<String>,
+    managed: bool,
 }
 
 pub(super) struct RecordingTeam {
@@ -263,6 +265,22 @@ impl RecordingTeam {
             .first()
             .and_then(|seen| seen.user_id.clone())
     }
+
+    pub(super) fn first_agent_id(&self) -> Option<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .first()
+            .and_then(|seen| seen.agent_id.clone())
+    }
+
+    pub(super) fn first_managed(&self) -> bool {
+        self.seen
+            .lock()
+            .unwrap()
+            .first()
+            .is_some_and(|seen| seen.managed)
+    }
 }
 
 #[async_trait]
@@ -275,6 +293,8 @@ impl TeamStage for RecordingTeam {
         self.seen.lock().unwrap().push(TeamSeen {
             user_id: input.identity.user_id.clone(),
             team_id: input.team.team_id.clone(),
+            agent_id: input.agent_id.clone(),
+            managed: input.managed.is_some(),
         });
         self.answer.clone().map_err(Box::new)
     }
