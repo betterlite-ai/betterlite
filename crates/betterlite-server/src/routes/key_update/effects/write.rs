@@ -1,6 +1,7 @@
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_user_writes::KeyUpdateResult;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::key_user_writes::{KeyUserWrites, WritePorts};
 use betterlite_db::migration_ledger::lock::SystemJitter;
@@ -107,17 +108,21 @@ async fn ordinary(
         .update_key(requested, &fields)
         .await
         .map_err(|error| failure(error.to_string()))?;
+    prisma_answer(updated)
+}
+
+// update_data answers the Prisma model dump, so the stored row is serialized through the key model
+#[cfg_attr(test, mutants::skip)]
+fn prisma_answer(updated: KeyUpdateResult) -> Result<Option<Row>, CaughtFailure> {
     let Some(model) = updated.data else {
         return Ok(Some(Row::new()));
     };
-    let policies = record::policies(
-        updated
-            .stored
-            .as_ref()
-            .and_then(|stored| stored.dict.as_ref()),
-    );
+    let stored = updated
+        .stored
+        .as_ref()
+        .and_then(|record| record.dict.as_ref());
     let dump = to_object(&model).map_err(|error| failure(error.to_string()))?;
-    Ok(Some(record::prisma_record(dump, policies)))
+    Ok(Some(record::prisma_record(dump, record::policies(stored))))
 }
 
 #[cfg_attr(test, mutants::skip)]
