@@ -458,6 +458,40 @@ async fn key_count_excludes_only_ui() {
     database.close().await;
 }
 
+#[rstest]
+#[case::seconds(Some("2024-01-04T05:06:07"), r#"["2024-01-04T05:06:07Z","2024-01-04T05:06:07Z","2024-01-04T05:06:07Z","2024-01-04T05:06:07Z"]"#)]
+#[case::milliseconds(Some("2024-01-04T05:06:07.123"), r#"["2024-01-04T05:06:07.123Z","2024-01-04T05:06:07.123Z","2024-01-04T05:06:07.123Z","2024-01-04T05:06:07.123Z"]"#)]
+#[case::null(None, "[null,null,null,null]")]
+#[tokio::test]
+async fn postgres_timestamps_are_utc(#[case] stored: Option<&str>, #[case] expected: &str) {
+    let database = Database::open().await;
+    database.seed().await;
+    let client = database.store.session().await.unwrap();
+    client.execute(
+        "UPDATE \"LiteLLM_UserTable\" SET \"created_at\" = $1::text::timestamp, \"updated_at\" = $1::text::timestamp, \"budget_reset_at\" = $1::text::timestamp, \"last_breach_check_at\" = $1::text::timestamp WHERE \"user_id\" = 'Alpha'",
+        &[&stored],
+    ).await.unwrap();
+    drop(client);
+    let repository = PostgresUserList {
+        store: &database.store,
+    };
+    let query = decode_user_list_query(b"sso_user_ids=sso-a").unwrap();
+    let rows = repository.page(&query, "\"user_id\" ASC").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(
+        serde_json::to_string(&(
+            row.created_at,
+            row.updated_at,
+            row.budget_reset_at,
+            row.last_breach_check_at,
+        ))
+        .unwrap(),
+        expected
+    );
+    database.close().await;
+}
+
 #[tokio::test]
 async fn postgres_read_order() {
     let database = Database::open().await;

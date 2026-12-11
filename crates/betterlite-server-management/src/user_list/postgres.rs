@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -44,7 +45,20 @@ impl UserListStore for PostgresUserList<'_> {
         let mut users = Vec::with_capacity(rows.len());
         for row in rows {
             let text: String = row.try_get(0).map_err(backend)?;
-            users.push(LiteLLMUserTable::decode_row(&text)?);
+            let mut user = LiteLLMUserTable::decode_row(&text)?;
+            // Prisma returns stored timestamps as UTC even for timezone-free columns.
+            for time in [
+                &mut user.created_at,
+                &mut user.updated_at,
+                &mut user.budget_reset_at,
+                &mut user.last_breach_check_at,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *time = Timestamp::Aware(time.utc().fixed_offset());
+            }
+            users.push(user);
         }
         Ok(users)
     }
