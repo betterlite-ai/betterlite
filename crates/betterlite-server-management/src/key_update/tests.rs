@@ -512,11 +512,7 @@ async fn prepare_permission(db: &TestDatabase) {
 }
 
 async fn assert_rollback(db: &TestDatabase, hashed: &str) {
-    let before_key = db.key_row(hashed).await.expect("the initial key row");
-    let before_budget = db
-        .budget_row("budget-1")
-        .await
-        .expect("the initial budget row");
+    let before = budget_rows(db, hashed).await;
     let values = Row::from([(
         "key_alias".to_owned(),
         JsonData::String("rejected".to_owned()),
@@ -526,14 +522,15 @@ async fn assert_rollback(db: &TestDatabase, hashed: &str) {
         .await
         .err()
         .unwrap();
-    let after_key = db.key_row(hashed).await.expect("the key row after failure");
-    let after_budget = db
-        .budget_row("budget-1")
-        .await
-        .expect("the budget row after failure");
-    assert_eq!(after_key, before_key);
-    assert_eq!(after_budget, before_budget);
+    let after = budget_rows(db, hashed).await;
+    assert_eq!(after, before);
     assert_eq!(db.permission_count().await, 1);
+}
+
+async fn budget_rows(db: &TestDatabase, hashed: &str) -> (Row, Row) {
+    let key = db.key_row(hashed).await.expect("the key row");
+    let budget = db.budget_row("budget-1").await.expect("the budget row");
+    (key, budget)
 }
 
 async fn seed_duplicate(db: &TestDatabase, token: &str) {
