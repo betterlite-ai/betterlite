@@ -220,19 +220,21 @@ async fn speech_providers_live_transcription(
         .await
         .unwrap();
     assert_eq!(reply.response.text.as_deref(), Some("hello"));
-    {
-        let captured = upstream.calls.lock().unwrap();
-        let first = captured.first().unwrap();
-        assert_eq!(first.path, path);
-        assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
-        if model.starts_with("elevenlabs/") {
-            assert!(
-                str::from_utf8(&first.body)
-                    .unwrap()
-                    .contains("language_code")
-            );
-        }
-        drop(captured)
-    };
+    assert_transcription_request(&upstream, model, path);
     server.shutdown().await;
+}
+
+fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
+    let captured = upstream.calls.lock().unwrap();
+    let first = captured.first().unwrap();
+    assert_eq!(first.path, path);
+    assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
+    if model.starts_with("elevenlabs/") {
+        assert!(
+            str::from_utf8(&first.body)
+                .unwrap()
+                .contains("language_code")
+        );
+    }
+    drop(captured);
 }
