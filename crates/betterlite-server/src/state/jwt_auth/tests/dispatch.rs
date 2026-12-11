@@ -233,6 +233,18 @@ async fn database_composition_installs_the_managed_agent_lookup() {
 }
 
 #[tokio::test]
+async fn database_composition_keeps_an_installed_managed_agent_lookup() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
+    let state = state_for(&config);
+    let mut ports = Ports::default();
+    complete(&state, &mut ports).unwrap();
+    let installed = Arc::clone(ports.agents.as_ref().unwrap());
+    complete(&state, &mut ports).unwrap();
+    assert!(Arc::ptr_eq(&installed, ports.agents.as_ref().unwrap()));
+}
+
+#[tokio::test]
 async fn composition_without_a_database_installs_no_managed_agent_lookup() {
     let state = state_for(&empty_config());
     let mut ports = Ports::default();
