@@ -59,7 +59,7 @@ const COLUMNS: &[TokenColumn] = &[
 // The prepared patch has passed B894; Json text is the document itself, as the Prisma protocol sends it.
 pub(super) fn token_write(patch: &Row) -> Result<TokenWrite, UpdateError> {
     let mut fields = TokenWrite::default();
-    for (name, value) in patch {
+    for (name, value) in patch.clone() {
         let column = COLUMNS
             .iter()
             .copied()
@@ -74,8 +74,8 @@ pub(super) fn token_write(patch: &Row) -> Result<TokenWrite, UpdateError> {
                 TokenSqlType::BigInt => TokenValue::Integer(convert(&name, &value)?),
                 TokenSqlType::DoublePrecision => TokenValue::Number(convert(&name, &value)?),
                 TokenSqlType::Json => match value {
-                    JsonData::String(text) => TokenValue::Text(text.clone()),
-                    other => TokenValue::Json(other.clone()),
+                    JsonData::String(text) => TokenValue::Text(text),
+                    other => TokenValue::Json(other),
                 },
                 TokenSqlType::Timestamp => TokenValue::Timestamp(convert(&name, &value)?),
                 TokenSqlType::TextArray => TokenValue::TextArray(convert(&name, &value)?),
