@@ -95,10 +95,10 @@ fn prisma_values(fields: &mut Row, names: &str) {
         {
             *text = timestamp_text(Timestamp::Naive(naive).utc().fixed_offset(), "Z");
         }
-        if let Some(JsonData::Number(number)) = fields.get_mut(name) {
-            if let Some(value) = number.as_f64().and_then(Number::from_f64) {
-                *number = value;
-            }
+        if let Some(JsonData::Number(number)) = fields.get_mut(name)
+            && let Some(value) = number.as_f64().and_then(Number::from_f64)
+        {
+            *number = value;
         }
     }
 }
