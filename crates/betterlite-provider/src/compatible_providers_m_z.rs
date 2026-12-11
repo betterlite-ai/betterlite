@@ -32,10 +32,6 @@ impl Compatible {
         "sambanova",
     ];
 
-    fn serves_m_z(&self) -> bool {
-        Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider))
-    }
-
     // The slugs this module owns run here; every other compatible host keeps B038's Adapter path.
     pub(crate) fn prepare(
         &self,
@@ -43,7 +39,7 @@ impl Compatible {
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
-        if !self.serves_m_z() {
+        if !Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
             return <Self as Adapter>::prepare(self, request, deployment, catalog);
         }
         match request.kind() {
@@ -68,7 +64,7 @@ impl Compatible {
         prepared: &PreparedRequest,
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        if self.serves_m_z() {
+        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
             return OpenAi.execute(client, prepared, deployment).await;
         }
         <Self as Adapter>::execute(self, client, prepared, deployment).await
@@ -79,7 +75,7 @@ impl Compatible {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
-        if self.serves_m_z() {
+        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider)) {
             return OpenAi.decode(prepared, upstream);
         }
         <Self as Adapter>::decode(self, prepared, upstream)

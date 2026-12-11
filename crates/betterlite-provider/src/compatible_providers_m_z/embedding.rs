@@ -49,59 +49,54 @@ pub(super) fn prepare(
             operation: String::from("embedding"),
         });
     };
-    if provider == ProviderId::Sambanova {
-        return sambanova(embedding, &effective);
-    }
-    ovhcloud_request(embedding, &effective)
+    own_handler(provider, embedding, &effective)
 }
 
-fn sambanova(
+fn own_handler(
+    provider: ProviderId,
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let input: serde_json::Value = convert(&embedding.request.input)?;
-    let mut requested: OpenAiObject = convert(&embedding.request)?;
-    requested.remove("model");
-    requested.remove("input");
-    let optional = sambanova_embedding::map_openai_params(&requested, OpenAiObject::new());
-    let body =
-        sambanova_embedding::transform_embedding_request(&embedding.model, &input, &optional);
-    let url =
-        sambanova_embedding::get_complete_url(Some(&deployment.api_base)).map_err(rejected)?;
-    let headers = sambanova_embedding::validate_environment(
-        &OpenAiHeaders::new(),
-        deployment.api_key.as_ref(),
-        None,
-    );
-    embedding_request(
-        deployment,
-        &embedding.request.model,
-        &url,
-        &headers,
-        serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
-    )
-}
-
-fn ovhcloud_request(
-    embedding: &EmbeddingOperation,
-    deployment: &Deployment,
-) -> Result<PreparedRequest, OperationError> {
-    let input: Json = convert(&embedding.request.input)?;
-    let mut requested: Object = convert(&embedding.request)?;
-    requested.shift_remove("model");
-    requested.shift_remove("input");
-    let optional = ovhcloud::map_openai_params(&requested, Object::new());
-    let body = ovhcloud::transform_embedding_request(&embedding.model, &input, &optional);
-    let url = ovhcloud::complete_url(Some(&deployment.api_base));
-    let headers =
-        ovhcloud::validate_environment(&OpenAiHeaders::new(), deployment.api_key.as_ref(), None);
-    embedding_request(
-        deployment,
-        &embedding.request.model,
-        &url,
-        &headers,
-        serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
-    )
+    let (body, url, headers) = if provider == ProviderId::Sambanova {
+        let input: serde_json::Value = convert(&embedding.request.input)?;
+        let mut requested: OpenAiObject = convert(&embedding.request)?;
+        requested.remove("model");
+        requested.remove("input");
+        let optional = sambanova_embedding::map_openai_params(&requested, OpenAiObject::new());
+        let body =
+            sambanova_embedding::transform_embedding_request(&embedding.model, &input, &optional);
+        let url =
+            sambanova_embedding::get_complete_url(Some(&deployment.api_base)).map_err(rejected)?;
+        let headers = sambanova_embedding::validate_environment(
+            &OpenAiHeaders::new(),
+            deployment.api_key.as_ref(),
+            None,
+        );
+        (
+            serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
+            url,
+            headers,
+        )
+    } else {
+        let input: Json = convert(&embedding.request.input)?;
+        let mut requested: Object = convert(&embedding.request)?;
+        requested.shift_remove("model");
+        requested.shift_remove("input");
+        let optional = ovhcloud::map_openai_params(&requested, Object::new());
+        let body = ovhcloud::transform_embedding_request(&embedding.model, &input, &optional);
+        let url = ovhcloud::complete_url(Some(&deployment.api_base));
+        let headers = ovhcloud::validate_environment(
+            &OpenAiHeaders::new(),
+            deployment.api_key.as_ref(),
+            None,
+        );
+        (
+            serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
+            url,
+            headers,
+        )
+    };
+    embedding_request(deployment, &embedding.request.model, &url, &headers, body)
 }
 
 fn embedding_request(

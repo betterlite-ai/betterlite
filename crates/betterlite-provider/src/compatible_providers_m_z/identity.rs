@@ -4,13 +4,13 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::{
     environment::EnvironmentLookup as DefaultsEnvironment,
-    model::{DefaultsProvider, ProviderDefaultsRequest},
+    model::{DefaultsProvider, ProviderDefaultsRequest, ResolvedProvider as KnownResolved},
     policies::ProviderPolicies,
     resolve::resolve_provider_defaults,
 };
 use betterlite_models::provider_defaults_b::{
     environment::EnvironmentLookup as OtherDefaultsEnvironment, globals::GlobalCredentials,
-    model::ProviderDefaultsRequest as OtherRequest,
+    model::ProviderDefaultsRequest as OtherRequest, model::ResolvedProvider as OtherResolved,
     resolve::resolve_provider_defaults as resolve_other,
 };
 use secrecy::{ExposeSecret as _, SecretString};
@@ -58,6 +58,70 @@ impl OtherDefaultsEnvironment for Environment<'_> {
     }
 }
 
+struct Lookup<'a> {
+    deployment: &'a Deployment,
+    explicit_base: Option<&'a str>,
+    settings: &'a Settings,
+    environment: Environment<'a>,
+    purpose: Purpose,
+}
+
+impl Lookup<'_> {
+    fn request_parts(&self) -> (String, Option<String>, Option<SecretString>) {
+        (
+            self.deployment.model.clone(),
+            self.explicit_base.map(str::to_owned),
+            self.deployment.api_key.clone(),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Resolved {
+    base: Option<String>,
+    key: Option<SecretString>,
+}
+
+impl From<KnownResolved> for Resolved {
+    fn from(value: KnownResolved) -> Self {
+        Self {
+            base: value.api_base,
+            key: value.api_key,
+        }
+    }
+}
+
+impl From<OtherResolved> for Resolved {
+    fn from(value: OtherResolved) -> Self {
+        Self {
+            base: value.api_base,
+            key: value.api_key,
+        }
+    }
+}
+
+enum Host {
+    Maritalk,
+    Nadir,
+    Ovhcloud,
+    Embedding(ProviderId),
+    Other(ProviderId),
+}
+
+fn host_of(provider: ProviderId, purpose: Purpose) -> Host {
+    match provider {
+        ProviderId::Maritalk => Host::Maritalk,
+        ProviderId::Nadir => Host::Nadir,
+        ProviderId::Ovhcloud => Host::Ovhcloud,
+        ProviderId::Nebius | ProviderId::Wandb | ProviderId::Sambanova
+            if purpose == Purpose::Embedding =>
+        {
+            Host::Embedding(provider)
+        }
+        _rest => Host::Other(provider),
+    }
+}
+
 pub(super) fn effective_deployment(
     provider: ProviderId,
     deployment: &Deployment,
@@ -67,16 +131,17 @@ pub(super) fn effective_deployment(
     let explicit_base = (deployment.api_base != OPENAI_DEFAULT_BASE)
         .then(|| deployment.api_base.clone())
         .filter(|base| !base.is_empty());
-    let (base, key) = resolve(
-        provider,
+    let lookup = Lookup {
         deployment,
-        explicit_base.as_deref(),
+        explicit_base: explicit_base.as_deref(),
         settings,
+        environment: Environment(settings),
         purpose,
-    );
+    };
+    let resolved = host_resolution(host_of(provider, purpose), &lookup);
     let mut effective = deployment.clone();
-    effective.api_key = key;
-    if let Some(base) = base {
+    effective.api_key = resolved.key;
+    if let Some(base) = resolved.base {
         if let Ok(endpoint) = Url::parse(&gpt_complete_url(Some(&base))) {
             effective.endpoint = endpoint;
         }
@@ -87,155 +152,99 @@ pub(super) fn effective_deployment(
     Ok(effective)
 }
 
-fn resolve(
-    provider: ProviderId,
-    deployment: &Deployment,
-    explicit_base: Option<&str>,
-    settings: &Settings,
-    purpose: Purpose,
-) -> (Option<String>, Option<SecretString>) {
-    let environment = Environment(settings);
-    if provider == ProviderId::Maritalk {
-        return (
-            host_base(
-                explicit_base,
-                settings,
-                &environment,
-                "MARITALK_API_BASE",
-                MARITALK_DEFAULT_BASE,
+fn host_resolution(host: Host, lookup: &Lookup<'_>) -> Resolved {
+    match host {
+        Host::Maritalk => Resolved {
+            base: host_base(lookup, "MARITALK_API_BASE", MARITALK_DEFAULT_BASE),
+            key: named_key(
+                lookup,
+                lookup.settings.maritalk_key.as_ref(),
+                "MARITALK_API_KEY",
             ),
-            maritalk_key(deployment, settings, &environment),
-        );
+        },
+        Host::Nadir => Resolved {
+            base: host_base(lookup, "NADIR_API_BASE", NADIR_DEFAULT_BASE),
+            key: lookup.deployment.api_key.clone(),
+        },
+        Host::Ovhcloud => Resolved {
+            base: host_base(lookup, "OVHCLOUD_API_BASE", OVHCLOUD_DEFAULT_BASE),
+            key: ovhcloud_key(lookup),
+        },
+        Host::Embedding(provider) => {
+            let (default_base, base_variable, key_variable) = embedding_names(provider);
+            Resolved {
+                base: host_base(lookup, base_variable, default_base),
+                key: named_key(
+                    lookup,
+                    lookup.settings.common.api_key.as_ref(),
+                    key_variable,
+                ),
+            }
+        }
+        Host::Other(provider) => standard_resolution(provider, lookup),
     }
-    if provider == ProviderId::Nadir {
-        return (
-            host_base(
-                explicit_base,
-                settings,
-                &environment,
-                "NADIR_API_BASE",
-                NADIR_DEFAULT_BASE,
-            ),
-            deployment.api_key.clone(),
-        );
-    }
-    if provider == ProviderId::Ovhcloud {
-        return (
-            host_base(
-                explicit_base,
-                settings,
-                &environment,
-                "OVHCLOUD_API_BASE",
-                OVHCLOUD_DEFAULT_BASE,
-            ),
-            ovhcloud_key(deployment, settings, &environment, purpose),
-        );
-    }
-    if matches!(
-        provider,
-        ProviderId::Nebius | ProviderId::Wandb | ProviderId::Sambanova
-    ) && purpose == Purpose::Embedding
-    {
-        let default_base = if provider == ProviderId::Nebius {
-            NEBIUS_DEFAULT_BASE
-        } else if provider == ProviderId::Wandb {
-            WANDB_DEFAULT_BASE
-        } else {
-            SAMBANOVA_DEFAULT_BASE
-        };
-        let base_variable = if provider == ProviderId::Nebius {
-            "NEBIUS_API_BASE"
-        } else if provider == ProviderId::Wandb {
-            "WANDB_API_BASE"
-        } else {
-            "SAMBANOVA_API_BASE"
-        };
-        let key_variable = if provider == ProviderId::Nebius {
-            "NEBIUS_API_KEY"
-        } else if provider == ProviderId::Wandb {
-            "WANDB_API_KEY"
-        } else {
-            "SAMBANOVA_API_KEY"
-        };
-        let base = explicit_base
-            .map(ToOwned::to_owned)
-            .or_else(|| settings.common.api_base.clone())
-            .or_else(|| EnvironmentLookup::lookup(environment, base_variable))
-            .unwrap_or_else(|| default_base.to_owned());
-        let key = deployment
-            .api_key
-            .clone()
-            .or_else(|| settings.common.api_key.clone())
-            .or_else(|| {
-                EnvironmentLookup::lookup(environment, key_variable).map(SecretString::from)
-            });
-        return (Some(base), key);
-    }
-    standard_resolution(provider, deployment, explicit_base, settings, &environment)
 }
 
-fn host_base(
-    explicit_base: Option<&str>,
-    settings: &Settings,
-    environment: &Environment<'_>,
-    variable: &str,
-    default_base: &str,
-) -> Option<String> {
-    explicit_base
-        .map(ToOwned::to_owned)
-        .or_else(|| settings.common.api_base.clone())
-        .or_else(|| EnvironmentLookup::lookup(environment, variable))
-        .or_else(|| Some(default_base.to_owned()))
+fn embedding_names(provider: ProviderId) -> (&'static str, &'static str, &'static str) {
+    match provider {
+        ProviderId::Nebius => (NEBIUS_DEFAULT_BASE, "NEBIUS_API_BASE", "NEBIUS_API_KEY"),
+        ProviderId::Wandb => (WANDB_DEFAULT_BASE, "WANDB_API_BASE", "WANDB_API_KEY"),
+        _rest => (
+            SAMBANOVA_DEFAULT_BASE,
+            "SAMBANOVA_API_BASE",
+            "SAMBANOVA_API_KEY",
+        ),
+    }
 }
 
-fn maritalk_key(
-    deployment: &Deployment,
-    settings: &Settings,
-    environment: &Environment<'_>,
-) -> Option<SecretString> {
-    deployment
+fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
+    let (model, api_base, api_key) = lookup.request_parts();
+    let resolved = if is_other_defaults(provider) {
+        resolve_other(
+            OtherRequest {
+                provider,
+                model,
+                api_base,
+                api_key,
+            },
+            &globals(lookup.settings),
+            &lookup.environment,
+        )
+        .ok()
+        .map(Resolved::from)
+    } else {
+        resolve_provider_defaults(
+            ProviderDefaultsRequest {
+                provider: DefaultsProvider::Known(provider),
+                model,
+                api_base,
+                api_key,
+            },
+            &lookup.environment,
+            &JSONProviderRegistry::load(),
+            &ProviderPolicies::default(),
+        )
+        .ok()
+        .map(Resolved::from)
+    };
+    let resolved = resolved.unwrap_or_default();
+    Resolved {
+        base: resolved.base,
+        key: resolved.key.or_else(|| fallback_key(lookup.settings)),
+    }
+}
+
+fn fallback_key(settings: &Settings) -> Option<SecretString> {
+    settings
+        .common
         .api_key
         .clone()
-        .or_else(|| settings.maritalk_key.clone())
-        .or_else(|| {
-            EnvironmentLookup::lookup(environment, "MARITALK_API_KEY").map(SecretString::from)
-        })
-        .or_else(|| settings.common.api_key.clone())
+        .or_else(|| settings.common.openai_key.clone())
+        .or_else(|| settings.common.openai_api_key.clone())
 }
 
-fn ovhcloud_key(
-    deployment: &Deployment,
-    settings: &Settings,
-    environment: &Environment<'_>,
-    purpose: Purpose,
-) -> Option<SecretString> {
-    if purpose == Purpose::Embedding {
-        return deployment
-            .api_key
-            .clone()
-            .or_else(|| settings.common.api_key.clone())
-            .or_else(|| {
-                EnvironmentLookup::lookup(environment, "OVHCLOUD_API_KEY").map(SecretString::from)
-            });
-    }
-    deployment
-        .api_key
-        .clone()
-        .or_else(|| settings.ovhcloud_key.clone())
-        .or_else(|| {
-            EnvironmentLookup::lookup(environment, "OVHCLOUD_API_KEY").map(SecretString::from)
-        })
-        .or_else(|| settings.common.api_key.clone())
-}
-
-fn standard_resolution(
-    provider: ProviderId,
-    deployment: &Deployment,
-    explicit_base: Option<&str>,
-    settings: &Settings,
-    environment: &Environment<'_>,
-) -> (Option<String>, Option<SecretString>) {
-    let resolved = if matches!(
+fn is_other_defaults(provider: ProviderId) -> bool {
+    matches!(
         provider,
         ProviderId::Zai
             | ProviderId::Novita
@@ -244,42 +253,48 @@ fn standard_resolution(
             | ProviderId::V0
             | ProviderId::Morph
             | ProviderId::Wandb
-    ) {
-        resolve_other(
-            OtherRequest {
-                provider,
-                model: deployment.model.clone(),
-                api_base: explicit_base.map(str::to_owned),
-                api_key: deployment.api_key.clone(),
-            },
-            &GlobalCredentials {
-                api_key: settings.common.api_key.clone(),
-                api_base: settings.common.api_base.clone(),
-                ..GlobalCredentials::default()
-            },
-            environment,
-        )
-        .ok()
-        .map_or((None, None), |value| (value.api_base, value.api_key))
-    } else {
-        resolve_provider_defaults(
-            ProviderDefaultsRequest {
-                provider: DefaultsProvider::Known(provider),
-                model: deployment.model.clone(),
-                api_base: explicit_base.map(str::to_owned),
-                api_key: deployment.api_key.clone(),
-            },
-            environment,
-            &JSONProviderRegistry::load(),
-            &ProviderPolicies::default(),
-        )
-        .ok()
-        .map_or((None, None), |value| (value.api_base, value.api_key))
+    )
+}
+
+fn globals(settings: &Settings) -> GlobalCredentials {
+    GlobalCredentials {
+        api_key: settings.common.api_key.clone(),
+        api_base: settings.common.api_base.clone(),
+        xai_key: None,
+        inception_key: None,
+        lemonade_key: None,
+    }
+}
+
+fn host_base(lookup: &Lookup<'_>, variable: &str, default_base: &str) -> Option<String> {
+    lookup
+        .explicit_base
+        .map(ToOwned::to_owned)
+        .or_else(|| lookup.settings.common.api_base.clone())
+        .or_else(|| EnvironmentLookup::lookup(&lookup.environment, variable))
+        .or_else(|| Some(default_base.to_owned()))
+}
+
+fn named_key(
+    lookup: &Lookup<'_>,
+    named: Option<&SecretString>,
+    variable: &str,
+) -> Option<SecretString> {
+    lookup
+        .deployment
+        .api_key
+        .clone()
+        .or_else(|| named.cloned())
+        .or_else(|| {
+            EnvironmentLookup::lookup(&lookup.environment, variable).map(SecretString::from)
+        })
+        .or_else(|| lookup.settings.common.api_key.clone())
+}
+
+fn ovhcloud_key(lookup: &Lookup<'_>) -> Option<SecretString> {
+    let named = match lookup.purpose {
+        Purpose::Chat => lookup.settings.ovhcloud_key.as_ref(),
+        Purpose::Embedding => lookup.settings.common.api_key.as_ref(),
     };
-    let key = resolved
-        .1
-        .or_else(|| settings.common.api_key.clone())
-        .or_else(|| settings.common.openai_key.clone())
-        .or_else(|| settings.common.openai_api_key.clone());
-    (resolved.0, key)
+    named_key(lookup, named, "OVHCLOUD_API_KEY")
 }

@@ -85,8 +85,7 @@ pub(super) fn prepare(
         &reasoning,
         listed.call_drop,
     )?;
-    // the router passes stream=false for a buffered call, every M to Z host lists stream among its
-    // supported params, and openai_like (Maritalk) always writes the flag
+    // the router passes stream=false for buffered calls and openai_like always writes the flag
     body.insert(String::from("stream"), Json::Bool(stream));
     flatten_extra(&mut body)?;
     let prepared = Box::new(PreparedChat {

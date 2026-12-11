@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as CallJson;

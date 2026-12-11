@@ -8,7 +8,7 @@ use http::HeaderMap;
 use crate::operation::OperationError;
 
 // A leaf's own error keeps its text but answers as a request error, the way LiteLLM's mappers raise.
-pub(super) fn rejected(error: impl std::fmt::Display) -> OperationError {
+pub(super) fn rejected<E: std::fmt::Display>(error: E) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode {
             source: serde_json::Error::io(IoError::other(error.to_string())),
@@ -16,7 +16,7 @@ pub(super) fn rejected(error: impl std::fmt::Display) -> OperationError {
     }
 }
 
-pub(super) fn encoding(error: impl std::fmt::Display) -> OperationError {
+pub(super) fn encoding<E: std::fmt::Display>(error: E) -> OperationError {
     OperationError::Encode {
         source: serde_json::Error::io(IoError::other(error.to_string())),
     }

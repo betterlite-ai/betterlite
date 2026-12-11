@@ -87,15 +87,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         &self,
         request: &ExtraBodyRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        if self.json_provider == Some(ProviderId::Sail) {
-            return sail_extra_body(
-                request.extra_body,
-                request.request,
-                request.model,
-                request.params,
-            );
-        }
-        Ok(request.extra_body.clone())
+        extra_body_for(self.json_provider, request)
     }
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
@@ -139,4 +131,19 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             status_code_is_synthesized: false,
         }
     }
+}
+
+fn extra_body_for(
+    provider: Option<ProviderId>,
+    request: &ExtraBodyRequest<'_>,
+) -> Result<Object, ConfigFailure> {
+    if provider == Some(ProviderId::Sail) {
+        return sail_extra_body(
+            request.extra_body,
+            request.request,
+            request.model,
+            request.params,
+        );
+    }
+    Ok(request.extra_body.clone())
 }

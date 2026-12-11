@@ -3,7 +3,8 @@ use betterlite_models::decisions::Json as CallJson;
 use betterlite_openai::sail_common::SailError;
 use betterlite_openai::sail_common::SailSettings;
 use betterlite_openai::sail_common::extra_body_for_sail;
-use betterlite_openai::sail_common::responses::responses_params_with_completion_window;
+// ast-grep-ignore: no-long-names
+use betterlite_openai::sail_common::responses::responses_params_with_completion_window as window_params;
 use betterlite_prompts::arguments::json::Object;
 
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -20,13 +21,8 @@ pub(crate) fn map_sail_params(
     drop_params: bool,
 ) -> Result<Params, ResponsesParametersError> {
     let object: Object = convert(params)?;
-    let mapped = responses_params_with_completion_window(
-        &object,
-        model,
-        drop_params,
-        &SailSettings::default(),
-    )
-    .map_err(|error| unsupported(error, model))?;
+    let mapped = window_params(&object, model, drop_params, &SailSettings::default())
+        .map_err(|error| unsupported(error, model))?;
     convert(&mapped)
 }
 

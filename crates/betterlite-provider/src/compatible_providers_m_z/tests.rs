@@ -48,47 +48,45 @@ fn prepared(slug: &str, operation: &OperationRequest, deployment: &Deployment) -
         .unwrap()
 }
 
-fn chat(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+fn chat_operation(deployment: &Deployment, body: &str) -> ChatOperation {
+    ChatOperation {
         model: deployment.model.clone(),
         request: serde_json::from_str(body).unwrap(),
         control: ControlOptions::default(),
-    }));
-    let PreparedRequest::Chat(chat) = prepared(slug, &operation, deployment) else {
-        panic!("the {slug} chat request prepared as something else");
-    };
-    *chat
+    }
 }
 
-fn stream(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
-    let operation = OperationRequest::Stream(Box::new(ChatOperation {
+fn chat(slug: &str, deployment: &Deployment, body: &str, streaming: bool) -> PreparedChat {
+    let operation = chat_operation(deployment, body);
+    let request = if streaming {
+        OperationRequest::Stream(Box::new(operation))
+    } else {
+        OperationRequest::Chat(Box::new(operation))
+    };
+    let sent = prepared(slug, &request, deployment);
+    let (PreparedRequest::Chat(result) | PreparedRequest::Stream(result)) = sent else {
+        panic!("the {slug} chat request prepared as something else");
+    };
+    *result
+}
+
+fn embedding_operation(deployment: &Deployment, body: &str) -> EmbeddingOperation {
+    EmbeddingOperation {
         model: deployment.model.clone(),
         request: serde_json::from_str(body).unwrap(),
-        control: ControlOptions::default(),
-    }));
-    let PreparedRequest::Stream(chat) = prepared(slug, &operation, deployment) else {
-        panic!("the {slug} stream request prepared as something else");
-    };
-    *chat
+    }
 }
 
 fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
-    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
-        model: deployment.model.clone(),
-        request: serde_json::from_str(body).unwrap(),
-    }));
-    let PreparedRequest::Embedding(prepared) = prepared(slug, &operation, deployment) else {
+    let operation = OperationRequest::Embedding(Box::new(embedding_operation(deployment, body)));
+    let PreparedRequest::Embedding(embedded) = prepared(slug, &operation, deployment) else {
         panic!("the {slug} embedding request prepared as something else");
     };
-    *prepared
+    *embedded
 }
 
 fn chat_error(slug: &str, deployment: &Deployment, body: &str) -> OperationError {
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: deployment.model.clone(),
-        request: serde_json::from_str(body).unwrap(),
-        control: ControlOptions::default(),
-    }));
+    let operation = OperationRequest::Chat(Box::new(chat_operation(deployment, body)));
     Compatible::from_slug(slug)
         .unwrap()
         .prepare(&operation, deployment, &catalog())
@@ -202,6 +200,7 @@ fn maritalk_setting_key_beats_environment_and_keeps_stream_flag() {
         "maritalk",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
     );
     assert_eq!(
         prepared.http.url.as_str(),
@@ -228,6 +227,7 @@ fn maritalk_explicit_key_and_base_win() {
         "maritalk",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
     );
     assert_eq!(
         prepared.http.url.as_str(),
@@ -261,6 +261,7 @@ fn maritalk_ignores_litellm_headers() {
         "maritalk",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
     );
     assert!(prepared.http.headers.get("x-tenant").is_none());
     assert_eq!(
@@ -280,6 +281,7 @@ fn maritalk_runs_the_generic_openai_content_transform() {
         "maritalk",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}],"tool_choice":"auto"}"#,
+        false,
     );
     let prepared_body = body(&prepared);
     let messages = list(prepared_body.get("messages"));
@@ -298,6 +300,7 @@ fn nadir_base_from_environment_and_headers_from_litellm() {
         "nadir",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
     );
     assert_eq!(
         prepared.http.url.as_str(),
@@ -322,6 +325,7 @@ fn nadir_context_headers_replace_litellm_headers() {
         "nadir",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-context":"context"}}"#,
+        false,
     );
     assert_eq!(prepared.http.headers.get("x-context").unwrap(), "context");
     assert!(prepared.http.headers.get("x-tenant").is_none());
@@ -345,6 +349,7 @@ fn ovhcloud_chat_prefers_its_own_key_and_context_headers_only() {
         "ovhcloud",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-context":"context"}}"#,
+        false,
     );
     assert_eq!(
         prepared.http.url.as_str(),
@@ -376,6 +381,7 @@ fn novita_requires_its_key_and_marks_its_source() {
         "novita",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
     );
     assert_eq!(
         prepared.http.headers.get("authorization").unwrap(),
@@ -398,6 +404,7 @@ fn zai_keeps_cache_control() {
         "zai",
         &selected,
         r#"{"messages":[{"role":"system","content":"You are helpful.","cache_control":{"type":"ephemeral"}},{"role":"user","content":[{"type":"text","text":"Hello","cache_control":{"type":"ephemeral"}}]}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string","pattern":"\\p{Cc}"}}}},"cache_control":{"type":"ephemeral"}}]}"#,
+        false,
     );
     let body = body(&prepared);
     let messages = list(body.get("messages"));
@@ -423,6 +430,7 @@ fn sambanova_flattens_message_content_lists() {
         "sambanova",
         &selected,
         r#"{"messages":[{"role":"user","content":[{"type":"text","text":"Hello"},{"type":"text","text":" world"}]}],"max_completion_tokens":16}"#,
+        false,
     );
     let body = body(&prepared);
     let messages = list(body.get("messages"));
@@ -445,6 +453,7 @@ fn sail_translates_service_tier_and_flattens_extra_body() {
         "sail",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}],"service_tier":"flex","extra_body":{"custom":"value","metadata":{"trace":"t"}}}"#,
+        false,
     );
     let body = body(&prepared);
     assert!(body.get("service_tier").is_none());
@@ -469,6 +478,7 @@ fn moonshot_turns_required_tool_choice_into_a_message() {
         "moonshot",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}"#,
+        false,
     );
     let body = body(&prepared);
     assert!(body.get("tool_choice").is_none());
@@ -488,10 +498,11 @@ fn maritalk_stream_request_prepares_a_stream() {
         &[],
         r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
     );
-    let prepared = stream(
+    let prepared = chat(
         "maritalk",
         &selected,
         r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        true,
     );
     assert_eq!(body(&prepared).get("stream"), Some(&Json::Bool(true)));
 }
@@ -503,10 +514,11 @@ fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
         &[],
         r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
     );
-    let prepared = stream(
+    let prepared = chat(
         "maritalk",
         &maritalk,
         r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        true,
     );
     let prepared_body = body(&prepared);
     let options = object(&prepared_body["stream_options"]);
@@ -516,10 +528,11 @@ fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
         &[],
         r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#,
     );
-    let prepared = stream(
+    let prepared = chat(
         "morph",
         &morph,
         r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        true,
     );
     assert!(body(&prepared).get("stream_options").is_none());
 }
