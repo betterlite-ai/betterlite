@@ -13,7 +13,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth_context;
 use crate::error_body::AuthenticationFailure;
-use crate::state::ServerState;
+use crate::state::{ServerState, auth_key_lookup::Slot};
 
 use super::master_database_auth;
 
@@ -69,10 +69,9 @@ pub(crate) fn authenticator_for(extensions: &Extensions) -> Option<Arc<dyn KeyAu
         .get::<Arc<dyn KeyAuthenticator>>()
         .map(Arc::clone)
         .or_else(|| {
-            extensions
-                .get::<Arc<ServerState>>()?
-                .auth_key_lookup
-                .authenticator()
+            let state = extensions.get::<Arc<ServerState>>()?;
+            Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.authenticator))
         })
 }
 
