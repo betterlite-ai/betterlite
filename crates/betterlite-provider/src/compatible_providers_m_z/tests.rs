@@ -25,7 +25,7 @@ use std::sync::Arc;
 #[case::v0("v0")]
 #[case::wandb("wandb")]
 #[case::zai("zai")]
-#[case::llama("llama")]
+#[case::meta_llama("meta_llama")]
 #[case::sambanova("sambanova")]
 #[case::sail("sail")]
 fn registers_compatible_hosts(#[case] slug: &str) {

@@ -13,7 +13,7 @@ impl Compatible {
         "v0",
         "wandb",
         "zai",
-        "llama",
+        "meta_llama",
         "sambanova",
     ];
 }
