@@ -25,12 +25,13 @@ use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest, EncodingFor
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonObject};
 use betterlite_prompts::arguments::json::{Json, Object as StudioObject};
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
+use betterlite_vertex::google_count_tokens::transport::CountTransport;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
+use betterlite_vertex::studio_identity::models::ModelsTransport;
 use betterlite_vertex::studio_image_generation::settings::{
     DEFAULT_API_BASE, Settings as ImageSettings,
 };
-use betterlite_vertex::studio_interactions::credentials::{RequestHeaders, StudioParams};
-use betterlite_vertex::studio_interactions::urls::Lifecycle;
+use betterlite_vertex::studio_interactions::credentials::RequestHeaders;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -41,11 +42,12 @@ use super::native::agents;
 use super::native::content;
 use super::native::guardrails;
 use super::native::image::GeminiImages;
-use super::native::interactions::GeminiInteractions;
 use super::native::transcription::{GeminiTranscription, TranscriptionCall, TranscriptionRequest};
 use super::native::unbuilt::UnbuiltOperation;
 use super::native::video;
 use super::{Gemini, GeminiRequest};
+
+mod native_families;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
@@ -55,6 +57,7 @@ use crate::vertex_dispatch::gemini::studio_capability;
 
 const BATCH_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]},{"values":[0.3,0.4]}]}"#;
 const ONE_EMBEDDING_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
+const REJECTED_KEY_REPLY: &str = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
 
 fn secret(text: &str) -> SecretString {
     SecretString::from(text)
@@ -111,13 +114,19 @@ fn unsupported_names(error: OperationError) -> Vec<String> {
 
 struct Capture {
     request: Mutex<Option<OutboundRequest>>,
+    status: u16,
     body: Vec<u8>,
 }
 
 impl Capture {
     fn new(body: &str) -> Self {
+        Self::with_status(200, body)
+    }
+
+    fn with_status(status: u16, body: &str) -> Self {
         Self {
             request: Mutex::new(None),
+            status,
             body: body.as_bytes().to_vec(),
         }
     }
@@ -129,16 +138,32 @@ impl Capture {
             .take()
             .unwrap()
     }
+
+    fn reply(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        *self.request.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
+        Ok(UpstreamResponse {
+            status: self.status,
+            headers: HeaderMap::new(),
+            body: self.body.clone(),
+        })
+    }
 }
 
 impl EmbeddingTransport for Capture {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        *self.request.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
-        Ok(UpstreamResponse {
-            status: 200,
-            headers: HeaderMap::new(),
-            body: self.body.clone(),
-        })
+        self.reply(request)
+    }
+}
+
+impl CountTransport for Capture {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        self.reply(request)
+    }
+}
+
+impl ModelsTransport for Capture {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        self.reply(request)
     }
 }
 
@@ -169,8 +194,8 @@ fn assert_batch_wire(captured: &OutboundRequest) {
         header(&captured.headers, "content-type"),
         "application/json; charset=utf-8"
     );
-    // LiteLLM's gemini branch passes no timeout, so the async handler's 600 second read applies
-    assert_eq!(captured.deadline, Duration::from_secs(600));
+    // LiteLLM's gemini branch leaves batch_embeddings' own 300 second timeout in place
+    assert_eq!(captured.deadline, Duration::from_secs(300));
 }
 
 fn assert_batch_body(body: &JsonObject) {
@@ -324,6 +349,152 @@ fn studio_embeddings_drop_unsupported_params_when_litellm_drops_them() {
     let mut dropping = deployment(None, "");
     dropping.global_drop_params = true;
     embedding::prepare(&embedding_operation(request), &dropping).unwrap();
+}
+
+// The provider copy keeps task_type, taskType and title, and task_type maps over taskType in the batch filter.
+#[tokio::test]
+async fn studio_embeddings_carry_the_provider_specific_parameters() {
+    let capture = Capture::new(ONE_EMBEDDING_REPLY);
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request.dimensions = Some(8);
+    request.passthrough.insert(
+        String::from("task_type"),
+        serde_json::json!("RETRIEVAL_DOCUMENT"),
+    );
+    request.passthrough.insert(
+        String::from("taskType"),
+        serde_json::json!("CLASSIFICATION"),
+    );
+    request
+        .passthrough
+        .insert(String::from("title"), serde_json::json!("a note"));
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    embedding::run_with(&prepared, &capture).await.unwrap();
+
+    let body = json_body(&capture.take());
+    let first = body.get("requests").unwrap().as_array().unwrap()[0]
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(first.get("outputDimensionality").unwrap().as_u64(), Some(8));
+    assert_eq!(
+        first.get("taskType").unwrap().as_str(),
+        Some("RETRIEVAL_DOCUMENT")
+    );
+    assert_eq!(first.get("title").unwrap().as_str(), Some("a note"));
+}
+
+// main.py merges headers and then extra_headers, and the batch handler puts them over the auth headers.
+#[tokio::test]
+async fn studio_embeddings_forward_the_callers_headers() {
+    let capture = Capture::new(ONE_EMBEDDING_REPLY);
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request.passthrough.insert(
+        String::from("headers"),
+        serde_json::json!({"x-scope": "base", "x-kept": "yes"}),
+    );
+    request.passthrough.insert(
+        String::from("extra_headers"),
+        serde_json::json!({"x-scope": "extra"}),
+    );
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    embedding::run_with(&prepared, &capture).await.unwrap();
+
+    let captured = capture.take();
+    assert_eq!(header(&captured.headers, "x-scope"), "extra");
+    assert_eq!(header(&captured.headers, "x-kept"), "yes");
+    assert_eq!(header(&captured.headers, "x-goog-api-key"), "studio-key");
+}
+
+// A call-level drop_params reaches the shared policy and clears the unsupported user parameter.
+#[test]
+fn studio_embeddings_honor_a_call_level_drop_params() {
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request.user = Some(String::from("me"));
+    request
+        .passthrough
+        .insert(String::from("drop_params"), serde_json::json!(true));
+    embedding::prepare(&embedding_operation(request), &deployment(None, "")).unwrap();
+}
+
+// A deployment's additional_drop_params removes dimensions before the mapping, so no outputDimensionality is sent.
+#[test]
+fn studio_embeddings_honor_a_deployment_additional_drop_params() {
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request.dimensions = Some(8);
+    let mut dropping = deployment(None, "");
+    dropping.additional_drop_params = vec![String::from("dimensions")];
+    let prepared = embedding::prepare(&embedding_operation(request), &dropping).unwrap();
+    assert!(prepared.optional_params.is_empty());
+}
+
+// A deployment's additional_drop_params keeps the unsupported names from failing the call.
+#[test]
+fn a_deployment_dropped_user_does_not_fail_the_unsupported_check() {
+    let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    request.user = Some(String::from("me"));
+    let mut dropping = deployment(None, "");
+    dropping.additional_drop_params = vec![String::from("user")];
+    embedding::prepare(&embedding_operation(request), &dropping).unwrap();
+}
+
+// The 400 text carries "API key not valid.", which _map_vertex_exception answers as a 401 authentication error.
+#[tokio::test]
+async fn a_rejected_studio_key_is_classified_as_authentication() {
+    let capture = Capture::with_status(400, REJECTED_KEY_REPLY);
+    let request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    let error = embedding::run_with(&prepared, &capture).await.unwrap_err();
+    let OperationError::Provider { response } = error else {
+        panic!("a rejected Studio call must stay a provider error");
+    };
+    assert_eq!(response.status, 401);
+}
+
+// A status the shared vertex mapper leaves unclassified answers 500, as B1341's error comment specifies.
+#[tokio::test]
+async fn an_unclassified_studio_status_falls_back_to_500() {
+    let capture = Capture::with_status(418, "teapot");
+    let request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    let error = embedding::run_with(&prepared, &capture).await.unwrap_err();
+    let OperationError::Provider { response } = error else {
+        panic!("a rejected Studio call must stay a provider error");
+    };
+    assert_eq!(response.status, 500);
+}
+
+// A 400 without a mapped phrase keeps its status, as _map_vertex_exception's status branch does.
+#[tokio::test]
+async fn a_plain_studio_bad_request_keeps_its_status() {
+    let capture = Capture::with_status(400, r#"{"error":{"message":"bad argument"}}"#);
+    let request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    let prepared = embedding::prepare(
+        &embedding_operation(request),
+        &deployment(Some("studio-key"), ""),
+    )
+    .unwrap();
+    let error = embedding::run_with(&prepared, &capture).await.unwrap_err();
+    let OperationError::Provider { response } = error else {
+        panic!("a rejected Studio call must stay a provider error");
+    };
+    assert_eq!(response.status, 400);
 }
 
 #[test]
@@ -687,75 +858,6 @@ fn transcription_lists_litellms_supported_params_and_subtitle_support() {
         ]
     );
     const { assert!(GeminiTranscription::SUPPORTS_SUBTITLE_SYNTHESIS) };
-}
-
-#[test]
-fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
-    let adapter = GeminiInteractions {
-        settings: transcription_settings(),
-    };
-    let params = StudioParams {
-        api_key: Some(secret("studio-key")),
-    };
-    let caller = IndexMap::new();
-    let create = adapter.create(&caller, None, true, &params).unwrap();
-    assert_eq!(
-        create.url,
-        "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
-    );
-    assert_studio_headers(&create.headers);
-    let cancel = adapter
-        .lifecycle(Lifecycle::Cancel, "int_1", &caller, None, &params)
-        .unwrap();
-    assert_eq!(
-        cancel.url,
-        "https://generativelanguage.googleapis.com/v1beta/interactions/int_1:cancel"
-    );
-}
-
-#[test]
-fn interactions_without_a_key_answer_the_studio_missing_key_error() {
-    let adapter = GeminiInteractions::default();
-    let caller = IndexMap::new();
-    let error = adapter
-        .create(&caller, None, false, &StudioParams::default())
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Google API key is required. Set GOOGLE_API_KEY or GEMINI_API_KEY environment variable."
-    );
-}
-
-#[test]
-fn interactions_project_the_upstream_headers_the_way_b206_reads_them() {
-    let adapter = GeminiInteractions::default();
-    let mut headers = IndexMap::new();
-    headers.insert(String::from("x-request-id"), String::from("req-1"));
-    headers.insert(
-        String::from("x-ratelimit-remaining-requests"),
-        String::from("9"),
-    );
-    let response = adapter
-        .decode(
-            200,
-            &headers,
-            br#"{"id":"int_1","object":"interaction","status":"completed"}"#,
-        )
-        .unwrap();
-    assert_eq!(response.record.id.as_deref(), Some("int_1"));
-    let projected = response.hidden_params.additional_headers.unwrap();
-    assert_eq!(
-        projected.get("llm_provider-x-request-id"),
-        Some(&Json::Text(String::from("req-1")))
-    );
-    assert_eq!(
-        projected.get("x-ratelimit-remaining-requests"),
-        Some(&Json::Text(String::from("9")))
-    );
-    assert_eq!(
-        projected.get("llm_provider-x-ratelimit-remaining-requests"),
-        Some(&Json::Text(String::from("9")))
-    );
 }
 
 // The native families are exported for later tasks; this reads one public item from each.

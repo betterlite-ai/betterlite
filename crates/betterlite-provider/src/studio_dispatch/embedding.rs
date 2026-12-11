@@ -4,24 +4,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_error::facts::ProviderErrorFacts;
+use betterlite_error::vertex_errors::map_vertex_exception;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::{Extra, Json};
-use betterlite_models::params::ParameterError;
-use betterlite_openai::embedding::{
-    EmbeddingInput as OpenAiEmbeddingInput, EmbeddingResponse, EmbeddingUsage, EncodingFormat,
-};
+use betterlite_models::decisions::Extra;
+use betterlite_openai::embedding::{EmbeddingResponse, EmbeddingUsage};
 use betterlite_openai::huggingface_rerank::TextTokenCounter as _;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use betterlite_vertex::endpoint_target::target::TargetProvider;
-use betterlite_vertex::gemini_embedding_call::call::{EmbeddingCall, Execution};
+use betterlite_vertex::gemini_embedding_call::call::{DEFAULT_TIMEOUT, EmbeddingCall, Execution};
 use betterlite_vertex::gemini_embedding_call::error::GeminiEmbeddingCallError;
 use betterlite_vertex::gemini_embedding_call::execute::{
     Clients, Dependencies, gemini_embedding_call,
 };
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
-use betterlite_vertex::gemini_embedding_records::input::{EmbeddingInput, InputEntry};
+use betterlite_vertex::gemini_embedding_records::input::EmbeddingInput;
 use betterlite_vertex::gemini_embedding_records::response::EmbeddingReply;
 use betterlite_vertex::gemini_embedding_records::usage::TextTokenCounter;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -29,10 +28,14 @@ use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture};
 use http::HeaderMap;
 use secrecy::SecretString;
 
+use self::params::{embedding_input, headers, optional_params, unsupported_params};
 use crate::model_hub_dispatch::tokens::Cl100k;
 use crate::operation::{EmbeddingOperation, OperationError, OperationResult};
 use crate::prepared::Upstream;
+use crate::prepared::body::{parameter_policy, request_fields};
 use crate::prepared::deployment::Deployment;
+
+mod params;
 
 // B1341's batchEmbedContents call, its input and settings, and the typed reply execute leaves for decode
 #[derive(Debug, Clone)]
@@ -53,77 +56,20 @@ pub(super) fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedEmbedding, OperationError> {
     let input = embedding_input(&operation.request.input, &operation.model)?;
-    unsupported_params(operation, deployment)?;
-    let mut optional_params = Extra::new();
-    if let Some(dimensions) = operation.request.dimensions {
-        optional_params.insert(
-            String::from("outputDimensionality"),
-            Json::Number(serde_json::Number::from(dimensions)),
-        );
-    }
-    // LiteLLM maps the input_type kwarg to task_type before the batch transform reads it
-    if let Some(task) = operation
-        .request
-        .passthrough
-        .get("input_type")
-        .and_then(|value| value.as_str())
-    {
-        optional_params.insert(String::from("task_type"), Json::Text(task.to_owned()));
-    }
+    let fields = request_fields(&operation.request, "embedding")?;
+    let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
+    unsupported_params(operation, &policy)?;
     Ok(PreparedEmbedding {
         model: operation.model.clone(),
         input,
-        optional_params,
+        optional_params: optional_params(&fields, operation.request.dimensions, &policy)?,
         api_key: deployment.api_key.clone(),
         api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
-        // LiteLLM's gemini branch passes no timeout, so the async handler's 600 read and 5 connect apply
-        timeout: None,
-        extra_headers: BTreeMap::new(),
+        // LiteLLM's gemini branch leaves batch_embeddings' own 300 second timeout in place
+        timeout: Some(DEFAULT_TIMEOUT),
+        extra_headers: headers(&fields)?,
         reply: Arc::new(Mutex::new(None)),
     })
-}
-
-// LiteLLM accepts only dimensions, pops encoding_format "float", and rejects the rest unless drop_params drops it.
-fn unsupported_params(
-    operation: &EmbeddingOperation,
-    deployment: &Deployment,
-) -> Result<(), OperationError> {
-    let mut names = Vec::new();
-    if operation.request.user.is_some() {
-        names.push(String::from("user"));
-    }
-    if operation.request.encoding_format == Some(EncodingFormat::Base64) {
-        names.push(String::from("encoding_format"));
-    }
-    if names.is_empty() || deployment.global_drop_params {
-        return Ok(());
-    }
-    Err(OperationError::Parameters {
-        source: ParameterError::Unsupported {
-            model: operation.model.clone(),
-            names,
-        },
-    })
-}
-
-fn embedding_input(
-    input: &OpenAiEmbeddingInput,
-    model: &str,
-) -> Result<EmbeddingInput, OperationError> {
-    match input {
-        OpenAiEmbeddingInput::Text(text) => Ok(EmbeddingInput::Text(text.clone())),
-        OpenAiEmbeddingInput::Texts(texts) => Ok(EmbeddingInput::Entries(
-            texts.iter().cloned().map(InputEntry::Text).collect(),
-        )),
-        OpenAiEmbeddingInput::Tokens(_) | OpenAiEmbeddingInput::TokenLists(_) => {
-            Err(OperationError::Parameters {
-                source: ParameterError::Unsupported {
-                    model: model.to_owned(),
-                    names: vec![String::from("input")],
-                },
-            })
-        }
-    }
 }
 
 pub(super) async fn execute(
@@ -233,18 +179,13 @@ fn failure(error: GeminiEmbeddingCallError) -> OperationError {
             OperationError::MissingApiKey
         }
         GeminiEmbeddingCallError::PostStatus { status, body } => OperationError::Provider {
-            response: Box::new(UpstreamResponse {
-                status,
-                headers: HeaderMap::new(),
-                body: body.into_bytes(),
-            }),
+            response: Box::new(vertex_response(status, format!("Error: {status} {body}"))),
         },
         GeminiEmbeddingCallError::FileStatus { file, status, body } => OperationError::Provider {
-            response: Box::new(UpstreamResponse {
+            response: Box::new(vertex_response(
                 status,
-                headers: HeaderMap::new(),
-                body: format!("Error fetching file {file}: {status} {body}").into_bytes(),
-            }),
+                format!("Error fetching file {file}: {status} {body}"),
+            )),
         },
         GeminiEmbeddingCallError::Transport { source, .. } => OperationError::Http { source },
         GeminiEmbeddingCallError::BodyTooLarge { limit } => OperationError::TooLarge { limit },
@@ -263,6 +204,22 @@ fn failure(error: GeminiEmbeddingCallError) -> OperationError {
             operation: "gemini embedding",
             source: serde_json::Error::io(io::Error::other(other.to_string())),
         },
+    }
+}
+
+// The async transport raises a status-bearing error whose message is the body, so the vertex mapper reads both
+fn vertex_response(status: u16, text: String) -> UpstreamResponse {
+    let facts = ProviderErrorFacts {
+        status_code: Some(status),
+        message: Some(text.clone()),
+        ..ProviderErrorFacts::default()
+    };
+    let status = map_vertex_exception(&facts, &text, "gemini", None)
+        .map_or(500, |class| class.metadata().status_code);
+    UpstreamResponse {
+        status,
+        headers: HeaderMap::new(),
+        body: text.into_bytes(),
     }
 }
 
