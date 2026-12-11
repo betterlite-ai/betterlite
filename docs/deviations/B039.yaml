@@ -1,0 +1,47 @@
+task: B039
+deviations:
+  - what: >-
+      A Zai tool parameter whose regex `pattern` Python's re cannot compile is dropped from the
+      upstream request. LiteLLM keeps it for Zai because its tool sanitizer runs only when
+      custom_llm_provider is "openai", while ZaiChatConfig itself preserves cache_control.
+    why: >-
+      betterlite feeds the OpenAI provider name into ChatContent so its cache_control strip is
+      skipped, as ZaiChatConfig's override does; the same switch then runs the OpenAI tool
+      sanitizer. The request still carries cache_control, and only schemas the tool parser could
+      not compile lose their pattern.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L438-L465
+  - what: >-
+      A Sail Responses request whose extra_body carries service_tier, or a metadata completion
+      window, fails with status 400 and type "invalid_request_error"; LiteLLM raises
+      UnsupportedParamsError for the same input, also with status 400.
+    why: >-
+      The extra_body transform runs before the SDK error classification, so its ConfigFailure is
+      reported as a provider error. The status, the message and the rejection itself match
+      LiteLLM; only the error type string differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/sail/common_utils.py#L31-L34
+  - what: >-
+      A Maritalk deployment with no API key anywhere fails before transport with MissingApiKey,
+      which the proxy reports as 401. LiteLLM's openai_like base raises OpenAILikeError with
+      status 400 and "Missing API Key" for the same configuration.
+    why: >-
+      A missing credential is a configuration error and no working setup relies on the exact
+      status; the local refusal sends no unauthenticated request and names the missing key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/common_utils.py#L27-L31
+  - what: >-
+      A Maritalk chat request carrying cache_control in its messages, or tool_choice without any
+      tools, loses them: betterlite runs the generic OpenAI chat content transform, while
+      LiteLLM's openai_like handler only rewrites messages and forwards both fields.
+    why: >-
+      betterlite has one body builder for every compatible host. Both fields are outside
+      Maritalk's own parameter list, so an ordinary request through the documented parameters is
+      unaffected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/chat/handler.py#L259-L275
+  - what: >-
+      A model_list entry that routes audio transcription to OVHCloud or Scaleway is rejected by
+      the audio route as an unsupported provider; LiteLLM's transcription handlers accept those
+      slugs. The oracle cases therefore model transcription with an openai/whisper-1 deployment.
+    why: >-
+      betterlite's audio route builds its transcription connection from OpenAI deployments only.
+      The compatible transcription handlers are not part of this task.
+    link: ""
+kept_bugs: []
