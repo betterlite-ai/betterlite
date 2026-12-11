@@ -2,7 +2,7 @@
 
 use crate::loader::ConfigLoader;
 use rstest::rstest;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[rstest]
 #[case::absent("{}", false)]
@@ -32,4 +32,23 @@ fn loads_search_settings(#[case] source: &str, #[case] present: bool) {
             false
         );
     }
+}
+
+// every search-settings seed loads through the same loader the gateway uses
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/search-settings-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(path).unwrap();
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let settings = &loaded.sections.search_settings;
+    assert!(
+        settings.mcp_semantic_tool_filter.is_some()
+            || settings.websearch_interception_params.is_some()
+            || settings.mcp_tool_search.is_some()
+    );
 }
