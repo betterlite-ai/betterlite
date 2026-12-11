@@ -211,7 +211,6 @@ fn failure(error: GeminiEmbeddingCallError) -> OperationError {
 fn vertex_response(status: u16, text: String) -> UpstreamResponse {
     let facts = ProviderErrorFacts {
         status_code: Some(status),
-        message: Some(text.clone()),
         ..ProviderErrorFacts::default()
     };
     let status = map_vertex_exception(&facts, &text, "gemini", None)
