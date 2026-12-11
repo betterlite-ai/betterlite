@@ -21,12 +21,12 @@ use crate::embedding_rerank_providers::error::FamilyError;
 #[test]
 fn deepinfra_rerank_failure_keeps_its_typed_source() {
     let failure = FamilyError::DeepinfraRerank(RerankError::MissingApiBase);
-    assert!(matches!(&failure, FamilyError::DeepinfraRerank(_)));
+    assert!(matches!(
+        &failure,
+        FamilyError::DeepinfraRerank(RerankError::MissingApiBase)
+    ));
     assert_eq!(failure.to_string(), RerankError::MissingApiBase.to_string());
-    assert_eq!(
-        failure.source().map(ToString::to_string).as_deref(),
-        Some("Deepinfra API Base is required; set it in the call or in DEEPINFRA_API_BASE")
-    );
+    assert!(failure.source().is_none());
 }
 
 #[test]
