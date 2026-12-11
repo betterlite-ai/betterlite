@@ -3,7 +3,9 @@ use betterlite_core::api::soniox::pipeline::error::PipelineError;
 use betterlite_core::api::transcription_call::error::{
     TranscriptionDispatchError, TranscriptionError,
 };
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_pyhost::host::HostError;
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::super::super::calls::{AudioFailure, generic_failure};
@@ -60,11 +62,21 @@ pub(super) fn dispatch_encode(error: &serde_json::Error) -> DispatchFailure {
 }
 
 pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailure {
+    // LiteLLM's UnsupportedParamsError carries no type or param of its own, so its proxy answer has null for both
+    if let TranscriptionError::Params(source) = error {
+        return AudioFailure::Other(Box::new(ProxyException::new(ProxyExceptionInit {
+            message: error.to_string(),
+            error_type: String::from("None"),
+            param: None,
+            code: ExceptionCode::Status(i64::from(source.status_code())),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        })));
+    }
     let status = if matches!(
         error,
-        TranscriptionError::Resolution(_)
-            | TranscriptionError::Audio(_)
-            | TranscriptionError::Params(_)
+        TranscriptionError::Resolution(_) | TranscriptionError::Audio(_)
     ) {
         400
     } else if let TranscriptionError::Dispatch(source) = error {

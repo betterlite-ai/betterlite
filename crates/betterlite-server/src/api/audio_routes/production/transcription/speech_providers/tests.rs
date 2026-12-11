@@ -243,3 +243,42 @@ fn speech_providers_status_and_slug_selection() {
     assert_eq!(failure.status_code(), Some(429));
     assert_eq!(DispatchFailure::Unsupported.status_code(), None);
 }
+
+#[test]
+fn speech_providers_transcription_error_envelope() {
+    use super::error::{DispatchFailure, failure};
+    use crate::api::audio_routes::calls::AudioFailure;
+    use betterlite_context::media_optional_params::error::MediaParamsError;
+    use betterlite_core::api::transcription_call::error::TranscriptionError;
+
+    let unsupported: TranscriptionError<DispatchFailure> =
+        TranscriptionError::Params(MediaParamsError::TranscriptionUnsupported {
+            param: String::from("prompt"),
+            provider: String::from("elevenlabs"),
+        });
+    let AudioFailure::Other(untyped) = failure(&unsupported) else {
+        panic!("an unsupported param answers the proxy envelope");
+    };
+    assert_eq!(untyped.error_type, "None");
+    assert!(untyped.param.is_none());
+    assert_eq!(untyped.code, "400");
+
+    let limited: TranscriptionError<DispatchFailure> =
+        TranscriptionError::Dispatch(DispatchFailure::Provider {
+            status: Some(429),
+            message: String::from("rate limited"),
+        });
+    let AudioFailure::Other(wrapped) = failure(&limited) else {
+        panic!("a provider failure answers the proxy envelope");
+    };
+    assert_eq!(wrapped.error_type, "None");
+    assert_eq!(wrapped.param.as_deref(), Some("None"));
+    assert_eq!(wrapped.code, "429");
+
+    let unbuilt: TranscriptionError<DispatchFailure> =
+        TranscriptionError::Dispatch(DispatchFailure::Unsupported);
+    let AudioFailure::Other(unready) = failure(&unbuilt) else {
+        panic!("an unready target answers the proxy envelope");
+    };
+    assert_eq!(unready.code, "500");
+}
