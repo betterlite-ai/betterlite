@@ -7,9 +7,11 @@ config: |-
   general_settings: {master_key: sk-test}
 env: {ELEVENLABS_API_KEY: xi-key}
 steps:
-  - request: {method: POST, path: /v1/audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
+  - name: versioned-speech
+    request: {method: POST, path: /v1/audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
     upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], ignore: []}
-  - request: {method: POST, path: /audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}
+  - name: unversioned-speech
+    request: {method: POST, path: /audio/speech, headers: {authorization: Bearer sk-test, content-type: application/json}, body: {model: voice, input: hello, voice: Rachel, response_format: pcm}}
     upstream: [{status: 200, headers: {content-type: audio/mpeg}, body: audio-bytes}]
-    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], ignore: []}
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}
