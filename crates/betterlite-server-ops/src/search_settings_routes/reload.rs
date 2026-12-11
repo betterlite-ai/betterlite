@@ -46,6 +46,7 @@ where
             }
             SearchKind::ToolSearch => (),
         }
+        drop(reloader);
         Ok(())
     }
 }
