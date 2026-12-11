@@ -64,14 +64,16 @@ where
 }
 
 fn text(raw: Option<RawParam>, path: &str) -> Result<Option<String>, ConfigError> {
-    match raw {
-        None => Ok(None),
-        Some(RawParam::Scalar(RawNumber::Text(text))) => Ok(Some(text)),
-        Some(RawParam::Scalar(_)) | Some(RawParam::Other(_)) => Err(ConfigError::InvalidScalar {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let RawParam::Scalar(RawNumber::Text(text)) = raw else {
+        return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
-        }),
-    }
+        });
+    };
+    Ok(Some(text))
 }
 
 pub(super) fn text_param<L>(

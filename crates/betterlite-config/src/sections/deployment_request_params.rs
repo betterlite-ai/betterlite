@@ -221,18 +221,14 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
-    params.reasoning_effort = text_param(raw.reasoning_effort, &path("reasoning_effort"), lookup)?;
-    params.user = text_param(raw.user, &path("user"), lookup)?;
-    params.service_tier = text_param(raw.service_tier, &path("service_tier"), lookup)?;
-    params.prompt_cache_key = text_param(raw.prompt_cache_key, &path("prompt_cache_key"), lookup)?;
-    params.prompt_cache_retention = text_param(
-        raw.prompt_cache_retention,
-        &path("prompt_cache_retention"),
-        lookup,
-    )?;
-    params.safety_identifier =
-        text_param(raw.safety_identifier, &path("safety_identifier"), lookup)?;
-    params.verbosity = text_param(raw.verbosity, &path("verbosity"), lookup)?;
+    let read = |value, key: &str| text_param(value, &path(key), lookup);
+    params.reasoning_effort = read(raw.reasoning_effort, "reasoning_effort")?;
+    params.user = read(raw.user, "user")?;
+    params.service_tier = read(raw.service_tier, "service_tier")?;
+    params.prompt_cache_key = read(raw.prompt_cache_key, "prompt_cache_key")?;
+    params.prompt_cache_retention = read(raw.prompt_cache_retention, "prompt_cache_retention")?;
+    params.safety_identifier = read(raw.safety_identifier, "safety_identifier")?;
+    params.verbosity = read(raw.verbosity, "verbosity")?;
     Ok(())
 }
 
