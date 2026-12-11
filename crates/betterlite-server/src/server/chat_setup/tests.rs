@@ -965,7 +965,7 @@ async fn a_deployments_unsupported_param_is_dropped_with_drop_params() {
     .unwrap();
     assert_eq!(upstream, expected);
     assert!(
-        upstream.passthrough.get("verbosity").is_none(),
+        !upstream.passthrough.contains_key("verbosity"),
         "{upstream:?}"
     );
 }
