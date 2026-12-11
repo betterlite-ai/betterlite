@@ -232,7 +232,7 @@ async fn speech_providers_live_transcription(
                     .contains("language_code")
             );
         }
-        drop(captured);
-    }
+        drop(captured)
+    };
     server.shutdown().await;
 }
