@@ -1,0 +1,34 @@
+kind: http_scenario
+name: ovhcloud-chat-and-stream
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: ovhcloud-chat
+      litellm_params: {"model": "ovhcloud/Meta-Llama-3_1-8B-Instruct", "api_base": "{{upstream}}/v1", "api_key": "oracle-ovh"}
+env: {OVHCLOUD_API_KEY: env-ovh}
+steps:
+  - name: chat
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "ovhcloud-chat", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: context-headers-only
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "ovhcloud-chat", "messages": [{"role": "user", "content": "hello"}], "extra_headers": {"x-tenant": "request-tenant"}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-tenant"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: stream
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "ovhcloud-chat", "messages": [{"role": "user", "content": "hello"}], "stream": true}
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"id\":\"chatcmpl-ovh\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"Meta-Llama-3_1-8B-Instruct\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}", "[DONE]"}]
+    compare: *comparison

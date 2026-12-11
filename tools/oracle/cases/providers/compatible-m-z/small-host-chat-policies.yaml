@@ -1,0 +1,108 @@
+kind: http_scenario
+name: small-host-chat-policies
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: moonshot
+      litellm_params: {"model": "moonshot/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: morph
+      litellm_params: {"model": "morph/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: nebius
+      litellm_params: {"model": "nebius/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: novita
+      litellm_params: {"model": "novita/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: nscale
+      litellm_params: {"model": "nscale/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: v0
+      litellm_params: {"model": "v0/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: wandb
+      litellm_params: {"model": "wandb/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: zai
+      litellm_params: {"model": "zai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: meta_llama
+      litellm_params: {"model": "meta_llama/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: sambanova
+      litellm_params: {"model": "sambanova/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+env: {}
+steps:
+  - name: moonshot
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "moonshot", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: morph
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "morph", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: nebius
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nebius", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: novita
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "novita", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &novita {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-novita-source"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: nscale
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nscale", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: v0
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "v0", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: wandb
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "wandb", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: zai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "zai", "messages": [{"role": "user", "content": [{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}]}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: meta_llama
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "meta_llama", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: sambanova
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sambanova", "messages": [{"role": "user", "content": [{"type": "text", "text": "Hello "}, {"type": "text", "text": "world"}]}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison

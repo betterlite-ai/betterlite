@@ -1,0 +1,35 @@
+kind: http_scenario
+name: scaleway-transcription
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scaleway-transcription-route
+      litellm_params: {"model": "openai/whisper-1", "api_base": "{{upstream}}/v1", "api_key": "oracle-whisper"}
+env: {}
+steps:
+  - name: transcription-route
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {"authorization": "Bearer oracle-master"}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: scaleway-transcription-route}
+          - {name: response_format, text: json}
+          - {name: file, filename: b.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"text": "Hello"}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: upstream-500
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {"authorization": "Bearer oracle-master"}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: scaleway-transcription-route}
+          - {name: file, filename: b.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
+    compare: *comparison

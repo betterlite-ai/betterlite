@@ -1,0 +1,36 @@
+kind: http_scenario
+name: nebius-wandb-embeddings
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: nebius-embedding
+      litellm_params: {"model": "nebius/BAAI/bge-en-icl", "api_base": "{{upstream}}/v1", "api_key": "oracle-nebius"}
+    - model_name: wandb-embedding
+      litellm_params: {"model": "wandb/text-embedding-3-small", "api_base": "{{upstream}}/v1", "api_key": "oracle-wandb"}
+env: {NEBIUS_API_KEY: env-nebius, WANDB_API_KEY: env-wandb}
+steps:
+  - name: nebius
+    request:
+      method: POST
+      path: /v1/embeddings
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nebius-embedding", "input": ["hello"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"object": "list", "model": "BAAI/bge-en-icl", "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: wandb
+    request:
+      method: POST
+      path: /embeddings
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "wandb-embedding", "input": ["hello"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"object": "list", "model": "text-embedding-3-small", "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}}]
+    compare: *comparison
+  - name: wandb-upstream-500
+    request:
+      method: POST
+      path: /v1/embeddings
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "wandb-embedding", "input": ["hello"]}
+    upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
+    compare: *comparison
