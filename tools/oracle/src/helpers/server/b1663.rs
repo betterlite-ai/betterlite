@@ -23,12 +23,12 @@ use betterlite_server_ops::{
     search_settings_routes::{
         decode::SearchKind, reload::SearchReload, routes::router, state::SearchState,
     },
-    signup_defaults_routes::testing::Fixture,
+    signup_defaults_routes::testing::{Fixture, Observations},
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, PoisonError},
 };
@@ -75,7 +75,13 @@ impl Helper for Op {
 async fn observe(input: &Input) -> HelperResult {
     let fake = Arc::new(Fixture {
         config: input.config.clone(),
-        ..Fixture::default()
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let state = state(input, &fake);
     let request = request(input)?;

@@ -2,13 +2,15 @@
 use super::super::decode::SearchKind;
 use super::support::{ReloadSpy, get, send, state};
 use crate::{
-    config_overlay_port::ConfigOverlayPortError, signup_defaults_routes::testing::Fixture,
+    config_overlay_port::ConfigOverlayPortError,
+    signup_defaults_routes::testing::{Fixture, Observations},
 };
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     sync::{Arc, Mutex},
 };
@@ -21,7 +23,13 @@ use std::{
 async fn reload_database_unavailable_gets(#[case] kind: SearchKind) {
     let fake = Arc::new(Fixture {
         failure: Some(ConfigOverlayPortError::DatabaseUnavailable),
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = get(&fake, kind).await;
     assert_eq!(status, 503);
@@ -40,7 +48,13 @@ async fn reload_database_unavailable_gets(#[case] kind: SearchKind) {
 async fn reload_failure_gets(#[case] kind: SearchKind, #[case] failure: ConfigOverlayPortError) {
     let fake = Arc::new(Fixture {
         failure: Some(failure),
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let (status, body) = get(&fake, kind).await;
     assert_eq!(status, 500);
@@ -71,7 +85,13 @@ async fn saved_and_live_activation(
             r#"{{"litellm_settings":{{"websearch_interception_params":{stored}}}}}"#
         ))
         .unwrap(),
-        ..Fixture::default()
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let reload = Arc::new(ReloadSpy::default());
     let (status, body) = send(
@@ -95,7 +115,13 @@ async fn stored_null_flag_never_falls_back() {
             r#"{"litellm_settings":{"websearch_interception_params":{"enabled":null}}}"#,
         )
         .unwrap(),
-        ..Fixture::default()
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let reload = Arc::new(ReloadSpy::default());
     let (status, _) = send(
@@ -127,7 +153,13 @@ async fn saves_replace_and_reload_best_effort(
             kind.setting().as_str()
         ))
         .unwrap(),
-        ..Fixture::default()
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
     });
     let reload = Arc::new(ReloadSpy {
         calls: Mutex::new(Vec::new()),
@@ -213,7 +245,13 @@ async fn auth_roles_and_missing_database(#[case] kind: SearchKind) {
 async fn unsuccessful_saves_never_reload(#[case] fail_save: bool) {
     let fake = Arc::new(Fixture {
         fail_save,
-        ..Fixture::default()
+        config: BTreeMap::new(),
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure: None,
+        postgres: None,
+        observed: Observations::default(),
     });
     let reload = Arc::new(ReloadSpy::default());
     let mut configured = state(&fake, &reload, false);

@@ -6,7 +6,7 @@ mod support;
 use super::decode::{SearchKind, decode_search_settings};
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
-use std::fs;
+use std::{fs, path::PathBuf};
 
 #[rstest]
 #[case::semantic(SearchKind::Semantic, r#"{"enabled":false,"embedding_model":"text-embedding-3-small","top_k":10,"similarity_threshold":0.3}"#)]
@@ -58,19 +58,16 @@ fn rejects_invalid_settings(#[case] kind: SearchKind, #[case] body: &str) {
     assert!(decode_search_settings(body.as_bytes(), kind).is_err());
 }
 
-#[test]
-fn replays_the_search_settings_corpus() {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/search_settings");
-    for entry in fs::read_dir(directory).unwrap() {
-        let bytes = fs::read(entry.unwrap().path()).unwrap();
-        for kind in [
-            SearchKind::Semantic,
-            SearchKind::WebSearch,
-            SearchKind::ToolSearch,
-        ] {
-            let _result = decode_search_settings(&bytes, kind);
-        }
-    }
+#[rstest]
+#[case::semantic(SearchKind::Semantic)]
+#[case::web(SearchKind::WebSearch)]
+#[case::tool(SearchKind::ToolSearch)]
+fn replays_the_search_settings_corpus(
+    #[case] kind: SearchKind,
+    #[files("fuzz/corpus/search_settings/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).unwrap();
+    let _result = decode_search_settings(&bytes, kind);
 }
 
 #[rstest]
