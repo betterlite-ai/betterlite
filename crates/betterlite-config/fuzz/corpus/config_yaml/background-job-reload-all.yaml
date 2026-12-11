@@ -1,0 +1,4 @@
+general_settings:
+  disable_model_info_refresh: true
+  spend_report_frequency: "7d"
+  proxy_config_reload_interval_seconds: 45

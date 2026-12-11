@@ -1,0 +1,5 @@
+kind: helper
+name: signup-defaults-missing-team-list-preserves-input-order
+call: {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\": [\"z\", \"present\", \" a \"]}", "config": {}, "teams": ["present"], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+env: {}
+compare: {ignore: []}

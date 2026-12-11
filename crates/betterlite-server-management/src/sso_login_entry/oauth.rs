@@ -43,14 +43,28 @@ pub enum LoginProvider {
 
 // should_use_sso_handler: presence selects the provider, so an empty client id still wins over the next one
 #[must_use]
-pub const fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
-    if providers.google_client_id.is_some() {
+pub fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
+    select_oauth_provider(
+        providers.google_client_id.as_deref(),
+        providers.microsoft_client_id.as_deref(),
+        providers.generic_client_id.as_deref(),
+    )
+}
+
+// Unlike active_sso_provider, readiness and OAuth dispatch deliberately ignore SAML.
+#[must_use]
+pub const fn select_oauth_provider(
+    google_client_id: Option<&str>,
+    microsoft_client_id: Option<&str>,
+    generic_client_id: Option<&str>,
+) -> Option<LoginProvider> {
+    if google_client_id.is_some() {
         return Some(LoginProvider::Google);
     }
-    if providers.microsoft_client_id.is_some() {
+    if microsoft_client_id.is_some() {
         return Some(LoginProvider::Microsoft);
     }
-    if providers.generic_client_id.is_some() {
+    if generic_client_id.is_some() {
         return Some(LoginProvider::Generic);
     }
     None
@@ -64,14 +78,23 @@ pub async fn login(
 ) -> Response {
     let redirect_url = callback_url(state, &request);
     let secure = is_secure_request(&request, &state.trusted_network);
-    let outcome = match provider {
-        LoginProvider::Google => google(state, &redirect_url).await,
-        LoginProvider::Microsoft => microsoft(state, &redirect_url),
-        LoginProvider::Generic => generic(state, &redirect_url, secure).await,
-    };
-    match outcome {
+    match authorize(state, provider, &redirect_url, secure).await {
         Ok(redirect) => with_return_to(redirect, state, &request, return_to),
         Err(error) => *error,
+    }
+}
+
+// The debug route supplies its own callback without changing the state and PKCE cookie contract.
+pub async fn authorize(
+    state: &SsoLoginEntryState,
+    provider: LoginProvider,
+    redirect_url: &str,
+    secure: bool,
+) -> Result<Response, Box<Response>> {
+    match provider {
+        LoginProvider::Google => google(state, redirect_url).await,
+        LoginProvider::Microsoft => microsoft(state, redirect_url),
+        LoginProvider::Generic => generic(state, redirect_url, secure).await,
     }
 }
 

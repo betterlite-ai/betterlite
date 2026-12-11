@@ -22,18 +22,21 @@ description: >-
   crates/betterlite-config/src/sections/deployment_request_params.rs, with its tests in
   sections/deployment_request_params/tests.rs, and add its `pub mod` line and its entry in the sections! list in
   sections.rs yourself. Its Raw view reads model_list with each entry's litellm_params.reasoning_effort, and Settings
-  holds `deployments: Vec<DeploymentRequestParams>`, one per model_list item in file order, a struct with
-  `reasoning_effort: Option<String>`. Read the value with crate::resolve's resolve_string. Absent and null are None, and
+  holds `deployments: Vec<DeploymentRequestParams>`, one per model_list item in file order, a struct deriving Default
+  with `reasoning_effort: Option<String>`. Read the value with crate::resolve's resolve_string. Absent and null are None, and
   another type is a ConfigError naming the path. Keep the text as configured ("none" is a value, not an absence), since
   ChatRequest.reasoning_effort is a string too and the provider mapping decides what each model accepts.
 
 
-  Call. ChatDeployment (crates/betterlite-openai/src/chat/deployment.rs) gains `reasoning_effort: Option<String>`, filled
-  in crates/betterlite-server/src/server/chat_setup.rs's chat_deployments from the section by index, the way drop_policy
-  is filled there. ChatExecutor applies it before the request goes through its parameter mapping: a request without
+  Call. ChatDeployment (crates/betterlite-openai/src/chat/deployment.rs) gains `request_params: DeploymentRequestParams`,
+  the section's struct (betterlite-openai already depends on betterlite-config), filled in
+  crates/betterlite-server/src/server/chat_setup.rs's chat_deployments from the section by index, the way drop_policy
+  is filled there. Keep the field the whole struct, not a lone reasoning_effort: B10278 grows it with the other request
+  params. ChatExecutor applies it before the request goes through its parameter mapping: a request without
   reasoning_effort takes the deployment's, and a request with one keeps its own. ChatDeployment carries no thinking or
-  nested effort carrier, so params_with_reasoning_override has nothing to strip on this path; don't copy it. Every
-  ChatDeployment literal outside chat_setup gains `reasoning_effort: None`.
+  nested effort carrier yet, so params_with_reasoning_override has nothing to strip on this path; don't copy it (B10278
+  moves it down when thinking arrives). Every ChatDeployment literal outside chat_setup gains
+  `request_params: DeploymentRequestParams::default()`.
 
 
   Tests: `sections::deployment_request_params::tests` for the claim, "none", null and the type error, plus a config with
