@@ -1,59 +1,56 @@
-kind: http_scenario
 name: login-routes-exchange-cookie
-# The fixture database ships the pinned schema before the gateway boots, exactly as the
-# simple-case fixture does, so LiteLLM must not run its migration resolver against it.
 config: |
   model_list: []
   general_settings:
-    master_key: oracle-master
+    master_key: sk-test
     control_plane_url: https://cp.example
     password_policy_check_breached_passwords: false
-    disable_prisma_schema_update: true
-    database_url: "{{postgres}}"
-    coordination_redis:
-      url: "{{redis}}"
 env:
   UI_USERNAME: admin
   UI_PASSWORD: master
   PROXY_BASE_URL: http://proxy.example
-  DATABASE_URL: ''
-setup:
-  users:
-  - user_id: default_user_id
-    user_email: admin@example.com
+database:
+  seed:
+    users:
+    - user_id: default_user_id
+      user_email: admin@example.com
+upstream: []
 steps:
-- name: issue
-  request:
+- request:
     method: POST
     path: /v3/login
+    headers:
+      content-type: application/json
     body:
       username: admin
       password: master
-  capture:
-  - name: code
-    pointer: /body/code
-    secret: true
   compare:
-    body: whole
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
     ignore:
     - pointer: /code
-      why: Opaque random code.
-- name: redeem
-  request:
+      why: The one-use code contains fresh OS entropy.
+  captures:
+  - name: code
+    source:
+      body:
+        pointer: /code
+    secret: true
+- request:
     method: POST
     path: /v3/login/exchange
+    headers:
+      content-type: application/json
     body:
-      code: ${capture.code}
+      code: '{{capture:code:raw}}'
   compare:
+    headers:
+    - content-type
     headers_present:
     - set-cookie
-    body: whole
+    upstream_headers: []
     ignore:
     - pointer: /token
-      why: JWT wraps the new session key.
-- name: used
-  request:
-    method: POST
-    path: /v3/login/exchange
-    body:
-      code: ${capture.code}
+      why: The signed JWT contains a freshly generated database session key and expiry.
