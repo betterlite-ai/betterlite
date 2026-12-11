@@ -13,6 +13,7 @@ use betterlite_server_management::team_request_contracts::bulk_members::{
 use betterlite_server_management::team_request_contracts::values::BudgetSource;
 use clap::Parser;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -113,14 +114,17 @@ async fn budgets_preserve_presence_and_shared_rows() {
     let inherited: ResourceResponse<Vec<TeamMemberBudgetUpdateResult>> =
         serde_json::from_str(&cleared).unwrap();
     assert_eq!(inherited.data[0].budget_id, None);
-    assert_eq!(inherited.data[0].max_budget.unwrap().0.to_string(), "50");
+    assert_eq!(
+        inherited.data[0].max_budget.unwrap().0,
+        Decimal::from(50_u32)
+    );
     assert!(cleared.contains("team_default"));
     let client = store.session().await.unwrap();
-    let limits: (String, i64) = {
+    let limits: (Decimal, i64) = {
         let row = client.query_one(r#"SELECT max_budget::text,rpm_limit FROM "LiteLLM_BudgetTable" WHERE budget_id='shared'"#, &[]).await.unwrap();
-        (row.get(0), row.get(1))
+        (row.get::<_, String>(0).parse().unwrap(), row.get(1))
     };
-    assert_eq!(limits, ("50".to_owned(), 10));
+    assert_eq!(limits, (Decimal::from(50_u32), 10));
     drop(client);
     drop(state);
     drop(store);
@@ -149,7 +153,7 @@ fn assert_budget_rows(body: &str) {
         result.data[2].user_email.as_deref(),
         Some("first@example.com")
     );
-    assert_eq!(result.data[0].max_budget.unwrap().0.to_string(), "0");
+    assert_eq!(result.data[0].max_budget.unwrap().0, Decimal::ZERO);
     assert_ne!(result.data[0].budget_id.as_deref(), Some("shared"));
     assert_eq!(result.data[3].budget_id.as_deref(), Some("shared"));
 }
