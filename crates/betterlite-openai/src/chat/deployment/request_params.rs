@@ -88,7 +88,10 @@ fn fill_typed(merged: &mut ChatRequest, params: &DeploymentRequestParams) {
     );
 }
 
-fn fill<T: Clone>(merged: &mut Option<T>, declared: Option<&T>) {
+fn fill<T>(merged: &mut Option<T>, declared: Option<&T>)
+where
+    T: Clone,
+{
     if merged.is_none()
         && let Some(value) = declared
     {

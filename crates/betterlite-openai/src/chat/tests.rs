@@ -427,7 +427,7 @@ fn chat_deployment(source: &str) -> ChatDeployment {
 fn every_deployment_request_param_reaches_the_merged_request() {
     let deployment = chat_deployment(EVERY_PARAM_DEPLOYMENT);
     let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
-    let written = serde_json::to_value(&merged_request(&deployment, &request)).unwrap();
+    let written = serde_json::to_value(merged_request(&deployment, &request)).unwrap();
     let expected = serde_json::from_str::<Value>(
         r#"{"model":"g","messages":[],"stream":false,"reasoning_effort":"low","temperature":0.2,"top_p":0.9,"presence_penalty":0.5,"frequency_penalty":0.25,"n":2,"max_tokens":50,"max_completion_tokens":60,"seed":7,"logprobs":true,"top_logprobs":3,"user":"alice","service_tier":"auto","parallel_tool_calls":false,"stop":["END"],"logit_bias":{"50256":-100},"response_format":{"type":"json_object"},"tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto","modalities":["text"],"prediction":{"type":"content","content":"hi"},"audio":{"voice":"alloy","format":"wav"},"functions":[{"name":"lookup"}],"function_call":"auto","thinking":{"type":"enabled","budget_tokens":1024},"web_search_options":{"search_context_size":"low"},"prompt_cache_key":"cache-key","prompt_cache_retention":"24h","safety_identifier":"user-1","verbosity":"low","store":true,"metadata":{"team":"core"}}"#,
     )
@@ -441,7 +441,7 @@ const EVERY_PARAM_REQUEST: &str = r#"{"model":"g","messages":[],"stream":false,"
 fn the_request_keeps_every_key_the_deployment_also_sets() {
     let deployment = chat_deployment(EVERY_PARAM_DEPLOYMENT);
     let request = ChatRequest::parse(EVERY_PARAM_REQUEST.as_bytes()).unwrap();
-    let written = serde_json::to_value(&merged_request(&deployment, &request)).unwrap();
+    let written = serde_json::to_value(merged_request(&deployment, &request)).unwrap();
     let expected = serde_json::from_str::<Value>(EVERY_PARAM_REQUEST).unwrap();
     assert_eq!(written, expected);
 }
