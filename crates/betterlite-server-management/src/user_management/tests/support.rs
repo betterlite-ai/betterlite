@@ -33,10 +33,10 @@ use crate::user_fields::projections::{TeamIdsError, UserTeamRow};
 
 #[derive(Debug, thiserror::Error)]
 #[error("injected generation failure")]
-pub struct GenerationFailure;
+pub(super) struct GenerationFailure;
 
 #[derive(Default)]
-pub struct Harness {
+pub(super) struct Harness {
     pub calls: Mutex<Vec<String>>,
     pub sent: Mutex<Fields>,
     pub fail_generation: bool,
@@ -45,7 +45,7 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub async fn run(
+    pub(super) async fn run(
         &self,
         input: &str,
         role: Option<UserRole>,

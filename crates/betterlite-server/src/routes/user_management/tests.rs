@@ -21,6 +21,7 @@ fn generation_input_preserves_identity() {
     assert_eq!(input.metadata.0.unwrap()["probe"], JsonData::Bool(true));
 }
 
+use super::assembly;
 use super::error::{RouteError, exception};
 use super::routes;
 use crate::key_persistence::error::KeyPersistenceError;
@@ -197,7 +198,9 @@ async fn generated_key_authenticates_hash_only_storage() {
         panic!("a generated key")
     };
     assert!(raw.starts_with("sk-"));
-    let outcome = db.state.creation_test_authenticate(raw).await.unwrap();
+    let outcome = assembly::creation_test_authenticate(&db.state, raw)
+        .await
+        .unwrap();
     let hash = hash_token(raw);
     assert_eq!(outcome.hashed_token, hash);
     assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_VerificationToken" WHERE token=$1 AND user_id='key-user')"#, &[&hash]).await);

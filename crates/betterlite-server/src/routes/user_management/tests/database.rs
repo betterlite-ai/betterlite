@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::super::assembly;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
@@ -25,7 +26,7 @@ struct Environment {
     url: Option<String>,
 }
 
-pub struct Database {
+pub(super) struct Database {
     fixture: PostgresFixture,
     pub pool: Pool,
     pub state: Arc<ServerState>,
@@ -34,7 +35,7 @@ pub struct Database {
 }
 
 impl Database {
-    pub async fn open(settings: &str) -> Self {
+    pub(super) async fn open(settings: &str) -> Self {
         let url = Environment::parse_from(["user-creation-tests"])
             .url
             .map(SecretString::from);
@@ -59,8 +60,7 @@ impl Database {
         .unwrap();
         let state = state_for(&config);
         let tasks = TaskTracker::new();
-        let router = state
-            .creation_test_router()
+        let router = assembly::creation_test_router(&state)
             .await
             .unwrap()
             .layer(Extension(tasks.clone()));
@@ -73,7 +73,7 @@ impl Database {
         }
     }
 
-    pub async fn request(&self, body: &str, role: &str) -> (StatusCode, Fields) {
+    pub(super) async fn request(&self, body: &str, role: &str) -> (StatusCode, Fields) {
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::from([
             ("user_role".to_owned(), JsonData::String(role.to_owned())),
             (
@@ -98,7 +98,7 @@ impl Database {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    pub async fn flag(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> bool {
+    pub(super) async fn flag(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> bool {
         self.pool
             .get()
             .await
@@ -109,12 +109,12 @@ impl Database {
             .get(0)
     }
 
-    pub async fn drain(&self) {
+    pub(super) async fn drain(&self) {
         self.tasks.close();
         self.tasks.wait().await;
     }
 
-    pub async fn close(self) {
+    pub(super) async fn close(self) {
         self.tasks.close();
         self.tasks.wait().await;
         self.pool.close();
@@ -122,8 +122,9 @@ impl Database {
     }
 }
 
-pub const DEFAULT_TEAMS: &str =
+pub(super) const DEFAULT_TEAMS: &str =
     "litellm_settings:\n  default_internal_user_params:\n    teams: [default-team]\n";
-pub const TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles) VALUES ('default-team', '[]')"#;
-pub const MEMBERSHIP: &str = r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE team_id='default-team' AND user_id=$1)"#;
-pub const USER: &str = r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id=$1)"#;
+pub(super) const TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles) VALUES ('default-team', '[]')"#;
+pub(super) const MEMBERSHIP: &str = r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE team_id='default-team' AND user_id=$1)"#;
+pub(super) const USER: &str =
+    r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id=$1)"#;
