@@ -23,7 +23,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
-const USER_ROUTE: &str = "/user/new";
+// the assembled router serves POST /user/new itself, so the probe merges at a management route it leaves unserved
+const USER_ROUTE: &str = "/user/bulk_update";
 const MASTER_KEY: &str = "secret-master-key";
 
 fn loaded() -> Config {
@@ -77,7 +78,7 @@ fn rule(role: Option<RbacRole>, scopes: Vec<String>) -> JwtPermissionRule {
 fn role_config() -> Config {
     config(&format!(
         "general_settings:\n  master_key: {MASTER_KEY}\n  litellm_jwtauth:\n    enforce_rbac: true\n  \
-         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/user/new']\n"
+         role_permissions:\n    - role: internal_user\n      models: ['gpt-4o']\n      routes: ['/user/bulk_update']\n"
     ))
 }
 
