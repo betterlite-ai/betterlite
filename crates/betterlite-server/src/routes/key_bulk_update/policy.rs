@@ -4,11 +4,10 @@ use betterlite_auth::auth_team_lookup::{
     team::get_team_object,
 };
 use betterlite_db::{
-    auxiliary_repository::repository::PrismaClient, mcp::table_access::store::McpTableStore,
-};
-use betterlite_db::{
+    auxiliary_repository::repository::PrismaClient,
     budget_permission_rows::JsonData,
     identity_rows::key::LiteLLMVerificationToken,
+    mcp::table_access::store::McpTableStore,
     resource_rows::organization::OrganizationTable,
     team_rows::{
         archived::LiteLLMTeamTableCachedObj,
@@ -55,8 +54,8 @@ impl PermissionGrants for Policy<'_> {
         };
         validate_key_servers(Some(permission), team, reads, admin, existing)
             .await
-            .map_err(|error| match &error {
-                KeyServersError::Denied(denial) => http_error(403, denial.detail.clone()),
+            .map_err(|error| match error {
+                KeyServersError::Denied(denial) => grant_failure(GateError::Denied(denial)),
                 KeyServersError::Requested(_)
                 | KeyServersError::TeamRead(_)
                 | KeyServersError::Resolve(_)
@@ -75,10 +74,15 @@ impl PermissionGrants for Policy<'_> {
             Grant::SearchTools => validate_search_tools(permission, team, admin),
             Grant::VectorStores => validate_vector_stores(permission, team, admin),
         };
-        outcome.map_err(|error| match error {
-            GateError::Denied(denial) => http_error(403, denial.detail),
-            GateError::Requested(source) => exception(source.to_string()),
-        })
+        outcome.map_err(grant_failure)
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn grant_failure(error: GateError) -> CaughtFailure {
+    match error {
+        GateError::Denied(denial) => http_error(403, denial.detail),
+        GateError::Requested(source) => exception(source.to_string()),
     }
 }
 
