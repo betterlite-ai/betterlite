@@ -5,7 +5,7 @@ description: >-
   PostgresAuditLogRepository, a TrackerSpawner over a TaskTracker::new() of their own, and, where they write key
   events, a KeyEventAudit. The copies are in routes/key_block/deps.rs (key_audit), model_patch.rs and
   model_patch/audit.rs, team_callbacks/ports.rs, team_create/engine.rs, team_delete/engine.rs,
-  team_member_delete/engine.rs, team_member_writes/engine.rs, team_update/state.rs and ui_sessions/state.rs. Besides
+  team_member_delete/engine.rs, team_member_writes/engine.rs, team_update/state.rs, ui_sessions/state.rs and, once B1222 lands, routes/bulk_user/audit.rs. Besides
   the copied code, the spawned audit writes run on trackers the server never waits on, so a shutdown can drop audit
   rows that are still being written.
 
@@ -30,6 +30,7 @@ scope:
   - crates/betterlite-server/src/routes/team_member_writes/**
   - crates/betterlite-server/src/routes/team_update/**
   - crates/betterlite-server/src/routes/ui_sessions/**
+  - crates/betterlite-server/src/routes/bulk_user/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py
@@ -47,8 +48,8 @@ checks:
     why: The shared audit pipeline is new.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::audit_sink::/)'
   - id: routes
-    why: Ten routes switch to the shared audit pipeline.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::(key_block|key_update|model_patch|team_callbacks|team_create|team_delete|team_member_delete|team_member_writes|team_update|ui_sessions)::/)'
+    why: Eleven routes switch to the shared audit pipeline.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::(bulk_user|key_block|key_update|model_patch|team_callbacks|team_create|team_delete|team_member_delete|team_member_writes|team_update|ui_sessions)::/)'
   - id: no-private-audit
     why: The private audit pipelines must be gone.
     run: "test -z \"$(grep -rln -e 'AuditEventSink {' -e 'TrackerSpawner {' -e 'KeyEventAudit {' crates/betterlite-server/src/routes --include=*.rs | grep -v -e '/tests' -e 'tests.rs' -e '/fixtures')\""

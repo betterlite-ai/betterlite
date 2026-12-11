@@ -1,0 +1,3 @@
+general_settings:
+  master_key: sk-user-delete-corpus
+  alerting: [email, slack]

@@ -54,11 +54,11 @@ references:
     why: Four Vault route decorators, merge/rollback semantics, masked reads and active-client probe.
 dod:
   - text: Vault CRUD enforces roles and preserves merge, clear, encrypted persistence and audit action behavior.
-    proof: [vault-route-tests, oracle]
+    proof: [vault-route-tests]
   - text: Initialization and persistence failures leave the exact source runtime/DB effects, including nonrollback after a successful init.
     proof: [vault-route-tests]
   - text: The connection probe uses the active manager's URL/namespace headers and matches 400/502/success response envelopes.
-    proof: [vault-route-tests, oracle, vault-route-corpora]
+    proof: [vault-route-tests, vault-route-corpora]
 checks:
   optional: []
   commands:
@@ -68,19 +68,13 @@ checks:
     - id: vault-route-corpora
       why: Vault mutation bodies and HTTP transcript envelopes lack committed parsing examples.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-server-management/fuzz/corpus/config_override/vault-routes-*')" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/http_case/vault-config-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-oracle -p betterlite-oracle-server --no-tests=fail -E 'test(replays_the_config_override_corpus) | test(replays_the_http_case_corpus)'
-oracle_cases:
-  - tools/oracle/cases/management/vault-config/omission-keeps-token-empty-clears.yaml
-  - tools/oracle/cases/management/vault-config/null-row-falls-back-to-environment.yaml
-  - tools/oracle/cases/management/vault-config/viewer-can-read-masked-values-only.yaml
-  - tools/oracle/cases/management/vault-config/incomplete-auth-and-missing-address.yaml
-  - tools/oracle/cases/management/vault-config/delete-twice-clears-runtime.yaml
-  - tools/oracle/cases/management/vault-config/lookup-self-uses-login-namespace.yaml
-  - tools/oracle/cases/management/vault-config/wrong-manager-and-upstream-denial.yaml
+oracle_cases: []
 deviations:
   - what: Vault initialization/probe failures retain HTTP 500 or 502 but omit secret values from diagnostic messages and logs.
     why: Manager exceptions may include tokens or TLS material and must pass the repository's credential redaction boundary.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L418-L428
 out_of_scope:
+  - The seven vault-config gateway cases belong to B8675, since the routes answer over HTTP only once B8675 mounts settings_api. Prove the routes with Rust tests here.
   - B1646 owns config_override_endpoints.py protocols, constants and every helper at L50-L322, including runtime clearing and redacted audit submission.
   - B1648 owns the four CyberArk routes at L650-L932; their persistence rollback is intentionally different.
   - B4416 implements Vault authentication and B8383 owns periodic database reload; these routes use those services and do not create another reload loop.
