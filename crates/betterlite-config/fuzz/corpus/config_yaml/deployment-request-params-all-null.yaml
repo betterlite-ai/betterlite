@@ -5,7 +5,7 @@ model_list:
       reasoning_effort: null
       temperature: null
       top_p: null
-      n: null
+      "n": null
       stop: null
       max_tokens: null
       max_completion_tokens: null

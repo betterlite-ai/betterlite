@@ -5,7 +5,7 @@ model_list:
       reasoning_effort: low
       temperature: 0.2
       top_p: 0.9
-      n: 2
+      "n": 2
       stop: [END]
       max_tokens: 50
       max_completion_tokens: 60

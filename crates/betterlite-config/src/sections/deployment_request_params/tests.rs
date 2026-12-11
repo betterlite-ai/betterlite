@@ -92,7 +92,7 @@ model_list:
       reasoning_effort: low
       temperature: 0.2
       top_p: 0.9
-      n: 2
+      \"n\": 2
       stop: [END]
       max_tokens: 50
       max_completion_tokens: 60
@@ -253,7 +253,7 @@ model_list:
       model: openai/probe
       temperature: os.environ/TEMPERATURE
       max_tokens: os.environ/MAX_TOKENS
-      n: os.environ/CHOICES
+      \"n\": os.environ/CHOICES
       seed: os.environ/SEED
       user: os.environ/USER
       parallel_tool_calls: os.environ/PARALLEL
@@ -338,7 +338,7 @@ model_list:
       reasoning_effort: null
       temperature: null
       top_p: null
-      n: null
+      \"n\": null
       stop: null
       max_tokens: null
       max_completion_tokens: null
@@ -384,6 +384,23 @@ model_list:
             DeploymentRequestParams::default()
         ]
     );
+}
+
+// a bare n key is a YAML 1.1 boolean in the untyped document snapshot, so a config must quote it;
+// docs/deviations/B10278.yaml records the difference from LiteLLM, whose PyYAML keeps it as text
+#[test]
+fn a_plain_n_key_stops_the_document_snapshot() {
+    let source = "\
+model_list:
+  - model_name: plain
+    litellm_params:
+      model: openai/plain
+      n: 2
+";
+    assert!(matches!(
+        settings(source, &[]),
+        Err(ConfigError::Yaml { .. })
+    ));
 }
 
 #[rstest]
