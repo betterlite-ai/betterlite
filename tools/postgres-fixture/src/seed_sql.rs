@@ -8,7 +8,7 @@ use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
-    seed::{CallerRole, FixtureSeed},
+    seed::{CallerRole, FixtureSeed, TeamRow},
     sql::BASELINE,
 };
 
@@ -27,8 +27,8 @@ const USERS_INSERT: &str =
 // the project and access group tables exist only in the pinned schema, so a seed without those rows inserts nothing
 const PROJECTS_SQL: &str = "INSERT INTO \"LiteLLM_ProjectTable\" (\"project_id\",\"models\",\"created_by\",\"updated_by\") VALUES ($1,$2,$3,$4)";
 
-const TEAMS_INSERT: &str =
-    "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\") VALUES ($1,$2,$3)";
+// the three list columns are the only team columns the pinned schema declares without a default, so NULL has to be written
+const TEAMS_INSERT: &str = "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\",\"admins\",\"members\") VALUES ($1,$2,$3,$4,$5)";
 
 const GROUPS_SQL: &str = "INSERT INTO \"LiteLLM_AccessGroupTable\" (\"access_group_id\",\"access_group_name\",\"access_model_names\") VALUES ($1,$2,$3)";
 
@@ -79,11 +79,19 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
 async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
-    insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
     for row in &seed.teams {
-        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
+        seed_team(client, row).await?;
     }
     Ok(())
+}
+
+// a team seed carries no admins or members, and a team with no models leaves every list column NULL
+#[rustfmt::skip]
+async fn seed_team(client: &Client, row: &TeamRow) -> Result<(), FixtureError> {
+    let models = (!row.models.is_empty()).then_some(row.models.as_slice());
+    let no_lists: Option<&[String]> = None;
+    execute(client, TEAMS_INSERT, &[&row.team_id, &row.team_alias, &models, &no_lists, &no_lists]).await?;
+    set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await
 }
 
 async fn execute(

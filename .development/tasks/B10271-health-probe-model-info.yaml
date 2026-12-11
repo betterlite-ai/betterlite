@@ -38,6 +38,9 @@ description: >-
   `ConfigLoader::load` without ConfigError::Unsupported. Add config_yaml corpus seeds named health-probe-model-info-*.yaml.
 scope:
   paths:
+    - crates/betterlite-server-management/src/health_probe_settings/tests/support.rs
+    - crates/betterlite-server-management/src/health_cycle/tests/support.rs
+    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases___health_check_test_config_yaml.snap
     - crates/betterlite-config/src/sections/health_probe_policy.rs
     - crates/betterlite-config/src/sections/health_probe_policy/**
     - "crates/betterlite-config/fuzz/corpus/config_yaml/health-probe-model-info-*"

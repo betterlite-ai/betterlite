@@ -343,6 +343,43 @@ fn seeds_without_metadata_parse_to_the_empty_default() {
     assert!(fixture.seed.teams[0].metadata.is_empty());
 }
 
+#[test]
+fn unknown_team_fields_fail_to_parse() {
+    let parsed: Result<DatabaseFixture, _> = serde_json::from_str(
+        r#"{"seed": {"teams": [{"team_id": "team", "null_lists": ["owners"]}]}}"#,
+    );
+    let error = parsed.unwrap_err();
+    assert!(error.is_data());
+}
+
+#[tokio::test]
+async fn team_list_columns_stay_null_unless_the_seed_carries_values() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{
+            "seed": {
+                "teams": [
+                    {"team_id": "model-team", "models": ["model-x"], "metadata": {"origin": "plain", "$betterlite_null_lists": ["models"]}},
+                    {"team_id": "no-model-team"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &parsed.seed).await;
+    let absent = "SELECT string_agg(concat_ws('|', \"team_id\", (\"models\" IS NULL)::text, (\"admins\" IS NULL)::text, (\"members\" IS NULL)::text), ',' ORDER BY \"team_id\") FROM \"LiteLLM_TeamTable\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, absent).await,
+        "model-team|false|true|true,no-model-team|true|true|true"
+    );
+    let metadata = "SELECT concat_ws('|', \"metadata\"->>'origin', \"metadata\"->'$betterlite_null_lists') FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'model-team'";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, metadata).await,
+        "plain|[\"models\"]"
+    );
+    fixture.close_async().await.unwrap();
+}
+
 #[tokio::test]
 async fn key_and_team_rows_write_their_metadata() {
     let seed = metadata_seed();

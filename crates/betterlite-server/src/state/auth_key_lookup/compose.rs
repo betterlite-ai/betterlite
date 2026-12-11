@@ -18,7 +18,6 @@ use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
-use super::Installed;
 use super::error::InstallError;
 use super::failure_hook::AlertsKeyFailureHook;
 use super::master_sink::CachedMasterKey;
@@ -28,19 +27,18 @@ use crate::state::central_auth_checks::build;
 use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
 use crate::state::end_user_identity::production_cache;
 
+// The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
+pub(crate) struct Composed {
+    pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
+    pub(crate) invalidation: Arc<AuthInvalidation>,
+    pub(crate) cache: Arc<build::GatewayCache>,
+}
+
 // The one set of parts both readers share: the identity store validates, the authenticator answers the consent route.
 pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
-) -> Result<Arc<dyn KeyAuthenticator>, InstallError> {
-    let _publishing = state
-        .auth_key_lookup
-        .publishing
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(authenticator) = state.auth_key_lookup.authenticator() {
-        return Ok(authenticator);
-    }
+) -> Result<Composed, InstallError> {
     let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
@@ -50,10 +48,6 @@ pub(super) fn compose(
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
-    let cell = &state.auth_key_lookup.invalidation;
-    if cell.set(invalidation).is_err() {
-        tracing::error!("the key invalidation was already installed");
-    }
     let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
@@ -62,12 +56,11 @@ pub(super) fn compose(
             permissions: Some(permissions),
         }),
     });
-    *state
-        .auth_key_lookup
-        .installed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::clone(&authenticator));
-    Ok(authenticator)
+    Ok(Composed {
+        authenticator,
+        invalidation,
+        cache,
+    })
 }
 
 fn permission_source(

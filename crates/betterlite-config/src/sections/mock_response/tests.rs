@@ -1,6 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 
@@ -173,20 +176,56 @@ fn rejects_invalid_mock_values(#[case] source: &str, #[case] category: &str) {
     assert_eq!(error.category(), category);
 }
 
-// LiteLLM's router would merge these deployment parameters into the call; this section loads only mock_response
-#[rstest]
-#[case::mock_timeout("mock_timeout: true")]
-#[case::mock_delay("mock_delay: 0.5")]
-fn an_operator_mock_wait_parameter_is_not_loaded(#[case] parameter: &str) {
-    let source = format!(
-        "model_list:\n  - model_name: mock\n    litellm_params:\n      mock_response: hi\n      {parameter}\n"
-    );
-    let error = load(&source, &BTreeMap::new()).expect_err("unsupported parameter");
+// LiteLLM's router would merge mock_delay into the call; this section loads only mock_response and mock_timeout
+#[test]
+fn an_operator_mock_delay_parameter_is_not_loaded() {
+    let source = "model_list:\n  - model_name: mock\n    litellm_params:\n      mock_response: hi\n      mock_delay: 0.5\n";
+    let error = load(source, &BTreeMap::new()).expect_err("unsupported parameter");
     let ConfigError::Unsupported { paths } = error else {
         panic!("expected an unsupported key");
     };
-    let name = parameter.split(':').next().expect("parameter name");
-    assert!(paths.iter().any(|path| path.ends_with(name)), "{paths:?}");
+    assert!(
+        paths.iter().any(|path| path.ends_with("mock_delay")),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn reads_a_mock_timeout_per_deployment() {
+    let settings = load(
+        "model_list:\n  - model_name: on\n    litellm_params:\n      mock_timeout: true\n  - model_name: off\n    litellm_params:\n      mock_timeout: false\n  - model_name: absent\n    litellm_params: {}\n  - model_name: explicit-null\n    litellm_params:\n      mock_timeout: null\n",
+        &BTreeMap::new(),
+    )
+    .expect("config");
+    assert_eq!(settings.mock_timeouts, vec![true, false, false, false]);
+}
+
+// the shipped proxy config spells the flag with YAML 1.1's capital True
+#[test]
+fn reads_litellm_capital_true_for_a_mock_timeout() {
+    let settings = load(
+        "model_list:\n  - model_name: mock\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n      mock_timeout: True\n      timeout: 60\n",
+        &BTreeMap::new(),
+    )
+    .expect("config");
+    assert_eq!(settings.mock_timeouts, vec![true]);
+    assert_eq!(settings.deployments, vec![None]);
+}
+
+#[rstest]
+#[case::word("mock_timeout: sometimes")]
+#[case::quoted_true("mock_timeout: 'true'")]
+#[case::number("mock_timeout: 60")]
+#[case::list("mock_timeout: [true]")]
+#[case::mapping("mock_timeout: {enabled: true}")]
+fn rejects_a_mock_timeout_of_another_type(#[case] parameter: &str) {
+    let source =
+        format!("model_list:\n  - model_name: mock\n    litellm_params:\n      {parameter}\n");
+    let error = load(&source, &BTreeMap::new()).expect_err("wrong mock_timeout type");
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected an invalid scalar");
+    };
+    assert_eq!(path, "model_list.0.litellm_params.mock_timeout");
 }
 
 #[test]
@@ -234,6 +273,25 @@ fn rejects_an_invalid_usage_token_count() {
         load("model_list: []\n", &environment),
         Err(ConfigError::Environment { .. })
     ));
+}
+
+// this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/mock-response-timeout-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let outcome = load(&source, &BTreeMap::new());
+    let refused = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.contains("wrong-type"));
+    if refused {
+        let error = outcome.expect_err("the wrong-type seed stops loading");
+        assert!(matches!(error, ConfigError::InvalidScalar { .. }));
+    } else {
+        outcome.expect("every accepted seed loads with the key claimed");
+    }
 }
 
 #[rstest]

@@ -1,5 +1,6 @@
 pub mod adaptive_persistence;
 pub mod anthropic_runtime;
+pub mod audit_sink;
 pub mod auth_admission;
 pub mod auth_backend_dispatch;
 pub mod auth_cached_sessions;

@@ -116,13 +116,7 @@ impl KeyRegenerator for ScheduledRegenerator {
                 message: error.to_string(),
             })?;
         let principal = jobs_principal();
-        let Some(collabs) = wiring::collaborators(&self.server, Some(Arc::clone(&self.store)))
-        else {
-            return Err(CaughtFailure::Failure {
-                class: "Exception",
-                message: String::from("the key rotation collaborators could not be built"),
-            });
-        };
+        let collabs = wiring::collaborators(&self.server, Some(Arc::clone(&self.store)));
         let mut data = request.clone();
         let response = run::regenerate(
             &collabs,
