@@ -105,6 +105,41 @@ async fn ui_settings_get_is_public() {
     assert_eq!(absent.status(), StatusCode::NOT_FOUND);
 }
 
+#[rstest]
+#[case::anonymous_patch("PATCH", "/update/ui_settings", false, 401)]
+#[case::public_patch("PATCH", "/update/ui_settings", true, 404)]
+#[case::keyed_get("GET", "/get/ui_settings", false, 404)]
+#[case::wrong_read_method("PATCH", "/get/ui_settings", true, 405)]
+#[case::wrong_update_method("GET", "/update/ui_settings", false, 405)]
+#[case::read_suffix("GET", "/get/ui_settings/extra", true, 404)]
+#[case::update_suffix("PATCH", "/update/ui_settings/extra", false, 404)]
+#[tokio::test]
+async fn ui_route_boundaries(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] public: bool,
+    #[case] status: u16,
+) {
+    let fake = Arc::new(Fixture::default());
+    let bundled = routes(settings(&fake), Arc::<Fixture>::clone(&fake));
+    let router = if public {
+        bundled.public
+    } else {
+        bundled.keyed
+    };
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+}
+
 #[tokio::test]
 async fn shared_overlay_reaches_signup_and_public_theme() {
     let fake = Arc::new(Fixture::default());

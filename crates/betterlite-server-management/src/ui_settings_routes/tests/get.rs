@@ -188,7 +188,7 @@ async fn get_without_a_database_answers_the_detail_envelope() {
 #[tokio::test]
 async fn get_is_public_and_served_by_the_router() {
     let harness = Harness::new(None, "{}", false);
-    let application = routes(harness.state.clone()).public;
+    let application = routes(harness.state.clone());
     let response = application
         .oneshot(
             Request::builder()
