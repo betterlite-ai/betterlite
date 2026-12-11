@@ -14,4 +14,15 @@ deviations:
       writes either form, and a plain number, a numeric string and an
       os.environ/ reference load.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3727-L3742
+  - what: >-
+      A deployment price keeps every digit the config writes: betterlite parses
+      each scalar's own text into an exact Decimal, so
+      input_cost_per_token: 0.1234567890123456789 stays that value, where
+      LiteLLM's float fields round it to 0.12345678901234568.
+    why: >-
+      Money is Decimal end to end in betterlite, and the task's pitfall requires
+      resolve_number to hand parse_money the value's text and never do arithmetic
+      on an f64. The rounded float is a Python representation habit no config can
+      rely on, since the text in the file is the rate its author wrote.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3718
 kept_bugs: []
