@@ -90,10 +90,8 @@ fn prepare_http(
     let headers = super::wire::headers(provider, chat, deployment, extra_headers)?;
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;
-    if chat.request.stream {
-        body.insert(String::from("stream"), Json::Bool(true));
-    } else if STREAM_FALSE_PROVIDERS.contains(&provider) {
-        body.insert(String::from("stream"), Json::Bool(false));
+    if chat.request.stream || STREAM_FALSE_PROVIDERS.contains(&provider) {
+        body.insert(String::from("stream"), Json::Bool(chat.request.stream));
     }
     flatten_extra(&mut body)?;
     let prepared = Box::new(PreparedChat {
