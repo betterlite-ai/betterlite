@@ -81,6 +81,13 @@ description: >-
   B1100 registers state/jwt_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_auth.rs and leave state.rs as it is.
 scope:
   paths:
+    - crates/betterlite-auth/src/resolved_key/auth.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests/**
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/mapping.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/standard.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/errors.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/ports.rs
     - crates/betterlite-auth/src/auth_backend_dispatch/claims.rs
     - crates/betterlite-server-management/src/jwt_auth.rs
     - crates/betterlite-server-management/src/jwt_auth/**
