@@ -1,7 +1,7 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_models::decisions::Json as CallJson;
-use betterlite_openai::sail_common::SailError;
 use betterlite_openai::sail_common::SailSettings;
+use betterlite_openai::sail_common::error::SailError;
 use betterlite_openai::sail_common::extra_body_for_sail;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::sail_common::responses::responses_params_with_completion_window as window_params;

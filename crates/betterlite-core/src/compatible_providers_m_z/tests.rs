@@ -3,8 +3,8 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as CallJson;
-use betterlite_openai::sail_common::SailError;
-use betterlite_prompts::arguments::json::Object;
+use betterlite_openai::sail_common::error::SailError;
+use betterlite_prompts::arguments::json::{Json, Object};
 
 use super::{map_sail_params, sail_extra_body, without_service_tier};
 use crate::api::responses_create_http::config::CreateParams;
@@ -16,6 +16,10 @@ fn params(text: &str) -> Params {
 }
 
 fn value(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+fn json(text: &str) -> Json {
     serde_json::from_str(text).unwrap()
 }
 
@@ -102,10 +106,10 @@ fn the_request_transform_removes_only_the_service_tier() {
     );
     let stripped = without_service_tier(data);
     assert!(!stripped.contains_key("service_tier"));
-    assert_eq!(stripped.get("model"), Some(&value(r#""sail-model""#)));
+    assert_eq!(stripped.get("model"), Some(&json(r#""sail-model""#)));
     assert_eq!(
         stripped.get("metadata"),
-        Some(&value(r#"{"completion_window":"flex"}"#))
+        Some(&json(r#"{"completion_window":"flex"}"#))
     );
 }
 
@@ -118,10 +122,10 @@ fn extra_body_metadata_merges_under_the_request_metadata() {
         &CreateParams::default(),
     )
     .unwrap();
-    assert_eq!(merged.get("custom"), Some(&value(r#""x""#)));
+    assert_eq!(merged.get("custom"), Some(&json(r#""x""#)));
     assert_eq!(
         merged.get("metadata"),
-        Some(&value(r#"{"a":1,"trace":"request"}"#))
+        Some(&json(r#"{"a":1,"trace":"request"}"#))
     );
 }
 
