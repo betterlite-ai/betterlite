@@ -6,6 +6,7 @@ use std::fs::read_to_string;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::sections::mock_response::selection::MockPermission;
 use indexmap::IndexMap;
@@ -20,6 +21,8 @@ use super::{
     ChatRequest, FunctionCall, MessageContent, RequestError, Role, Stop, ToolCall, ToolChoice,
     choice_finish_reason, client_mock, mock_model,
 };
+use crate::chat::deployment::request_params::merged_request;
+use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 
 #[test]
 fn parses_typed_fields_and_keeps_unknown_parameters_for_forwarding() {
@@ -340,4 +343,105 @@ impl Shape {
 #[case::null_function_name(Shape::NullFunctionName)]
 fn chat_shape_fields(#[case] shape: Shape) {
     shape.check();
+}
+
+const EVERY_PARAM_DEPLOYMENT: &str = r#"
+model_list:
+  - model_name: "g"
+    litellm_params:
+      model: "openai/up"
+      api_key: "k"
+      reasoning_effort: "low"
+      temperature: 0.2
+      top_p: 0.9
+      n: 2
+      stop: ["END"]
+      max_tokens: 50
+      max_completion_tokens: 60
+      presence_penalty: 0.5
+      frequency_penalty: 0.25
+      logit_bias:
+        "50256": -100
+      user: "alice"
+      response_format:
+        type: "json_object"
+      seed: 7
+      tools:
+        - type: "function"
+          function:
+            name: "lookup"
+      tool_choice: "auto"
+      parallel_tool_calls: false
+      logprobs: true
+      top_logprobs: 3
+      modalities: ["text"]
+      prediction:
+        type: "content"
+        content: "hi"
+      audio:
+        voice: "alloy"
+        format: "wav"
+      functions:
+        - name: "lookup"
+      function_call: "auto"
+      thinking:
+        type: "enabled"
+        budget_tokens: 1024
+      web_search_options:
+        search_context_size: "low"
+      service_tier: "auto"
+      prompt_cache_key: "cache-key"
+      prompt_cache_retention: "24h"
+      safety_identifier: "user-1"
+      verbosity: "low"
+      store: true
+      metadata:
+        team: "core"
+"#;
+
+fn chat_deployment(source: &str) -> ChatDeployment {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(source).unwrap();
+    let defaults = OpenAiDefaults {
+        request_timeout: None,
+        api_bases: Vec::new(),
+        api_keys: Vec::new(),
+        organization: None,
+        global_drop_params: false,
+    };
+    let declared = config.model_list.first().unwrap();
+    let mut resolved = ChatDeployment::resolve(declared, &defaults).unwrap();
+    resolved.request_params = config
+        .sections
+        .deployment_request_params
+        .deployments
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    resolved
+}
+
+#[test]
+fn every_deployment_request_param_reaches_the_merged_request() {
+    let deployment = chat_deployment(EVERY_PARAM_DEPLOYMENT);
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let written = serde_json::to_value(&merged_request(&deployment, &request)).unwrap();
+    let expected = serde_json::from_str::<Value>(
+        r#"{"model":"g","messages":[],"stream":false,"reasoning_effort":"low","temperature":0.2,"top_p":0.9,"presence_penalty":0.5,"frequency_penalty":0.25,"n":2,"max_tokens":50,"max_completion_tokens":60,"seed":7,"logprobs":true,"top_logprobs":3,"user":"alice","service_tier":"auto","parallel_tool_calls":false,"stop":["END"],"logit_bias":{"50256":-100},"response_format":{"type":"json_object"},"tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto","modalities":["text"],"prediction":{"type":"content","content":"hi"},"audio":{"voice":"alloy","format":"wav"},"functions":[{"name":"lookup"}],"function_call":"auto","thinking":{"type":"enabled","budget_tokens":1024},"web_search_options":{"search_context_size":"low"},"prompt_cache_key":"cache-key","prompt_cache_retention":"24h","safety_identifier":"user-1","verbosity":"low","store":true,"metadata":{"team":"core"}}"#,
+    )
+    .unwrap();
+    assert_eq!(written, expected);
+}
+
+const EVERY_PARAM_REQUEST: &str = r#"{"model":"g","messages":[],"stream":false,"reasoning_effort":"high","temperature":0.7,"top_p":0.5,"n":3,"stop":"STOP","max_tokens":60,"max_completion_tokens":70,"presence_penalty":0.1,"frequency_penalty":0.2,"logit_bias":{"50257":5},"user":"bob","response_format":{"type":"text"},"seed":8,"tools":[{"type":"function","function":{"name":"g"}}],"tool_choice":"none","parallel_tool_calls":true,"logprobs":false,"top_logprobs":4,"modalities":["audio"],"prediction":{"type":"content","content":"bye"},"audio":{"voice":"echo","format":"mp3"},"functions":[{"name":"g"}],"function_call":"none","thinking":{"type":"disabled"},"web_search_options":{"search_context_size":"high"},"service_tier":"default","prompt_cache_key":"other-key","prompt_cache_retention":"1h","safety_identifier":"user-2","verbosity":"high","store":false,"metadata":{"team":"other"}}"#;
+
+#[test]
+fn the_request_keeps_every_key_the_deployment_also_sets() {
+    let deployment = chat_deployment(EVERY_PARAM_DEPLOYMENT);
+    let request = ChatRequest::parse(EVERY_PARAM_REQUEST.as_bytes()).unwrap();
+    let written = serde_json::to_value(&merged_request(&deployment, &request)).unwrap();
+    let expected = serde_json::from_str::<Value>(EVERY_PARAM_REQUEST).unwrap();
+    assert_eq!(written, expected);
 }

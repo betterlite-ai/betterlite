@@ -1,0 +1,14 @@
+task: B10278
+deviations:
+  - what: >-
+      A request that sends its own tools keeps them alone. LiteLLM concatenates
+      the deployment's litellm_params.tools with the request's before the call
+      (_merge_tools_from_deployment), and a request without tools takes the
+      deployment's.
+    why: >-
+      B10278 merges each request param per key under the request's values, so a
+      key the request sets is never merged; tools is one of those keys, and the
+      deployment's tool_choice still fills a request that leaves it out, which is
+      what LiteLLM does too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3973-L3990
+kept_bugs: []

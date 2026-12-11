@@ -480,8 +480,7 @@ fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     );
 }
 
-// the anthropic option view types metadata as a mapping and refuses a scalar while parsing, before this section
-// converts; this section's own refusal is the one that names the config path
+// the anthropic option view refuses a scalar metadata earlier; this section's own refusal names the config path
 #[test]
 fn a_metadata_that_is_not_a_mapping_is_refused_with_its_path() {
     let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      metadata: 5\n";
