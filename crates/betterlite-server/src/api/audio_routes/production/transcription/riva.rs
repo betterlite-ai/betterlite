@@ -1,4 +1,4 @@
-use betterlite_config::types::Config;
+use betterlite_config::providers::riva::riva_dispatch_settings;
 use betterlite_core::api::riva::call::{RivaCall, transcribe as riva_transcribe};
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
@@ -18,7 +18,7 @@ pub(super) async fn riva(
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
     let (api_base, api_key) =
-        Config::riva_dispatch_settings(server.environment, input.api_base, input.api_key);
+        riva_dispatch_settings(server.environment, input.api_base, input.api_key);
     let host = PythonHost::start(&HostConfig::default()).map_err(host_failure)?;
     let tracker = WorkTracker::default();
     let call = RivaCall {

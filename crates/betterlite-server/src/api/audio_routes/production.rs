@@ -65,7 +65,12 @@ impl AudioCalls for ProductionCalls {
             };
             let response =
                 run_speech(request, speech_connection(deployment), &self.executor).await?;
-            return Ok(speech::served(response, deployment));
+            return Ok(ServedSpeech {
+                content_type: response.content_type,
+                body: response.body,
+                model_id: deployment.model_id.clone(),
+                api_base: deployment.api_base.clone(),
+            });
         }
         speech::speech(self.state.as_ref(), call, deployment).await
     }

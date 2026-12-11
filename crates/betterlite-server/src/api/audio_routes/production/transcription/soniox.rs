@@ -1,5 +1,5 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::soniox::pipeline::job::ProcessedTarget;
+use betterlite_core::api::soniox::pipeline::job::PipelineTarget;
 use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
 use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
 use betterlite_core::api::soniox::remote::transport::TokioSleeper;
@@ -10,6 +10,7 @@ use betterlite_core::api::transcription_call::target::InjectedTranscription;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
+use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::ExposeSecret as _;
@@ -52,16 +53,19 @@ pub(super) async fn soniox(
         env: &env,
     };
     let mut response = SonioxTranscriptionResponse::default();
-    let target = ProcessedTarget {
-        processed: Some(input.file.clone()),
-        logged_audio: Some(input.input.to_owned()),
-        response: &mut response,
-        logger: &mut log,
+    let job = {
+        let mut audio = AudioFile::Tuple(AudioTuple {
+            filename: &input.file.filename,
+            content: Some(TupleContent::Bytes(&input.file.file_content)),
+        });
+        let target = PipelineTarget {
+            audio_file: Some(&mut audio),
+            response: &mut response,
+            logger: &mut log,
+        };
+        pipeline.transcribe::<ProxiedClient>(&call, target, None)
     };
-    pipeline
-        .transcribe::<ProxiedClient, _>(&call, target, None)
-        .await
-        .map_err(soniox_failure)?;
+    job.await.map_err(soniox_failure)?;
     Ok(TranscriptionAnswer::Reply(Box::new(reply(response))))
 }
 

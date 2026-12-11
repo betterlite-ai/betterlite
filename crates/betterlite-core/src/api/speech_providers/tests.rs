@@ -197,15 +197,15 @@ fn soniox_async_client() {
 #[test]
 fn ignored_max_retries() {
     let integer = Json::Number(Number::from(1_i64));
-    let plan = plan(HandlerCall {
+    let integer_plan = plan(HandlerCall {
         atranscription: Some(&integer),
         client: Some(SuppliedClientKind::HttpHandler),
         headers: None,
         config: None,
         max_retries: 7,
     });
-    assert!(!plan.asynchronous);
-    assert_eq!(plan.max_retries, 7);
+    assert!(!integer_plan.asynchronous);
+    assert_eq!(integer_plan.max_retries, 7);
     let absent = plan(HandlerCall {
         atranscription: None,
         client: None,

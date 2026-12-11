@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::types::Config;
+use crate::providers::riva;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ fn riva_dispatch_settings(
     environment.extend(riva.map(|key| (String::from("NVIDIA_RIVA_API_KEY"), key.to_owned())));
     environment.extend(nim.map(|key| (String::from("NVIDIA_NIM_API_KEY"), key.to_owned())));
     let key = explicit.map(SecretString::from);
-    let (api_base, api_key) = Config::riva_dispatch_settings(&environment, None, key.as_ref());
+    let (api_base, api_key) = riva::riva_dispatch_settings(&environment, None, key.as_ref());
     assert_eq!(api_base, None);
     assert_eq!(api_key.as_ref().map(ExposeSecret::expose_secret), expected);
 }
@@ -43,7 +43,7 @@ fn riva_dispatch_settings_base(
         .map(|base| (String::from("NVIDIA_RIVA_API_BASE"), base.to_owned()))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let (base, key) = Config::riva_dispatch_settings(&environment, explicit, None);
+    let (base, key) = riva::riva_dispatch_settings(&environment, explicit, None);
     assert_eq!(base.as_deref(), expected);
     assert!(key.is_none());
 }

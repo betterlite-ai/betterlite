@@ -1,7 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -85,11 +85,18 @@ class CapturingHandler(LiteLLMHandler):
         logging_obj: Logging,
         api_key: str | None,
         api_base: str | None,
-        client: HTTPHandler | None,
+        client: HTTPHandler | AsyncHTTPHandler | None,
         headers: dict[str, str],
-        _provider_config: SonioxAudioTranscriptionConfig,
+        provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        client_kind: Literal["sync", "none"] = "sync" if client is not None else "none"
+        client_kind: Literal["sync", "async", "none"]
+        match client:
+            case HTTPHandler():
+                client_kind = "sync"
+            case AsyncHTTPHandler():
+                client_kind = "async"
+            case None:
+                client_kind = "none"
         return captured_response(client_kind, headers)
 
     @override
@@ -106,11 +113,11 @@ class CapturingHandler(LiteLLMHandler):
         api_base: str | None,
         client: AsyncHTTPHandler | None,
         headers: dict[str, str],
-        _provider_config: SonioxAudioTranscriptionConfig,
+        provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        return captured_response(
-            "async" if client else "none",
-            headers,
+        return self._sync_audio_transcriptions(
+            model, audio_file, optional_params, litellm_params, model_response,
+            timeout, logging_obj, api_key, api_base, client, headers, provider_config,
         )
 
 
@@ -131,7 +138,7 @@ def run(input_value: Input) -> Output:
 
     headers = input_value["headers"]
     provider_config = (
-        TypeAdapter(SonioxAudioTranscriptionConfig).validate_json("{}")
+        cast("SonioxAudioTranscriptionConfig | None", SonioxAudioTranscriptionConfig())  # type: ignore[no-untyped-call]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/transformation.py#L61
         if input_value["config"] == "soniox"
         else None
     )
@@ -152,11 +159,8 @@ def run(input_value: Input) -> Output:
         "atranscription": input_value["asynchronous"],
         "provider_config": provider_config,
     }
-    if input_value["asynchronous"]:
-        pending = handler.audio_transcriptions(**arguments)
-        result = asyncio.run(pending)
-    else:
-        result = handler.audio_transcriptions(**arguments)
+    pending = handler.audio_transcriptions(**arguments)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/handler.py#L111-L127
+    result = asyncio.run(pending) if asyncio.iscoroutine(pending) else pending
 
     if result.text is None:
         raise RuntimeError("Soniox dispatch did not return captured pipeline values")

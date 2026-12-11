@@ -11,15 +11,11 @@ use std::future::{Future, ready};
 use std::pin::Pin;
 use std::time::Duration;
 
-use betterlite_openai::api::audio_file_input::{
-    AuthorizedAudioFiles, ProcessedAudioFile, process_audio_file,
-};
+use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::openai_base_config::{Headers, Object};
 
 use self::error::PipelineError;
-use self::job::{
-    PipelineTarget, ProcessedTarget, begin_processed, finish, logged_audio, resolve_reference,
-};
+use self::job::{PipelineTarget, begin, finish};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::soniox::prepare::{PrepareInput, Prepared, prepare};
 use crate::api::soniox::remote::transport::{RemoteTransport, Sleeper};
@@ -48,59 +44,21 @@ pub struct SonioxPipeline<'deps, P, S> {
 // The job the caller awaits: Send, so any worker can drive it after the handler runs the start
 pub type JobFuture<'run> = Pin<Box<dyn Future<Output = Result<(), PipelineError>> + Send + 'run>>;
 
-pub trait StartTarget<'run> {
-    fn into_processed(
-        self,
-        prepared: &Prepared,
-        sources: &(dyn AuthorizedAudioFiles + Sync),
-    ) -> Result<ProcessedTarget<'run>, PipelineError>;
-}
-
-impl<'run> StartTarget<'run> for PipelineTarget<'run, '_> {
-    fn into_processed(
-        self,
-        prepared: &Prepared,
-        sources: &(dyn AuthorizedAudioFiles + Sync),
-    ) -> Result<ProcessedTarget<'run>, PipelineError> {
-        file_target(prepared, sources, self)
-    }
-}
-
-impl<'run> StartTarget<'run> for ProcessedTarget<'run> {
-    fn into_processed(
-        self,
-        prepared: &Prepared,
-        _sources: &(dyn AuthorizedAudioFiles + Sync),
-    ) -> Result<Self, PipelineError> {
-        let selected = resolve_reference(
-            prepared,
-            self.processed,
-            Ok::<ProcessedAudioFile, PipelineError>,
-        )?;
-        Ok(Self {
-            processed: selected,
-            logged_audio: self.logged_audio,
-            response: self.response,
-            logger: self.logger,
-        })
-    }
-}
-
 impl<P, S> SonioxPipeline<'_, P, S>
 where
     P: RemoteTransport,
     S: Sleeper,
 {
+    // Both entry points run this job; the start before the first await owns the audio file.
     #[must_use]
-    pub fn transcribe<'run, T, R>(
+    pub fn transcribe<'run, T>(
         &'run self,
         call: &'run PipelineCall<'_>,
-        target: R,
+        target: PipelineTarget<'run, '_>,
         supplied: Option<SuppliedClient<'run, T>>,
     ) -> JobFuture<'run>
     where
         T: RemoteTransport,
-        R: StartTarget<'run>,
     {
         let prepared = match prepare(&PrepareInput {
             optional_params: call.optional_params,
@@ -117,36 +75,27 @@ where
         } else {
             ClientKind::Sync
         };
-        let transport = supplied
-            .filter(|client| client.kind == expected)
-            .map_or(self.provider, |client| client.transport);
-        let resolved = target.into_processed(&prepared, self.audio_files);
-        Box::pin(async move {
-            let ready_target = resolved?;
-            let started = begin_processed(self, call, prepared, ready_target, transport)?;
-            finish(started).await
-        })
+        let Some(client) = supplied.filter(|client| client.kind == expected) else {
+            return start(self, call, prepared, target, self.provider);
+        };
+        start(self, call, prepared, target, client.transport)
     }
 }
 
-fn file_target<'run>(
-    prepared: &Prepared,
-    sources: &(dyn AuthorizedAudioFiles + Sync),
+fn start<'run, P, S, T>(
+    pipeline: &'run SonioxPipeline<'_, P, S>,
+    call: &'run PipelineCall<'_>,
+    prepared: Prepared,
     target: PipelineTarget<'run, '_>,
-) -> Result<ProcessedTarget<'run>, PipelineError> {
-    let PipelineTarget {
-        mut audio_file,
-        response,
-        logger,
-    } = target;
-    let processed = resolve_reference(prepared, audio_file.as_deref_mut(), |selected| {
-        process_audio_file(audio::reborrow(selected), sources).map_err(PipelineError::from)
-    })?;
-    let captured = logged_audio(audio_file.as_deref());
-    Ok(ProcessedTarget {
-        processed,
-        logged_audio: captured,
-        response,
-        logger,
-    })
+    transport: &'run T,
+) -> JobFuture<'run>
+where
+    P: RemoteTransport,
+    S: Sleeper,
+    T: RemoteTransport,
+{
+    match begin(pipeline, call, prepared, target, transport) {
+        Ok(started) => Box::pin(finish(started)),
+        Err(error) => Box::pin(ready(Err(error))),
+    }
 }

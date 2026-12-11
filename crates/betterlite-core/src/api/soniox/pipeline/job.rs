@@ -3,11 +3,14 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::audio_file_input::{AudioFile, ProcessedAudioFile};
+use betterlite_openai::api::audio_file_input::{
+    AudioFile, AuthorizedAudioFiles, ProcessedAudioFile, process_audio_file,
+};
 use betterlite_openai::openai_base_config::Object;
 
 use super::PipelineCall;
 use super::SonioxPipeline;
+use super::audio;
 use super::error::PipelineError;
 use super::hidden;
 use crate::api::api_boundaries::ApiLimits;
@@ -36,13 +39,6 @@ pub struct PipelineTarget<'call, 'file> {
     pub logger: &'call mut (dyn SonioxLogger + Send),
 }
 
-pub struct ProcessedTarget<'call> {
-    pub processed: Option<ProcessedAudioFile>,
-    pub logged_audio: Option<String>,
-    pub response: &'call mut SonioxTranscriptionResponse,
-    pub logger: &'call mut (dyn SonioxLogger + Send),
-}
-
 // Every id is invocation-local, so a failed call can only clean up what this invocation learned
 pub(super) struct JobState {
     selected_file: Option<String>,
@@ -66,11 +62,12 @@ pub(super) struct Started<'run, T, S> {
     model: &'run str,
 }
 
-pub(super) fn begin_processed<'run, P, S, T>(
+// LiteLLM reads and uploads the audio before it enters the try, so a start that fails owns no id yet
+pub(super) fn begin<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
     prepared: Prepared,
-    target: ProcessedTarget<'run>,
+    target: PipelineTarget<'run, '_>,
     transport: &'run T,
 ) -> Result<Started<'run, T, S>, PipelineError>
 where
@@ -78,9 +75,8 @@ where
     S: Sleeper,
     T: RemoteTransport,
 {
-    let ProcessedTarget {
-        processed,
-        logged_audio,
+    let PipelineTarget {
+        mut audio_file,
         response,
         logger,
     } = target;
@@ -89,6 +85,8 @@ where
         uploaded_file: None,
         transcription: None,
     };
+    let processed = select_reference(&prepared, pipeline.audio_files, audio_file.as_deref_mut())?;
+    let logged_audio = logged_audio(audio_file.as_deref());
     Ok(Started {
         prepared,
         transport,
@@ -207,24 +205,23 @@ where
     Ok(())
 }
 
-pub(super) fn resolve_reference<T, F>(
+// LiteLLM uploads only without a file_id or audio_url; only a supplied file can be missing.
+fn select_reference(
     prepared: &Prepared,
-    supplied: Option<T>,
-    process: F,
-) -> Result<Option<ProcessedAudioFile>, PipelineError>
-where
-    F: FnOnce(T) -> Result<ProcessedAudioFile, PipelineError>,
-{
+    sources: &(dyn AuthorizedAudioFiles + Sync),
+    audio_file: Option<&mut AudioFile<'_>>,
+) -> Result<Option<ProcessedAudioFile>, PipelineError> {
     let audio_url = prepared.options.audio_url.as_deref();
     let has_url = audio_url.is_some_and(|url| !url.is_empty());
     let file_id = prepared.options.file_id.as_deref();
     if file_id.is_some_and(|id| !id.is_empty()) || has_url {
         return Ok(None);
     }
-    let Some(supplied) = supplied else {
+    let Some(selected) = audio_file else {
         return Err(missing_input());
     };
-    process(supplied).map(Some)
+    let processed = process_audio_file(audio::reborrow(selected), sources)?;
+    Ok(Some(processed))
 }
 
 // The audio's borrow cannot cross an await, so post_call's input is captured and replayed.
@@ -241,7 +238,7 @@ impl SonioxLogger for LoggedAudio {
     }
 }
 
-pub(super) fn logged_audio(audio: Option<&AudioFile<'_>>) -> Option<String> {
+fn logged_audio(audio: Option<&AudioFile<'_>>) -> Option<String> {
     let mut captured = LoggedAudio(None);
     log_post_call(&mut captured, audio, &Object::new(), &Object::new());
     captured.0
