@@ -1,0 +1,214 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use futures_util::StreamExt as _;
+use indexmap::IndexMap;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use tokio::net::TcpListener;
+
+use crate::api::audio_routes::calls::{AudioCalls as _, SpeechCallInput, TranscriptionCallInput};
+use crate::api::audio_routes::production::ProductionCalls;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+struct Captured {
+    path: String,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Upstream {
+    calls: Arc<Mutex<Vec<Captured>>>,
+    body: &'static str,
+    media: &'static str,
+}
+
+async fn respond(State(upstream): State<Upstream>, request: Request) -> Response {
+    let path = request.uri().path().to_owned();
+    let headers = request.headers().clone();
+    let body = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
+    let response = match path.as_str() {
+        "/v1/files" => r#"{"id":"file-id"}"#,
+        "/v1/transcriptions" => r#"{"id":"trans-id"}"#,
+        "/v1/transcriptions/trans-id" => r#"{"status":"completed"}"#,
+        _ => upstream.body,
+    };
+    upstream.calls.lock().unwrap().push(Captured {
+        path,
+        headers,
+        body: body.to_vec(),
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", upstream.media)
+        .body(Body::from(response))
+        .unwrap()
+}
+
+fn calls(base: &str, model: &str) -> ProductionCalls {
+    let environment = BTreeMap::from([
+        (String::from("AWS_ACCESS_KEY_ID"), String::from("access")),
+        (
+            String::from("AWS_SECRET_ACCESS_KEY"),
+            String::from("secret"),
+        ),
+        (String::from("AWS_REGION_NAME"), String::from("eu-west-1")),
+    ]);
+    let config = ConfigLoader { lookup: environment.clone() }
+        .load(&format!("model_list:\n  - model_name: model\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: key, timeout: 5}}\n"))
+        .unwrap();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let dependencies = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(dependencies),
+    ));
+    ProductionCalls {
+        executor: Arc::clone(&state.executor),
+        state,
+    }
+}
+
+#[rstest]
+#[case::elevenlabs(
+    "elevenlabs/eleven_multilingual_v2",
+    "/v1/text-to-speech/Joanna",
+    "xi-api-key",
+    "key"
+)]
+#[case::polly("aws_polly/polly", "/v1/speech", "content-type", "application/json")]
+#[case::openai("openai/tts-1", "/audio/speech", "authorization", "Bearer key")]
+#[tokio::test]
+async fn speech_providers_live_speech(
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] header: &str,
+    #[case] expected: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        body: "audio",
+        media: "audio/mpeg",
+    };
+    let router = Router::new().fallback(respond).with_state(upstream.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let operations = calls(&base, model);
+    let options = SpeechOptions {
+        response_format: Some(SpeechFormat::Mp3),
+        speed: None,
+        instructions: None,
+        extra_headers: IndexMap::from([(String::from("x-caller"), String::from("test"))]),
+    };
+    let reply = operations
+        .speech(SpeechCallInput {
+            model: "model",
+            input: "hello",
+            voice: "Joanna",
+            options: &options,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.content_type.as_deref(), Some("audio/mpeg"));
+    let chunks = reply.body.collect::<Vec<_>>().await;
+    let bytes: Vec<u8> = chunks.into_iter().flat_map(Result::unwrap).collect();
+    assert_eq!(bytes, b"audio");
+    let captured = upstream.calls.lock().unwrap();
+    let first = captured.first().unwrap();
+    assert_eq!(first.path, path);
+    assert_eq!(first.headers.get(header).unwrap(), expected);
+    assert!(String::from_utf8_lossy(&first.body).contains("hello"));
+    if model.starts_with("elevenlabs/") {
+        assert_eq!(first.headers.get("x-caller").unwrap(), "test");
+    }
+    if model.starts_with("aws_polly/") {
+        assert!(
+            first
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("/eu-west-1/polly/aws4_request")
+        );
+    }
+    server.abort();
+}
+
+#[rstest]
+#[case::elevenlabs("elevenlabs/scribe_v1", "/v1/speech-to-text", r#"{"text":"hello"}"#)]
+#[case::deepgram(
+    "deepgram/nova-2",
+    "/listen",
+    r#"{"results":{"channels":[{"alternatives":[{"transcript":"hello","confidence":0.9}]}]}}"#
+)]
+#[case::hosted_vllm(
+    "hosted_vllm/whisper-1",
+    "/v1/audio/transcriptions",
+    r#"{"text":"hello"}"#
+)]
+#[case::openai("openai/whisper-1", "/audio/transcriptions", r#"{"text":"hello"}"#)]
+#[case::soniox("soniox/soniox", "/v1/files", r#"{"tokens":[{"text":"hello"}]}"#)]
+#[tokio::test]
+async fn speech_providers_live_transcription(
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] body: &'static str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        body,
+        media: "application/json",
+    };
+    let router = Router::new().fallback(respond).with_state(upstream.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let operations = calls(&base, model);
+    let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("audio.wav"),
+        file_content: b"wave".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let reply = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some("hello"));
+    let captured = upstream.calls.lock().unwrap();
+    let first = captured.first().unwrap();
+    assert_eq!(first.path, path);
+    assert!(String::from_utf8_lossy(&first.body).contains("wave"));
+    server.abort();
+}
