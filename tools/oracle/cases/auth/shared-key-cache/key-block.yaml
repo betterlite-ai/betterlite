@@ -1,0 +1,55 @@
+# A key authenticates through the cache, /key/block evicts it, and the same key is refused next.
+name: shared-key-cache-key-block
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: shared-key-cache-key-block}
+upstream: []
+database:
+  seed:
+    users: [{user_id: shared-admin}, {user_id: shared-owner}]
+    keys:
+      - {token: sk-shared-admin, user_id: shared-admin, role: proxy_admin}
+      - {token: sk-shared-target, user_id: shared-owner, role: internal_user}
+steps:
+  # the first request caches the key object, so the block has to evict the cache the auth read
+  - request:
+      method: GET
+      path: /v1/models
+      headers:
+        authorization: Bearer sk-shared-target
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-shared-admin, content-type: application/json}
+      body: {key: sk-shared-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  # the blocked key is refused with the same 401 both peers give a blocked row
+  - request:
+      method: GET
+      path: /v1/models
+      headers:
+        authorization: Bearer sk-shared-target
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error messages}

@@ -11,6 +11,7 @@ use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::model_budget_limiter::enforcement::BudgetSubject;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -468,6 +469,7 @@ pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

@@ -8,6 +8,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -98,11 +99,12 @@ async fn provider_chat(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let merged = merged_request(deployment, request);
+    let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Chat(Box::new(ChatOperation {
             model: inputs.model.clone(),
-            request: request.clone(),
+            request: merged,
             control,
         })),
     };
