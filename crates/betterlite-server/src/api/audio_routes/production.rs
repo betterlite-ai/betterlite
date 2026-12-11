@@ -25,6 +25,7 @@ use betterlite_openai::transcription::logging::{
 };
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -38,7 +39,8 @@ pub(crate) struct ProductionCalls {
 #[async_trait]
 impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let (deployment, model) = openai_deployment(&self.executor, call.model)?;
+        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        let model = openai_model(deployment)?;
         let request = SpeechRequest {
             model,
             input: call.input,
@@ -58,7 +60,7 @@ impl AudioCalls for ProductionCalls {
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
         let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
-        if let Some(model) = media::studio_model(deployment) {
+        if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio_transcription(self, deployment, model, &call).await;
         }
         let request = transcription_request(openai_model(deployment)?, &call);
@@ -76,13 +78,6 @@ impl AudioCalls for ProductionCalls {
             api_base: deployment.api_base.clone(),
         })
     }
-}
-fn openai_deployment<'executor>(
-    executor: &'executor ChatExecutor,
-    model: &str,
-) -> Result<(&'executor ChatDeployment, &'executor str), AudioFailure> {
-    let deployment = pick_deployment(executor, model).map_err(call_failure)?;
-    Ok((deployment, openai_model(deployment)?))
 }
 fn openai_model(deployment: &ChatDeployment) -> Result<&str, AudioFailure> {
     let Provider::OpenAi {

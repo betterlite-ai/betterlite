@@ -2,13 +2,11 @@ use std::collections::BTreeMap;
 
 use betterlite_prompts::arguments::json::Object;
 use betterlite_tokenizer::image::header::image_type;
-use http::header::HeaderMap;
 use secrecy::SecretString;
 
 use crate::api::image_input_options::mime::mime_for_image_type;
 
 use super::StudioBindingError;
-use super::headers::header_map;
 
 pub type ImageParams = Object;
 
@@ -21,13 +19,6 @@ pub struct NativeImageCall {
     pub url: String,
     pub headers: BTreeMap<String, SecretString>,
     pub body: Vec<u8>,
-}
-
-impl NativeImageCall {
-    // The transport's map; a credential header is marked sensitive so no client or log writes it out.
-    pub fn header_map(&self) -> Result<HeaderMap, StudioBindingError> {
-        header_map(&self.headers)
-    }
 }
 
 #[derive(Clone, Debug)]

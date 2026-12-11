@@ -7,6 +7,7 @@ use std::time::Duration;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::StudioBindingError;
+use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,
 };
@@ -694,7 +695,7 @@ fn the_image_transport_map_marks_the_studio_key_sensitive() {
         settings: image_settings(Some("studio-key")),
     };
     let call = adapter.generate(&generation_request(None)).unwrap();
-    let headers = call.header_map().unwrap();
+    let headers = header_map(&call.headers).unwrap();
     assert!(headers.get("x-goog-api-key").unwrap().is_sensitive());
     assert!(!headers.get("Content-Type").unwrap().is_sensitive());
 }

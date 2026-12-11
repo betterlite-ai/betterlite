@@ -19,6 +19,8 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
 
+use crate::studio_dispatch::MODEL_PREFIX;
+
 use super::super::media::{self, StudioMediaTransport};
 use super::{Capture, REJECTED_KEY_REPLY, audio, header, json_body, secret};
 
@@ -78,10 +80,14 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> ChatDeploym
     .unwrap()
 }
 
+fn studio(listed: &ChatDeployment) -> Option<&str> {
+    listed.litellm_model.strip_prefix(MODEL_PREFIX)
+}
+
 async fn image_url(settings: &VertexDispatchSettings, api_base: Option<&str>) -> String {
     let capture = Capture::new(r#"{"predictions":[]}"#);
     let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
     let input = media::StudioImageInput {
         model,
@@ -103,7 +109,7 @@ async fn image_failure(
     settings: &VertexDispatchSettings,
     listed: &ChatDeployment,
 ) -> media::StudioFailure {
-    let model = media::studio_model(listed).unwrap();
+    let model = studio(listed).unwrap();
     let optional = IndexMap::new();
     let input = media::StudioImageInput {
         model,
@@ -117,15 +123,6 @@ async fn image_failure(
     media::generate_image(capture, settings, &input)
         .await
         .unwrap_err()
-}
-
-// LiteLLM's get_llm_provider leaves the base model behind the gemini/ slug.
-#[test]
-fn the_studio_model_is_the_slug_after_the_prefix() {
-    let studio = deployment("gemini/gemini-2.5-flash-image", "", None);
-    assert_eq!(media::studio_model(&studio), Some("gemini-2.5-flash-image"));
-    let openai = deployment("openai/gpt-image-1", "", None);
-    assert_eq!(media::studio_model(&openai), None);
 }
 
 // get_complete_url takes the call's base, then litellm.api_base, then GEMINI_API_BASE, then the v1beta default.
@@ -170,7 +167,7 @@ async fn the_studio_image_call_posts_the_imagen_request() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let mut optional = IndexMap::new();
     optional.insert(String::from("n"), Json::Number(Number::from(2_u32)));
     let input = media::StudioImageInput {
@@ -231,7 +228,7 @@ async fn the_pooled_client_sends_the_studio_image_request() {
     let base = format!("http://{}", serving.address);
     let settings = dispatch(Some(base.as_str()), None, None);
     let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
     let input = media::StudioImageInput {
         model,
@@ -271,7 +268,7 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
     let input = media::StudioImageInput {
         model,
@@ -307,7 +304,7 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
     let input = media::StudioImageInput {
         model,
@@ -500,7 +497,7 @@ async fn the_studio_transcription_call_posts_an_interaction() {
         Some("environment-key"),
     );
     let listed = deployment("gemini/gemini-2.5-flash", "", Some("deployment-key"));
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let capture = Capture::new(EMPTY_COMPLETED_REPLY);
     let input = transcription_input(model, &clip, &data, listed.api_key.as_ref(), None);
     let reply = media::transcribe(&capture, &settings, &input)
@@ -552,7 +549,7 @@ async fn the_studio_transcription_reply_projects_its_words_and_usage() {
         Some("environment-key"),
     );
     let listed = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let capture = Capture::new(COMPLETED_REPLY);
     let input = transcription_input(model, &clip, &data, None, None);
     let reply = media::transcribe(&capture, &settings, &input)
@@ -594,7 +591,7 @@ async fn the_studio_transcription_reply_keeps_the_provider_headers() {
         Some("environment-key"),
     );
     let listed = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let input = transcription_input(
         model,
         &clip,
@@ -630,7 +627,7 @@ async fn the_studio_transcription_key_prefers_the_deployment_then_the_environmen
         Some("environment-key"),
     );
     let keyed = deployment("gemini/gemini-2.5-flash", "", Some("deployment-key"));
-    let model = media::studio_model(&keyed).unwrap();
+    let model = studio(&keyed).unwrap();
     let capture = Capture::new(EMPTY_COMPLETED_REPLY);
     let input = transcription_input(model, &clip, &data, keyed.api_key.as_ref(), None);
     media::transcribe(&capture, &settings, &input)
@@ -642,7 +639,7 @@ async fn the_studio_transcription_key_prefers_the_deployment_then_the_environmen
     );
 
     let keyless = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = media::studio_model(&keyless).unwrap();
+    let model = studio(&keyless).unwrap();
     let capture = Capture::new(EMPTY_COMPLETED_REPLY);
     let input = transcription_input(model, &clip, &data, None, None);
     media::transcribe(&capture, &settings, &input)
@@ -660,7 +657,7 @@ async fn the_studio_transcription_without_a_key_answers_401() {
     let data = transcription_form();
     let settings = dispatch(None, None, None);
     let listed = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let capture = Capture::new(EMPTY_COMPLETED_REPLY);
     let input = transcription_input(model, &clip, &data, None, None);
     let failure = media::transcribe(&capture, &settings, &input)
@@ -683,7 +680,7 @@ async fn a_studio_transcription_rejection_is_classified_from_the_answer_text() {
         Some("environment-key"),
     );
     let listed = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = media::studio_model(&listed).unwrap();
+    let model = studio(&listed).unwrap();
     let input = transcription_input(model, &clip, &data, None, None);
 
     let rejected = Capture::with_status(400, REJECTED_KEY_REPLY);

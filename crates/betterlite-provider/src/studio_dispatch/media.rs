@@ -15,7 +15,6 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use http::Method;
 use http::header::HeaderMap;
 use indexmap::IndexMap;
@@ -24,7 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::MODEL_PREFIX;
+use self::transcription::audio_body;
 
 mod image;
 mod transcription;
@@ -51,12 +50,6 @@ impl StudioMediaTransport for ProxiedClient {
 pub struct StudioFailure {
     pub status: u16,
     pub message: String,
-}
-
-// The bare model a gemini/ model_list entry names, which LiteLLM's get_llm_provider strips.
-#[must_use]
-pub fn studio_model(deployment: &ChatDeployment) -> Option<&str> {
-    deployment.litellm_model.strip_prefix(MODEL_PREFIX)
 }
 
 impl StudioFailure {
@@ -140,21 +133,17 @@ where
     Transport: StudioMediaTransport,
 {
     let call = image::image_call(settings, input)?;
-    let request = outbound_request(
+    let response = send_call(
+        transport,
         &call.url,
-        call.header_map().map_err(StudioFailure::binding)?,
+        &call.headers,
         call.body,
         input.timeout,
-    )?;
-    let response = transport
-        .send(request)
-        .await
-        .map_err(|source| StudioFailure::internal(source.to_string()))?;
+    )
+    .await?;
     let reply = image::image_reply(input.model, &response, input.created)?;
-    Ok(ImageGenerationResult {
-        body: to_json(&reply)?,
-        reply,
-    })
+    let body = to_wire(&reply)?;
+    Ok(ImageGenerationResult { body, reply })
 }
 
 pub struct StudioTranscriptionInput<'request> {
@@ -182,14 +171,33 @@ where
     Transport: StudioMediaTransport,
 {
     let call = transcription::transcription_call(settings, input)?;
-    let headers = header_map(&call.headers).map_err(StudioFailure::binding)?;
-    let body = transcription::audio_body(&call)?;
-    let request = outbound_request(&call.url, headers, body, input.timeout)?;
-    let response = transport
+    let body = audio_body(&call)?;
+    send_call(transport, &call.url, &call.headers, body, input.timeout)
+        .await
+        .and_then(|response| transcription::transcription_reply(&response))
+}
+
+async fn send_call<'header, Transport, Headers>(
+    transport: &Transport,
+    url: &str,
+    headers: Headers,
+    body: Vec<u8>,
+    deadline: Duration,
+) -> Result<UpstreamResponse, StudioFailure>
+where
+    Transport: StudioMediaTransport,
+    Headers: IntoIterator<Item = (&'header String, &'header SecretString)>,
+{
+    let request = outbound_request(
+        url,
+        header_map(headers).map_err(StudioFailure::binding)?,
+        body,
+        deadline,
+    )?;
+    transport
         .send(request)
         .await
-        .map_err(|source| StudioFailure::internal(source.to_string()))?;
-    transcription::transcription_reply(&response)
+        .map_err(|source| StudioFailure::internal(source.to_string()))
 }
 
 fn outbound_request(
@@ -207,15 +215,6 @@ fn outbound_request(
         body: RequestBody::Json(body),
         deadline,
     })
-}
-
-fn to_json<T>(value: &T) -> Result<Json, StudioFailure>
-where
-    T: Serialize + ?Sized,
-{
-    let encoded = serde_json::to_value(value)
-        .map_err(|source| StudioFailure::internal(source.to_string()))?;
-    serde_json::from_value(encoded).map_err(|source| StudioFailure::internal(source.to_string()))
 }
 
 fn to_wire<T, S>(value: &S) -> Result<T, StudioFailure>

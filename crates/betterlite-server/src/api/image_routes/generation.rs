@@ -24,6 +24,7 @@ use betterlite_openai::image_generation::call::{
 use betterlite_openai::image_generation::request::send_image_generation;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::message_content::{Message, get_str_from_messages};
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -222,63 +223,76 @@ impl GenerationPort for ImageCalls {
         prompt: &str,
         optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        if let Some(model) = media::studio_model(&deployment) {
-            return self
-                .studio_image(model, prompt, optional_params, &deployment)
-                .await;
+        match deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
+            Some(model) => {
+                let input = media::StudioImageInput {
+                    model,
+                    prompt,
+                    optional_params,
+                    api_key: deployment.api_key.as_ref(),
+                    api_base: (!deployment.api_base.is_empty())
+                        .then(|| deployment.api_base.as_str()),
+                    created: now_seconds(),
+                    timeout: deployment.timeout,
+                };
+                studio_image(self, &input).await
+            }
+            None => openai_image(self, &deployment, prompt, optional_params).await,
         }
-        let prepared = prepare_image_call(SdkImageGenerationCall {
-            model: provider_model(&deployment),
-            prompt: prompt.to_owned(),
-            optional_params: optional_params.clone(),
-            api_key: deployment.api_key.clone(),
-            api_base: Some(deployment.api_base.clone()),
-            organization: deployment.organization.clone(),
-            headers: None,
-            timeout: deployment.timeout,
-            delegate_async: false,
-            now_seconds: now_seconds(),
-        })
-        .map_err(|failure| {
-            let source = failure.source;
-            error::provider_failure(source.status().code().unwrap_or(500), source.to_string())
-        })?;
-        let outcome = send_image_generation(&prepared, &self.executor.client)
-            .await
-            .map_err(|source| {
-                error::provider_failure(source.status().code().unwrap_or(500), source.to_string())
-            })?;
-        Ok(ImageGenerationResult {
-            reply: outcome.reply,
-            body: outcome.original_response,
-        })
     }
 }
 
-impl ImageCalls {
-    // a gemini/ model_list entry goes to the Studio generation call, whose projected reply is the route's body
-    async fn studio_image(
-        &self,
-        model: &str,
-        prompt: &str,
-        optional_params: &IndexMap<String, Json>,
-        deployment: &ChatDeployment,
-    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        let input = media::StudioImageInput {
-            model,
-            prompt,
-            optional_params,
-            api_key: deployment.api_key.as_ref(),
-            api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.as_str()),
-            created: now_seconds(),
-            timeout: deployment.timeout,
-        };
-        media::generate_image(
-            &self.executor.client,
-            &self.executor.vertex_dispatch_settings,
-            &input,
-        )
-        .await
-        .map_err(|failure| error::provider_failure(failure.status, failure.message))
-    }
+async fn studio_image(
+    calls: &ImageCalls,
+    input: &media::StudioImageInput<'_>,
+) -> Result<ImageGenerationResult, ImageRouteFailure> {
+    media::generate_image(
+        &calls.executor.client,
+        &calls.executor.vertex_dispatch_settings,
+        input,
+    )
+    .await
+    .map_err(|failure| error::provider_failure(failure.status, failure.message))
+}
+
+async fn openai_image(
+    calls: &ImageCalls,
+    deployment: &ChatDeployment,
+    prompt: &str,
+    optional_params: &IndexMap<String, Json>,
+) -> Result<ImageGenerationResult, ImageRouteFailure> {
+    let call = SdkImageGenerationCall {
+        model: provider_model(deployment),
+        prompt: prompt.to_owned(),
+        optional_params: optional_params.clone(),
+        api_key: deployment.api_key.clone(),
+        api_base: Some(deployment.api_base.clone()),
+        organization: deployment.organization.clone(),
+        headers: None,
+        timeout: deployment.timeout,
+        delegate_async: false,
+        now_seconds: now_seconds(),
+    };
+    let prepared = match prepare_image_call(call) {
+        Ok(prepared) => prepared,
+        Err(failure) => {
+            return Err(error::provider_failure(
+                failure.source.status().code().unwrap_or(500),
+                failure.source.to_string(),
+            ));
+        }
+    };
+    let outcome = match send_image_generation(&prepared, &calls.executor.client).await {
+        Ok(outcome) => outcome,
+        Err(source) => {
+            return Err(error::provider_failure(
+                source.status().code().unwrap_or(500),
+                source.to_string(),
+            ));
+        }
+    };
+    Ok(ImageGenerationResult {
+        reply: outcome.reply,
+        body: outcome.original_response,
+    })
 }
