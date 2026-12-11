@@ -2,8 +2,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 
 use crate::key_patch_fields::Row;
 
-// The token relations Prisma's dump carries but the shared key model does not; the update's
-// include loads object_permission and leaves litellm_budget_table null.
+// The token relations Prisma's dump carries but the shared key model does not; object_permission is loaded.
 const TOKEN_RELATIONS: [&str; 3] = [
     "litellm_organization_table",
     "litellm_project_table",
@@ -21,8 +20,7 @@ const PERMISSION_RELATIONS: [&str; 7] = [
     "verification_tokens",
 ];
 
-// update_data answers the Prisma model dump: organization_id, the row's policies and every
-// relation, then the include's object_permission with its own unloaded relations.
+// update_data answers Prisma's dump: organization_id, policies and every relation, loaded or not.
 #[must_use]
 pub fn prisma_record(mut fields: Row, policies: Vec<JsonData>) -> Row {
     let organization_id = fields.remove("org_id").unwrap_or(JsonData::Null);

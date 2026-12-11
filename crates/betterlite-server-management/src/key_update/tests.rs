@@ -591,52 +591,51 @@ async fn negative_soft_budget_before_resolution() {
 }
 
 #[test]
-fn prisma_record_carries_the_unloaded_relations() {
-    let permission = Row::from([(String::from("mcp_servers"), JsonData::Array(Vec::new()))]);
+fn prisma_record_carries_the_token_relations() {
     let fields = Row::from([
-        (
-            String::from("org_id"),
-            JsonData::String(String::from("org-1")),
-        ),
-        (
-            String::from("object_permission"),
-            JsonData::Object(permission),
-        ),
+        ("org_id".to_owned(), JsonData::String("org-1".to_owned())),
+        ("object_permission".to_owned(), JsonData::Object(Row::new())),
     ]);
-    let policies = vec![JsonData::String(String::from("policy-one"))];
-    let record = super::record::prisma_record(fields, policies);
+    let stored = vec![JsonData::String("policy-one".to_owned())];
+    let record = super::record::prisma_record(fields, stored);
     assert!(!record.contains_key("org_id"));
     assert_eq!(
         record.get("organization_id"),
-        Some(&JsonData::String(String::from("org-1")))
+        Some(&JsonData::String("org-1".to_owned()))
     );
     assert_eq!(
         record.get("policies"),
-        Some(&JsonData::Array(vec![JsonData::String(String::from(
-            "policy-one"
-        ))]))
+        Some(&JsonData::Array(vec![JsonData::String(
+            "policy-one".to_owned()
+        )]))
     );
-    for relation in [
-        "litellm_organization_table",
-        "litellm_project_table",
-        "jwt_key_mappings",
-    ] {
-        assert_eq!(record.get(relation), Some(&JsonData::Null));
-    }
+    assert_eq!(
+        record.get("litellm_organization_table"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(record.get("litellm_project_table"), Some(&JsonData::Null));
+    assert_eq!(record.get("jwt_key_mappings"), Some(&JsonData::Null));
+}
+
+#[test]
+fn prisma_record_carries_the_permission_relations() {
+    let permission = Row::from([("mcp_servers".to_owned(), JsonData::Array(Vec::new()))]);
+    let fields = Row::from([("object_permission".to_owned(), JsonData::Object(permission))]);
+    let record = super::record::prisma_record(fields, Vec::new());
     let Some(JsonData::Object(loaded)) = record.get("object_permission") else {
         panic!("the permission stays an object");
     };
-    for relation in [
-        "agents_table",
-        "end_users",
-        "organizations",
-        "projects",
-        "teams",
-        "users",
-        "verification_tokens",
-    ] {
-        assert_eq!(loaded.get(relation), Some(&JsonData::Null));
-    }
+    assert_eq!(loaded.get("agents_table"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("end_users"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("organizations"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("projects"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("teams"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("users"), Some(&JsonData::Null));
+    assert_eq!(loaded.get("verification_tokens"), Some(&JsonData::Null));
+    assert_eq!(
+        loaded.get("mcp_servers"),
+        Some(&JsonData::Array(Vec::new()))
+    );
 }
 
 #[test]
