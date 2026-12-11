@@ -236,32 +236,44 @@ fn direct_peer_reads_connect_info() {
     );
 }
 
-// the standard JWT operation receives the credential and the request's body, route, safe headers, query and method
-struct EchoBackend;
+// one test backend echoes the request facts it receives, or answers with a fixed authenticated key
+struct TestBackend {
+    authenticated: Option<&'static str>,
+}
 
 #[async_trait]
-impl JwtBackend for EchoBackend {
+impl JwtBackend for TestBackend {
     async fn jwt(
         &self,
         token: SecretString,
         request: RequestContext<'_>,
     ) -> Result<AuthenticatedKey, AuthError> {
-        let message = format!(
-            "{token}|{route}|{method}|{flow}|{model}|{authorization}",
-            token = token.expose_secret(),
-            route = request.route,
-            method = request.method.unwrap_or_default(),
-            flow = request.query.get("model").map_or("none", text_value),
-            model = request.body.get("model").map_or("none", text_value),
-            authorization = request
-                .headers
-                .get("authorization")
-                .map_or("none", String::as_str),
-        );
-        Err(AuthError::Identity(AgentIdentityError {
-            status: 401_u16,
-            message,
-        }))
+        let Some(user_id) = self.authenticated else {
+            let message = format!(
+                "{token}|{route}|{method}|{flow}|{model}|{authorization}",
+                token = token.expose_secret(),
+                route = request.route,
+                method = request.method.unwrap_or_default(),
+                flow = request.query.get("model").map_or("none", text_value),
+                model = request.body.get("model").map_or("none", text_value),
+                authorization = request
+                    .headers
+                    .get("authorization")
+                    .map_or("none", String::as_str),
+            );
+            return Err(AuthError::Identity(AgentIdentityError {
+                status: 401_u16,
+                message,
+            }));
+        };
+        let fields = serde_json::from_str(&format!(r#"{{"user_id":"{user_id}"}}"#))
+            .expect("the key fields decode");
+        Ok(AuthenticatedKey {
+            token: UserAPIKeyAuth::construct(AuthInput::Dict(fields))
+                .expect("the key view constructs"),
+            user_object: None,
+            is_proxy_admin: false,
+        })
     }
 }
 
@@ -272,15 +284,15 @@ fn text_value(value: &Json) -> &str {
     }
 }
 
-fn echo_ports() -> Ports {
+fn ports(backend: TestBackend, models: Option<Arc<dyn ModelResolver>>) -> Ports {
     Ports {
-        backend: Some(Arc::new(EchoBackend)),
+        backend: Some(Arc::new(backend)),
         mapping: None,
         agents: None,
         verification: None,
         users: None,
         projects: None,
-        models: None,
+        models,
         budgets: None,
     }
 }
@@ -290,7 +302,12 @@ async fn standard_jwt_receives_request_facts() {
     let state = state_for(&jwt_config());
     state
         .auth_backend_dispatch
-        .install(echo_ports())
+        .install(ports(
+            TestBackend {
+                authenticated: None,
+            },
+            None,
+        ))
         .expect("the standard JWT backend installs");
     let request = Request::builder()
         .method("POST")
@@ -312,27 +329,6 @@ async fn standard_jwt_receives_request_facts() {
     assert!(text.contains(&expected), "{text}");
 }
 
-// an authenticated JWT takes its request principal from the key the standard builder resolved
-struct PrincipalBackend;
-
-#[async_trait]
-impl JwtBackend for PrincipalBackend {
-    async fn jwt(
-        &self,
-        _token: SecretString,
-        _request: RequestContext<'_>,
-    ) -> Result<AuthenticatedKey, AuthError> {
-        let fields =
-            serde_json::from_str(r#"{"user_id":"jwt-user"}"#).expect("the key fields decode");
-        Ok(AuthenticatedKey {
-            token: UserAPIKeyAuth::construct(AuthInput::Dict(fields))
-                .expect("the key view constructs"),
-            user_object: None,
-            is_proxy_admin: false,
-        })
-    }
-}
-
 // A zero-cost model skips the budget and project lookups the test installs no ports for.
 struct ZeroCostModels;
 
@@ -347,25 +343,18 @@ impl ModelResolver for ZeroCostModels {
     }
 }
 
-fn principal_ports() -> Ports {
-    Ports {
-        backend: Some(Arc::new(PrincipalBackend)),
-        mapping: None,
-        agents: None,
-        verification: None,
-        users: None,
-        projects: None,
-        models: Some(Arc::new(ZeroCostModels)),
-        budgets: None,
-    }
-}
-
+// an authenticated JWT takes its request principal from the key the standard builder resolved
 #[tokio::test]
 async fn jwt_projects_the_request_principal() {
     let state = state_for(&jwt_config());
     state
         .auth_backend_dispatch
-        .install(principal_ports())
+        .install(ports(
+            TestBackend {
+                authenticated: Some("jwt-user"),
+            },
+            Some(Arc::new(ZeroCostModels)),
+        ))
         .expect("the JWT backend installs");
     let parts = parts_for(IDP_JWT);
     let credential = SecretString::from(IDP_JWT.to_owned());
