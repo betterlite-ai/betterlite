@@ -1,6 +1,56 @@
-kind: helper
+# The token's unverified issuer matches a routing override, so both proxies send it to the token-info
+# endpoint instead of the JWT verifier, then proxy the completion with the identity that endpoint returned.
 name: auth-jwt-auth-oauth-selected-by-override
-call:
-  b10161: {operation: route, token: "eyJhbGciOiAiUlMyNTYiLCAidHlwIjogIkpXVCJ9.eyJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIuZXhhbXBsZSIsICJhdWQiOiAiYXBpIiwgImNsaWVudF9pZCI6ICJjbGllbnQtYWJjIiwgInNjb3BlIjogIm9wZW5pZCBwcm9maWxlIiwgInN1YiI6ICJ1c2VyLTEifQ.InNpZyI", routing_overrides: [{iss: "https://issuer.*"}]}
-env: {}
-compare: {ignore: []}
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      routing_overrides:
+        - iss: "https://issuer.example"
+  model_list:
+    - model_name: oauth-model
+      litellm_params:
+        model: openai/oauth-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env:
+  OAUTH_TOKEN_INFO_ENDPOINT: "{{upstream}}/tokeninfo"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer eyJhbGciOiAiUlMyNTYiLCAidHlwIjogIkpXVCJ9.eyJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIuZXhhbXBsZSIsICJhdWQiOiAiYXBpIiwgImNsaWVudF9pZCI6ICJjbGllbnQtYWJjIiwgInNjb3BlIjogIm9wZW5pZCBwcm9maWxlIiwgInN1YiI6ICJ1c2VyLTEifQ.InNpZyI
+  body:
+    model: oauth-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  # the token-info endpoint answers for the bearer, and the completion follows the identity it returned
+  - status: 200
+    headers: {content-type: application/json}
+    body: {sub: user-1, role: internal_user}
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-oauth-override}
+    body:
+      id: chatcmpl-oauth-override
+      object: chat.completion
+      created: 1700000456
+      model: oauth-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
