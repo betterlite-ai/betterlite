@@ -110,8 +110,7 @@ impl Section for Raw {
                 lookup,
             )?,
             spend_report_frequency,
-            // LiteLLM accepts any value here, and reloads.rs warns and falls back to 30 seconds
-            // ast-grep-ignore: no-long-names
+            // ast-grep-ignore: no-long-names - LiteLLM and reloads.rs accept any value and fall back to 30 seconds
             proxy_config_reload_interval_seconds: general.reload_interval,
         })
     }
