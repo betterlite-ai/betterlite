@@ -109,7 +109,7 @@ fn validation(source: OverrideDecodeError) -> BodyError {
     )
 }
 impl fmt::Debug for RouteError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{self}")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
     }
 }

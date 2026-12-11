@@ -2,7 +2,6 @@ use super::{
     error::RouteError,
     state::{CyberArkControl, Runtime},
 };
-use crate::db_settings_reload::ports::SecretManagerSelection as _;
 use crate::settings_api::override_environment::snapshot_mapping;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
@@ -30,7 +29,7 @@ impl SecretManagerControl for RestoreControl<'_> {
         // B1646 logs this error; dependency diagnostics must never carry credentials into that log.
         self.control
             .initialize(kind, &self.snapshot)
-            .map_err(|_| SecretManagerInitError {
+            .map_err(|_error| SecretManagerInitError {
                 message: "CyberArk runtime restoration failed".to_owned(),
             })
     }

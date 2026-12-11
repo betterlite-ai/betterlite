@@ -2,7 +2,6 @@
 
 use super::super::{PATH, router};
 use super::fixtures::{Fixture, request};
-use crate::db_settings_reload::ports::SecretManagerSelection as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use rstest::rstest;
@@ -28,8 +27,8 @@ async fn persistence_failure_falls_back_to_vault(#[case] invalid_previous: bool)
             .environment
             .boot
             .insert("HCP_VAULT_ADDR".to_owned(), "https://vault".to_owned());
-        runtime.marker.vault_last_config = Some(JsonValue::Bool(true));
-    }
+        runtime.marker.vault_last_config = Some(JsonValue::Bool(true))
+    };
     fixture.store.fail.store(true, Ordering::SeqCst);
     let (status, reply) = request(&router(fixture.state.clone()), "POST", PATH, r#"{"cyberark_api_base":"https://new","cyberark_api_key":"new-secret","refresh_interval":"300"}"#).await;
     assert_eq!(status, 500);

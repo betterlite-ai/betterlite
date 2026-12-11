@@ -69,6 +69,7 @@ async fn active_client_auth_and_tls(#[case] verify: &str, #[case] expected: TlsV
     assert!(!requests[1].follow_redirects);
     assert!(requests[1].body.is_none());
     assert!(requests[1].certificate.is_none());
+    drop(requests);
 }
 
 #[rstest]

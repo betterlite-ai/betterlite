@@ -30,6 +30,6 @@ pub(crate) async fn request(
         .await
         .unwrap();
     let status = reply.status().as_u16();
-    let bytes = to_bytes(reply.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(reply.into_body(), 0x0001_0000).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }

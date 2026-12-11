@@ -112,7 +112,7 @@ async fn viewer_get_masks_both_secrets() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let read: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(read["values"].as_object().unwrap().len(), 2);
     assert_ne!(read["values"]["cyberark_api_key"], "api-secret");
@@ -134,7 +134,7 @@ async fn authentication_body_limit_and_redaction() {
         .oneshot(
             Request::post(PATH)
                 .extension(master_caller())
-                .body(Body::from(vec![b' '; 65_537]))
+                .body(Body::from(vec![b' '; 0x0001_0001]))
                 .unwrap(),
         )
         .await

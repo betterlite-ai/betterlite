@@ -6,7 +6,7 @@ mod postgres;
 mod probe;
 mod restoration;
 use super::{PATH, error::RouteError, router};
-use crate::db_settings_reload::ports::SecretManagerSelection as _;
+use axum::Router;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use fixtures::{Fixture, request};
@@ -19,6 +19,7 @@ fn fresh_fixture_starts_without_a_manager() {
     let runtime = fixture.state.runtime.lock().unwrap();
     assert!(runtime.control.active_manager().is_none());
     assert!(runtime.control.cyberark_client().is_none());
+    drop(runtime);
 }
 
 #[test]
@@ -46,9 +47,16 @@ async fn delete_null_row_audits_without_before() {
 async fn edits_preserve_clear_encrypt_and_restore_boot() {
     let fixture = Fixture::new();
     let app = router(fixture.state.clone());
+    apply_edits(&app, &fixture).await;
+    assert_read_masks_and_schema(&app).await;
+    delete_twice_and_check_boot(&app, &fixture).await;
+    assert_audit_trail(&fixture);
+}
+
+async fn apply_edits(app: &Router, fixture: &Fixture) {
     assert_eq!(
         request(
-            &app,
+            app,
             "POST",
             PATH,
             r#"{"cyberark_api_key":"new-secret","cyberark_account":"edited"}"#
@@ -59,7 +67,7 @@ async fn edits_preserve_clear_encrypt_and_restore_boot() {
     );
     assert_eq!(
         request(
-            &app,
+            app,
             "POST",
             PATH,
             r#"{"cyberark_api_key":null,"cyberark_username":""}"#
@@ -72,17 +80,13 @@ async fn edits_preserve_clear_encrypt_and_restore_boot() {
     assert!(!encrypted.to_string().contains("new-secret"));
     assert_eq!(fixture.values()["CYBERARK_ACCOUNT"], "edited");
     assert!(!fixture.values().contains_key("CYBERARK_USERNAME"));
-    assert_eq!(
-        fixture
-            .state
-            .runtime
-            .lock()
-            .unwrap()
-            .marker
-            .cyberark_last_config,
-        Some(encrypted)
-    );
-    let (status, read) = request(&app, "GET", PATH, "").await;
+    let runtime = fixture.state.runtime.lock().unwrap();
+    assert_eq!(runtime.marker.cyberark_last_config, Some(encrypted));
+    drop(runtime);
+}
+
+async fn assert_read_masks_and_schema(app: &Router) {
+    let (status, read) = request(app, "GET", PATH, "").await;
     assert_eq!(status, 200);
     assert_eq!(read["config_type"], "cyberark");
     assert_eq!(read["values"]["cyberark_account"], "edited");
@@ -95,23 +99,31 @@ async fn edits_preserve_clear_encrypt_and_restore_boot() {
             .len(),
         8
     );
-    assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
+}
+
+async fn delete_twice_and_check_boot(app: &Router, fixture: &Fixture) {
+    assert_eq!(request(app, "DELETE", PATH, "").await.0, 200);
     assert_eq!(fixture.values()["CYBERARK_API_KEY"], "boot-secret");
     assert_eq!(fixture.values()["CYBERARK_ACCOUNT"], "boot-account");
     assert_eq!(fixture.values()["CYBERARK_USERNAME"], "boot-user");
-    let runtime = fixture.state.runtime.lock().unwrap();
-    assert!(runtime.marker.cyberark_last_config.is_none());
-    assert_eq!(
-        runtime
-            .control
-            .cyberark_client()
-            .unwrap()
-            .settings()
-            .account,
-        "boot-account"
-    );
-    drop(runtime);
-    assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
+    {
+        let runtime = fixture.state.runtime.lock().unwrap();
+        assert!(runtime.marker.cyberark_last_config.is_none());
+        assert_eq!(
+            runtime
+                .control
+                .cyberark_client()
+                .unwrap()
+                .settings()
+                .account,
+            "boot-account"
+        );
+        drop(runtime);
+    }
+    assert_eq!(request(app, "DELETE", PATH, "").await.0, 200);
+}
+
+fn assert_audit_trail(fixture: &Fixture) {
     let audits = fixture.audit.0.lock().unwrap();
     assert_eq!(audits.len(), 3);
     assert_eq!(audits[0].action, AuditAction::Created);
@@ -123,22 +135,10 @@ async fn edits_preserve_clear_encrypt_and_restore_boot() {
         "2026-01-01T00:00:00+00:00"
     );
     assert_eq!(audits[0].changed_by.as_deref(), Some("operator"));
-    assert!(
-        !audits[0]
-            .updated_values
-            .as_ref()
-            .unwrap()
-            .to_string()
-            .contains("new-secret")
-    );
-    assert!(
-        audits[0]
-            .updated_values
-            .as_ref()
-            .unwrap()
-            .to_string()
-            .contains("***REDACTED***")
-    );
+    let redacted = audits[0].updated_values.as_ref().unwrap().to_string();
+    assert!(!redacted.contains("new-secret"));
+    assert!(redacted.contains("***REDACTED***"));
+    drop(audits);
 }
 
 #[rstest]

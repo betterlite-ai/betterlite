@@ -1,4 +1,4 @@
-use super::{error::RouteError, state::CyberArkState};
+use super::{error::RouteError, probe::whoami_request, state::CyberArkState};
 use crate::settings_api::{
     audit_header::changed_by_header, override_environment::snapshot_mapping,
 };
@@ -75,10 +75,11 @@ impl CyberArkState {
             let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
             match persisted {
                 Ok(encrypted) => {
-                    runtime.marker.cyberark_last_config = Some(JsonValue::Object(encrypted))
+                    runtime.marker.cyberark_last_config = Some(JsonValue::Object(encrypted));
                 }
                 Err(source) => {
                     runtime.restore(Some(&previous));
+                    drop(runtime);
                     return Err(RouteError::Persist(source));
                 }
             }
@@ -112,6 +113,32 @@ impl CyberArkState {
         Ok(Success {
             status: "success",
             message: "CyberArk configuration deleted successfully".to_owned(),
+        })
+    }
+    pub(super) async fn probe(&self) -> Result<Success, RouteError> {
+        let client = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .control
+            .cyberark_client()
+            .ok_or(RouteError::NotCyberArk)?;
+        let authorization = client.authorization().await.map_err(RouteError::Login)?;
+        let settings = client.settings();
+        let reply = self
+            .exchange
+            .send(whoami_request(settings, authorization))
+            .await
+            .map_err(RouteError::Probe)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(RouteError::ProbeStatus);
+        }
+        Ok(Success {
+            status: "success",
+            message: format!(
+                "Successfully connected to CyberArk Conjur at {}",
+                settings.api_base
+            ),
         })
     }
     fn prior(&self, stored: Option<&JsonValue>) -> Result<Object, RouteError> {

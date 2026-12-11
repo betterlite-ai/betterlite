@@ -35,7 +35,7 @@ pub fn router(state: CyberArkState) -> Router {
     Router::new()
         .route(PATH, get(read).post(update).delete(delete))
         .route(PROBE_PATH, post(probe))
-        .layer(DefaultBodyLimit::max(65_536))
+        .layer(DefaultBodyLimit::max(0x0001_0000))
         .with_state(state)
 }
 fn authorize(
