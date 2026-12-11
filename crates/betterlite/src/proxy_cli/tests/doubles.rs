@@ -22,8 +22,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownStep, ShutdownSteps,
+    StartupStep, StartupSteps, StepError, TracingSession,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -391,10 +391,10 @@ impl ProxyServe for RecordingServe {
         &'serve self,
         config: Config,
         _environment: &'serve BTreeMap<String, String>,
-        host: &'serve str,
-        port: u16,
+        address: ServeAddress<'serve>,
         _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let ServeAddress { host, port } = address;
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
             config.model_list.len()
