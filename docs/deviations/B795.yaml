@@ -15,6 +15,9 @@ deviations:
   - what: An invalidation error waits for the remaining operations in its current batch before entering fallback.
     why: Structured futures keep already-started work owned by the request; asyncio.gather can raise while its siblings continue. Later batches are not started, and successful batches remain limited to 50 operations.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1983-L1990
+  - what: An empty prepared patch, such as user_updates holding only an explicit null password, skips the bulk UPDATE; LiteLLM still calls update_many with an empty data object.
+    why: Every response field and the audit payload are built from the snapshot and the patch, so the skipped statement can only change whether the table's updated_at column is refreshed, and no field the route returns carries it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1972-L1979
 kept_bugs:
   - what: A failed fast update retries the first snapshot user and then returns 500 because the fallback patch has no user_email attribute. Earlier writes are not rolled back.
     why: The task explicitly requires this observable failure and its persisted effects.
