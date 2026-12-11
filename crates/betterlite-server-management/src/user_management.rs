@@ -60,10 +60,13 @@ pub struct CreateRun<'run, Effects> {
     pub settings: CreateSettings<'run>,
 }
 
-pub async fn new_user<Effects: CreateEffects>(
+pub async fn new_user<Effects>(
     run: &CreateRun<'_, Effects>,
     request: &NewUserRequest,
-) -> Result<Fields, CreateError<Effects::Error>> {
+) -> Result<Fields, CreateError<Effects::Error>>
+where
+    Effects: CreateEffects,
+{
     validate(run, request).await?;
     let mut fields = request_fields(request)?;
     update_new_user_params(
@@ -96,10 +99,13 @@ pub async fn new_user<Effects: CreateEffects>(
     Ok(validated)
 }
 
-async fn validate<Effects: CreateEffects>(
+async fn validate<Effects>(
     run: &CreateRun<'_, Effects>,
     request: &NewUserRequest,
-) -> Result<(), CreateError<Effects::Error>> {
+) -> Result<(), CreateError<Effects::Error>>
+where
+    Effects: CreateEffects,
+{
     if run.duplicates.is_none() {
         return Err(CreateError::NoDatabase);
     }
@@ -129,10 +135,13 @@ async fn validate<Effects: CreateEffects>(
     authorize(request, run.caller)
 }
 
-fn authorize<Effect: Error + 'static>(
+fn authorize<Effect>(
     request: &NewUserRequest,
     caller: &CreateCaller,
-) -> Result<(), CreateError<Effect>> {
+) -> Result<(), CreateError<Effect>>
+where
+    Effect: Error + 'static,
+{
     if matches!(
         request.user_role,
         Some(UserRole::ProxyAdmin | UserRole::ProxyAdminViewer)

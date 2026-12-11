@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use super::fields::FieldError;
 use crate::key_delegation::error::DelegationError;
 use crate::user_fields::duplicates::DuplicateError;
@@ -10,7 +8,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 #[derive(Debug, thiserror::Error)]
-pub enum CreateError<Effect: Error + 'static> {
+pub enum CreateError<Effect> {
     #[error("{}", CommonProxyErrors::DbNotConnectedError.as_str())]
     NoDatabase,
     #[error(

@@ -54,12 +54,15 @@ pub fn selection(
     }
 }
 
-pub async fn enroll<Effects: CreateEffects>(
+pub async fn enroll<Effects>(
     run: &CreateRun<'_, Effects>,
     request: &NewUserRequest,
     plan: &Enrollment,
     response: &Fields,
-) -> Result<Option<Vec<String>>, CreateError<Effects::Error>> {
+) -> Result<Option<Vec<String>>, CreateError<Effects::Error>>
+where
+    Effects: CreateEffects,
+{
     let generated: GeneratedUser = decode_group(response).map_err(FieldError::from)?;
     let selected = plan.team_id.is_some() || plan.teams.is_some();
     let attached = if selected {
@@ -67,21 +70,25 @@ pub async fn enroll<Effects: CreateEffects>(
             .user_id
             .as_deref()
             .ok_or(CreateError::MissingUserId)?;
-        if let Some(team_id) = &plan.team_id {
-            let adder = EmailAdder {
-                inner: run.team_adder,
-                email: request.user_email.as_deref(),
-            };
-            add_user_to_team(&adder, user_id, team_id, run.auth).await?;
-        } else if let Some(teams) = &plan.teams {
-            add_new_user_to_default_team(
-                run.team_adder,
-                user_id,
-                request.user_email.as_deref(),
-                run.auth,
-                teams,
-            )
-            .await;
+        match (&plan.team_id, &plan.teams) {
+            (Some(team_id), _) => {
+                let adder = EmailAdder {
+                    inner: run.team_adder,
+                    email: request.user_email.as_deref(),
+                };
+                add_user_to_team(&adder, user_id, team_id, run.auth).await?;
+            }
+            (None, Some(teams)) => {
+                add_new_user_to_default_team(
+                    run.team_adder,
+                    user_id,
+                    request.user_email.as_deref(),
+                    run.auth,
+                    teams,
+                )
+                .await;
+            }
+            (None, None) => {}
         }
         Some(fetch_user_team_ids(run.team_rows, user_id).await?)
     } else {
