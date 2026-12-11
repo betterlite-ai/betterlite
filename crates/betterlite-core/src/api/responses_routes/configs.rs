@@ -1,7 +1,10 @@
+use crate::compatible_providers::{ApiEndpoint, api_binding};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_openai::json_provider_policy::responses::ResponsesPolicy;
 use betterlite_openai::response_events::{
     ApiKeySources, ResponsesProvider, get_complete_url, validate_environment,
 };
@@ -37,11 +40,15 @@ pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
     subscription: &'env SubscriptionRuntime,
     kind: Kind,
+    json_provider: Option<ProviderId>,
     normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
 impl ResponsesProviderConfig<'_> {
     const fn provider(&self) -> ProviderId {
+        if let Some(provider) = self.json_provider {
+            return provider;
+        }
         match self.kind {
             Kind::OpenAi => ProviderId::Openai,
             Kind::HostedVllm => ProviderId::HostedVllm,
@@ -51,8 +58,16 @@ impl ResponsesProviderConfig<'_> {
     }
 
     fn environment_key(&self) -> Option<SecretString> {
+        let variable = match self.json_provider {
+            Some(provider) => JSONProviderRegistry::load()
+                .get(&provider.to_string())?
+                .config
+                .api_key_env
+                .clone(),
+            None => "OPENAI_API_KEY".to_owned(),
+        };
         self.environment
-            .lookup("OPENAI_API_KEY")
+            .lookup(&variable)
             .filter(|key| !key.is_empty())
             .map(SecretString::from)
     }
@@ -64,6 +79,16 @@ impl ResponsesProviderConfig<'_> {
     }
 
     fn openai_base(&self, params: &CreateParams) -> String {
+        if let Some(provider) = self.json_provider {
+            let registry = JSONProviderRegistry::load();
+            let Some(descriptor) = registry.get(&provider.to_string()) else {
+                return get_complete_url(params.api_base.as_deref(), None, None, None);
+            };
+            let policy = ResponsesPolicy {
+                descriptor: descriptor.clone(),
+            };
+            return policy.complete_url(params.api_base.as_deref(), self.environment);
+        }
         let base_url = self.environment_base("OPENAI_BASE_URL");
         let api_base = self.environment_base("OPENAI_API_BASE");
         get_complete_url(
@@ -75,6 +100,19 @@ impl ResponsesProviderConfig<'_> {
     }
 
     fn openai_environment(&self, headers: Headers, params: &CreateParams) -> Headers {
+        if let Some(provider) = self.json_provider {
+            let registry = JSONProviderRegistry::load();
+            if let Some(descriptor) = registry.get(&provider.to_string()) {
+                let policy = ResponsesPolicy {
+                    descriptor: descriptor.clone(),
+                };
+                return policy.validate_environment(
+                    headers,
+                    params.api_key.as_ref(),
+                    self.environment,
+                );
+            }
+        }
         let environment = self.environment_key();
         let sources = ApiKeySources {
             litellm_params: params.api_key.as_ref(),
@@ -97,6 +135,7 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
 
     fn name(&self) -> &str {
         match self.kind {
+            Kind::OpenAi if self.json_provider.is_some() => "json_provider",
             Kind::OpenAi => "openai",
             Kind::HostedVllm => "hosted_vllm",
             Kind::Chatgpt => "chatgpt",
@@ -121,6 +160,17 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         _drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
+        let registry = JSONProviderRegistry::load();
+        if let Some(provider) = self.json_provider
+            && let Some(descriptor) = registry.get(&provider.to_string())
+        {
+            let policy = ResponsesPolicy {
+                descriptor: descriptor.clone(),
+            };
+            if policy.force_store_false() {
+                mapped.insert(String::from("store"), JsonValue::Bool(false));
+            }
+        }
         if self.kind != Kind::GithubCopilot
             && let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
             && let Some(count) = tokens.as_i64()
@@ -159,17 +209,30 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
     type Provider = ResponsesProviderConfig<'env>;
 
     fn create_config(&self, request: &ConfigRequest<'_>) -> Option<Self::Provider> {
-        let kind = match request.provider {
-            "openai" => Kind::OpenAi,
-            "hosted_vllm" => Kind::HostedVllm,
-            "chatgpt" => Kind::Chatgpt,
-            "github_copilot" => Kind::GithubCopilot,
-            _ => return None,
+        let (kind, json_provider) = match request.provider {
+            "openai" => (Kind::OpenAi, None),
+            "hosted_vllm" => (Kind::HostedVllm, None),
+            "chatgpt" => (Kind::Chatgpt, None),
+            "github_copilot" => (Kind::GithubCopilot, None),
+            slug => {
+                let registry = JSONProviderRegistry::load();
+                let descriptor = registry.get(slug)?;
+                if !descriptor
+                    .config
+                    .supported_endpoints
+                    .iter()
+                    .any(|endpoint| endpoint == "/v1/responses")
+                {
+                    return None;
+                }
+                (Kind::OpenAi, Some(descriptor.provider))
+            }
         };
         Some(ResponsesProviderConfig {
             environment: self.environment,
             subscription: self.subscription,
             kind,
+            json_provider,
             normalize: self.normalize,
         })
     }
@@ -192,7 +255,17 @@ impl ConfigLookup for ResponsesConfigs<'_> {
             "github_copilot" => self.copilot_native.then_some(NativeConfig {
                 encrypted_agent_messages: false,
             }),
-            _ => None,
+            slug => {
+                let selected = slug.parse().ok()?;
+                api_binding(
+                    selected,
+                    ApiEndpoint::Responses,
+                    &JSONProviderRegistry::load(),
+                )
+                .map(|_binding| NativeConfig {
+                    encrypted_agent_messages: false,
+                })
+            }
         }
     }
 }
