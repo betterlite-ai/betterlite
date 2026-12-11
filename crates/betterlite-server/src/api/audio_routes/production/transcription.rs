@@ -73,7 +73,7 @@ pub(super) async fn transcription(
     let answer = service
         .transcription(&request, audio)
         .await
-        .map_err(failure)?;
+        .map_err(|source| failure(&source))?;
     served(answer, deployment)
 }
 
@@ -102,8 +102,9 @@ fn request(
     call: &TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
 ) -> Result<TranscriptionCall, AudioFailure> {
-    let encoded = serde_json::to_value(call.data).map_err(encode_failure)?;
-    let mut fields: Params = serde_json::from_value(encoded).map_err(encode_failure)?;
+    let encoded = serde_json::to_value(call.data).map_err(|source| encode_failure(&source))?;
+    let mut fields: Params =
+        serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
     Ok(TranscriptionCall {
         model: deployment.litellm_model.clone(),
@@ -183,7 +184,7 @@ pub(super) fn logging(
     })
 }
 
-fn encode_failure(error: serde_json::Error) -> AudioFailure {
+fn encode_failure(error: &serde_json::Error) -> AudioFailure {
     AudioFailure::Other(generic_failure(
         error.to_string(),
         None,

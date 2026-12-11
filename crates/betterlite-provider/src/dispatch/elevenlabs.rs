@@ -7,7 +7,6 @@ use betterlite_openai::api::transcription_contract::{
 };
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::{CONTRACT_FAILURE, RESPONSE_FAILURE};
@@ -48,7 +47,7 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
         ) else {
             return Err(CONTRACT_FAILURE);
         };
-        let mut parts = Vec::with_capacity(form.fields.len() + 1);
+        let mut parts = Vec::with_capacity(form.fields.len().saturating_add(1));
         for (name, text) in &form.fields {
             parts.push(MultipartPart {
                 name: name.clone(),
@@ -78,7 +77,9 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
             return Err(RESPONSE_FAILURE);
         };
         let text = transcript.text.clone();
-        let Ok(Value::Object(mut extra)) = serde_json::to_value(&transcript) else {
+        let Ok(mut extra) =
+            serde_json::to_value(&transcript).and_then(serde_json::from_value::<Object>)
+        else {
             return Err(RESPONSE_FAILURE);
         };
         extra.remove("text");

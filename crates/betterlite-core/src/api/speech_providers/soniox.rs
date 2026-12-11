@@ -7,6 +7,7 @@ use crate::api::transcription_call::call::SuppliedClientKind;
 
 pub const DEFAULT_CONFIG: AudioTranscriptionConfigTag = AudioTranscriptionConfigTag::Soniox;
 
+#[derive(Clone, Copy)]
 pub struct HandlerCall<'call> {
     pub atranscription: Option<&'call Json>,
     pub client: Option<SuppliedClientKind>,

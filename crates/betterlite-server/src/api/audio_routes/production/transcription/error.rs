@@ -28,14 +28,14 @@ impl TranscriptionDispatchError for DispatchFailure {
     }
 }
 
-pub(super) fn riva_failure(error: RivaCallError) -> DispatchFailure {
+pub(super) fn riva_failure(error: &RivaCallError) -> DispatchFailure {
     DispatchFailure::Provider {
         status: error.status_code(),
         message: error.to_string(),
     }
 }
 
-pub(super) fn soniox_failure(error: PipelineError) -> DispatchFailure {
+pub(super) fn soniox_failure(error: &PipelineError) -> DispatchFailure {
     let status = error
         .provider()
         .and_then(|provider| u16::try_from(provider.status_code).ok());
@@ -45,29 +45,29 @@ pub(super) fn soniox_failure(error: PipelineError) -> DispatchFailure {
     }
 }
 
-pub(super) fn host_failure(error: HostError) -> DispatchFailure {
+pub(super) fn host_failure(error: &HostError) -> DispatchFailure {
     DispatchFailure::Provider {
         status: None,
         message: error.to_string(),
     }
 }
 
-pub(super) fn dispatch_encode(error: serde_json::Error) -> DispatchFailure {
+pub(super) fn dispatch_encode(error: &serde_json::Error) -> DispatchFailure {
     DispatchFailure::Provider {
         status: None,
         message: error.to_string(),
     }
 }
 
-pub(super) fn failure(error: TranscriptionError<DispatchFailure>) -> AudioFailure {
+pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailure {
     let status = if matches!(
-        &error,
+        error,
         TranscriptionError::Resolution(_)
             | TranscriptionError::Audio(_)
             | TranscriptionError::Params(_)
     ) {
         400
-    } else if let TranscriptionError::Dispatch(source) = &error {
+    } else if let TranscriptionError::Dispatch(source) = error {
         source.status_code().unwrap_or(500)
     } else {
         500

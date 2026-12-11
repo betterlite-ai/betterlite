@@ -1,4 +1,4 @@
-use std::future::ready;
+use std::future::{Future, ready};
 
 use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
@@ -17,7 +17,6 @@ use betterlite_openai::openai_base_config::Object;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
-use serde_json::Value;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
 use super::support::{Routing, call_logging};
@@ -48,7 +47,7 @@ pub(super) async fn speech(
         configs: &configs,
         operations: &operations,
     };
-    let request = request(&call, deployment);
+    let request = request(&call, deployment)?;
     let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
@@ -59,18 +58,19 @@ pub(super) async fn speech(
     Ok(served(content, deployment))
 }
 
-fn request(call: &SpeechCallInput<'_>, deployment: &ChatDeployment) -> SpeechCall {
+fn request(
+    call: &SpeechCallInput<'_>,
+    deployment: &ChatDeployment,
+) -> Result<SpeechCall, AudioFailure> {
     let options = call.options;
     let mut kwargs = Object::new();
     if !options.extra_headers.is_empty() {
-        let headers = options
-            .extra_headers
-            .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect();
-        kwargs.insert(String::from("extra_headers"), Value::Object(headers));
+        let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
+            AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
+        })?;
+        kwargs.insert(String::from("extra_headers"), headers);
     }
-    SpeechCall {
+    Ok(SpeechCall {
         model: deployment.litellm_model.clone(),
         input: call.input.to_owned(),
         voice: Some(SpeechVoice::Name(call.voice.to_owned())),
@@ -94,7 +94,7 @@ fn request(call: &SpeechCallInput<'_>, deployment: &ChatDeployment) -> SpeechCal
         shared_session: None,
         aspeech: true,
         kwargs,
-    }
+    })
 }
 
 pub(super) fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
@@ -131,12 +131,12 @@ struct NoCompletions;
 
 impl SpeechCompletions for NoCompletions {
     type Error = SpeechCallError;
-    async fn speech_completion(
+    fn speech_completion(
         &self,
         _call: SpeechCompletionCall<'_>,
-    ) -> Result<SpeechCompletionOutput, SpeechCallError> {
-        Err(SpeechCallError::Internal {
+    ) -> impl Future<Output = Result<SpeechCompletionOutput, SpeechCallError>> + Send {
+        ready(Err(SpeechCallError::Internal {
             message: String::from("the speech bridge is not composed on the audio route"),
-        })
+        }))
     }
 }

@@ -7,7 +7,6 @@ use betterlite_openai::api::transcription_contract::{
 };
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
-use serde_json::Value;
 
 use super::RESPONSE_FAILURE;
 use crate::api::transcription_contract::{
@@ -49,7 +48,9 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
             return Err(RESPONSE_FAILURE);
         };
         let text = transcript.text.clone();
-        let Ok(Value::Object(mut extra)) = serde_json::to_value(&transcript) else {
+        let Ok(mut extra) =
+            serde_json::to_value(&transcript).and_then(serde_json::from_value::<Object>)
+        else {
             return Err(RESPONSE_FAILURE);
         };
         extra.remove("text");

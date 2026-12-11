@@ -1,3 +1,5 @@
+use std::str;
+
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::transcription_contract::{
@@ -7,7 +9,6 @@ use betterlite_openai::api::transcription_contract::{
 use betterlite_openai::hosted_vllm_media::transcription as hosted_vllm;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
-use serde_json::Value;
 
 use super::{CONTRACT_FAILURE, RESPONSE_FAILURE};
 use crate::api::transcription_contract::{
@@ -45,9 +46,9 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
         optional_params: &Object,
         _litellm_params: &Object,
     ) -> Result<AudioTranscriptionRequestData, TranscriptionContractError> {
-        let Ok(options) = serde_json::from_value::<IndexMap<String, Json>>(Value::Object(
-            optional_params.clone(),
-        )) else {
+        let Ok(options) = serde_json::to_value(optional_params)
+            .and_then(serde_json::from_value::<IndexMap<String, Json>>)
+        else {
             return Err(CONTRACT_FAILURE);
         };
         // ast-grep-ignore: no-long-names - B8151 names the transform it exports
@@ -82,21 +83,21 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
         &self,
         raw_response: &UpstreamResponse,
     ) -> Result<TranscriptionResponse, TranscriptionContractError> {
-        let fields = match serde_json::from_slice::<Value>(&raw_response.body) {
-            Ok(Value::Object(fields)) => fields,
-            Ok(
-                Value::Null
-                | Value::Bool(_)
-                | Value::Number(_)
-                | Value::String(_)
-                | Value::Array(_),
-            ) => return Err(RESPONSE_FAILURE),
+        let fields = match serde_json::from_slice::<Json>(&raw_response.body) {
+            Ok(Json::Object(fields)) => fields,
+            Ok(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+                return Err(RESPONSE_FAILURE);
+            }
             Err(_error) => {
                 if is_json_reply(raw_response) {
                     return Err(RESPONSE_FAILURE);
                 }
                 return Ok(TranscriptionResponse {
-                    text: Some(String::from_utf8_lossy(&raw_response.body).into_owned()),
+                    text: Some(
+                        str::from_utf8(&raw_response.body)
+                            .map_err(|_invalid| RESPONSE_FAILURE)?
+                            .to_owned(),
+                    ),
                     extra: Object::new(),
                 });
             }
@@ -107,7 +108,7 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
         {
             return Err(RESPONSE_FAILURE);
         }
-        let Ok(response) = serde_json::from_value(Value::Object(fields)) else {
+        let Ok(response) = serde_json::to_value(fields).and_then(serde_json::from_value) else {
             return Err(RESPONSE_FAILURE);
         };
         Ok(response)

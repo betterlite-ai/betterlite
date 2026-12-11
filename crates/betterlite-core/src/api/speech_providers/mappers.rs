@@ -5,7 +5,6 @@ use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_openai::openai_base_config::Object;
-use serde_json::Value;
 
 use crate::api::deepgram::transcription::request as deepgram;
 use crate::api::elevenlabs::transcription::mapping as elevenlabs;
@@ -22,19 +21,8 @@ const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
 ];
 
 fn object_of(params: &Params) -> Result<Object, MapperError> {
-    match serde_json::to_value(params).map_err(mapper_error)? {
-        Value::Object(fields) => Ok(fields),
-        other => Err(MapperError {
-            status_code: 400,
-            message: format!("the params must be a JSON object, got {other}"),
-        }),
-    }
-}
-fn mapper_error(source: serde_json::Error) -> MapperError {
-    MapperError {
-        status_code: 400,
-        message: source.to_string(),
-    }
+    let encoded = serde_json::to_value(params).map_err(|source| records_error(&source))?;
+    serde_json::from_value(encoded).map_err(|source| records_error(&source))
 }
 fn records_error<E>(source: &E) -> MapperError
 where
@@ -107,7 +95,8 @@ impl OptionalParamsMapper for SpeechProviderMapper {
                 );
             }
         }
-        serde_json::from_value(Value::Object(mapped)).map_err(mapper_error)
+        let encoded = serde_json::to_value(mapped).map_err(|source| records_error(&source))?;
+        serde_json::from_value(encoded).map_err(|source| records_error(&source))
     }
 }
 

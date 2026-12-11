@@ -87,10 +87,7 @@ async fn post<C>(
 where
     C: TranscriptionHttpConfig,
 {
-    let encoded_optional = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
-    let optional: Object = serde_json::from_value(encoded_optional).map_err(dispatch_encode)?;
-    let encoded_litellm = serde_json::to_value(&input.litellm_params).map_err(dispatch_encode)?;
-    let litellm: Object = serde_json::from_value(encoded_litellm).map_err(dispatch_encode)?;
+    let (optional, litellm) = params(input)?;
     let headers = HttpHeaders::new();
     let audio = ProviderAudioFile {
         filename: &input.file.filename,
@@ -124,24 +121,38 @@ where
     };
     audio_transcriptions(&deps, &call, &mut log)
         .await
-        .map_err(|error| {
-            let status = if let TranscriptionHttpError::Provider(source) = &error {
-                Some(source.status_code)
-            } else {
-                None
-            };
-            DispatchFailure::Provider {
-                status,
-                message: error.to_string(),
-            }
-        })
+        .map_err(|source| http_failure(&source))
         .map(reply_answer)
 }
 
+fn params(input: &TranscriptionInput<'_>) -> Result<(Object, Object), DispatchFailure> {
+    let encoded_optional =
+        serde_json::to_value(&input.optional_params).map_err(|source| dispatch_encode(&source))?;
+    let optional: Object =
+        serde_json::from_value(encoded_optional).map_err(|source| dispatch_encode(&source))?;
+    let encoded_litellm =
+        serde_json::to_value(&input.litellm_params).map_err(|source| dispatch_encode(&source))?;
+    let litellm: Object =
+        serde_json::from_value(encoded_litellm).map_err(|source| dispatch_encode(&source))?;
+    Ok((optional, litellm))
+}
+
+fn http_failure(error: &TranscriptionHttpError) -> DispatchFailure {
+    let status = if let TranscriptionHttpError::Provider(source) = error {
+        Some(source.status_code)
+    } else {
+        None
+    };
+    DispatchFailure::Provider {
+        status,
+        message: error.to_string(),
+    }
+}
+
 fn reply_answer(reply: HttpReply) -> TranscriptionAnswer {
-    let reply = TranscriptionProviderReply {
+    let projected = TranscriptionProviderReply {
         response: reply.response,
         provider_headers: reply.provider_headers,
     };
-    TranscriptionAnswer::Reply(Box::new(reply))
+    TranscriptionAnswer::Reply(Box::new(projected))
 }

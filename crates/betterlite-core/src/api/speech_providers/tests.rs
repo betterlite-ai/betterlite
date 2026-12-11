@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 use betterlite_config::sections::speech_call::Settings;
@@ -19,7 +20,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::speech::result::SpeechTransport;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use serde_json::{Number, json};
+use serde_json::Number;
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
@@ -28,7 +29,7 @@ use super::operations::ProviderSpeechOperations;
 use super::settings::SpeechProviderSettings;
 use super::soniox::{DEFAULT_CONFIG, HandlerCall, plan};
 use crate::api::speech_call::operations::SpeechMappingOptions;
-use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource};
+use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource as _};
 use crate::api::speech_call::operations::{
     SpeechOperation, SpeechOperationKind, SpeechOperations as _,
 };
@@ -46,11 +47,10 @@ fn object(source: &str) -> Object {
 fn params(source: &str) -> Params {
     serde_json::from_str(source).expect("JSON params")
 }
-fn mapped(mapper: &dyn OptionalParamsMapper, source: &str) -> serde_json::Value {
-    let output = mapper
+fn mapped(mapper: &dyn OptionalParamsMapper, source: &str) -> Params {
+    mapper
         .map_openai_params(&params(source), Params::new(), "model", false)
-        .expect("mapped params");
-    serde_json::to_value(output).expect("serialized params")
+        .expect("mapped params")
 }
 fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
     SpeechMappingOptions {
@@ -65,13 +65,46 @@ struct SpeechRequestCapture {
 }
 
 impl SpeechTransport for SpeechRequestCapture {
-    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<StreamReply, TransportError>> + Send {
         *self.request.lock().expect("the request capture lock") = Some(request);
-        Ok(StreamReply {
+        ready(Ok(StreamReply {
             status: 200,
             headers: http::HeaderMap::new(),
             body: stream::iter([Ok::<Vec<u8>, HttpError>(Vec::new())]).boxed(),
-        })
+        }))
+    }
+}
+
+fn eleven_operation(config: &dyn SpeechConfigOperation) -> SpeechOperation<'_> {
+    SpeechOperation {
+        kind: SpeechOperationKind::Dispatch,
+        provider: String::from("elevenlabs"),
+        config: Some(config),
+        config_tag: Some(TextToSpeechConfigTag::ElevenLabs),
+        model: String::from("eleven_multilingual_v2"),
+        input: String::from("hello"),
+        voice: Some(SpeechVoice::Name(String::from("voice-id"))),
+        optional_params: object(
+            r#"{"stability":0.5,"__elevenlabs_query_params__":{"output_format":"pcm_44100"}}"#,
+        ),
+        litellm_params: object(
+            r#"{"__elevenlabs_voice_id__":"voice-id","api_key":"test-elevenlabs-key"}"#,
+        ),
+        timeout_seconds: 1.0,
+        extra_headers: None,
+        api_base: None,
+        api_key: None,
+        api_version: None,
+        organization: None,
+        max_retries: 0,
+        azure_ad_token: None,
+        azure_ad_token_provider: None,
+        client: None,
+        aspeech: true,
+        kwargs: Object::new(),
     }
 }
 
@@ -91,33 +124,7 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
     };
     let config = ElevenLabsSpeechConfig;
     operations
-        .execute(SpeechOperation {
-            kind: SpeechOperationKind::Dispatch,
-            provider: String::from("elevenlabs"),
-            config: Some(&config),
-            config_tag: Some(TextToSpeechConfigTag::ElevenLabs),
-            model: String::from("eleven_multilingual_v2"),
-            input: String::from("hello"),
-            voice: Some(SpeechVoice::Name(String::from("voice-id"))),
-            optional_params: object(
-                r#"{"stability":0.5,"__elevenlabs_query_params__":{"output_format":"pcm_44100"}}"#,
-            ),
-            litellm_params: object(
-                r#"{"__elevenlabs_voice_id__":"voice-id","api_key":"test-elevenlabs-key"}"#,
-            ),
-            timeout_seconds: 1.0,
-            extra_headers: None,
-            api_base: None,
-            api_key: None,
-            api_version: None,
-            organization: None,
-            max_retries: 0,
-            azure_ad_token: None,
-            azure_ad_token_provider: None,
-            client: None,
-            aspeech: true,
-            kwargs: Object::new(),
-        })
+        .execute(eleven_operation(&config))
         .await
         .expect("the mocked provider answers");
     let request = transport
@@ -126,6 +133,10 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
         .expect("the request capture lock")
         .take()
         .expect("the provider request was captured");
+    assert_eleven_request(request);
+}
+
+fn assert_eleven_request(request: OutboundRequest) {
     assert_eq!(
         request
             .url
@@ -137,9 +148,12 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
     let RequestBody::Json(body) = request.body else {
         panic!("the ElevenLabs request body is JSON");
     };
-    let body: serde_json::Value = serde_json::from_slice(&body).expect("the body is JSON");
-    assert_eq!(body.get("stability"), Some(&json!(0.5)));
-    assert!(body.get("__elevenlabs_query_params__").is_none());
+    let payload: Params = serde_json::from_slice(&body).expect("the body is JSON");
+    assert_eq!(
+        payload.get("stability"),
+        params(r#"{"stability":0.5}"#).get("stability")
+    );
+    assert!(!payload.contains_key("__elevenlabs_query_params__"));
 }
 
 #[test]
@@ -285,10 +299,16 @@ fn elevenlabs_maps_body_and_query() {
     );
     assert_eq!(
         params.get("__elevenlabs_query_params__"),
-        Some(&json!({"output_format": "mp3_44100_128"}))
+        object(r#"{"query":{"output_format":"mp3_44100_128"}}"#).get("query")
     );
-    assert_eq!(params.get("stability"), Some(&json!(0.5)));
-    assert_eq!(params.get("voice_settings"), Some(&json!({"speed": 1.5})));
+    assert_eq!(
+        params.get("stability"),
+        object(r#"{"stability":0.5}"#).get("stability")
+    );
+    assert_eq!(
+        params.get("voice_settings"),
+        object(r#"{"voice_settings":{"speed":1.5}}"#).get("voice_settings")
+    );
     assert!(params.get("response_format").is_none());
 }
 
@@ -305,13 +325,13 @@ fn elevenlabs_resolves_dict_voices() {
     );
     assert_eq!(voice, Some(SpeechVoice::Name(String::from("custom-id"))));
     let original = object(r#"{"model":"m"}"#);
-    let (voice, params) = config.map_openai_params(
+    let (absent_voice, preserved) = config.map_openai_params(
         "eleven_multilingual_v2",
         original.clone(),
         &options(None, "{}"),
     );
-    assert_eq!(voice, None);
-    assert_eq!(params, original);
+    assert_eq!(absent_voice, None);
+    assert_eq!(preserved, original);
 }
 
 #[test]
@@ -341,36 +361,34 @@ fn mappers_map_provider_params() {
             &mappers.elevenlabs,
             r#"{"language":"en","temperature":0,"prompt":"x"}"#
         ),
-        json!({"language_code": "en", "temperature": 0})
+        params(r#"{"language_code":"en","temperature":0}"#)
     );
     assert_eq!(
         mapped(&mappers.deepgram, r#"{"language":"en","prompt":"x"}"#),
-        json!({"language": "en"})
+        params(r#"{"language":"en"}"#)
     );
     assert_eq!(
         mapped(
             &mappers.soniox,
             r#"{"language":"en","response_format":"srt"}"#
         ),
-        json!({"language_hints": ["en"], "response_format": "srt"})
+        params(r#"{"language_hints":["en"],"response_format":"srt"}"#)
     );
     assert_eq!(
         mapped(
             &mappers.riva,
             r#"{"language":"en","timestamp_granularities":["word"]}"#
         ),
-        json!({
-            "language_code": "en-US",
-            "enable_word_time_offsets": true,
-            "timestamp_granularities": ["word"],
-        })
+        params(
+            r#"{"language_code":"en-US","enable_word_time_offsets":true,"timestamp_granularities":["word"]}"#
+        )
     );
     assert_eq!(
         mapped(
             &mappers.hosted_vllm,
             r#"{"language":"en","prompt":"x","speed":1}"#
         ),
-        json!({"language": "en", "prompt": "x"})
+        params(r#"{"language":"en","prompt":"x"}"#)
     );
 }
 
@@ -387,8 +405,8 @@ fn mappers_keep_optional_params() {
         )
         .expect("mapped params");
     assert_eq!(
-        serde_json::to_value(mapped).expect("serialized params"),
-        json!({"webhook": true, "language_code": "en-US"})
+        mapped,
+        params(r#"{"webhook":true,"language_code":"en-US"}"#)
     );
 }
 

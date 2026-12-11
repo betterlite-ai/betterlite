@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -18,6 +19,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 use crate::api::audio_routes::calls::{AudioCalls as _, SpeechCallInput, TranscriptionCallInput};
 use crate::api::audio_routes::production::ProductionCalls;
@@ -58,6 +60,16 @@ async fn respond(State(upstream): State<Upstream>, request: Request) -> Response
         .header("content-type", upstream.media)
         .body(Body::from(response))
         .unwrap()
+}
+
+async fn serve(upstream: Upstream) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(respond).with_state(upstream);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (base, server)
 }
 
 fn calls(base: &str, model: &str) -> ProductionCalls {
@@ -106,17 +118,12 @@ async fn speech_providers_live_speech(
     #[case] header: &str,
     #[case] expected: &str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
     let upstream = Upstream {
         calls: Arc::new(Mutex::new(Vec::new())),
         body: "audio",
         media: "audio/mpeg",
     };
-    let router = Router::new().fallback(respond).with_state(upstream.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (base, server) = serve(upstream.clone()).await;
     let operations = calls(&base, model);
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -137,11 +144,22 @@ async fn speech_providers_live_speech(
     let chunks = reply.body.collect::<Vec<_>>().await;
     let bytes: Vec<u8> = chunks.into_iter().flat_map(Result::unwrap).collect();
     assert_eq!(bytes, b"audio");
+    assert_speech_request(&upstream, model, path, header, expected);
+    server.abort();
+}
+
+fn assert_speech_request(
+    upstream: &Upstream,
+    model: &str,
+    path: &str,
+    header: &str,
+    expected: &str,
+) {
     let captured = upstream.calls.lock().unwrap();
     let first = captured.first().unwrap();
     assert_eq!(first.path, path);
     assert_eq!(first.headers.get(header).unwrap(), expected);
-    assert!(String::from_utf8_lossy(&first.body).contains("hello"));
+    assert!(str::from_utf8(&first.body).unwrap().contains("hello"));
     if model.starts_with("elevenlabs/") {
         assert_eq!(first.headers.get("x-caller").unwrap(), "test");
     }
@@ -156,7 +174,6 @@ async fn speech_providers_live_speech(
                 .contains("/eu-west-1/polly/aws4_request")
         );
     }
-    server.abort();
 }
 
 #[rstest]
@@ -179,17 +196,12 @@ async fn speech_providers_live_transcription(
     #[case] path: &str,
     #[case] body: &'static str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
     let upstream = Upstream {
         calls: Arc::new(Mutex::new(Vec::new())),
         body,
         media: "application/json",
     };
-    let router = Router::new().fallback(respond).with_state(upstream.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (base, server) = serve(upstream.clone()).await;
     let operations = calls(&base, model);
     let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -209,6 +221,6 @@ async fn speech_providers_live_transcription(
     let captured = upstream.calls.lock().unwrap();
     let first = captured.first().unwrap();
     assert_eq!(first.path, path);
-    assert!(String::from_utf8_lossy(&first.body).contains("wave"));
+    assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
     server.abort();
 }

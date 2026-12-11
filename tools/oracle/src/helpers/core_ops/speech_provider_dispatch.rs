@@ -1,10 +1,11 @@
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_core::api::speech_providers::soniox::{self, HandlerCall};
 use betterlite_core::api::transcription_call::call::SuppliedClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Headers;
-use serde::Deserialize;
-use serde_json::json;
+use betterlite_oracle_helper_api::error::OrHelperError as _;
+use serde::{Deserialize, Serialize};
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -29,6 +30,15 @@ enum Config {
     Soniox,
     Deepgram,
 }
+#[derive(Serialize)]
+struct Output {
+    asynchronous: bool,
+    client: &'static str,
+    headers: Headers,
+    config: &'static str,
+    max_retries: u32,
+    pipeline_max_retries: Option<u32>,
+}
 pub(crate) struct Op;
 impl Helper for Op {
     type Input = Input;
@@ -50,18 +60,19 @@ impl Helper for Op {
             config,
             max_retries: input.max_retries,
         });
-        Ok(json!({
-            "asynchronous": plan.asynchronous,
-            "client": match plan.client_kind() {
-                Some(betterlite_http::client_kind::ClientKind::Sync) => "sync",
-                Some(betterlite_http::client_kind::ClientKind::Asynchronous) => "async",
+        serde_json::to_value(Output {
+            asynchronous: plan.asynchronous,
+            client: match plan.client_kind() {
+                Some(ClientKind::Sync) => "sync",
+                Some(ClientKind::Asynchronous) => "async",
                 None => "none",
             },
-            "headers": plan.headers,
-            "config": config_name(plan.config),
-            "max_retries": plan.max_retries,
-            "pipeline_max_retries": null,
-        }))
+            headers: plan.headers,
+            config: config_name(plan.config),
+            max_retries: plan.max_retries,
+            pipeline_max_retries: None,
+        })
+        .or_value_error()
     }
 }
 

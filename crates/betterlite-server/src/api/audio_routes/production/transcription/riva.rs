@@ -19,7 +19,7 @@ pub(super) async fn riva(
     let input = &operation.input;
     let (api_base, api_key) =
         Config::riva_dispatch_settings(server.environment, input.api_base, input.api_key);
-    let host = PythonHost::start(&HostConfig::default()).map_err(host_failure)?;
+    let host = PythonHost::start(&HostConfig::default()).map_err(|source| host_failure(&source))?;
     let tracker = WorkTracker::default();
     let call = RivaCall {
         model: input.model,
@@ -39,10 +39,10 @@ pub(super) async fn riva(
     };
     let reply = riva_transcribe(&host, &tracker, input.timeout, &call, &mut log)
         .await
-        .map_err(riva_failure)?;
-    let reply = TranscriptionProviderReply {
+        .map_err(|source| riva_failure(&source))?;
+    let projected = TranscriptionProviderReply {
         response: reply.response,
         provider_headers: reply.provider_headers,
     };
-    Ok(TranscriptionAnswer::Reply(Box::new(reply)))
+    Ok(TranscriptionAnswer::Reply(Box::new(projected)))
 }

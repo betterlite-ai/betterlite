@@ -26,8 +26,10 @@ pub(super) async fn soniox(
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
-    let encoded = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
-    let optional: Object = serde_json::from_value(encoded).map_err(dispatch_encode)?;
+    let encoded =
+        serde_json::to_value(&input.optional_params).map_err(|source| dispatch_encode(&source))?;
+    let optional: Object =
+        serde_json::from_value(encoded).map_err(|source| dispatch_encode(&source))?;
     let call = PipelineCall {
         model: input.model,
         optional_params: &optional,
@@ -65,7 +67,7 @@ pub(super) async fn soniox(
         };
         pipeline.transcribe::<ProxiedClient>(&call, target, None)
     };
-    job.await.map_err(soniox_failure)?;
+    job.await.map_err(|source| soniox_failure(&source))?;
     Ok(TranscriptionAnswer::Reply(Box::new(reply(response))))
 }
 
