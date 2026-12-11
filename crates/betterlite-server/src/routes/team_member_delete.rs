@@ -146,7 +146,7 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
         tracing::error!("the team member delete route has no user lookup to authorize with");
         return Err(Box::new(internal_error()));
     };
-    let Some(invalidation) = engine.invalidation.as_ref() else {
+    let Some(invalidation) = engine.invalidation.as_deref() else {
         return Err(Box::new(internal_error()));
     };
     let Some(jwt) = engine.jwt.as_deref() else {
