@@ -1,15 +1,18 @@
 use std::sync::Arc;
 
+use crate::state::auth_key_lookup::KeyRuntime;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::resource_repository::model::ModelRepository;
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_management::key_create_caller::CreateCaller;
+use betterlite_server_management::key_limit_policy::reads::PostgresKeyLimitReads;
 use betterlite_server_management::key_update::changed_by::changed_by;
 use betterlite_server_management::key_update_write::effects::SupervisedUpdateEvents;
 use chrono::Utc;
@@ -17,8 +20,9 @@ use tokio_util::task::TaskTracker;
 
 use super::checks::Checks;
 use super::effects::ProductionEffects;
+use super::events;
 use super::support::NoOrgCache;
-use super::wiring::UpdateState;
+use super::wiring::{LoadedHooks, UpdateState};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::key_regenerate::wiring::{empty_registry, limit_reads, stored_cipher};
 
@@ -32,16 +36,15 @@ pub(super) struct UpdateCall<'call> {
 }
 
 pub(super) struct UpdateContext<'deps> {
-    pub(super) runtime: Option<Arc<crate::state::auth_key_lookup::KeyRuntime>>,
+    pub(super) runtime: Option<Arc<KeyRuntime>>,
     pub(super) prisma: Option<PrismaClient<'deps>>,
     pub(super) cipher: StoredCipher<OsNonces, TracingDiagnostics>,
-    pub(super) registry: betterlite_mcp::registry::servers::SharedRegistry,
+    pub(super) registry: SharedRegistry,
     pub(super) mcp_rows: Option<McpTableStore<'deps>>,
     pub(super) models: Option<ModelRepository<'deps>>,
     pub(super) deployments: Option<DeploymentSet>,
-    pub(super) reads:
-        Option<betterlite_server_management::key_limit_policy::reads::PostgresKeyLimitReads>,
-    pub(super) hooks: Arc<super::wiring::LoadedHooks>,
+    pub(super) reads: Option<PostgresKeyLimitReads>,
+    pub(super) hooks: Arc<LoadedHooks>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -115,11 +118,14 @@ pub(super) fn build_checks<'deps>(
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn build_effects<'deps, 'call: 'deps>(
+pub(super) fn build_effects<'deps, 'call>(
     call: &'deps UpdateCall<'call>,
     context: &'deps UpdateContext<'deps>,
     checks: &'deps Checks<'deps>,
-) -> ProductionEffects<'deps> {
+) -> ProductionEffects<'deps>
+where
+    'call: 'deps,
+{
     ProductionEffects {
         state: call.state.server.as_ref(),
         store: call.state.database.as_deref(),
@@ -147,11 +153,11 @@ pub(super) fn build_effects<'deps, 'call: 'deps>(
             .alias_rule(),
         events: call
             .state
-            .event_dispatch
-            .as_ref()
-            .map(|delivery| SupervisedUpdateEvents {
+            .database
+            .as_deref()
+            .map(|store| SupervisedUpdateEvents {
                 tasks: call.tasks,
-                delivery: Arc::clone(delivery),
+                delivery: Arc::new(events::configured(&call.state.server, store, call.tasks)),
             }),
     }
 }

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::key_event_sinks::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secret_managers::secret_contracts::{
     BaseSecretManager, SecretFuture,
@@ -25,14 +26,19 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::routes::key_block::deps::key_audit;
 use crate::state::ServerState;
+use tokio_util::task::TaskTracker;
 
 pub(super) struct UpdatedEventDispatch {
     audit: KeyEventAudit,
     settings: Settings,
 }
-pub(super) fn configured(state: &Arc<ServerState>, store: &PostgresStore) -> UpdatedEventDispatch {
+pub(super) fn configured(
+    state: &Arc<ServerState>,
+    store: &PostgresStore,
+    tasks: &TaskTracker,
+) -> UpdatedEventDispatch {
     UpdatedEventDispatch {
-        audit: key_audit(state, store),
+        audit: key_audit(state, store, tasks),
         settings: state.config.sections.key_event_sinks.clone(),
     }
 }
@@ -41,24 +47,24 @@ pub(super) fn updated(
     row: LiteLLMVerificationToken,
     response: &Option<Row>,
 ) -> UpdatedEvent {
-    let response = response.as_ref().map_or(JsonData::Null, |row| {
+    let envelope = response.as_ref().map_or(JsonData::Null, |stored| {
         let token = data
             .base
             .key_fields
             .key
             .as_ref()
             .and_then(Option::as_ref)
-            .map(|key| JsonData::String(key.expose_secret().to_owned()))
+            .map(|key| JsonData::String(hash_token_if_needed(key.expose_secret())))
             .unwrap_or(JsonData::Null);
         JsonData::Object(Row::from([
             (String::from("token"), token),
-            (String::from("data"), JsonData::Object(row.clone())),
+            (String::from("data"), JsonData::Object(stored.clone())),
         ]))
     });
     UpdatedEvent {
         data,
         row,
-        response,
+        response: envelope,
     }
 }
 
@@ -84,9 +90,9 @@ impl UpdatedDelivery for UpdatedEventDispatch {
             audit: &self.audit,
             effects,
         };
-        let event = KeyEvent::Updated(Box::new(event));
+        let lifecycle_event = KeyEvent::Updated(Box::new(event));
         if let Err(error) = dispatch
-            .dispatch(&event, &caller, changed_by.as_deref())
+            .dispatch(&lifecycle_event, &caller, changed_by.as_deref())
             .await
         {
             tracing::warn!(error = %error, "updated key event dispatch failed");
@@ -148,3 +154,5 @@ impl BaseSecretManager for NoSecretManager {
         Box::pin(ready(Ok(())))
     }
 }
+
+mod tests;

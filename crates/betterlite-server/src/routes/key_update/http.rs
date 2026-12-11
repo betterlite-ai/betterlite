@@ -25,13 +25,16 @@ use super::context::{UpdateCall, build_checks, build_context, build_effects};
 use super::effects::ProductionEffects;
 use super::support::failure;
 use super::wiring::UpdateState;
+use super::wrapper::{UpdateCache, management_deps};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
-    management_endpoint_wrapper, no_effect_deps,
+    management_endpoint_wrapper,
 };
+use betterlite_server_management::management_effects::data::ManagementData;
+use secrecy::ExposeSecret;
 
 pub(super) const UPDATE_PATH: &str = "/key/update";
 const FUNCTION_NAME: &str = "update_key_fn";
@@ -59,7 +62,7 @@ pub(super) async fn update(
         .and_then(|value| value.to_str().ok());
     let caller = match CreateCaller::from_auth(&auth) {
         Ok(caller) => caller,
-        Err(error) => return proxy_response(caught(failure(error.to_string()))),
+        Err(error) => return proxy_response(&caught(failure(error.to_string()))),
     };
     let call = UpdateCall {
         state: &state,
@@ -69,19 +72,19 @@ pub(super) async fn update(
         tasks: &tasks,
         changed_by: header,
     };
-    match run_update(call, data).await {
+    match Box::pin(run_update(call, data)).await {
         Ok(row) => Json(row).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn run_update(call: UpdateCall<'_>, data: UpdateKeyRequest) -> Result<Row, Response> {
+async fn run_update(call: UpdateCall<'_>, data: UpdateKeyRequest) -> Result<Row, Box<Response>> {
     let availability = Availability::default();
     let context = build_context(call.state, call.tasks, &availability).await;
     let checks = build_checks(call.state, &context);
     let effects = build_effects(&call, &context, &checks);
-    run_wrapped(call.auth, &effects, data).await
+    Box::pin(run_wrapped(call.auth, &effects, data)).await
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -89,29 +92,36 @@ async fn run_wrapped(
     auth: &UserAPIKeyAuth,
     effects: &ProductionEffects<'_>,
     data: UpdateKeyRequest,
-) -> Result<Row, Response> {
+) -> Result<Row, Box<Response>> {
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let no_effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &no_effects, auth);
+    let cache = UpdateCache {
+        runtime: effects.runtime,
+    };
+    let deps = management_deps(auth, &cache, &body_settings, &limits, &no_effects);
+    let key = data.base.key_fields.key.clone().flatten();
+    let cached = key
+        .as_ref()
+        .map(ExposeSecret::expose_secret)
+        .map(ManagementData::UpdateKey);
     let call = ManagementCall {
         function_name: FUNCTION_NAME,
         request_kwargs: JsonObject::new(),
-        data: None,
+        data: cached.as_ref(),
         user_api_key_dict: Some(auth),
         parent_otel_span: None,
         http_request: None,
     };
     let handler = async move {
-        run(effects, data).await.map_err(|proxy| ManagementFailure {
-            exception: ExceptionFacts::default(),
-            error: proxy_response(proxy),
-        })
+        Box::pin(run(effects, data))
+            .await
+            .map_err(|proxy| ManagementFailure {
+                exception: ExceptionFacts::default(),
+                error: Box::new(proxy_response(&proxy)),
+            })
     };
-    management_endpoint_wrapper::<Row, Response, _, NoEffects, NoEffects, NoEffects>(
-        call, deps, handler,
-    )
-    .await
+    Box::pin(management_endpoint_wrapper(call, deps, handler)).await
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -136,7 +146,7 @@ fn request_from_body(body: &Bytes) -> Result<UpdateKeyRequest, Box<Response>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn proxy_response(proxy: Box<ProxyException>) -> Response {
+fn proxy_response(proxy: &ProxyException) -> Response {
     tracing::error!("Error updating key: {}", proxy.message);
-    denial_response(&proxy)
+    denial_response(proxy)
 }

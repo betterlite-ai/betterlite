@@ -14,6 +14,7 @@ mod grants;
 mod http;
 pub(in crate::routes) mod support;
 mod wiring;
+mod wrapper;
 
 mod tests;
 

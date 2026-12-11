@@ -22,7 +22,7 @@ request:
   headers: {authorization: Bearer sk-test, content-type: application/json}
   body: {key: sk-target, key_alias: rejected}
 compare:
-  headers: []
+  headers: [content-type]
   headers_present: []
   upstream_headers: []
   ignore:

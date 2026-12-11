@@ -56,5 +56,5 @@ pub(super) fn upperbound(
     };
     enforce_upperbound(&KeyLimitRequest::from(data), params, false, &time)
         .map(|_values| ())
-        .map_err(limit_failure)
+        .map_err(|error| limit_failure(&error))
 }

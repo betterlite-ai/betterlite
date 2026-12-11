@@ -1,4 +1,5 @@
 use std::future::{Future, ready};
+use std::io::Error as IoError;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::AuthCacheError;
@@ -33,23 +34,23 @@ pub(super) const fn failure(message: String) -> CaughtFailure {
 pub(super) const NO_DATABASE: &str = "Database not connected";
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn org_failure(error: OrgLookupError) -> CaughtFailure {
-    match error.http() {
-        Some(status) => CaughtFailure::Http {
+pub(super) fn org_failure(error: &OrgLookupError) -> CaughtFailure {
+    error.http().map_or_else(
+        || failure(error.to_string()),
+        |status| CaughtFailure::Http {
             status,
             detail: DetailValue::Text(error.to_string()),
         },
-        None => failure(error.to_string()),
-    }
+    )
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn limit_failure(error: KeyLimitError) -> CaughtFailure {
-    match &error {
+pub(super) fn limit_failure(error: &KeyLimitError) -> CaughtFailure {
+    match error {
         KeyLimitError::Rejected(rejection) => {
             let detail = match rejection.detail() {
                 RejectionDetail::Text(text) => DetailValue::Text(text),
-                RejectionDetail::Error { error } => DetailValue::Error(error),
+                RejectionDetail::Error { error: detail } => DetailValue::Error(detail),
             };
             CaughtFailure::Http {
                 status: rejection.status(),
@@ -102,9 +103,9 @@ pub(super) fn column_decode(error: ColumnError) -> DecodeError {
     match error {
         ColumnError::Decode(inner) => inner,
         ColumnError::Json(_column, source) => DecodeError::Document(source),
-        ColumnError::Utf8(_column, source) => DecodeError::Document(serde_json::Error::io(
-            std::io::Error::other(source.to_string()),
-        )),
+        ColumnError::Utf8(_column, source) => {
+            DecodeError::Document(serde_json::Error::io(IoError::other(source.to_string())))
+        }
     }
 }
 

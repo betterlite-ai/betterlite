@@ -183,7 +183,7 @@ impl PatchPolicyChecks for Checks<'_> {
         };
         validate_org_assignment(caller_user_id, organization_id, reads)
             .await
-            .map_err(limit_failure)
+            .map_err(|error| limit_failure(&error))
     }
 
     async fn end_user_budget(
@@ -255,7 +255,7 @@ async fn checked_limits(
         LimitScope::Project(project) => check_project_key_limits(project, request, limits).await,
         LimitScope::Organization(org) => check_org_key_limits(org, request, limits).await,
     };
-    checked.map_err(limit_failure)
+    checked.map_err(|error| limit_failure(&error))
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -289,6 +289,6 @@ async fn fresh_org_row(
     .await;
     match found {
         Err(OrgLookupError::NotFound { .. }) => Ok(None),
-        other => other.map_err(org_failure),
+        other => other.map_err(|error| org_failure(&error)),
     }
 }

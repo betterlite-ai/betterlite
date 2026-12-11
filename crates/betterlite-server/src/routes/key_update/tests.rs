@@ -1,17 +1,32 @@
 #![cfg(test)]
 
+use super::wrapper::UpdateCache;
 use crate::routes::tests::state_for;
-use crate::state::auth_key_lookup::Slot;
+use crate::server::chat_setup::chat_executor;
+use crate::server::{ServerError, application, run};
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::{KeyRuntime, Slot};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_key_lookup::cache::KeyCache as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
+use betterlite_server_management::management_effects::eviction::ManagementCacheEviction as _;
+use betterlite_server_management::python_hooks::PythonHooks;
 use clap::Parser;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use tokio::net::TcpListener;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 #[derive(Parser)]
 struct Environment {
@@ -21,23 +36,7 @@ struct Environment {
 
 #[tokio::test]
 async fn management_evicts_the_live_auth_cache() {
-    let url = Environment::parse_from(["key-update-cache"])
-        .url
-        .map(SecretString::from);
-    let statements = pinned_schema::statements().await.unwrap();
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
-        .resolve()
-        .await
-        .unwrap();
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!(
-        "general_settings:\n  database_url: {}\n",
-        fixture.options.url.expose_secret()
-    ))
-    .unwrap();
-    let state = state_for(&config);
+    let (fixture, state) = provision().await;
     assert!(state.auth_key_lookup.runtime().is_none());
     let authenticator = Slot::install(&state).await.unwrap();
     let runtime = state.auth_key_lookup.runtime().unwrap();
@@ -58,5 +57,107 @@ async fn management_evicts_the_live_auth_cache() {
         .await
         .err()
         .unwrap();
+    assert_wrapper_eviction(&runtime, &hash, &mut auth).await;
     fixture.close_async().await.unwrap();
+}
+
+async fn provision() -> (PostgresFixture, Arc<ServerState>) {
+    let url = Environment::parse_from(["key-update-cache"])
+        .url
+        .map(SecretString::from);
+    let statements = pinned_schema::statements().await.unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  database_url: {}\n",
+        fixture.options.url.expose_secret()
+    ))
+    .unwrap();
+    let state = state_for(&config);
+    (fixture, state)
+}
+
+async fn assert_wrapper_eviction(runtime: &KeyRuntime, hash: &str, auth: &mut UserAPIKeyAuth) {
+    runtime
+        .invalidation
+        .cache_key_object(hash, auth)
+        .await
+        .unwrap();
+    UpdateCache {
+        runtime: Some(runtime),
+    }
+    .delete_cache(hash)
+    .unwrap();
+    assert!(runtime.cache.read_key(hash).await.is_none());
+    UpdateCache { runtime: None }.delete_cache(hash).unwrap();
+}
+
+#[tokio::test]
+async fn occupied_port_stops_hook_server() {
+    let bound = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = bound.local_addr().unwrap().port();
+    let environment = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list: []")
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let error = run(
+        config,
+        chat,
+        "127.0.0.1",
+        port,
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, ServerError::Bind { .. }));
+}
+
+#[tokio::test]
+async fn production_routes_are_mounted() {
+    let environment = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list: []\ngeneral_settings:\n  master_key: sk-master")
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let app = application(
+        &config,
+        chat,
+        Arc::new(AtomicBool::new(false)),
+        &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
+    )
+    .unwrap();
+    assert_health(app.clone()).await;
+    let response = app
+        .oneshot(
+            Request::post("/key/update")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"key":"sk-target"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn assert_health(app: Router) {
+    let health = app
+        .oneshot(
+            Request::get("/health/liveliness")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
 }

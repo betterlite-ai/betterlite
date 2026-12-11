@@ -1,1 +1,93 @@
-{"name":"update-by-alias","config":"model_list: []\ngeneral_settings:\n  master_key: sk-test","env":{},"upstream":[],"database":{"seed":{"users":[{"user_id":"owner"}],"keys":[{"token":"sk-target","user_id":"owner"}]}},"request":{"method":"POST","path":"/key/update","headers":{"authorization":"Bearer sk-test","content-type":"application/json"},"body":{"key_alias":"renamed"}},"compare":{"headers":[],"headers_present":[],"upstream_headers":[],"ignore":[]}}
+{
+  "name": "update-by-alias",
+  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "users": [
+        {
+          "user_id": "owner"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/update",
+        "headers": {
+          "authorization": "Bearer sk-test",
+          "content-type": "application/json"
+        },
+        "body": {
+          "key": "sk-target",
+          "key_alias": "renamed"
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/created_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          },
+          {
+            "pointer": "/updated_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          },
+          {
+            "pointer": "/settings_updated_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/key/update",
+        "headers": {
+          "authorization": "Bearer sk-test",
+          "content-type": "application/json"
+        },
+        "body": {
+          "key_alias": "renamed",
+          "spend": 3
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/created_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          },
+          {
+            "pointer": "/updated_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          },
+          {
+            "pointer": "/settings_updated_at",
+            "why": "Each independently initialized database uses its own timestamps."
+          }
+        ]
+      }
+    }
+  ]
+}

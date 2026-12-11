@@ -144,7 +144,7 @@ pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
         database,
         teams,
         access,
-        audit: Arc::new(key_audit(state, &audit_store)),
+        audit: Arc::new(key_audit(state, &audit_store, &state.auth_key_lookup.tasks)),
         invalidation: CacheInvalidation {
             invalidation: local_invalidation(state)?,
         },
@@ -211,13 +211,17 @@ fn cipher_decryptor(state: &Arc<ServerState>) -> CipherDecryptor {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn key_audit(state: &Arc<ServerState>, store: &PostgresStore) -> KeyEventAudit {
+pub(crate) fn key_audit(
+    state: &Arc<ServerState>,
+    store: &PostgresStore,
+    tasks: &TaskTracker,
+) -> KeyEventAudit {
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
         config: state.config.sections.audit_events.clone(),
         callbacks: Vec::new(),
     });
     let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-        tasks: TaskTracker::new(),
+        tasks: tasks.clone(),
     });
     let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
     let sink = Arc::new(AuditEventSink {

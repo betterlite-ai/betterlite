@@ -1,1 +1,65 @@
-{"name":"update-key","config":"model_list: []\ngeneral_settings:\n  master_key: sk-test","env":{},"upstream":[],"database":{"seed":{"users":[{"user_id":"owner"}],"keys":[{"token":"sk-target","user_id":"owner"}]}},"request":{"method":"POST","path":"/key/update","headers":{"authorization":"Bearer sk-test","content-type":"application/json"},"body":{"key":"sk-target","key_alias":"renamed"}},"compare":{"headers":[],"headers_present":[],"upstream_headers":[],"ignore":[]}}
+{
+  "name": "update-key",
+  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "users": [
+        {
+          "user_id": "owner"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/key/update",
+    "headers": {
+      "authorization": "Bearer sk-test",
+      "content-type": "application/json"
+    },
+    "body": {
+      "key": "sk-target",
+      "key_alias": "renamed",
+      "object_permission": {
+        "mcp_servers": []
+      }
+    }
+  },
+  "compare": {
+    "headers": [
+      "content-type"
+    ],
+    "headers_present": [],
+    "upstream_headers": [],
+    "ignore": [
+      {
+        "pointer": "/created_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      },
+      {
+        "pointer": "/updated_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      },
+      {
+        "pointer": "/settings_updated_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      },
+      {
+        "pointer": "/object_permission_id",
+        "why": "Each server generates its own object-permission row identifier."
+      },
+      {
+        "pointer": "/object_permission/object_permission_id",
+        "why": "Each server generates its own object-permission row identifier."
+      }
+    ]
+  }
+}

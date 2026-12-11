@@ -4,12 +4,10 @@ use betterlite_db::key_user_writes::{KeyUserWrites, WritePorts};
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_logging::callback_config::FeatureFlags;
-use betterlite_server_base::key_fields::decode::to_object;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::management_guards::amounts::Amount as GuardAmount;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_patch_fields::Row;
-use betterlite_server_management::key_patch_fields::error::KeyPatchError;
 use betterlite_server_management::key_patch_fields::prepare::{
     PrepareContext, prepare_key_update_data,
 };
@@ -92,31 +90,22 @@ async fn ordinary(
         .await
         .map_err(|error| failure(error.to_string()))?;
     let jitter = SystemJitter::try_new().map_err(|error| failure(error.to_string()))?;
-    let clock = SystemWriteClock;
-    let pause = TokioPause;
-    let sink = LoggedFailure;
     let writes = KeyUserWrites {
         client: &session,
         ports: WritePorts {
-            clock: &clock,
+            clock: &SystemWriteClock,
             jitter: &jitter,
-            pause: &pause,
-            sink: &sink,
+            pause: &TokioPause,
+            sink: &LoggedFailure,
         },
     };
     let updated = writes
         .update_key(requested, &fields)
         .await
         .map_err(|error| failure(error.to_string()))?;
-    match updated.data {
-        Some(model) => {
-            let row = to_object(&model)
-                .map_err(KeyPatchError::from)
-                .map_err(CaughtFailure::from)?;
-            Ok(Some(row))
-        }
-        None => Ok(None),
-    }
+    Ok(Some(
+        updated.stored.and_then(|row| row.dict).unwrap_or_default(),
+    ))
 }
 
 #[cfg_attr(test, mutants::skip)]

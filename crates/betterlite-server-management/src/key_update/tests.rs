@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod ordinary;
 mod support;
 
 use std::collections::BTreeMap;
@@ -14,7 +15,9 @@ use crate::key_patch_fields::soft_budget::{MAX_BUDGET, validate_budget};
 use crate::key_patch_fields::transaction::{KeyPatchWrite, update_key_row_with_soft_budget};
 use crate::key_policy_fields::bad_request_for_alias;
 use crate::key_reassignment::error::KeyReassignmentError;
+use crate::key_reassignment::existing_key::get_and_validate_existing_key;
 use crate::key_update::changed_by::changed_by;
+use crate::object_permissions::update::handle_update_object_permission_common;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -24,7 +27,7 @@ use betterlite_server_base::management_guards::amounts::Amount;
 use chrono::Utc;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 #[tokio::test]
 async fn update_key() {
@@ -87,8 +90,7 @@ async fn soft_budget_presence() {
 
 #[tokio::test]
 async fn none_response_after_event() {
-    let mut harness = Harness::default();
-    harness.response = None;
+    let harness = Harness::with_response(None);
     let error = run(&harness, request(r#"{"key":"sk-original"}"#))
         .await
         .unwrap_err();
@@ -102,8 +104,7 @@ async fn none_response_after_event() {
 
 #[tokio::test]
 async fn hook_before_upperbounds() {
-    let mut harness = Harness::default();
-    harness.fail = Some("update_hook");
+    let harness = Harness::failing("update_hook");
     run(&harness, request(r#"{"key":"sk-original","max_budget":1}"#))
         .await
         .unwrap_err();
@@ -115,8 +116,7 @@ async fn hook_before_upperbounds() {
 
 #[tokio::test]
 async fn rotation_before_policy() {
-    let mut harness = Harness::default();
-    harness.fail = Some("policy");
+    let harness = Harness::failing("policy");
     run(
         &harness,
         request(r#"{"key":"sk-original","auto_rotate":true,"rotation_interval":"1d"}"#),
@@ -156,8 +156,7 @@ async fn negative_max_budget() {
 
 #[tokio::test]
 async fn unchanged_alias_skips_format() {
-    let mut harness = Harness::default();
-    harness.fail = Some("alias");
+    let harness = Harness::failing("alias");
     run(
         &harness,
         request(r#"{"key":"sk-original","key_alias":"old"}"#),
@@ -169,8 +168,7 @@ async fn unchanged_alias_skips_format() {
 
 #[tokio::test]
 async fn changed_alias_validated() {
-    let mut harness = Harness::default();
-    harness.fail = Some("alias");
+    let harness = Harness::failing("alias");
     run(
         &harness,
         request(r#"{"key":"sk-original","key_alias":"new"}"#),
@@ -182,11 +180,10 @@ async fn changed_alias_validated() {
 
 #[tokio::test]
 async fn response_key_and_row() {
-    let mut harness = Harness::default();
-    harness.response = Some(Row::from([(
+    let harness = Harness::with_response(Some(Row::from([(
         "key".to_owned(),
         JsonData::String("row-value".to_owned()),
-    )]));
+    )])));
     let result = run(&harness, request(r#"{"key":"sk-original"}"#))
         .await
         .unwrap();
@@ -198,8 +195,7 @@ async fn response_key_and_row() {
 
 #[tokio::test]
 async fn redis_failure_keeps_success() {
-    let mut harness = Harness::default();
-    harness.fail = Some("redis");
+    let harness = Harness::failing("redis");
     run(&harness, request(r#"{"key":"sk-original","spend":2}"#))
         .await
         .unwrap();
@@ -208,8 +204,7 @@ async fn redis_failure_keeps_success() {
 
 #[tokio::test]
 async fn memory_failure_stops_event() {
-    let mut harness = Harness::default();
-    harness.fail = Some("memory");
+    let harness = Harness::failing("memory");
     run(&harness, request(r#"{"key":"sk-original","spend":2}"#))
         .await
         .unwrap_err();
@@ -218,25 +213,23 @@ async fn memory_failure_stops_event() {
 
 #[tokio::test]
 async fn no_redis_memory_only() {
-    let mut harness = Harness::default();
-    harness.redis = false;
+    let harness = Harness::without_redis();
     run(&harness, request(r#"{"key":"sk-original","spend":2}"#))
         .await
         .unwrap();
     assert_eq!(
         harness.spend.lock().unwrap().as_slice(),
-        &[(Decimal::from(2), 60)]
+        &[(Decimal::from(2_u32), 60)]
     );
 }
 
 #[tokio::test]
 async fn sync_failure_after_eviction() {
-    let mut harness = Harness::default();
-    harness.fail = Some("groups");
+    let harness = Harness::failing("groups");
     run(&harness, request(r#"{"key":"sk-original","spend":2}"#))
         .await
         .unwrap_err();
-    let events = harness.events.lock().unwrap();
+    let events = harness.events.lock().unwrap().clone();
     assert_eq!(events.last(), Some(&"groups"));
     assert!(events.contains(&"ordinary"));
     assert!(events.contains(&"permission_cache"));
@@ -246,8 +239,7 @@ async fn sync_failure_after_eviction() {
 
 #[tokio::test]
 async fn no_database_error() {
-    let mut harness = Harness::default();
-    harness.fail = Some("database");
+    let harness = Harness::failing("database");
     let error = run(&harness, request(r#"{"key":"sk-original"}"#))
         .await
         .unwrap_err();
@@ -297,7 +289,7 @@ async fn update_by_alias() {
         .unwrap();
     assert_eq!(
         result.get("key"),
-        Some(&JsonData::String("stored-hash".to_owned()))
+        Some(&JsonData::String(hash_token("sk-original")))
     );
     assert_eq!(
         harness.events.lock().unwrap().clone(),
@@ -323,12 +315,12 @@ async fn update_by_alias() {
 #[tokio::test]
 async fn missing_key() {
     let decoded = decode_key_request(br#"{"spend":0}"#).unwrap();
-    let error = match UpdateKeyRequest::read(&decoded) {
+    let decode_error = match UpdateKeyRequest::read(&decoded) {
         Ok(_request) => panic!("a request without a key or alias must fail"),
         Err(error) => error,
     };
     assert_eq!(
-        error.to_string(),
+        decode_error.to_string(),
         "either key or key_alias must be provided"
     );
     let failure =
@@ -340,11 +332,15 @@ async fn missing_key() {
     assert_eq!(error.message, "Key not found.");
 }
 
-#[test]
-fn ambiguous_alias() {
-    let failure = super::error::resolve_failure(&KeyReassignmentError::AliasAmbiguous {
-        alias: "duplicated".to_owned(),
-    });
+#[tokio::test]
+async fn ambiguous_alias() {
+    let db = TestDatabase::start().await;
+    seed_duplicate(&db, "sk-first").await;
+    seed_duplicate(&db, "sk-second").await;
+    let rejected = get_and_validate_existing_key(None, Some("duplicated"), Some(db.prisma()))
+        .await
+        .unwrap_err();
+    let failure = super::error::resolve_failure(&rejected);
     let error = super::error::caught(failure);
     assert_eq!(error.code, "400");
     assert_eq!(error.param.as_deref(), Some("key_alias"));
@@ -354,6 +350,7 @@ fn ambiguous_alias() {
             .message
             .contains("Multiple keys share key_alias='duplicated'")
     );
+    db.close().await;
 }
 
 #[tokio::test]
@@ -412,7 +409,7 @@ fn changed_by_event_header() {
 async fn postgres_pinned_rows() {
     let db = TestDatabase::start().await;
     let hashed = hash_token("sk-live");
-    db.seed_budget("budget-1", Some(1.0)).await;
+    db.seed_budget("budget-1", Some(1.0_f64)).await;
     db.seed_permission("perm-1").await;
     db.seed_key(SeedKey {
         token: &hashed,
@@ -422,18 +419,39 @@ async fn postgres_pinned_rows() {
         team_id: None,
     })
     .await;
-    let existing = crate::key_reassignment::existing_key::get_and_validate_existing_key(
-        Some("sk-live"),
-        None,
-        Some(db.prisma()),
-    )
-    .await
-    .unwrap();
+    let existing = get_and_validate_existing_key(Some("sk-live"), None, Some(db.prisma()))
+        .await
+        .unwrap();
     assert_eq!(
-        existing.token.as_ref().map(|token| token.expose_secret()),
+        existing.token.as_ref().map(ExposeSecret::expose_secret),
         Some(hashed.as_str())
     );
     assert_eq!(existing.key_alias.as_deref(), Some("pinned"));
+    assert_pinned_write(&db, &hashed).await;
+    ordinary::writes(&db).await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    let db = TestDatabase::start().await;
+    let hashed = hash_token("sk-fail");
+    db.seed_budget("budget-1", Some(1.0_f64)).await;
+    db.seed_key(SeedKey {
+        token: &hashed,
+        key_alias: Some("ok"),
+        metadata: "{}",
+        budget_id: Some("budget-1"),
+        team_id: None,
+    })
+    .await;
+    prepare_permission(&db).await;
+    assert_rollback(&db, &hashed).await;
+    ordinary::retries(&db).await;
+    db.close().await;
+}
+
+async fn assert_pinned_write(db: &TestDatabase, hashed: &str) {
     let values = Row::from([
         (
             "key_alias".to_owned(),
@@ -464,7 +482,11 @@ async fn postgres_pinned_rows() {
         outcome.data.get("object_permission"),
         Some(JsonData::Object(_))
     ));
-    let stored = db.key_row(&hashed).await.expect("the updated key row");
+    assert_pinned_row(db, hashed).await;
+}
+
+async fn assert_pinned_row(db: &TestDatabase, hashed: &str) {
+    let stored = db.key_row(hashed).await.expect("the updated key row");
     assert_eq!(
         stored.get("key_alias"),
         Some(&JsonData::String("renamed".to_owned()))
@@ -477,23 +499,10 @@ async fn postgres_pinned_rows() {
         stored.get("settings_updated_at"),
         Some(JsonData::String(_))
     ));
-    assert_eq!(hash_token_if_needed(&hashed), hashed);
-    db.close().await;
+    assert_eq!(hash_token_if_needed(hashed), hashed);
 }
 
-#[tokio::test]
-async fn postgres_failure_effects() {
-    let db = TestDatabase::start().await;
-    let hashed = hash_token("sk-fail");
-    db.seed_budget("budget-1", Some(1.0)).await;
-    db.seed_key(SeedKey {
-        token: &hashed,
-        key_alias: Some("ok"),
-        metadata: "{}",
-        budget_id: Some("budget-1"),
-        team_id: None,
-    })
-    .await;
+async fn prepare_permission(db: &TestDatabase) {
     let mut prepared = Row::from([(
         "object_permission".to_owned(),
         JsonData::Object(BTreeMap::from([(
@@ -501,15 +510,14 @@ async fn postgres_failure_effects() {
             JsonData::Array(Vec::new()),
         )])),
     )]);
-    let prepared_id = crate::object_permissions::update::handle_update_object_permission_common(
-        &mut prepared,
-        None,
-        Some(db.prisma()),
-        &[],
-    )
-    .await
-    .unwrap();
+    let prepared_id =
+        handle_update_object_permission_common(&mut prepared, None, Some(db.prisma()), &[])
+            .await
+            .unwrap();
     assert!(prepared_id.is_some());
+}
+
+async fn assert_rollback(db: &TestDatabase, hashed: &str) {
     let write = KeyPatchWrite {
         key: "sk-fail",
         soft_budget: Some(Amount::Finite(Decimal::new(9, 0))),
@@ -531,11 +539,67 @@ async fn postgres_failure_effects() {
         Some(JsonData::Number(value)) => assert_eq!(value.as_f64(), Some(1.0_f64)),
         other => panic!("soft_budget is a number, got {other:?}"),
     }
-    let stored = db.key_row(&hashed).await.expect("the key row");
+    let stored = db.key_row(hashed).await.expect("the key row");
     assert_eq!(
         stored.get("key_alias"),
         Some(&JsonData::String("ok".to_owned()))
     );
     assert_eq!(db.permission_count().await, 1);
-    db.close().await;
+}
+
+async fn seed_duplicate(db: &TestDatabase, token: &str) {
+    let hashed = hash_token(token);
+    db.seed_key(SeedKey {
+        token: &hashed,
+        key_alias: Some("duplicated"),
+        metadata: "{}",
+        budget_id: None,
+        team_id: None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn null_spend_keeps_counter() {
+    let harness = Harness::default();
+    harness
+        .spend
+        .lock()
+        .unwrap()
+        .push((Decimal::from(7_u32), 13));
+    run(&harness, request(r#"{"key":"sk-original","spend":null}"#))
+        .await
+        .unwrap();
+    assert_eq!(*harness.spend.lock().unwrap(), [(Decimal::from(7_u32), 13)]);
+    assert_eq!(harness.events.lock().unwrap().last(), Some(&"event"));
+}
+
+#[tokio::test]
+async fn zero_budgets_are_valid() {
+    let harness = Harness::default();
+    let response = run(
+        &harness,
+        request(r#"{"key":"sk-original","max_budget":0,"soft_budget":0}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.get("key"),
+        Some(&JsonData::String(String::from("sk-original")))
+    );
+    assert!(harness.events.lock().unwrap().contains(&"transaction"));
+}
+
+#[tokio::test]
+async fn negative_soft_budget_before_resolution() {
+    let harness = Harness::default();
+    let error = run(
+        &harness,
+        request(r#"{"key":"sk-original","soft_budget":-1}"#),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "400");
+    assert_eq!(error.error_type, "auth_error");
+    assert!(harness.events.lock().unwrap().is_empty());
 }

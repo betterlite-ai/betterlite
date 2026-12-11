@@ -36,7 +36,7 @@ use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::checks::Checks;
 use super::events;
@@ -86,7 +86,7 @@ impl UpdateEffects for ProductionEffects<'_> {
             .key
             .as_ref()
             .and_then(Option::as_ref)
-            .map(|key| key.expose_secret());
+            .map(ExposeSecret::expose_secret);
         let alias = data.base.base.key_alias.as_ref().and_then(Option::as_deref);
         get_and_validate_existing_key(token, alias, self.prisma)
             .await
@@ -131,7 +131,7 @@ impl UpdateEffects for ProductionEffects<'_> {
         alias: Option<&str>,
         existing: &LiteLLMVerificationToken,
     ) -> Result<(), CaughtFailure> {
-        let stored = existing.token.as_ref().map(|token| token.expose_secret());
+        let stored = existing.token.as_ref().map(ExposeSecret::expose_secret);
         enforce_unique_key_alias(alias, self.store, stored)
             .await
             .map_err(alias_uniqueness_failure)
