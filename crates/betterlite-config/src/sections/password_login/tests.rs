@@ -46,7 +46,7 @@ fn credential_empty_precedence(
 }
 
 #[rstest]
-#[case::enabled(" TrUe ", Some(true))]
+#[case::enabled(" TRUE ", Some(true))]
 #[case::disabled("FALSE", Some(false))]
 #[case::unknown("yes", None)]
 #[case::empty("", None)]

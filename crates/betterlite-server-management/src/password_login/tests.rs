@@ -1,9 +1,8 @@
 #![cfg(test)]
 
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 
 use super::credentials::{get_ui_credentials, matches_credentials};
-use super::maintenance::breach_recheck_due;
 use betterlite_config::sections::password_login::Settings;
 use chrono::{TimeDelta, TimeZone as _, Utc};
 use rstest::rstest;
@@ -53,10 +52,22 @@ fn ui_exact_unicode_comparison(#[case] name: &str, #[case] password: &str, #[cas
 #[case::boundary(Some(86400), true)]
 #[case::after(Some(86401), true)]
 #[case::future(Some(-1), false)]
-fn breach_due_boundary(#[case] elapsed: Option<i64>, #[case] expected: bool) {
-    let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
-    let checked = elapsed.map(|seconds| now - TimeDelta::seconds(seconds));
-    assert_eq!(breach_recheck_due(checked, now), expected);
+#[tokio::test]
+async fn breach_due_boundary(#[case] elapsed: Option<i64>, #[case] expected: bool) {
+    let mut input = database_user();
+    input.config = "{}".to_owned();
+    input.now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+    input.row.as_mut().unwrap().last_breach_check_at = elapsed
+        .map(|seconds| Timestamp::Aware((input.now - TimeDelta::seconds(seconds)).fixed_offset()));
+    let outcome = run(&input).await.unwrap();
+    assert!(outcome.error.is_none());
+    assert_eq!(
+        outcome
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Screen)),
+        expected
+    );
 }
 
 use super::LoginResult;

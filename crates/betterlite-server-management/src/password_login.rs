@@ -10,7 +10,7 @@ pub mod postgres;
 pub mod projection;
 mod tests;
 
-use self::admin::AdminUpdate;
+use self::admin::{AdminRequest, AdminUpdate};
 use self::credentials::matches_credentials;
 use self::error::{LoginError, rejection};
 use self::experimental::ExperimentalIssuer;
@@ -24,8 +24,10 @@ use crate::ui_session_token::encode_ui_session_jwt;
 use async_trait::async_trait;
 use betterlite_auth::sso_types::exposed_secret::ExposedSecret;
 use betterlite_auth::sso_types::identity::LoginMethod;
+use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::Sections;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::proxy_enums::special_proxy_strings::{LITELLM_PROXY_ADMIN_NAME, UI_TEAM_ID};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -94,7 +96,14 @@ impl PasswordAuthenticator for PasswordLogin<'_> {
             Attempt::Allowed(attempt) => attempt,
             Attempt::Refused(refused) => return Err(LoginError::from(refused.exception())),
         };
-        self.sign_in(username, password, master, attempt).await
+        let admin_match = !self.sections.env_credential_login.env_login_disabled
+            && matches_credentials(
+                &self.sections.password_login,
+                Some(master),
+                username,
+                password,
+            )?;
+        self.sign_in(username, password, admin_match, attempt).await
     }
 
     fn encode_session(
@@ -122,50 +131,34 @@ impl PasswordLogin<'_> {
         &self,
         username: &str,
         password: &SecretString,
-        master: &SecretString,
+        admin_match: bool,
         attempt: LoginAttempt<'_>,
     ) -> Result<LoginResult, LoginError> {
-        let admin_match = !self.sections.env_credential_login.env_login_disabled
-            && matches_credentials(
-                &self.sections.password_login,
-                Some(master),
-                username,
-                password,
-            )?;
         let found = match self.rows {
             Some(rows) => rows.find_email(username).await?,
             None => None,
         };
         let result = if admin_match {
-            self.admin_login(found.as_ref()).await?
+            LoginResult {
+                user_id: LITELLM_PROXY_ADMIN_NAME.to_owned(),
+                key: self.admin_key(found.as_ref()).await?,
+                user_email: None,
+                user_role: Some("proxy_admin".to_owned()),
+                login_method: LoginMethod::UsernamePassword,
+                password_reset_required: false,
+            }
         } else if let Some(user) = found {
-            if !self.verified(&user, password).await? {
+            let Some(result) = self.user_login(&user, password).await? else {
                 attempt.failed().await?;
                 return Err(self.invalid_credentials());
-            }
-            self.user_login(&user, password).await?
+            };
+            result
         } else {
             attempt.failed().await?;
             return Err(self.invalid_credentials());
         };
         attempt.succeeded().await?;
         Ok(result)
-    }
-
-    async fn verified(
-        &self,
-        user: &LiteLLMUserTable,
-        password: &SecretString,
-    ) -> Result<bool, LoginError> {
-        let stored = user
-            .password
-            .as_ref()
-            .ok_or_else(|| rejection(401, "password", "This user has no password set."))?;
-        Ok(self
-            .maintenance
-            .hashing
-            .verify_password(password, stored.expose_secret())
-            .await)
     }
 
     fn invalid_credentials(&self) -> LoginError {
@@ -177,39 +170,43 @@ impl PasswordLogin<'_> {
         LoginError::from(rejection(401, "invalid_credentials", message))
     }
 
-    async fn admin_login(
-        &self,
-        user: Option<&LiteLLMUserTable>,
-    ) -> Result<LoginResult, LoginError> {
+    async fn admin_key(&self, user: Option<&LiteLLMUserTable>) -> Result<SecretString, LoginError> {
         let settings = &self.sections.password_login;
         self.admin.update(&settings.admin_id).await?;
-        let mut result = LoginResult {
-            user_id: "default_user_id".to_owned(),
-            key: self
-                .session(&settings.admin_id, Some("proxy_admin"), None)
-                .await?,
-            user_email: None,
-            user_role: Some("proxy_admin".to_owned()),
-            login_method: LoginMethod::UsernamePassword,
-            password_reset_required: false,
-        };
-        if settings.experimental == Some(true) {
-            let mut synthetic: LiteLLMUserTable = serde_json::from_str(
-                "{\"user_id\":\"default_user_id\",\"user_role\":\"proxy_admin\"}",
-            )?;
-            synthetic.max_budget = settings.budget;
-            result.key = self
-                .experimental
-                .mint(user.unwrap_or(&synthetic), (self.maintenance.clock)())?;
+        let key = self
+            .session(&settings.admin_id, Some("proxy_admin"), None)
+            .await?;
+        if settings.experimental != Some(true) {
+            return Ok(key);
         }
-        Ok(result)
+        let identity = AdminRequest {
+            user_id: LITELLM_PROXY_ADMIN_NAME,
+            user_role: UserRole::ProxyAdmin,
+        };
+        let mut synthetic: LiteLLMUserTable =
+            serde_json::from_str(&serde_json::to_string(&identity)?)?;
+        synthetic.max_budget = settings.budget;
+        self.experimental
+            .mint(user.unwrap_or(&synthetic), (self.maintenance.clock)())
     }
 
     async fn user_login(
         &self,
         user: &LiteLLMUserTable,
         password: &SecretString,
-    ) -> Result<LoginResult, LoginError> {
+    ) -> Result<Option<LoginResult>, LoginError> {
+        let stored = user
+            .password
+            .as_ref()
+            .ok_or_else(|| rejection(401, "password", "This user has no password set."))?;
+        if !self
+            .maintenance
+            .hashing
+            .verify_password(password, stored.expose_secret())
+            .await
+        {
+            return Ok(None);
+        }
         let breached = match self.rows {
             Some(rows) => self.maintenance.update(user, password, rows).await?,
             None => false,
@@ -218,14 +215,14 @@ impl PasswordLogin<'_> {
         let key = self
             .session(&user.user_id, user.user_role.as_deref(), Some(reset))
             .await?;
-        Ok(LoginResult {
+        Ok(Some(LoginResult {
             user_id: user.user_id.clone(),
             key,
             user_email: user.user_email.clone(),
             user_role: user.user_role.clone(),
             login_method: LoginMethod::UsernamePassword,
             password_reset_required: reset,
-        })
+        }))
     }
 
     async fn session(
@@ -251,7 +248,7 @@ impl PasswordLogin<'_> {
             user_role: role.map(str::to_owned),
             duration: self.sections.ui_session_token.duration.clone(),
             key_max_budget: self.sections.password_login.budget,
-            team_id: "litellm-dashboard",
+            team_id: UI_TEAM_ID,
             spend: Decimal::ZERO,
             metadata: reset.map(|required| PasswordMetadata {
                 login_method: LoginMethod::UsernamePassword,

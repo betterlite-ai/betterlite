@@ -12,9 +12,9 @@ pub struct AdminUpdate<'service> {
 }
 
 #[derive(Serialize)]
-struct AdminRequest<'request> {
-    user_id: &'request str,
-    user_role: UserRole,
+pub(super) struct AdminRequest<'request> {
+    pub(super) user_id: &'request str,
+    pub(super) user_role: UserRole,
 }
 
 impl AdminUpdate<'_> {

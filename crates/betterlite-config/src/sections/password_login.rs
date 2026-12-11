@@ -3,6 +3,7 @@ mod tests;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::{Section, session_token_codec};
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -50,7 +51,7 @@ impl Default for Settings {
         Self {
             username: "admin".to_owned(),
             password: None,
-            admin_id: "default_user_id".to_owned(),
+            admin_id: LITELLM_PROXY_ADMIN_NAME.to_owned(),
             experimental: None,
             database_configured: false,
             budget: Some(Decimal::ONE),
@@ -74,7 +75,7 @@ impl Section for Raw {
             password: lookup.lookup("UI_PASSWORD").map(SecretString::from),
             admin_id: lookup
                 .lookup("PROXY_ADMIN_ID")
-                .unwrap_or_else(|| "default_user_id".to_owned()),
+                .unwrap_or_else(|| LITELLM_PROXY_ADMIN_NAME.to_owned()),
             experimental: lookup
                 .lookup("EXPERIMENTAL_UI_LOGIN")
                 .as_deref()

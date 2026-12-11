@@ -15,8 +15,17 @@ from b10118 import FixedClock, decode
 
 __path__ = [str(Path(__file__).with_suffix(""))]
 
-from password_login.effects import Client, Effects, FixtureError, LocalStore, Warnings
-from password_login.types import Failure, Input, Observation, Settings
+from password_login.effects import (
+    Client,
+    Effects,
+    Failure,
+    FixtureError,
+    Input,
+    LocalStore,
+    Observation,
+    Settings,
+    Warnings,
+)
 from password_login.wiring import collaborators
 
 
@@ -46,7 +55,7 @@ async def authenticate(value: Input, effects: Effects, warnings: Warnings) -> Js
             value["username"], value["password"], value["master"],
             client if value["db_client"] else None, throttle, settings["general_settings"],
         )
-    except ProxyException as error:
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325-L4336
         failure = {
             "status": error.code, "param": error.param,
             "error_type": error.type, "code": error.code,
@@ -58,7 +67,9 @@ async def authenticate(value: Input, effects: Effects, warnings: Warnings) -> Js
         "error": failure, "effects": effects.events, "failed_counter": bool(counters.values),
     }
     if result is not None:
-        token = login_utils.create_ui_token_object(result, dict(settings["general_settings"]), premium_user=False)  # type: ignore[misc]  # pyright: ignore[reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L501-L530
+        token = login_utils.create_ui_token_object(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L501-L530
+            result, dict(settings["general_settings"]), premium_user=False,
+        )
         master = value["master"]
         if master is None:
             raise ValueError("a successful login must have a master key")

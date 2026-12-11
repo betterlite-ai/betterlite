@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from litellm.proxy import proxy_server
@@ -34,13 +34,13 @@ class Mutations:
 
 
 @contextmanager
-def collaborators(effects: Effects) -> Iterator[None]:
+def collaborators(effects: Effects) -> Generator[None, None, None]:
     old_repository = login_utils.UserRepository  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L46
     login_utils.UserRepository = Repository  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L46
     old_datetime = login_utils.datetime  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L11
     login_utils.datetime = FixedClock  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L11
     old_user_update = login_utils.user_update  # type: ignore[attr-defined, misc]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L37
-    login_utils.user_update = Mutations(effects).update  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L37
+    login_utils.user_update = Mutations(effects).update  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L37
     old_generate = login_utils.generate_key_helper_fn  # type: ignore[attr-defined, misc]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L38
     login_utils.generate_key_helper_fn = effects.generate  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L38
     old_screen = login_utils.is_password_breached  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L36
@@ -58,7 +58,7 @@ def collaborators(effects: Effects) -> Iterator[None]:
         login_utils.UserRepository = old_repository  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L46
         login_utils.datetime = old_datetime  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L11
         login_utils.user_update = old_user_update  # type: ignore[attr-defined, misc]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L37
-        login_utils.generate_key_helper_fn = old_generate  # type: ignore[attr-defined, misc]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L38
+        login_utils.generate_key_helper_fn = old_generate  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L38
         login_utils.is_password_breached = old_screen  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportUnknownVariableType, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L36
         proxy_server.prisma_client = old_client
         login_utils.LITELLM_UI_SESSION_DURATION = old_duration  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L20

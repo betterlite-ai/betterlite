@@ -7,11 +7,6 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use chrono::{DateTime, TimeDelta, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 
-#[must_use]
-pub fn breach_recheck_due(checked: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
-    checked.is_none_or(|last| now.signed_duration_since(last) >= TimeDelta::hours(24))
-}
-
 pub struct Maintenance<'service> {
     pub hashing: &'service dyn PasswordHashing,
     pub breach: &'service dyn LoginBreachCheck,
@@ -34,10 +29,9 @@ impl Maintenance<'_> {
             writer.rehash(&user.user_id, &hash).await?;
         }
         if !self.breach.enabled()
-            || !breach_recheck_due(
-                user.last_breach_check_at.map(|timestamp| timestamp.utc()),
-                (self.clock)(),
-            )
+            || user.last_breach_check_at.is_some_and(|timestamp| {
+                (self.clock)().signed_duration_since(timestamp.utc()) < TimeDelta::hours(24)
+            })
         {
             return Ok(false);
         }
