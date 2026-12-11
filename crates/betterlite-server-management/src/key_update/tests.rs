@@ -623,7 +623,7 @@ fn prisma_record_carries_the_unloaded_relations() {
     ] {
         assert_eq!(record.get(relation), Some(&JsonData::Null));
     }
-    let Some(JsonData::Object(permission)) = record.get("object_permission") else {
+    let Some(JsonData::Object(loaded)) = record.get("object_permission") else {
         panic!("the permission stays an object");
     };
     for relation in [
@@ -635,7 +635,7 @@ fn prisma_record_carries_the_unloaded_relations() {
         "users",
         "verification_tokens",
     ] {
-        assert_eq!(permission.get(relation), Some(&JsonData::Null));
+        assert_eq!(loaded.get(relation), Some(&JsonData::Null));
     }
 }
 
