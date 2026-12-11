@@ -23,7 +23,10 @@ impl Helper for Op {
     }
 }
 
-pub(super) fn failure<E: Display>(error: E) -> Box<HelperError> {
+pub(super) fn failure<E>(error: E) -> Box<HelperError>
+where
+    E: Display,
+{
     Box::new(HelperError {
         class: "BedrockInvokeRequest".to_owned(),
         status: None,

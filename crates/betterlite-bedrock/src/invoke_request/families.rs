@@ -178,11 +178,14 @@ where
     claude_request(&request, sources).await
 }
 
-async fn openai<Fetcher: RemoteMediaFetcher + Sync>(
+async fn openai<Fetcher>(
     context: &ChatContent<'_>,
     fetcher: &Fetcher,
     call: &Call,
-) -> Result<Object, BodyError> {
+) -> Result<Object, BodyError>
+where
+    Fetcher: RemoteMediaFetcher + Sync,
+{
     let messages: Vec<ChatMessage> = serde_json::from_str(&serde_json::to_string(&call.messages)?)?;
     let parent = ChatContent {
         model: &call.model,

@@ -123,10 +123,10 @@ pub fn classic_body(
     Ok(Some(assemble(call, prepared)?))
 }
 
-fn classic_defaults<T: Serialize>(
-    family: Family,
-    values: &T,
-) -> Result<ClassAttributes, PreparationError> {
+fn classic_defaults<T>(family: Family, values: &T) -> Result<ClassAttributes, PreparationError>
+where
+    T: Serialize,
+{
     let mut config = LegacyConfig::new(family, CLAUDE_TWO_MAX_TOKENS);
     apply(&mut config.attributes, values)?;
     Ok(config.get_config())
