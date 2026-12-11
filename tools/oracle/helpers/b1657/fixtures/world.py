@@ -15,6 +15,7 @@ from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
 JSON: Final = TypeAdapter(JsonValue)
+BAD_REQUEST: Final = 400
 PROXY: Final = "litellm.proxy.proxy_server"
 TEAMS: Final = "litellm.proxy.management_endpoints.team_endpoints"
 AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
@@ -190,7 +191,9 @@ async def observe(value: Input) -> Answer:
     runtime = proxy.proxy_config.published.get(key)
     return {
         "status": response.status_code,
-        "body": JSON.validate_json(response.content) if response.status_code < 400 else None,
+        "body": JSON.validate_json(response.content)
+        if response.status_code < BAD_REQUEST
+        else None,
         "runtime": runtime,
         "budgets": team.budgets,
         "reloads": proxy.proxy_config.reloads,

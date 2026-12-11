@@ -1,0 +1,3 @@
+general_settings:
+  alerting:
+    - os.environ/USER_DELETE_ALERTING

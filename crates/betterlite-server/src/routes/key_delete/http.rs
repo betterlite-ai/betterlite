@@ -13,7 +13,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 
-use super::deps::{KeyCache, KeyDeleteState};
+use super::deps::KeyDeleteState;
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
@@ -25,6 +25,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::proxy_request_contracts::key::KeyRequest;
+use crate::state::auth_key_lookup::SharedCacheEviction;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use betterlite_server_management::key_delete::caller::DeleteCaller;
@@ -41,7 +42,7 @@ const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn mount(state: Arc<KeyDeleteState>) -> Router {
+pub(in crate::routes) fn mount(state: Arc<KeyDeleteState>) -> Router {
     Router::new()
         .route(KEY_DELETE_PATH, post(delete))
         .with_state(state)
@@ -147,7 +148,7 @@ async fn invoke(
         parent_otel_span: None,
         http_request: None,
     };
-    let deps = management_deps(state.cache.as_ref(), auth, &body_settings, &limits);
+    let deps = management_deps(&state.cache, auth, &body_settings, &limits);
     let handler = async move {
         run_delete(state, &incoming.request, caller, changed_by)
             .await
@@ -176,11 +177,11 @@ async fn invoke(
 
 #[cfg_attr(test, mutants::skip)]
 fn management_deps<'deps>(
-    cache: &'deps KeyCache,
+    cache: &'deps SharedCacheEviction,
     auth: &'deps UserAPIKeyAuth,
     body_settings: &'deps RequestBodySettings,
     limits: &'deps ApiLimits,
-) -> ManagementDeps<'deps, NoEffects, NoEffects, KeyCache> {
+) -> ManagementDeps<'deps, NoEffects, NoEffects, SharedCacheEviction> {
     ManagementDeps {
         alert: Option::<&NoEffects>::None,
         span: ManagementSpanDeps {
@@ -216,18 +217,21 @@ async fn run_delete(
     let (Some(store), Some(jwt)) = (state.database.as_deref(), state.jwt.as_ref()) else {
         return Err(KeyDeleteError::NoDatabase);
     };
+    let Some(shared) = state.invalidation.as_deref() else {
+        return Err(KeyDeleteError::NoDatabase);
+    };
     let clock = SystemArchiveClock;
     let tables = PostgresKeyDelete {
         store,
         clock: &clock,
     };
     let invalidation = AuthStoreInvalidation {
-        invalidation: &state.invalidation,
+        invalidation: shared,
     };
     let groups = PostgresKeyGroups {
         store,
         availability: &state.availability,
-        cache: &state.invalidation,
+        cache: shared,
     };
     let service = KeyDeleteService {
         tables: &tables,

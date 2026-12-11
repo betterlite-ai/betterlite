@@ -35,7 +35,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 
-use super::KeyLookupStageInput;
+use super::{KeyLookupStageInput, Slot};
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const COMPLIANCE_ROUTE: &str = "/compliance/eu-ai-act";
@@ -137,7 +137,7 @@ async fn run_request(authenticator: Arc<dyn KeyAuthenticator>) -> (StatusCode, S
 fn stage_is_registered() {
     assert!(INSTALLED_STAGES.contains(&AuthBackend::AuthKeyLookup));
     let state = state_for(&config());
-    assert!(state.auth_key_lookup.authenticator().is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
 }
 
 #[tokio::test]

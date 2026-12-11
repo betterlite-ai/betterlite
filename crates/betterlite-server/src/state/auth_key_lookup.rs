@@ -1,13 +1,16 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_config::types::Config;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
-use self::compose::compose;
+use self::compose::{Composed, compose};
+use crate::management_effects::eviction::ManagementCacheEviction;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -15,7 +18,7 @@ mod compose;
 mod error;
 mod failure_hook;
 mod master_sink;
-mod tests;
+pub(crate) mod tests;
 
 // The composed key reader, cache and permission stores, built once from the proxy's own database.
 pub struct Slot {
@@ -27,7 +30,7 @@ pub struct Slot {
 enum Installed {
     Unbuilt,
     Failed,
-    Ready(Arc<dyn KeyAuthenticator>),
+    Ready(Arc<Composed>),
 }
 
 impl Slot {
@@ -40,14 +43,14 @@ impl Slot {
         }
     }
 
-    #[must_use]
-    pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        match &*self
+    // Reads what the one installation stored; an accessor never builds a composition of its own.
+    pub(crate) fn composed(slot: &Self) -> Option<Arc<Composed>> {
+        let installed = slot
             .installed
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Installed::Ready(authenticator) => Some(Arc::clone(authenticator)),
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*installed {
+            Installed::Ready(ready) => Some(Arc::clone(ready)),
             Installed::Failed | Installed::Unbuilt => None,
         }
     }
@@ -62,19 +65,25 @@ impl Slot {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match &*installed {
-                Installed::Ready(authenticator) => return Some(Arc::clone(authenticator)),
+                Installed::Ready(composed) => return Some(Arc::clone(&composed.authenticator)),
                 Installed::Failed => return None,
                 Installed::Unbuilt => {}
             }
         }
+        let outcome = Self::build_composition(slot, state).await;
+        Self::record_outcome(slot, outcome);
+        Self::composed(slot).map(|composed| Arc::clone(&composed.authenticator))
+    }
+
+    async fn build_composition(slot: &Self, state: &Arc<ServerState>) -> Option<Arc<Composed>> {
         let server = Arc::clone(state);
         let tasks = slot.tasks.clone();
         let built = slot
             .tasks
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
-        let outcome = match built {
-            Ok(Ok(authenticator)) => Some(authenticator),
+        match built {
+            Ok(Ok(composed)) => Some(Arc::new(composed)),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
                 None
@@ -83,13 +92,31 @@ impl Slot {
                 tracing::error!(%error, "the database key authentication build did not finish");
                 None
             }
-        };
+        }
+    }
+
+    fn record_outcome(slot: &Self, outcome: Option<Arc<Composed>>) {
+        let installed = outcome.map_or_else(|| Installed::Failed, Installed::Ready);
         *slot
             .installed
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) =
-            outcome.map_or(Installed::Failed, Installed::Ready);
-        slot.authenticator()
+            .unwrap_or_else(PoisonError::into_inner) = installed;
+    }
+}
+
+// A management route's synchronous delete over the slot's cache; before a composition exists there is no cache to evict.
+pub(crate) struct SharedCacheEviction {
+    pub(crate) invalidation: Option<Arc<AuthInvalidation>>,
+}
+
+impl ManagementCacheEviction for SharedCacheEviction {
+    type Error = InvalidationError;
+
+    #[cfg_attr(test, mutants::skip)]
+    fn delete_cache(&self, key: &str) -> Result<(), InvalidationError> {
+        self.invalidation
+            .as_deref()
+            .map_or_else(|| Ok(()), |invalidation| invalidation.auth.delete_sync(key))
     }
 }
 

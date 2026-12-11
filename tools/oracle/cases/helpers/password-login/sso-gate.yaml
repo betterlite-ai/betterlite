@@ -1,0 +1,21 @@
+kind: helper
+name: password-login-sso-gate
+call:
+  password_login:
+    config: "{\"general_settings\": {\"disable_env_credential_login\": false, \"disable_password_login_when_sso_enabled\": true, \"password_policy_check_breached_passwords\": false}}"
+    env: {"DATABASE_URL": ""}
+    username: "admin"
+    password: "master"
+    master: "master"
+    row: null
+    sso_ready: true
+    db_client: true
+    global_db: true
+    now: "2026-01-01T00:00:00+00:00"
+    breached: false
+    failure: null
+    previous_failure: true
+    blocked: false
+env: {}
+compare:
+  ignore: []

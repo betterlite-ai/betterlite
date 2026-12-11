@@ -1,19 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::{
-    AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
-};
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_invalidation::transport::PubSubTransport;
-use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
-use betterlite_auth::auth_pubsub::publish::PublishTasks;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings;
@@ -42,12 +31,9 @@ use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 
-// betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
-
-type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 pub(super) struct AuditStack {
     pub created: SinkCreatedUserAudit,
@@ -65,7 +51,7 @@ impl Engine {
     pub(super) fn deps(&self) -> Option<RouteDeps<'_>> {
         Some(RouteDeps {
             access: self.access.as_ref()?,
-            invalidation: self.invalidation.as_ref()?,
+            invalidation: self.invalidation.as_deref()?,
             audit: self.audit.as_ref()?,
         })
     }
@@ -75,7 +61,7 @@ impl Engine {
 pub(super) struct Engine {
     pub store: Option<Arc<PostgresStore>>,
     pub access: Option<TeamAccess>,
-    pub invalidation: Option<AuthInvalidation>,
+    pub invalidation: Option<Arc<AuthInvalidation>>,
     pub inflight: MembershipInflight<()>,
     pub audit: Option<AuditStack>,
     pub gauge: GaugeField<NoOpMetric>,
@@ -99,7 +85,8 @@ pub(super) fn build(state: &Arc<ServerState>) -> Engine {
             .auth_key_validation
             .user_lookup(state, None)
             .map(TeamAccess::from),
-        invalidation: local_invalidation(state),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
         inflight: MembershipInflight::default(),
         audit,
         gauge: GaugeField {
@@ -139,52 +126,6 @@ fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonVa
         entries.insert(EDITABLE_FIELDS_SETTING.to_owned(), value.clone());
     }
     entries
-}
-
-fn cache_clock() -> CacheClock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-    })
-}
-
-// the server has no shared cache assembly yet, so the endpoints evict the local tiers they install here
-fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
-    let settings = &state.config.sections.auth_cache;
-    let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let dual = DualCacheSettings {
-        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
-        default_redis_ttl: settings.gateway_redis_ttl,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    };
-    let cache = gateway_cache(
-        Arc::new(ordinary),
-        Arc::new(key_objects),
-        None,
-        dual,
-        settings.management_object_ttl,
-    );
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::new(cache);
-    let counter_memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let counters = Arc::new(DualCache::new(Arc::new(counter_memory), None, dual));
-    let cloned_counters = Arc::clone(&counters);
-    let usage: Arc<dyn UsageInvalidationCache> = cloned_counters;
-    let spend: Arc<dyn SpendCounterCache> = counters;
-    Some(AuthInvalidation {
-        auth,
-        usage: Some(usage),
-        spend,
-        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
-            tasks: PublishTasks::default(),
-            endpoint: None,
-        }),
-        clock: Arc::new(InvalidationClock),
-        access_group_ttl: settings.management_object_ttl,
-    })
 }
 
 struct NoCallbacks;

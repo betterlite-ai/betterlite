@@ -801,7 +801,7 @@ fn assert_refused(reply: &Reply, status: StatusCode) {
     );
 }
 
-fn application_for(
+async fn application_for(
     source: &str,
     environment: &BTreeMap<String, String>,
 ) -> (Router, Vec<ChatDeployment>) {
@@ -819,6 +819,7 @@ fn application_for(
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .expect("application");
     (app, deployments)
 }
@@ -830,7 +831,7 @@ async fn auth_required() {
         "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: guard\n    litellm_params: {{model: openai/omni-moderation-latest, api_base: 'http://{address}/v1', api_key: oracle-key, timeout: 0.5}}\n"
     );
     let environment = BTreeMap::new();
-    let (unauthorized_app, _deployments) = application_for(&source, &environment);
+    let (unauthorized_app, _deployments) = application_for(&source, &environment).await;
     let unauthorized = exchange(
         unauthorized_app,
         Request::post("/v1/moderations")
@@ -845,7 +846,7 @@ async fn auth_required() {
         body_text(&unauthorized),
         r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
-    let (authorized_app, deployments) = application_for(&source, &environment);
+    let (authorized_app, deployments) = application_for(&source, &environment).await;
     let mut authorized = exchange(
         authorized_app,
         request("/v1/moderations", r#"{"model":"guard","input":"hello"}"#),
@@ -867,7 +868,7 @@ async fn auth_required() {
 async fn body_limit() {
     let source = "general_settings:\n  max_request_size_mb: 1\nmodel_list:\n  - model_name: guard\n    litellm_params: {model: openai/omni-moderation-latest, api_base: 'http://127.0.0.1:1/v1', api_key: oracle-key, timeout: 0.2}\n";
     let oversized = vec![b'a'; 0x0020_0000];
-    let (app, _deployments) = application_for(source, &BTreeMap::new());
+    let (app, _deployments) = application_for(source, &BTreeMap::new()).await;
     let reply = exchange(
         app,
         Request::post("/v1/moderations")

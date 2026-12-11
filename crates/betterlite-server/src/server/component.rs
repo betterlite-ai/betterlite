@@ -80,7 +80,8 @@ pub fn serve_component(
         let shutting_down = Arc::new(AtomicBool::new(false));
         let outbound = chat.client.clone();
         let tasks = TaskTracker::new();
-        let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)?
+        let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)
+            .await?
             .layer(Extension(routes));
         let background = Background { outbound, tasks };
         Box::pin(serve(app, shutting_down, background, host, listener)).await

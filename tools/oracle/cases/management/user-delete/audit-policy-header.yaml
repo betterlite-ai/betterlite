@@ -1,0 +1,57 @@
+# litellm-changed-by is accepted and never changes authorization. The first caller's key metadata
+# authorizes the header, the second does not, and both deletes succeed inside the admin scope.
+name: user-delete-audit-policy-header
+config: |
+  general_settings:
+    master_key: oracle-user-delete-header
+  litellm_settings:
+    store_audit_logs: true
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: org-admin}
+      - {user_id: u-scope-one}
+      - {user_id: u-scope-two}
+    keys:
+      - {token: sk-org-admin, user_id: org-admin, role: internal_user, allowed_routes: [/user/delete], metadata: {allow_litellm_changed_by_header: true}}
+      - {token: sk-org-plain, user_id: org-admin, role: internal_user, allowed_routes: [/user/delete]}
+    budgets:
+      - {budget_id: budget-a, user_id: org-admin}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: org-admin, updated_by: org-admin}
+    organization_memberships:
+      - {user_id: org-admin, organization_id: org-a, user_role: org_admin}
+      - {user_id: u-scope-one, organization_id: org-a, user_role: internal_user}
+      - {user_id: u-scope-two, organization_id: org-a, user_role: internal_user}
+steps:
+  # the key allows the changed-by header, so the audit records the named actor
+  - request:
+      method: POST
+      path: /user/delete
+      headers:
+        authorization: Bearer sk-org-admin
+        content-type: application/json
+        litellm-changed-by: actor-one
+      body: {user_ids: [u-scope-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the key does not allow the header, so the audit records the caller instead
+  - request:
+      method: POST
+      path: /user/delete
+      headers:
+        authorization: Bearer sk-org-plain
+        content-type: application/json
+        litellm-changed-by: actor-two
+      body: {user_ids: [u-scope-two]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

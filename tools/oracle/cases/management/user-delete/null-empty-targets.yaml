@@ -1,0 +1,73 @@
+# user_ids is required: an absent field, null and a non-string item are the 422 shapes, while an
+# empty list is valid and deletes nothing.
+name: user-delete-null-empty-targets
+config: |
+  general_settings:
+    master_key: oracle-user-delete-empty
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-one}
+steps:
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-empty, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # null is not a list of strings
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-empty, content-type: application/json}
+      body: {user_ids: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # a member of the list must be a string
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-empty, content-type: application/json}
+      body: {user_ids: [1]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # an empty list is valid and deletes nothing
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-empty, content-type: application/json}
+      body: {user_ids: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the seeded user survived the empty request
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-empty, content-type: application/json}
+      body: {user_ids: [u-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

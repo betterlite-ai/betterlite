@@ -430,6 +430,7 @@ async fn application_answer(body: &str, reply: &str) -> (StatusCode, HeaderMap, 
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .expect("application");
     let request = Request::post("/v1/completions")
         .header("content-type", "application/json")

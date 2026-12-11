@@ -1606,6 +1606,7 @@ dependencies = [
  "aws-credential-types",
  "betterlite-db",
  "betterlite-env",
+ "betterlite-error",
  "betterlite-interactions",
  "betterlite-models",
  "betterlite-postgres-fixture",

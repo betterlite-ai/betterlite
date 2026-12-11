@@ -43,8 +43,9 @@ async fn intake_application_keeps_server_routes() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let tasks = TaskTracker::new();
-    let app =
-        application(&config, chat, Arc::new(AtomicBool::new(false)), &tasks).expect("application");
+    let app = application(&config, chat, Arc::new(AtomicBool::new(false)), &tasks)
+        .await
+        .expect("application");
     let request = Request::get("/health/liveliness")
         .body(Body::empty())
         .expect("request");

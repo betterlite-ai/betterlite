@@ -1,0 +1,70 @@
+{
+  "user_id": "alice",
+  "user_alias": "Alias",
+  "team_id": "legacy",
+  "sso_user_id": "sso",
+  "organization_id": "org",
+  "object_permission_id": "perm",
+  "password_reset_required": true,
+  "last_breach_check_at": "2024-01-03T00:00:00",
+  "teams": [],
+  "user_role": "internal_user",
+  "max_budget": 20.0,
+  "spend": 0.0,
+  "user_email": "alice@example.com",
+  "models": [],
+  "metadata": {
+    "kept": true
+  },
+  "max_parallel_requests": 3,
+  "tpm_limit": 10,
+  "rpm_limit": 20,
+  "budget_duration": "1d",
+  "budget_reset_at": "2024-01-04T00:00:00",
+  "allowed_cache_controls": [
+    "no-cache"
+  ],
+  "policies": [
+    "p"
+  ],
+  "model_spend": {
+    "model": 2.5
+  },
+  "model_max_budget": {
+    "model": 20
+  },
+  "created_at": "2024-01-01T00:00:00",
+  "updated_at": "2024-01-02T00:00:00",
+  "organization_memberships": [
+    {
+      "user_id": "alice",
+      "organization_id": "org",
+      "user_role": "org_admin",
+      "spend": 2.5,
+      "budget_id": "budget",
+      "created_at": "2024-01-01T00:00:00",
+      "updated_at": "2024-01-02T00:00:00",
+      "user": null,
+      "litellm_budget_table": null,
+      "user_email": null
+    }
+  ],
+  "object_permission": {
+    "object_permission_id": "perm",
+    "mcp_servers": [
+      "one"
+    ],
+    "mcp_access_groups": [],
+    "mcp_tool_permissions": null,
+    "vector_stores": [],
+    "agents": [],
+    "agent_access_groups": [],
+    "models": [],
+    "mcp_toolsets": null,
+    "blocked_tools": [],
+    "search_tools": [],
+    "mcp_tool_search_enabled": null,
+    "skills": null
+  },
+  "key_count": 7
+}

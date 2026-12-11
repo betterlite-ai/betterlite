@@ -1,19 +1,10 @@
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 use crate::team_access::access::TeamAccess;
-use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::{
-    AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
-};
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
-use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
-use betterlite_auth::auth_pubsub::publish::PublishTasks;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -33,17 +24,15 @@ use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::team_delete::audit::SinkTeamDeleteAudit;
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
-type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;
 pub(crate) struct Engine {
     pub store: Option<Arc<PostgresStore>>,
     pub access: Option<TeamAccess>,
     pub jwt: Option<Arc<DatabaseJwtMappings>>,
-    pub invalidation: Option<AuthInvalidation>,
+    pub invalidation: Option<Arc<AuthInvalidation>>,
     pub inflight: MembershipInflight<()>,
     pub audit: Option<Arc<SinkTeamDeleteAudit>>,
     pub gauge: GaugeField<NoOpMetric>,
@@ -75,7 +64,8 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         store,
         access,
         jwt,
-        invalidation: local_invalidation(state),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
         inflight: MembershipInflight::default(),
         audit,
         gauge: GaugeField {
@@ -87,49 +77,6 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         reconcile_lock: ModelReconcileLock::default(),
         timeout: MEMBER_TX_TIMEOUT,
     }
-}
-fn cache_clock() -> CacheClock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-    })
-}
-fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
-    let settings = &state.config.sections.auth_cache;
-    let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let dual = DualCacheSettings {
-        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
-        default_redis_ttl: settings.gateway_redis_ttl,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    };
-    let cache = gateway_cache(
-        Arc::new(ordinary),
-        Arc::new(key_objects),
-        None,
-        dual,
-        settings.management_object_ttl,
-    );
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::new(cache);
-    let counter_memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let counters = Arc::new(DualCache::new(Arc::new(counter_memory), None, dual));
-    let cloned_counters = Arc::clone(&counters);
-    let usage: Arc<dyn UsageInvalidationCache> = cloned_counters;
-    let spend: Arc<dyn SpendCounterCache> = counters;
-    Some(AuthInvalidation {
-        auth,
-        usage: Some(usage),
-        spend,
-        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
-            tasks: PublishTasks::default(),
-            endpoint: None,
-        }),
-        clock: Arc::new(InvalidationClock),
-        access_group_ttl: settings.management_object_ttl,
-    })
 }
 struct NoCallbacks;
 impl AuditCallbackRegistry for NoCallbacks {

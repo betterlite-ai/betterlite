@@ -204,7 +204,7 @@ fn effects_of<'state>(
         router_configured: state.router_configured,
         member_defaults: &state.member_defaults,
         member_caller: &presented.member_caller,
-        invalidation: state.invalidation.as_ref(),
+        invalidation: state.invalidation.as_deref(),
         inflight: &state.inflight,
         audit: state.audit.as_ref(),
         audit_spawner: &state.audit_spawner,

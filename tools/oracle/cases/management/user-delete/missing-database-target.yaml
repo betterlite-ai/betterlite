@@ -1,0 +1,46 @@
+# Without a database the body still validates first, then a well-formed request answers the
+# handler's 500 detail instead of looking the target up.
+name: user-delete-missing-database-target
+config: |
+  general_settings:
+    master_key: oracle-user-delete-nodb
+env: {}
+upstream: []
+steps:
+  # an absent user_ids is the one 422 FastAPI reports for the body
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-nodb, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # null is not a list of strings
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-nodb, content-type: application/json}
+      body: {user_ids: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # a well-formed body cannot be served without a database
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-nodb, content-type: application/json}
+      body: {user_ids: [u-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

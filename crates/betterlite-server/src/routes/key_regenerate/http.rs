@@ -21,7 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use super::errors;
 use super::run;
-use super::wiring::{Collaborators, KeyCache};
+use super::wiring::Collaborators;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
@@ -31,6 +31,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::SharedCacheEviction;
 
 const REGENERATE_PATH: &str = "/key/regenerate";
 // the trailing dispatcher B1100 reserved: every /key/... tail ends here, and only /regenerate and /reset_spend are stripped to a key target
@@ -164,7 +165,7 @@ async fn respond(
         _,
         NoEffects,
         NoEffects,
-        KeyCache,
+        SharedCacheEviction,
     >(management_call(FUNCTION_NAME, &auth), deps, handler))
     .await
     {
@@ -203,7 +204,7 @@ pub(super) fn management_deps<'state>(
     auth: &'state UserAPIKeyAuth,
     body_settings: &'state RequestBodySettings,
     limits: &'state ApiLimits,
-) -> ManagementDeps<'state, NoEffects, NoEffects, KeyCache> {
+) -> ManagementDeps<'state, NoEffects, NoEffects, SharedCacheEviction> {
     ManagementDeps {
         alert: None,
         span: ManagementSpanDeps {
@@ -212,7 +213,7 @@ pub(super) fn management_deps<'state>(
             body_settings,
             limits,
         },
-        cache: state.cache.as_ref(),
+        cache: &state.eviction,
         default_auth: auth,
         clock: Arc::new(SystemClock),
     }

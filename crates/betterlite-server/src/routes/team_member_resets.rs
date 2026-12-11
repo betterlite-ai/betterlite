@@ -91,7 +91,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         database,
         access,
-        invalidation: Arc::new(GatewaySpendReset::new(&state.config)),
+        invalidation: Arc::new(GatewaySpendReset::new(state)),
         defaults: BudgetDefaults,
     });
     Router::new()

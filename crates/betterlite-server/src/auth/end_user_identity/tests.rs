@@ -538,6 +538,7 @@ async fn application_tracks_validation() {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let lookup = Arc::new(ScriptedEndUserLookup::default());
     let app = server_application(&config, chat, Arc::new(AtomicBool::new(false)), &tasks)
+        .await
         .unwrap()
         .layer(Extension(end_user_rule(&lookup, None)));
     let mut known = inference_request();

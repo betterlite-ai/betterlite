@@ -635,7 +635,7 @@ data: {"type":"message_stop"}
 "#;
 
 // The local beta-header switch keeps the adapter on plain Messages headers, as LiteLLM's local mode does.
-fn bridged_completion_application(address: SocketAddr) -> Router {
+async fn bridged_completion_application(address: SocketAddr) -> Router {
     let environment = BTreeMap::from([(
         String::from("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"),
         String::from("true"),
@@ -655,6 +655,7 @@ fn bridged_completion_application(address: SocketAddr) -> Router {
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap()
 }
 
@@ -720,7 +721,7 @@ fn assert_bridged_request(sent: &str) {
 async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = bridged_completion_application(address);
+    let app = bridged_completion_application(address).await;
     let request = Request::post("/v1/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")

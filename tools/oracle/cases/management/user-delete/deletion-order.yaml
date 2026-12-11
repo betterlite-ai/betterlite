@@ -1,0 +1,70 @@
+# A target with a key, a team membership and an organization membership deletes in one call: the
+# organization membership foreign key would refuse the user delete if it ran before the
+# membership deletes, and the roster loses the deleted member.
+name: user-delete-deletion-order
+config: |
+  general_settings:
+    master_key: oracle-user-delete-order
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-one, user_email: one@example.com}
+      - {user_id: keeper}
+    keys:
+      - {token: sk-u-one, user_id: u-one}
+    teams:
+      - {team_id: t-one, team_alias: Team One}
+    memberships:
+      - {user_id: u-one, team_id: t-one}
+    budgets:
+      - {budget_id: budget-a, user_id: keeper}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: keeper, updated_by: keeper}
+    organization_memberships:
+      - {user_id: u-one, organization_id: org-a, user_role: internal_user}
+    scim:
+      users:
+        - {user_id: u-one, teams: [t-one]}
+      teams:
+        - team_id: t-one
+          members_with_roles:
+            - {user_id: u-one, role: user}
+steps:
+  # the whole ordered delete succeeds: keys, memberships and finally the user row
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-order, content-type: application/json}
+      body: {user_ids: [u-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the roster was rewritten before the user row went away
+  - request:
+      method: GET
+      path: /team/info?team_id=t-one
+      headers: {authorization: Bearer oracle-user-delete-order}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /team_info/created_at, why: "each peer stamps the seeded team row with its own clock"}
+        - {pointer: /team_info/updated_at, why: "each peer stamps the seeded team row with its own clock"}
+  # the user row is gone
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-order, content-type: application/json}
+      body: {user_ids: [u-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

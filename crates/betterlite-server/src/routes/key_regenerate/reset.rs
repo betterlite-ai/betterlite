@@ -23,13 +23,14 @@ use tokio_util::task::TaskTracker;
 
 use super::http::{CHANGED_BY_HEADER, authenticate, management_call, management_deps};
 use super::reset_errors;
-use super::wiring::{Collaborators, KeyCache};
+use super::wiring::Collaborators;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
 use crate::management_effects::wrapper::{
     ManagementFailure, NoEffects, management_endpoint_wrapper,
 };
+use crate::state::auth_key_lookup::SharedCacheEviction;
 
 const FUNCTION_NAME: &str = "reset_key_spend_fn";
 
@@ -75,7 +76,7 @@ pub(super) async fn respond(
         _,
         NoEffects,
         NoEffects,
-        KeyCache,
+        SharedCacheEviction,
     >(management_call(FUNCTION_NAME, &auth), deps, handler))
     .await
     {
@@ -129,6 +130,9 @@ async fn perform_reset(
     changed_by: Option<&str>,
 ) -> Result<ResetSpendResponse, KeySpendResetError> {
     let server = collabs.server.as_ref();
+    let Some(invalidation) = collabs.invalidation.as_deref() else {
+        return Err(KeySpendResetError::NoDatabase);
+    };
     let deadline = server.config.sections.database_failures.deadline_seconds;
     let teams = collabs
         .database
@@ -141,16 +145,14 @@ async fn perform_reset(
         .database
         .as_deref()
         .map(|store| PostgresKeyRows { store });
-    let eviction = AuthEviction {
-        invalidation: &collabs.invalidation,
-    };
+    let eviction = AuthEviction { invalidation };
     let clock = SystemClock;
     let timezone = TimeZoneDatabase::from_env();
     let reset = KeySpendReset {
         rows: rows.as_ref().map(|row| -> &dyn KeyRows { row }),
         teams: &lookup,
-        spend: collabs.invalidation.spend.as_ref(),
-        transport: collabs.invalidation.transport.as_ref(),
+        spend: invalidation.spend.as_ref(),
+        transport: invalidation.transport.as_ref(),
         eviction: &eviction,
         clock: &clock,
         timezone: &timezone,
