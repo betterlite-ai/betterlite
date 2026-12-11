@@ -9,7 +9,7 @@ use betterlite_auth::auth_user_lookup::roles::RolePermissions;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_oracle_helper_api::error::OrHelperError as _;
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::jwt_auth::backend::Backend;
 use betterlite_server_management::jwt_auth::settings::ClaimSettings;
@@ -118,44 +118,32 @@ fn composed_outcome(
     effects: &[&'static str],
     warnings: &Warnings,
 ) -> HelperResult {
-    match outcome {
-        Ok(key) => composed_auth(&key, effects, warnings),
-        Err(failure) => composed_failure(failure, effects, warnings),
-    }
-}
-
-fn composed_auth(
-    key: &AuthenticatedKey,
-    effects: &[&'static str],
-    warnings: &Warnings,
-) -> HelperResult {
-    let text = serde_json::to_string(&key.token).or_value_error()?;
-    let serialized: Value = serde_json::from_str(&text).or_value_error()?;
+    let (auth, error) = match outcome {
+        Ok(key) => (auth_value(&key)?, Value::Null),
+        Err(failure) => (Value::Null, error_value(failure)?),
+    };
     Ok(json!({
-        "auth": selected(&serialized),
-        "error": Value::Null,
+        "auth": auth,
+        "error": error,
         "warnings": warnings.entries(),
         "effects": effects,
     }))
 }
 
-fn composed_failure(
-    failure: AuthError,
-    effects: &[&'static str],
-    warnings: &Warnings,
-) -> HelperResult {
+fn auth_value(key: &AuthenticatedKey) -> Result<Value, Box<HelperError>> {
+    let text = serde_json::to_string(&key.token).or_value_error()?;
+    let serialized: Value = serde_json::from_str(&text).or_value_error()?;
+    Ok(selected(&serialized))
+}
+
+fn error_value(failure: AuthError) -> Result<Value, Box<HelperError>> {
     match failure {
         AuthError::Failure(boxed) => match *boxed {
             AuthFailure::Proxy { exception, .. } => Ok(json!({
-                "auth": Value::Null,
-                "error": {
-                    "status": exception.code.parse::<i64>().ok(),
-                    "type": exception.error_type,
-                    "param": exception.param,
-                    "code": exception.code,
-                },
-                "warnings": warnings.entries(),
-                "effects": effects,
+                "status": exception.code.parse::<i64>().ok(),
+                "type": exception.error_type,
+                "param": exception.param,
+                "code": exception.code,
             })),
             other @ (AuthFailure::BudgetExceeded { .. }
             | AuthFailure::ModelAccessDenied { .. }
