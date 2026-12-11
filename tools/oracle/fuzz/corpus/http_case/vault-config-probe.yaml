@@ -1,0 +1,15 @@
+name: lookup-self-uses-login-namespace
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-lookup-self-uses-login-namespace
+env: {"HCP_VAULT_ADDR": "{{upstream}}/base"}
+database:
+  seed:
+    users: []
+upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {}, "events": null}]
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-lookup-self-uses-login-namespace", "content-type": "application/json"}, "body": {"vault_token": "probe-token", "vault_namespace": "root", "vault_login_namespace": "login", "vault_secret_namespace": "secrets"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault/test_connection", "headers": {"Authorization": "Bearer oracle-lookup-self-uses-login-namespace", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": ["x-vault-token", "x-vault-namespace"], "ignore": []}
