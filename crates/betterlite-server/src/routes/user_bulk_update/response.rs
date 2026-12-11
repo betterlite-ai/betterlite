@@ -30,45 +30,12 @@ pub(super) fn error(error: &BulkError) -> Response {
         BulkError::Forbidden(message) => {
             (status, Json(ErrorBody { detail: message })).into_response()
         }
-        BulkError::HttpError { message, .. } => (
-            status,
-            Json(ErrorBody {
-                detail: Detail {
-                    error: message.clone(),
-                },
-            }),
-        )
-            .into_response(),
-        BulkError::MissingEmail => (
-            status,
-            Json(ErrorBody {
-                detail: Detail {
-                    error: error.to_string(),
-                },
-            }),
-        )
-            .into_response(),
-        BulkError::User(UserUpdateError::Http {
-            status: code,
-            detail,
-        }) => {
-            let http_status =
-                StatusCode::from_u16(*code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            match detail {
-                UpdateDetail::Text(text) => {
-                    (http_status, Json(ErrorBody { detail: text })).into_response()
-                }
-                UpdateDetail::Error(text) => (
-                    http_status,
-                    Json(ErrorBody {
-                        detail: Detail {
-                            error: text.clone(),
-                        },
-                    }),
-                )
-                    .into_response(),
-            }
-        }
+        BulkError::HttpError { message, .. } => detail_error(status, message.clone()),
+        BulkError::MissingEmail => detail_error(status, error.to_string()),
+        BulkError::User(UserUpdateError::Http { detail, .. }) => match detail {
+            UpdateDetail::Text(text) => (status, Json(ErrorBody { detail: text })).into_response(),
+            UpdateDetail::Error(text) => detail_error(status, text.clone()),
+        },
         BulkError::Database(_)
         | BulkError::Driver(_)
         | BulkError::DirectJson { .. }
@@ -87,6 +54,17 @@ pub(super) fn error(error: &BulkError) -> Response {
         )
             .into_response(),
     }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn detail_error(status: StatusCode, message: String) -> Response {
+    (
+        status,
+        Json(ErrorBody {
+            detail: Detail { error: message },
+        }),
+    )
+        .into_response()
 }
 
 mod tests;

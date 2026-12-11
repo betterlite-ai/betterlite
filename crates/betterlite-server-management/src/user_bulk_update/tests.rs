@@ -647,48 +647,17 @@ async fn concurrent_insert_response_snapshot() {
 #[tokio::test]
 async fn per_user_callback_encrypted() {
     use super::postgres::PostgresBulk;
-    use super::{BulkContext, bulk_user_update};
-    use crate::user_update::service::{UpdateCaller, UpdateSettings};
-    use betterlite_config::sections::budget_reset::BudgetResetSettings;
-    use betterlite_config::sections::user_update::Settings;
-    use chrono::Utc;
-    use jiff::tz::TimeZoneDatabase;
     use tokio_util::task::TaskTracker;
-    let (_fixture, store) = self::fixtures::postgres::database().await;
+    let (_fixture, store) = self::fixtures::postgres::target_database().await;
     let session = store.session().await.unwrap();
-    session
-        .execute(
-            r#"INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ('target')"#,
-            &[],
-        )
-        .await
-        .unwrap();
     let tasks = TaskTracker::new();
     let (users, checker) = self::fixtures::single::effects(store, tasks.clone());
     let backend = PostgresBulk {
         users: &users,
         checker: &checker,
     };
-    let harness = Harness::new(0);
-    let settings = Settings::default();
-    let reset = BudgetResetSettings::default();
-    let zones = TimeZoneDatabase::none();
-    let context = BulkContext {
-        caller: UpdateCaller {
-            caller: &harness.caller,
-            changed_by: None,
-            password_prevalidated: false,
-        },
-        settings: UpdateSettings {
-            config: &settings,
-            budget_reset: &reset,
-            now: Utc::now(),
-            database: &zones,
-        },
-        effects: &backend,
-    };
     let request = Harness::decode(r#"{"users":[{"user_id":"target","metadata":{"logging":[{"callback_vars":{"api_key":"raw-secret"}}]}}]}"#).unwrap();
-    let response = bulk_user_update(&request, &context).await.unwrap();
+    let response = self::fixtures::single::run(&backend, &request).await;
     assert_eq!(response.successful_updates, 1);
     let metadata: String = session
         .query_one(
@@ -707,22 +676,11 @@ async fn per_user_callback_encrypted() {
 #[tokio::test]
 async fn postgres_adapter_effects() {
     use self::fixtures::live::{Broadcasts, Records, invalidation, sink};
-    use super::effects::{BulkEffects as _, SnapshotUser};
+    use super::effects::BulkEffects as _;
     use super::postgres::PostgresBulk;
-    use crate::key_patch_fields::Row;
-    use crate::user_update::effects::UserUpdateAudit;
-    use secrecy::SecretString;
     use std::sync::Arc;
     use tokio_util::task::TaskTracker;
-    let (_fixture, store) = self::fixtures::postgres::database().await;
-    let session = store.session().await.unwrap();
-    session
-        .execute(
-            r#"INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ('target')"#,
-            &[],
-        )
-        .await
-        .unwrap();
+    let (_fixture, store) = self::fixtures::postgres::target_database().await;
     let tasks = TaskTracker::new();
     let (mut users, checker) = self::fixtures::single::effects(store, tasks.clone());
     let broadcasts = Arc::new(Broadcasts::default());
@@ -738,63 +696,18 @@ async fn postgres_adapter_effects() {
         backend.snapshot().await.unwrap().first().unwrap().user_id,
         "target"
     );
-    let patch = Row::from([(
-        String::from("user_email"),
-        JsonData::String(String::from("changed@example.com")),
-    )]);
-    backend.write_all(&patch).await.unwrap();
-    assert_eq!(
-        session
-            .query_one(r#"SELECT "user_email" FROM "LiteLLM_UserTable""#, &[])
-            .await
-            .unwrap()
-            .get::<_, String>(0),
-        "changed@example.com"
-    );
+    let patch = self::fixtures::live::observe_write(&backend).await;
     backend.evict_user("target").await.unwrap();
     assert_eq!(
         *broadcasts.0.lock().unwrap(),
         vec![vec![String::from("target")]]
     );
-    let verdicts = backend
-        .preflight(&[SecretString::from("weak")])
-        .await
-        .unwrap();
-    assert!(verdicts.first().unwrap().error.is_some());
-    let result = backend
-        .result(
-            &SnapshotUser {
-                user_id: String::from("target"),
-                user_email: None,
-            },
-            &patch,
-        )
-        .unwrap();
-    assert!(result.success);
-    backend
-        .schedule_audit(UserUpdateAudit {
-            user_id: String::from("caller"),
-            changed_by: Some(String::from("header")),
-            before_value: Some(String::from("Updated 1 users")),
-            after_value: String::from("{}"),
-        })
-        .unwrap();
+    self::fixtures::live::observe_effects(&backend, &patch).await;
     tasks.close();
     tasks.wait().await;
     assert_eq!(
         records.0.lock().unwrap().first().unwrap().object_id,
         "caller"
-    );
-    users.store = None;
-    let disconnected = PostgresBulk {
-        users: &users,
-        checker: &checker,
-    };
-    assert!(!disconnected.database_connected());
-    assert_eq!(disconnected.snapshot().await.unwrap_err().status(), 500);
-    assert_eq!(
-        disconnected.write_all(&patch).await.unwrap_err().status(),
-        500
     );
 }
 
@@ -846,4 +759,30 @@ async fn invalid_duration_http_error() {
     assert_eq!(error.status(), 400);
     assert!(matches!(error, BulkError::HttpError { .. }));
     assert_eq!(harness.backend.events(), ["snapshot"]);
+}
+
+#[tokio::test]
+async fn postgres_adapter_disconnected() {
+    use super::effects::BulkEffects as _;
+    use super::postgres::PostgresBulk;
+    use crate::key_patch_fields::Row;
+    use betterlite_db::postgres_store::session::PostgresStore;
+    use tokio_util::task::TaskTracker;
+    let tasks = TaskTracker::new();
+    let (mut users, checker) =
+        self::fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
+    let patch = Row::new();
+    users.store = None;
+    let disconnected = PostgresBulk {
+        users: &users,
+        checker: &checker,
+    };
+    assert!(!disconnected.database_connected());
+    assert_eq!(disconnected.snapshot().await.unwrap_err().status(), 500);
+    assert_eq!(
+        disconnected.write_all(&patch).await.unwrap_err().status(),
+        500
+    );
+    tasks.close();
+    tasks.wait().await;
 }

@@ -52,3 +52,18 @@ pub(crate) fn columns(patch: &Row) -> Result<UserWrite, BulkError> {
     }
     Ok(UserWrite(columns))
 }
+
+pub(crate) async fn target_database() -> (PostgresFixture, PostgresStore) {
+    let (fixture, store) = database().await;
+    store
+        .session()
+        .await
+        .unwrap()
+        .execute(
+            r#"INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ('target')"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    (fixture, store)
+}

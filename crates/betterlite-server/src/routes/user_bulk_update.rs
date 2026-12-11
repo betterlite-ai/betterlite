@@ -30,6 +30,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::routes::customer_validation::validation_error;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::{SharedCacheEviction, Slot};
 
 mod audit;
 mod response;
@@ -114,7 +115,10 @@ async fn managed(
     context: &BulkContext<'_>,
     auth: &UserAPIKeyAuth,
 ) -> Result<Response, BulkError> {
-    let cache = state.cache.as_deref().ok_or(BulkError::ResponseShape)?;
+    let cache = SharedCacheEviction {
+        invalidation: Slot::composed(&state.server.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
+    };
     let limits = ApiLimits::default();
     let deps: ManagementDeps<'_, NoEffects, NoEffects, _> = ManagementDeps {
         alert: None,
@@ -124,7 +128,7 @@ async fn managed(
             body_settings: &state.server.config.sections.request_body,
             limits: &limits,
         },
-        cache,
+        cache: &cache,
         default_auth: auth,
         clock: Arc::new(SystemClock),
     };

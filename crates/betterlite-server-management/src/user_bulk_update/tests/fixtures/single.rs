@@ -20,10 +20,13 @@ use betterlite_server_base::audit_events::identity::CallerIdentity;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
+use super::Harness;
 use crate::key_patch_fields::Row;
 use crate::password_policy::breach::{BreachChecker, HIBP_RANGE_API_BASE, HIBP_TIMEOUT};
 use crate::password_policy::hashing::{OsSalts, PasswordHasher};
 use crate::ui_sessions::ports::BreachScreening;
+use crate::user_bulk_update::postgres::PostgresBulk;
+use crate::user_contracts::bulk_update::{BulkUpdateUserRequest, BulkUpdateUserResponse};
 use crate::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 
 pub(crate) fn effects(
@@ -46,14 +49,7 @@ pub(crate) fn effects(
         flags: FeatureFlags {
             otel_v2_enabled: false,
         },
-        cipher: StoredCipher {
-            settings: CipherSettings {
-                signing_key: Some(SecretString::from("bulk-update-test-key")),
-                algorithm: Algorithm::Aes256Gcm,
-            },
-            nonces: OsNonces,
-            diagnostics: TracingDiagnostics,
-        },
+        cipher: cipher(),
         availability: Availability::default(),
         sessions: None,
         caller_auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap(),
@@ -91,4 +87,46 @@ fn columns(patch: &Row) -> Result<UserWrite, WriteFieldsError> {
         fields.insert(column, field);
     }
     Ok(UserWrite(fields))
+}
+
+fn cipher() -> StoredCipher<OsNonces, TracingDiagnostics> {
+    StoredCipher {
+        settings: CipherSettings {
+            signing_key: Some(SecretString::from("bulk-update-test-key")),
+            algorithm: Algorithm::Aes256Gcm,
+        },
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    }
+}
+
+pub(crate) async fn run(
+    backend: &PostgresBulk<'_>,
+    request: &BulkUpdateUserRequest,
+) -> BulkUpdateUserResponse {
+    use crate::user_bulk_update::{BulkContext, bulk_user_update};
+    use crate::user_update::service::{UpdateCaller, UpdateSettings};
+    use betterlite_config::sections::budget_reset::BudgetResetSettings;
+    use betterlite_config::sections::user_update::Settings as UpdateConfig;
+    use chrono::Utc;
+    use jiff::tz::TimeZoneDatabase;
+    let harness = Harness::new(0);
+    let config = UpdateConfig::default();
+    let reset = BudgetResetSettings::default();
+    let zones = TimeZoneDatabase::none();
+    let context = BulkContext {
+        caller: UpdateCaller {
+            caller: &harness.caller,
+            changed_by: None,
+            password_prevalidated: false,
+        },
+        settings: UpdateSettings {
+            config: &config,
+            budget_reset: &reset,
+            now: Utc::now(),
+            database: &zones,
+        },
+        effects: backend,
+    };
+    bulk_user_update(request, &context).await.unwrap()
 }

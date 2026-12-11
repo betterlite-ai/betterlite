@@ -21,6 +21,9 @@ use betterlite_server_base::audit_events::sink::{
 };
 use tokio_util::task::TaskTracker;
 
+use crate::key_patch_fields::Row;
+use crate::user_bulk_update::postgres::PostgresBulk;
+
 #[derive(Default)]
 pub(crate) struct Broadcasts(pub Mutex<Vec<Vec<String>>>);
 
@@ -100,4 +103,60 @@ pub(crate) fn sink(records: &Arc<Records>, tasks: TaskTracker) -> AuditEventSink
         clock: Arc::new(SystemAuditClock),
         new_id: Arc::new(|| String::from("audit-id")),
     }
+}
+
+pub(crate) async fn observe_effects(backend: &PostgresBulk<'_>, patch: &Row) {
+    use crate::user_bulk_update::effects::{BulkEffects as _, SnapshotUser};
+    use crate::user_update::effects::UserUpdateAudit;
+    use secrecy::SecretString;
+    let verdicts = backend
+        .preflight(&[SecretString::from("weak")])
+        .await
+        .unwrap();
+    assert!(verdicts.first().unwrap().error.is_some());
+    let result = backend
+        .result(
+            &SnapshotUser {
+                user_id: String::from("target"),
+                user_email: None,
+            },
+            patch,
+        )
+        .unwrap();
+    assert!(result.success);
+    backend
+        .schedule_audit(UserUpdateAudit {
+            user_id: String::from("caller"),
+            changed_by: Some(String::from("header")),
+            before_value: Some(String::from("Updated 1 users")),
+            after_value: String::from("{}"),
+        })
+        .unwrap();
+}
+
+pub(crate) async fn observe_write(backend: &PostgresBulk<'_>) -> Row {
+    use crate::user_bulk_update::effects::BulkEffects as _;
+    use betterlite_db::budget_permission_rows::JsonData;
+    let session = backend
+        .users
+        .store
+        .as_ref()
+        .unwrap()
+        .session()
+        .await
+        .unwrap();
+    let patch = Row::from([(
+        String::from("user_email"),
+        JsonData::String(String::from("changed@example.com")),
+    )]);
+    backend.write_all(&patch).await.unwrap();
+    assert_eq!(
+        session
+            .query_one(r#"SELECT "user_email" FROM "LiteLLM_UserTable""#, &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        "changed@example.com"
+    );
+    patch
 }

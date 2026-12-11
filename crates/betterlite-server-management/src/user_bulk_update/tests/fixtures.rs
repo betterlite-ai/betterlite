@@ -66,6 +66,20 @@ impl Backend {
     pub fn events(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
+    async fn persist_single(&self, request: &UpdateUserRequest, id: &str) -> Result<(), BulkError> {
+        if let Some(database) = &self.database {
+            let alias = request.fields.user_alias.as_deref();
+            database
+                .session()
+                .await?
+                .execute(
+                    r#"UPDATE "LiteLLM_UserTable" SET "user_alias" = $1 WHERE "user_id" = $2"#,
+                    &[&alias, &id],
+                )
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -159,17 +173,7 @@ impl BulkEffects for Backend {
                 "the inserted row cannot be audited",
             ))));
         }
-        if let Some(database) = &self.database {
-            let alias = request.fields.user_alias.as_deref();
-            database
-                .session()
-                .await?
-                .execute(
-                    r#"UPDATE "LiteLLM_UserTable" SET "user_alias" = $1 WHERE "user_id" = $2"#,
-                    &[&alias, &id],
-                )
-                .await?;
-        }
+        self.persist_single(request, id).await?;
         Ok(JsonData::Object(Row::from([
             (
                 String::from("user_id"),

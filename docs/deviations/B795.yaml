@@ -1,7 +1,7 @@
 task: B795
 deviations:
-  - what: The route currently constructs its own authentication cache and an invalidation transport without a pub/sub endpoint, so it cannot evict the cache used by authentication or broadcast to other workers.
-    why: This is an unresolved scope blocker, not accepted parity. The live cache is private to state/auth_key_lookup/compose.rs and the shared user-cache assembly belongs to B8610. B795's scope excludes those state files; the endpoint must not be considered complete until that dependency is exposed and used.
+  - what: Cross-worker publication follows the shared authentication invalidation transport, whose production factory currently has no pub/sub endpoint.
+    why: B10269 now exposes the live authentication composition and B795 uses its invalidation for both bulk and per-user updates. Configuring the shared publication endpoint remains owned by B8610, as for the team routes; B795 creates no separate authentication cache or invalidation transport.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1983-L1990
   - what: Enabled configured audit callbacks cause an explicit 500 response naming the callbacks instead of delivery through the production audit service.
     why: B8872 and B8613 have not exposed the production callback service to this route. Database audits use B792's existing AuditEventSink and tracked task spawner; the same limitation is recorded by B792.

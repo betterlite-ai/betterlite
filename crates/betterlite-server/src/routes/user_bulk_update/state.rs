@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -27,15 +26,14 @@ use super::audit::audit_sink;
 use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
-use crate::state::central_auth_checks::build::GatewayCache;
-use crate::state::central_auth_checks::build::stores::invalidation_writer;
-use crate::state::end_user_identity::{production_cache, wall_clock};
+use crate::state::auth_key_lookup::Slot;
+use crate::state::end_user_identity::wall_clock;
+
+mod tests;
 
 pub(super) struct BulkState {
     pub server: Arc<ServerState>,
     pub store: Option<Arc<PostgresStore>>,
-    pub cache: Option<Arc<GatewayCache>>,
-    pub invalidation: Option<Arc<AuthInvalidation>>,
     pub checker: Arc<BreachChecker>,
     pub hashing: Arc<dyn PasswordHashing>,
     pub zones: TimeZoneDatabase,
@@ -46,10 +44,6 @@ pub(super) struct BulkState {
 impl BulkState {
     #[cfg_attr(test, mutants::skip)]
     pub fn build(server: &Arc<ServerState>) -> Self {
-        let cache = production_cache(&server.config.sections.auth_cache);
-        let invalidation = cache
-            .as_ref()
-            .and_then(|shared| invalidation_writer(server, shared));
         let store = cli_writer_store(server);
         let sessions = store.as_ref().map(|writer| {
             Arc::new(PostgresUiSessions {
@@ -60,8 +54,6 @@ impl BulkState {
             store,
             sessions,
             spend: spend_cache(server),
-            cache,
-            invalidation,
             checker: Arc::new(BreachChecker {
                 client: server.shared.client.clone(),
                 base: HIBP_RANGE_API_BASE.to_owned(),
@@ -113,7 +105,8 @@ impl BulkState {
             audit_spawner,
             caller,
             proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
-            invalidation: self.invalidation.clone(),
+            invalidation: Slot::composed(&self.server.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.invalidation)),
             spend_layers: self.spend.clone(),
             spend_batch: Arc::clone(&self.server.virtual_key_auth.counters),
             new_user_id: Arc::new(|| Uuid::new_v4().to_string()),
