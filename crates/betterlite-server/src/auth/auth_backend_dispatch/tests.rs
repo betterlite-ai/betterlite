@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::agent_identity::error::AgentIdentityError;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend as JwtBackend, AuthenticatedKey, BACKEND_MISSING, Ports, RequestContext,
+    AuthBackend as JwtBackend, AuthError, AuthenticatedKey, BACKEND_MISSING, Ports, RequestContext,
 };
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -239,7 +239,7 @@ impl JwtBackend for EchoBackend {
         &self,
         token: SecretString,
         request: RequestContext<'_>,
-    ) -> Result<AuthenticatedKey, AgentIdentityError> {
+    ) -> Result<AuthenticatedKey, AuthError> {
         let message = format!(
             "{token}|{route}|{method}|{flow}|{model}|{authorization}",
             token = token.expose_secret(),
@@ -252,10 +252,10 @@ impl JwtBackend for EchoBackend {
                 .get("authorization")
                 .map_or("none", String::as_str),
         );
-        Err(AgentIdentityError {
+        Err(AuthError::Identity(AgentIdentityError {
             status: 401_u16,
             message,
-        })
+        }))
     }
 }
 

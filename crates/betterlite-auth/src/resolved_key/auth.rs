@@ -201,6 +201,13 @@ impl UserAPIKeyAuth {
         verified
     }
 
+    // A delegated managed agent's JWT became this request's identity; admission consumes the proof once.
+    #[must_use]
+    pub fn verified_delegation(mut self) -> Self {
+        self.managed_delegation_verified = true;
+        self
+    }
+
     #[must_use]
     pub fn allowed_cache_controls(&self) -> Option<Vec<&str>> {
         let controls = self.view.token.allowed_cache_controls.0.as_deref()?;
