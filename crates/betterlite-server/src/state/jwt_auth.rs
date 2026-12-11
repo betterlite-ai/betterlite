@@ -49,6 +49,9 @@ impl Slot {
                 .await
                 .ok_or_else(|| errors::missing("JWT database services could not be installed"))?;
         }
+        if state.jwt_key_resolution.settings.mapping_configured() {
+            key_resolution::install(state).await?;
+        }
         let server = Arc::clone(state);
         let ports = state
             .auth_key_lookup
@@ -159,4 +162,5 @@ fn backend(
 
 mod admin;
 mod dispatch;
+mod key_resolution;
 mod tests;
