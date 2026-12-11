@@ -1,0 +1,65 @@
+{
+  "kind": "helper",
+  "name": "search-settings-admin-patch-replaces-omitted-fields",
+  "call": {
+    "b1663": {
+      "kind": "Semantic",
+      "body": "{}",
+      "config": {
+        "litellm_settings": {
+          "mcp_semantic_tool_filter": {
+            "enabled": true,
+            "top_k": 88
+          }
+        }
+      },
+      "connected": true,
+      "active": false,
+      "admin": true
+    }
+  },
+  "calls": [
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": "{}",
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": {
+              "enabled": true,
+              "search_tool_name": "old",
+              "max_agentic_loops": 4
+            }
+          }
+        },
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "ToolSearch",
+        "body": "{}",
+        "config": {
+          "litellm_settings": {
+            "mcp_tool_search": {
+              "embedding_model": "old",
+              "core_tools": [
+                "old"
+              ],
+              "top_k": 88
+            }
+          }
+        },
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

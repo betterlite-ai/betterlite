@@ -1,0 +1,92 @@
+name: non-admin-route-denied
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {ORACLE_CASE_GROUP: bulk-user-routes-non-admin-route-denied}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+    body:
+      user_ids:
+      - inside
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /error/message
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-ordinary-user
+    body:
+      user_ids:
+      - inside
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /error/message
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-org-admin
+    body:
+      user_ids:
+      - inside
+      - outside
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /data/1/error
+      why: Betterlite writes its own error detail.
+database:
+  seed:
+    dashboard:
+      logs: []
+    users:
+    - user_id: ordinary
+    - user_id: org-admin
+    - user_id: inside
+    - user_id: outside
+    keys:
+    - user_id: ordinary
+      token: sk-ordinary-user
+      role: internal_user
+    - user_id: org-admin
+      token: sk-org-admin
+      role: org_admin
+    budgets:
+    - budget_id: org-budget
+      user_id: org-admin
+    finops:
+      organizations:
+      - organization_id: org-a
+        organization_alias: Organization A
+        budget_id: org-budget
+        created_by: org-admin
+        updated_by: org-admin
+    organization_memberships:
+    - user_id: org-admin
+      organization_id: org-a
+      user_role: org_admin
+    - user_id: inside
+      organization_id: org-a
+      user_role: internal_user

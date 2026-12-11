@@ -85,10 +85,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Ordered creation, public errors or partial writes differ from the source.
-      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_management::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management -p betterlite-server --no-tests=fail -E '((package(betterlite-server-management) & test(/^user_management::tests::/)) | (package(betterlite-server) & test(/^routes::user_management::tests::/))) - test(/replays_the_/)'
     - id: default-team-port-installed
       why: The auth user lookup still runs with NoDefaultTeams, so upserted users join no default team.
-      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_management::tests::upserted_user_joins_default_teams$/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::user_management::tests::upserted_user_joins_default_teams$/)'
 oracle_cases:
   - tools/oracle/cases/management/user-management/new-user-with-and-without-key.yaml
   - tools/oracle/cases/management/user-management/password-and-duplicate-errors.yaml
