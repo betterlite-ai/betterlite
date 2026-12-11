@@ -73,6 +73,8 @@ def captured_response(
 
 
 class CapturingHandler(LiteLLMHandler):
+    mode: Literal["sync", "async"] = "sync"
+
     @override
     def _sync_audio_transcriptions(
         self,
@@ -89,14 +91,9 @@ class CapturingHandler(LiteLLMHandler):
         headers: dict[str, str],
         provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        client_kind: Literal["sync", "async", "none"]
-        match client:
-            case HTTPHandler():
-                client_kind = "sync"
-            case AsyncHTTPHandler():
-                client_kind = "async"
-            case None:
-                client_kind = "none"
+        client_kind: Literal["sync", "async", "none"] = (
+            self.mode if client is not None else "none"
+        )
         return captured_response(client_kind, headers)
 
     @override
@@ -115,6 +112,7 @@ class CapturingHandler(LiteLLMHandler):
         headers: dict[str, str],
         provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
+        self.mode = "async"
         return self._sync_audio_transcriptions(
             model, audio_file, optional_params, litellm_params, model_response,
             timeout, logging_obj, api_key, api_base, client, headers, provider_config,

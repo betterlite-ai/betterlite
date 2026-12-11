@@ -2,7 +2,7 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
-#[cfg(test)]
+
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
