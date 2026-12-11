@@ -2,6 +2,8 @@
 
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
+use std::fs;
+use std::path::PathBuf;
 
 use super::query::decode_user_list_query;
 use super::sort::order_sql;
@@ -66,14 +68,23 @@ fn sort_columns_and_case(#[case] column: &str) {
         order_sql(Some(column), "ASC").unwrap(),
         format!("\"{column}\" ASC")
     );
-    assert!(order_sql(Some(&column.to_uppercase()), "asc").is_err());
+    assert!(matches!(
+        order_sql(Some(&column.to_uppercase()), "asc").unwrap_err(),
+        UserListError::SortColumn
+    ));
 }
 
 #[test]
 fn sort_order_case_not_whitespace() {
     assert_eq!(order_sql(Some("spend"), "DeSc").unwrap(), "\"spend\" DESC");
-    assert!(order_sql(Some("spend"), " desc").is_err());
-    assert!(order_sql(Some("spend"), "desc ").is_err());
+    assert!(matches!(
+        order_sql(Some("spend"), " desc").unwrap_err(),
+        UserListError::SortOrder
+    ));
+    assert!(matches!(
+        order_sql(Some("spend"), "desc ").unwrap_err(),
+        UserListError::SortOrder
+    ));
 }
 
 #[test]
@@ -90,7 +101,6 @@ use super::filter::predicate;
 use super::list_users;
 use super::projection::{UserTableWithKeyCount, project};
 use super::scope::organization_scope;
-use serde_json::json;
 use std::sync::Mutex;
 mod fixtures;
 
@@ -352,10 +362,8 @@ fn password_excluded_by_model() {
 #[test]
 fn directory_metadata_redacted() {
     let row = serde_json::from_str(r#"{"user_id":"a", "metadata":{"scim_enterprise":1,"scim_roles":2,"scim_entitlements":3,"other":4}}"#).unwrap();
-    assert_eq!(
-        serde_json::to_value(project(row, 0)).unwrap()["metadata"],
-        json!({"other":4})
-    );
+    let expected = serde_json::from_str(r#"{"other":4}"#).unwrap();
+    assert_eq!(project(row, 0).user.metadata, Some(expected));
     assert_eq!(project(user("a"), 0).user.metadata, None);
 }
 
@@ -374,10 +382,8 @@ async fn invalid_row_error_envelope() {
 }
 
 #[rstest]
-fn replays_the_user_list_query_corpus(
-    #[files("fuzz/corpus/user_list_query/*")] path: std::path::PathBuf,
-) {
-    let bytes = std::fs::read(path).unwrap();
+fn replays_the_user_list_query_corpus(#[files("fuzz/corpus/user_list_query/*")] path: PathBuf) {
+    let bytes = fs::read(path).unwrap();
     if let Ok(query) = decode_user_list_query(&bytes) {
         assert!(query.page >= 1);
         assert!((1..=100).contains(&query.page_size));

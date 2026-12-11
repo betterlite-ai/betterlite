@@ -1,11 +1,11 @@
 #![cfg(test)]
 
 use async_trait::async_trait;
-use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_identity::records::{Principal, UserIdentity};
 use betterlite_auth::auth_user_lookup::error::{UserLookupError, UserReadFailure};
+use betterlite_db::budget_permission_rows::OrganizationMembership;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::table_ops::rows::RowDecoder as _;
-use serde_json::json;
 use std::io;
 use std::sync::Mutex;
 
@@ -15,11 +15,25 @@ use super::super::query::UserListQuery;
 use super::super::scope::UserSource;
 
 pub(super) fn caller(role: &str, user_id: Option<&str>) -> Principal {
-    serde_json::from_value(json!({"principal_type":"human", "subject":"caller", "auth_method":"api_key", "roles":[role], "user":user_id.map(|id| json!({"id":id}))})).unwrap()
+    let mut principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
+    )
+    .unwrap();
+    principal.roles = vec![serde_json::from_str(&serde_json::to_string(role).unwrap()).unwrap()];
+    principal.user = user_id.map(|id| UserIdentity {
+        id: String::from(id),
+        external_id: None,
+        user_name: None,
+        email: None,
+        display_name: None,
+    });
+    principal
 }
 
 pub(super) fn user(id: &str) -> LiteLLMUserTable {
-    serde_json::from_value(json!({"user_id":id})).unwrap()
+    let mut row: LiteLLMUserTable = serde_json::from_str(r#"{"user_id":""}"#).unwrap();
+    row.user_id = String::from(id);
+    row
 }
 
 pub(super) enum Lookup {
@@ -43,11 +57,21 @@ impl UserSource for Lookup {
 }
 
 pub(super) fn memberships(items: &[(&str, &str)]) -> Lookup {
-    let rows: Vec<_> = items.iter().map(|(id, role)| json!({"user_id":"caller", "organization_id":id, "user_role":role, "created_at":"2024-01-01T00:00:00Z", "updated_at":"2024-01-01T00:00:00Z"})).collect();
-    Lookup::Found(Some(Box::new(
-        serde_json::from_value(json!({"user_id":"caller", "organization_memberships":rows}))
-            .unwrap(),
-    )))
+    let template: OrganizationMembership = serde_json::from_str(
+        r#"{"user_id":"caller","organization_id":"","created_at":"2024-01-01T00:00:00Z","updated_at":"2024-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let rows = items
+        .iter()
+        .map(|(id, role)| OrganizationMembership {
+            organization_id: String::from(*id),
+            user_role: Some(String::from(*role)),
+            ..template.clone()
+        })
+        .collect();
+    let mut row = user("caller");
+    row.organization_memberships = Some(rows);
+    Lookup::Found(Some(Box::new(row)))
 }
 
 pub(super) struct Store {

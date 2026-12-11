@@ -8,12 +8,24 @@ use betterlite_db::table_ops::rows::RowDecoder as _;
 use betterlite_models::decisions::Json as WireJson;
 use betterlite_server_management::user_list::error::UserListError;
 use rstest::rstest;
-use serde_json::json;
+use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::{failure, routes};
 use crate::auth_context::testing::master_caller;
 use crate::routes::tests::{empty_config, state_for};
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct DetailEnvelope {
+    detail: DetailError,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct DetailError {
+    error: String,
+}
 
 #[rstest]
 #[case::missing_database(UserListError::NoDatabase, 500)]
@@ -32,8 +44,12 @@ async fn handler_error_envelope(#[case] error: UserListError, #[case] status: u1
     );
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(
-        serde_json::to_value(serde_json::from_slice::<WireJson>(&body).unwrap()).unwrap(),
-        json!({"detail":{"error":error.to_string()}})
+        serde_json::from_slice::<DetailEnvelope>(&body).unwrap(),
+        DetailEnvelope {
+            detail: DetailError {
+                error: error.to_string(),
+            },
+        }
     );
 }
 
@@ -45,8 +61,11 @@ async fn invalid_row_error_envelope() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(
-        serde_json::to_value(serde_json::from_slice::<WireJson>(&body).unwrap()).unwrap(),
-        json!({"error":{"message":"Internal server error","type":"internal_server_error"}})
+        serde_json::from_slice::<WireJson>(&body).unwrap(),
+        serde_json::from_str::<WireJson>(
+            r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#,
+        )
+        .unwrap()
     );
 }
 

@@ -1,7 +1,7 @@
 use super::error::UserListError;
 
-pub fn order_sql(column: Option<&str>, direction: &str) -> Result<String, UserListError> {
-    let Some(column) = column else {
+pub fn order_sql(requested: Option<&str>, direction: &str) -> Result<String, UserListError> {
+    let Some(column) = requested else {
         return Ok(String::from("\"created_at\" DESC"));
     };
     if !matches!(
