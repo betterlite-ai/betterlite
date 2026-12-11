@@ -5,6 +5,7 @@ mod redis;
 use self::ports::Ports;
 use super::{ParentRoutes, SettingsState};
 use crate::search_settings_routes::state::SearchState;
+use crate::vault_config_routes::tests::fixtures::Fixture as VaultFixture;
 use crate::{
     coordination_redis_routes::state::CoordinationRedisRoutesState,
     signup_defaults_routes::testing::{Fixture, support::state},
@@ -74,6 +75,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
         theme,
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(10))),
         banner,
+        vault: VaultFixture::new().state,
     }
 }
 
