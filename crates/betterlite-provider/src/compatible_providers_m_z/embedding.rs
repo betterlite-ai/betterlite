@@ -10,7 +10,7 @@ use http::Method;
 use url::Url;
 
 use super::identity::{self, Purpose};
-use super::support::{rejected, sensitive};
+use super::support::{encoding, rejected, sensitive};
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::body::convert;
@@ -20,7 +20,7 @@ use crate::provider::Adapter as _;
 use crate::transform_retry::TransformRetry;
 
 // Nebius and Wandb run the OpenAI embedding path itself; SambaNova and OVHCloud keep their own handlers.
-pub(super) fn handles(provider: ProviderId) -> bool {
+pub(super) const fn handles(provider: ProviderId) -> bool {
     matches!(
         provider,
         ProviderId::Nebius | ProviderId::Wandb | ProviderId::Sambanova | ProviderId::Ovhcloud
@@ -96,19 +96,23 @@ fn own_handler(
             headers,
         )
     };
-    embedding_request(deployment, &embedding.request.model, &url, &headers, body)
+    embedding_request(
+        deployment,
+        embedding.request.model.as_deref(),
+        &url,
+        &headers,
+        body,
+    )
 }
 
 fn embedding_request(
     deployment: &Deployment,
-    client_model: &Option<String>,
+    client_model: Option<&str>,
     url: &str,
     headers: &OpenAiHeaders,
     body: Vec<u8>,
 ) -> Result<PreparedRequest, OperationError> {
-    let parsed = Url::parse(url).map_err(|source| OperationError::Encode {
-        source: serde_json::Error::io(std::io::Error::other(source)),
-    })?;
+    let parsed = Url::parse(url).map_err(encoding)?;
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
@@ -119,6 +123,6 @@ fn embedding_request(
             body_limit: None,
         },
         retry: TransformRetry::DISABLED,
-        client_model: client_model.clone(),
+        client_model: client_model.map(str::to_owned),
     })))
 }

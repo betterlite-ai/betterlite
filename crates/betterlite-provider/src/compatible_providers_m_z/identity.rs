@@ -16,6 +16,7 @@ use betterlite_models::provider_defaults_b::{
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
+use super::support::encoding;
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -141,10 +142,8 @@ pub(super) fn effective_deployment(
     let resolved = host_resolution(host_of(provider, purpose), &lookup);
     let mut effective = deployment.clone();
     effective.api_key = resolved.key;
-    if let Some(base) = resolved.base {
-        if let Ok(endpoint) = Url::parse(&gpt_complete_url(Some(&base))) {
-            effective.endpoint = endpoint;
-        }
+    if let Some(base) = resolved.base.filter(|value| !value.is_empty()) {
+        effective.endpoint = Url::parse(&gpt_complete_url(Some(&base))).map_err(encoding)?;
         effective.api_base = base;
     } else {
         effective.api_base.clear();
@@ -155,7 +154,7 @@ pub(super) fn effective_deployment(
 fn host_resolution(host: Host, lookup: &Lookup<'_>) -> Resolved {
     match host {
         Host::Maritalk => Resolved {
-            base: host_base(lookup, "MARITALK_API_BASE", MARITALK_DEFAULT_BASE),
+            base: Some(base_of(lookup, "MARITALK_API_BASE", MARITALK_DEFAULT_BASE)),
             key: named_key(
                 lookup,
                 lookup.settings.maritalk_key.as_ref(),
@@ -163,17 +162,17 @@ fn host_resolution(host: Host, lookup: &Lookup<'_>) -> Resolved {
             ),
         },
         Host::Nadir => Resolved {
-            base: host_base(lookup, "NADIR_API_BASE", NADIR_DEFAULT_BASE),
+            base: Some(base_of(lookup, "NADIR_API_BASE", NADIR_DEFAULT_BASE)),
             key: lookup.deployment.api_key.clone(),
         },
         Host::Ovhcloud => Resolved {
-            base: host_base(lookup, "OVHCLOUD_API_BASE", OVHCLOUD_DEFAULT_BASE),
+            base: Some(base_of(lookup, "OVHCLOUD_API_BASE", OVHCLOUD_DEFAULT_BASE)),
             key: ovhcloud_key(lookup),
         },
         Host::Embedding(provider) => {
             let (default_base, base_variable, key_variable) = embedding_names(provider);
             Resolved {
-                base: host_base(lookup, base_variable, default_base),
+                base: Some(base_of(lookup, base_variable, default_base)),
                 key: named_key(
                     lookup,
                     lookup.settings.common.api_key.as_ref(),
@@ -185,7 +184,7 @@ fn host_resolution(host: Host, lookup: &Lookup<'_>) -> Resolved {
     }
 }
 
-fn embedding_names(provider: ProviderId) -> (&'static str, &'static str, &'static str) {
+const fn embedding_names(provider: ProviderId) -> (&'static str, &'static str, &'static str) {
     match provider {
         ProviderId::Nebius => (NEBIUS_DEFAULT_BASE, "NEBIUS_API_BASE", "NEBIUS_API_KEY"),
         ProviderId::Wandb => (WANDB_DEFAULT_BASE, "WANDB_API_BASE", "WANDB_API_KEY"),
@@ -243,7 +242,7 @@ fn fallback_key(settings: &Settings) -> Option<SecretString> {
         .or_else(|| settings.common.openai_api_key.clone())
 }
 
-fn is_other_defaults(provider: ProviderId) -> bool {
+const fn is_other_defaults(provider: ProviderId) -> bool {
     matches!(
         provider,
         ProviderId::Zai
@@ -266,13 +265,13 @@ fn globals(settings: &Settings) -> GlobalCredentials {
     }
 }
 
-fn host_base(lookup: &Lookup<'_>, variable: &str, default_base: &str) -> Option<String> {
+fn base_of(lookup: &Lookup<'_>, variable: &str, default_base: &str) -> String {
     lookup
         .explicit_base
         .map(ToOwned::to_owned)
         .or_else(|| lookup.settings.common.api_base.clone())
         .or_else(|| EnvironmentLookup::lookup(&lookup.environment, variable))
-        .or_else(|| Some(default_base.to_owned()))
+        .unwrap_or_else(|| default_base.to_owned())
 }
 
 fn named_key(
