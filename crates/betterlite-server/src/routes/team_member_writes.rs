@@ -9,6 +9,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Extension, MatchedPath, State};
 use axum::response::{IntoResponse as _, Response};
@@ -22,6 +23,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::audit_events::sink::AuditEventSink;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::{
     TeamMemberAddRequest, TeamMemberUpdateRequest,
@@ -29,6 +31,9 @@ use betterlite_server_management::member_request_contracts::members::{
 use betterlite_server_management::team_member_writes::error::{InternalFailure, MemberWriteError};
 use betterlite_server_management::team_member_writes::response::{
     TeamAddMemberResponse, TeamMemberUpdateResponse,
+};
+use betterlite_server_management::user_fields::membership::{
+    TeamAddCall, TeamAddError, TeamMemberAdder,
 };
 use serde::Serialize;
 
@@ -218,5 +223,56 @@ fn management_call<'call>(
         user_api_key_dict: source,
         parent_otel_span: None,
         http_request: None,
+    }
+}
+
+pub(crate) fn enrollment(
+    state: &Arc<ServerState>,
+) -> (Arc<NativeEnrollment>, Option<Arc<AuditEventSink>>) {
+    let engine = build(state);
+    let audit = engine
+        .audit
+        .as_ref()
+        .map(|stack| Arc::clone(&stack.created.sink));
+    (Arc::new(NativeEnrollment { engine }), audit)
+}
+
+pub(crate) struct NativeEnrollment {
+    engine: Engine,
+}
+
+impl NativeEnrollment {
+    pub(crate) async fn add_native(&self, call: &TeamAddCall<'_>) -> Result<(), MemberWriteError> {
+        let prepared = prepare(&self.engine, Some(call.caller))?;
+        service::AddWiring::new(&self.engine, &prepared.store)?
+            .add(call.request, &prepared.auth)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TeamMemberAdder for NativeEnrollment {
+    async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
+        self.add_native(call).await.map_err(enrollment_error)
+    }
+}
+
+pub(crate) fn enrollment_error(error: MemberWriteError) -> TeamAddError {
+    match error {
+        MemberWriteError::Detail { status, message }
+        | MemberWriteError::Text { status, message } => TeamAddError::Http { status, message },
+        MemberWriteError::Proxy(proxy) => TeamAddError::Proxy {
+            error_type: proxy.error_type,
+            message: proxy.message,
+        },
+        other @ (MemberWriteError::Database(_)
+        | MemberWriteError::Team(_)
+        | MemberWriteError::Invalidation(_)
+        | MemberWriteError::Caller(_)
+        | MemberWriteError::Budget(_)
+        | MemberWriteError::Internal(_)) => TeamAddError::Other {
+            message: other.to_string(),
+        },
     }
 }

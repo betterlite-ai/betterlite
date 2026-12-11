@@ -58,6 +58,8 @@ description: >-
   tools/oracle/cases/chat/openai-extra-param.yaml. Add config_yaml corpus seeds named deployment-request-params-all-*.yaml.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-openai/src/chat/deployment/request_params.rs"
     - crates/betterlite-config/src/sections/deployment_request_params.rs
     - crates/betterlite-config/src/sections/deployment_request_params/**
     - crates/betterlite-config/src/sections/bedrock_legacy_models.rs
