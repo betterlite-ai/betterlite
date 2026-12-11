@@ -8,7 +8,7 @@ use std::sync::Arc;
 use betterlite_auth::agent_policy::ManagedAgentMode;
 use betterlite_auth::auth_backend_dispatch::dispatch::dispatch_jwt;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend, AuthError, JwtKeyMapping, Ports, RequestContext,
+    AuthBackend as _, AuthError, JwtKeyMapping as _, Ports, RequestContext,
 };
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
@@ -29,7 +29,7 @@ use self::support::{
 };
 use super::identity::{ObjectReaders, resolve_claim_identity};
 use super::settings::ClaimSettings;
-use super::verification::Authenticator;
+use super::verification::Authenticator as _;
 
 // auth_builder's standard path: the verified claim identity reaches the key the team stage resolved.
 #[tokio::test]
