@@ -19,6 +19,15 @@ use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 
+// These registry records carry no param_mappings, and LiteLLM's own config for them is OpenAILikeChatConfig,
+// which replaces max_completion_tokens with max_tokens.
+const OPENAI_LIKE_FALLBACK_PROVIDERS: [ProviderId; 4] = [
+    ProviderId::Abliteration,
+    ProviderId::Aihubmix,
+    ProviderId::Gmi,
+    ProviderId::Veniceai,
+];
+
 pub(super) struct Parameters<'call> {
     pub provider: ProviderId,
     pub model: &'call str,
@@ -75,6 +84,11 @@ impl Parameters<'_> {
                 self.capabilities,
             );
             json.map_params(&requested, &mut mapped, &supported)?;
+            if OPENAI_LIKE_FALLBACK_PROVIDERS.contains(&self.provider)
+                && let Some(value) = mapped.shift_remove("max_completion_tokens")
+            {
+                mapped.insert(String::from("max_tokens"), value);
+            }
         } else if self.provider == ProviderId::Bytez {
             mapped = bytez::map_openai_params(&requested, Object::new(), listed.call_drop)?;
         } else if self.provider == ProviderId::Deepseek {
@@ -140,11 +154,16 @@ impl Parameters<'_> {
         let mut plain = OpenAiObject::new();
         let generic = matches!(
             self.provider,
-            ProviderId::OpenaiLike
+            ProviderId::Aiml
+                | ProviderId::Datarobot
                 | ProviderId::Empower
                 | ProviderId::Friendliai
                 | ProviderId::Galadriel
+                | ProviderId::Gdc
                 | ProviderId::Github
+                | ProviderId::Inception
+                | ProviderId::LambdaAi
+                | ProviderId::OpenaiLike
         );
         ChatParams {
             config: self.parent,

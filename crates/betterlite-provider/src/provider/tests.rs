@@ -140,8 +140,8 @@ async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] n
 // The compatible family answers its slugs and runs chat through the shared OpenAI execution.
 #[test]
 fn the_compatible_family_prepares_and_decodes_chat() {
-    let provider = Provider::from_slug("openai_like", &azure_composition())
-        .expect("the compatible slug resolves");
+    let provider =
+        Provider::from_slug("empower", &azure_composition()).expect("the compatible slug resolves");
     let prepared = provider
         .prepare(&chat(), &deployment(), &catalog())
         .expect("the compatible adapter prepares chat");

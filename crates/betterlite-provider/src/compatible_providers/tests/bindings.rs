@@ -63,10 +63,10 @@ pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> Prepar
 }
 
 #[rstest]
-#[case::generic("openai_like", "/v1/chat/completions", "gpt-4o")]
+#[case::generic("empower", "/v1/chat/completions", "gpt-4o")]
 #[case::json("publicai", "/v1/chat/completions", "gpt-4o")]
 #[case::gradient("gradient_ai", "/v1/api/v1/chat/completions", "gpt-4o")]
-#[case::heroku("heroku", "/v1/chat/completions", "gpt-4o")]
+#[case::heroku("heroku", "/v1/v1/chat/completions", "gpt-4o")]
 #[case::cometapi("cometapi", "/v1/chat/completions", "gpt-4o")]
 #[case::datarobot("datarobot", "/v1/", "gpt-4o")]
 #[case::clarifai("clarifai", "/v1/chat/completions", "user.app.model")]
@@ -193,7 +193,7 @@ async fn prepared_binding_rejects_wrong_provider_and_unwrapped_requests() {
         r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
     );
     let chat = prepare(
-        "openai_like",
+        "empower",
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     );
@@ -203,7 +203,7 @@ async fn prepared_binding_rejects_wrong_provider_and_unwrapped_requests() {
         Err(OperationError::UnsupportedOperation { .. })
     ));
     let wrapped = PreparedRequest::Compatible(CompatiblePrepared {
-        provider: ProviderId::OpenaiLike,
+        provider: ProviderId::Empower,
         inner: Box::new(plain),
     });
     assert!(matches!(
@@ -211,7 +211,7 @@ async fn prepared_binding_rejects_wrong_provider_and_unwrapped_requests() {
         Err(OperationError::UnsupportedOperation { .. })
     ));
     assert!(matches!(
-        compatible_prepared(&wrapped, ProviderId::OpenaiLike).unwrap(),
+        compatible_prepared(&wrapped, ProviderId::Empower).unwrap(),
         PreparedRequest::Chat(_)
     ));
 }
@@ -234,10 +234,10 @@ async fn global_drop_reaches_deepinfra_tool_choice_policy() {
 }
 
 #[rstest]
-#[case::generic("openai_like", "Bearer caller")]
-#[case::featherless("featherless_ai", "Bearer fixture-key")]
+#[case::generic("empower")]
+#[case::featherless("featherless_ai")]
 #[tokio::test]
-async fn host_authorization_override_policy(#[case] slug: &str, #[case] expected: &str) {
+async fn host_authorization_override_policy(#[case] slug: &str) {
     let selected = deployment(
         "",
         &[],
@@ -250,8 +250,103 @@ async fn host_authorization_override_policy(#[case] slug: &str, #[case] expected
     );
     assert_eq!(
         prepared.http.headers.get("authorization").unwrap(),
-        expected
+        "Bearer caller"
     );
+}
+
+#[rstest]
+#[case::cometapi("cometapi", true)]
+#[case::compactifai("compactifai", true)]
+#[case::datarobot("datarobot", true)]
+#[case::deepseek("deepseek", true)]
+#[case::gradient("gradient_ai", true)]
+#[case::heroku("heroku", true)]
+#[case::aiml("aiml", false)]
+#[case::helicone("helicone", false)]
+#[case::empower("empower", false)]
+#[tokio::test]
+async fn a_buffered_chat_carries_the_stream_flag_its_provider_config_maps(
+    #[case] slug: &str,
+    #[case] carried: bool,
+) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://mock.test/v1","api_key":"fixture-secret"}"#,
+    );
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hello"}]}"#,
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    if carried {
+        assert_eq!(body.get("stream"), Some(&Json::Bool(false)));
+    } else {
+        assert!(!body.contains_key("stream"));
+    }
+}
+
+#[rstest]
+#[case::registry_fallback("veniceai", "max_tokens")]
+#[case::registry_mapping("publicai", "max_tokens")]
+#[case::registry_keep("helicone", "max_completion_tokens")]
+#[case::registry_keep_second("parasail", "max_completion_tokens")]
+#[case::generic_host("aiml", "max_tokens")]
+#[case::datarobot("datarobot", "max_tokens")]
+#[tokio::test]
+async fn the_token_limit_param_follows_the_provider_parameter_config(
+    #[case] slug: &str,
+    #[case] expected: &str,
+) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://mock.test/v1","api_key":"fixture-secret"}"#,
+    );
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hello"}],"max_completion_tokens":16}"#,
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    let limit: Json = serde_json::from_str("16").unwrap();
+    assert_eq!(body.get(expected), Some(&limit));
+    let other = if expected == "max_tokens" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    assert!(!body.contains_key(other));
+}
+
+#[tokio::test]
+async fn openai_like_chat_is_refused_as_an_unknown_provider() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: selected.model.clone(),
+        request: serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let error = Compatible::from_slug("openai_like")
+        .unwrap()
+        .prepare(
+            &operation,
+            &selected,
+            &CatalogCapabilities {
+                chat_models: BTreeSet::new(),
+                text_models: BTreeSet::new(),
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OperationError::UnknownProvider { provider } if provider == "openai_like"
+    ));
 }
 
 #[tokio::test]
@@ -320,8 +415,8 @@ fn chat_deployment(slug: &str, environment: &[(&str, &str)]) -> Deployment {
     "https://api.bytez.com/models/v2/org/model",
     "Key fixture-secret"
 )]
-#[case::openai_like(
-    "openai_like",
+#[case::empower(
+    "empower",
     "https://environment.test/v1/chat/completions",
     "Bearer fixture-secret"
 )]
@@ -331,10 +426,7 @@ async fn chat_deployments_without_bases_reach_provider_urls(
     #[case] url: &str,
     #[case] authorization: &str,
 ) {
-    let selected = chat_deployment(
-        slug,
-        &[("OPENAI_LIKE_API_BASE", "https://environment.test/v1")],
-    );
+    let selected = chat_deployment(slug, &[("EMPOWER_API_BASE", "https://environment.test/v1")]);
     assert!(selected.api_base.is_empty());
     let prepared = prepare(
         slug,

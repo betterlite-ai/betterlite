@@ -1,7 +1,7 @@
 use super::error::BindingError;
 use super::parameters::Parameters;
 use crate::operation::ChatOperation;
-use crate::prepared::body::{convert, drop_nested_paths};
+use crate::prepared::body::{chat_request_fields, convert, drop_nested_paths};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -9,6 +9,7 @@ use crate::regional_host_dispatch::compatible_gateway::{
 };
 use crate::transform_retry::TransformRetry;
 use betterlite_config::sections::compatible_provider_settings::Settings;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
 use betterlite_openai::agent_and_diffusion_hosts::heroku::HerokuChatConfig;
@@ -27,6 +28,17 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use http::Method;
 use std::collections::BTreeMap;
+
+// These provider configs list stream among their supported params, so the proxy's stream=False reaches the body.
+const STREAM_FALSE_PROVIDERS: [ProviderId; 7] = [
+    ProviderId::Cometapi,
+    ProviderId::Compactifai,
+    ProviderId::Datarobot,
+    ProviderId::Deepseek,
+    ProviderId::Gdc,
+    ProviderId::GradientAi,
+    ProviderId::Heroku,
+];
 
 pub(super) fn prepare(
     provider: ProviderId,
@@ -70,15 +82,18 @@ fn prepare_http(
     listed.call_drop |= deployment.global_drop_params;
     let mut optional = parameters.map(&listed)?;
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    let extra_headers = optional
-        .shift_remove("extra_headers")
-        .map(convert)
-        .transpose()?;
+    let mut request_params = chat_request_fields(&chat.request)?.params;
+    let extra_headers = match request_params.shift_remove("extra_headers") {
+        None | Some(JsonValue::Null) => None,
+        Some(value) => Some(convert(value)?),
+    };
     let headers = super::wire::headers(provider, chat, deployment, extra_headers)?;
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;
     if chat.request.stream {
         body.insert(String::from("stream"), Json::Bool(true));
+    } else if STREAM_FALSE_PROVIDERS.contains(&provider) {
+        body.insert(String::from("stream"), Json::Bool(false));
     }
     flatten_extra(&mut body)?;
     let prepared = Box::new(PreparedChat {

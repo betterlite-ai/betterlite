@@ -105,10 +105,9 @@ pub(super) fn headers(
         )?);
     }
     if provider == ProviderId::FeatherlessAi {
-        return sensitive_headers(&featherless::validate_environment(
-            deployment.api_key.as_ref(),
-            Some(headers),
-        )?);
+        let mut validated = featherless::validate_environment(deployment.api_key.as_ref(), None)?;
+        validated.extend(headers);
+        return sensitive_headers(&validated);
     }
     let key = deployment
         .api_key

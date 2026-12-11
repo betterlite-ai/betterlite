@@ -46,10 +46,10 @@ async fn embedding_bindings_prepare_native_body_and_secret_headers(#[case] slug:
     let PreparedRequest::Embedding(embedding) = *binding.inner else {
         panic!("embedding request")
     };
-    assert_embedding_request(&embedding.http, slug);
+    assert_embedding_request(&embedding.http);
 }
 
-fn assert_embedding_request(http: &PreparedHttp, slug: &str) {
+fn assert_embedding_request(http: &PreparedHttp) {
     assert_eq!(http.url.as_str(), "https://mock.test/v1/embeddings");
     let body: Object = serde_json::from_slice(&http.body).unwrap();
     assert_eq!(
@@ -60,7 +60,7 @@ fn assert_embedding_request(http: &PreparedHttp, slug: &str) {
         body.get("input"),
         Some(&serde_json::from_str::<Json>(r#"["text"]"#).unwrap())
     );
-    assert_eq!(http.headers.contains_key("accept"), slug == "cometapi");
+    assert_eq!(http.headers.get("accept").unwrap(), "application/json");
 }
 
 #[rstest]
@@ -70,7 +70,7 @@ fn assert_embedding_request(http: &PreparedHttp, slug: &str) {
     "clarifai/https://clarifai.com/user/app/models/model"
 )]
 #[case::compactifai("compactifai", "fixture", "compactifai/fixture")]
-#[case::generic("openai_like", "fixture", "upstream")]
+#[case::generic("empower", "fixture", "upstream")]
 #[tokio::test]
 async fn host_reply_binding_preserves_leaf_model_identity(
     #[case] slug: &str,

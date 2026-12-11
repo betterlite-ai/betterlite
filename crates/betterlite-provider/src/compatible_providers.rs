@@ -101,6 +101,13 @@ impl Adapter for Compatible {
             RequestKind::Embedding(embedding) if self.provider == ProviderId::Cometapi => {
                 cometapi_embedding(embedding, &effective)?
             }
+            RequestKind::Chat(_) | RequestKind::Stream(_)
+                if self.provider == ProviderId::OpenaiLike =>
+            {
+                return Err(OperationError::UnknownProvider {
+                    provider: self.provider.to_string(),
+                });
+            }
             RequestKind::Chat(chat) | RequestKind::Stream(chat) => {
                 chat::prepare(self.provider, chat, &effective, catalog)?
             }
