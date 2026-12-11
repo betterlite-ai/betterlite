@@ -178,6 +178,7 @@ pub mod deployment_clients;
 pub mod deployment_construction;
 pub mod deployment_identity;
 pub mod deployment_pricing_params;
+pub mod deployment_request_params;
 pub mod detailed_timing;
 pub mod drop_params;
 pub mod dynamic_rate_limit_health;
@@ -617,7 +618,7 @@ sections! {
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
     deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
-    deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, detailed_timing,
+    deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, deployment_request_params, detailed_timing,
     drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
     embedding_host_settings,
     embedding_provider_settings, end_user_registry, enkryptai_detection, env_credential_login,
