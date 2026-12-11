@@ -1,5 +1,9 @@
+import litellm
+
 from .fixtures.records import Answer, Input
 from .fixtures.world import World
+
+litellm.suppress_debug_info = True
 
 
 def run(input_value: Input) -> Answer:

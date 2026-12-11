@@ -14,7 +14,7 @@ pub(crate) struct Input {
     pub(crate) stored: Option<Stored>,
     #[serde(default)]
     pub(crate) manager: Option<KeyManagementSystem>,
-    #[serde(default = "connected")]
+    #[serde(default = "default_database")]
     pub(crate) database: bool,
     #[serde(default)]
     pub(crate) auth_status: Option<u16>,
@@ -58,6 +58,6 @@ pub(crate) enum RoleName {
     Member,
 }
 
-const fn connected() -> bool {
+const fn default_database() -> bool {
     true
 }

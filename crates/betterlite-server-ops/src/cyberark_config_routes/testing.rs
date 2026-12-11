@@ -257,7 +257,7 @@ impl Fixture {
     }
 
     pub fn values(&self) -> BTreeMap<String, String> {
-        let runtime = self.state.runtime.lock().unwrap();
-        runtime.environment.snapshot().values
+        let Self { state, .. } = self;
+        state.runtime.lock().unwrap().environment.snapshot().values
     }
 }

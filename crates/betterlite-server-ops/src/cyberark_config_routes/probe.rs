@@ -1,11 +1,11 @@
-use super::{error::RouteError, state::CyberArkState};
+use super::{error::RouteError, operations::Success, state::CyberArkState};
 use betterlite_secret_managers::secret_read_dispatch::http_transport::{
     DEFAULT_TIMEOUT, HttpMethod, HttpRequest, MAX_RESPONSE_BYTES, RequestHeader, TlsVerification,
 };
 use std::sync::PoisonError;
 
 impl CyberArkState {
-    pub(super) async fn probe(&self) -> Result<String, RouteError> {
+    pub(super) async fn probe(&self) -> Result<Success, RouteError> {
         let client = self
             .runtime
             .lock()
@@ -38,9 +38,12 @@ impl CyberArkState {
         if !(200..300).contains(&reply.status) {
             return Err(RouteError::ProbeStatus);
         }
-        Ok(format!(
-            "Successfully connected to CyberArk Conjur at {}",
-            settings.api_base
-        ))
+        Ok(Success {
+            status: "success",
+            message: format!(
+                "Successfully connected to CyberArk Conjur at {}",
+                settings.api_base
+            ),
+        })
     }
 }

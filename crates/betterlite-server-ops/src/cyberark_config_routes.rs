@@ -1,23 +1,23 @@
-use self::{error::RouteError, operations::Actor, state::CyberArkState};
-use crate::settings_api::audit_header::changed_by_header;
+use self::{
+    error::RouteError,
+    operations::{Actor, Success},
+    state::CyberArkState,
+};
 use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Extension, FromRequest as _, Request, State},
+    http::HeaderMap,
     routing::{get, post},
 };
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_server_base::{
     auth_context::AuthContext, management_guards::caller::caller_has_admin_view,
 };
-use betterlite_server_management::{
-    config_override_support::{
-        decode::decode_config_override,
-        models::{ConfigOverrideSettingsResponse, OverrideKind},
-    },
-    sso_settings_routes::state::audit_caller_identity,
+use betterlite_server_management::config_override_support::{
+    decode::decode_config_override,
+    models::{ConfigOverrideSettingsResponse, OverrideKind},
 };
-use serde::Serialize;
 
 mod error;
 mod operations;
@@ -30,12 +30,6 @@ pub(crate) mod tests;
 
 pub const PATH: &str = "/config_overrides/cyberark";
 pub const PROBE_PATH: &str = "/config_overrides/cyberark/test_connection";
-
-#[derive(Serialize)]
-struct Success {
-    status: &'static str,
-    message: String,
-}
 
 pub fn router(state: CyberArkState) -> Router {
     Router::new()
@@ -74,42 +68,25 @@ async fn update(
     request: Request,
 ) -> Result<Json<Success>, RouteError> {
     let context = caller.ok_or(RouteError::Unauthenticated)?.0;
-    let actor = Actor {
-        identity: audit_caller_identity(Some(&context.principal)),
-        changed_by: changed_by_header(request.headers()),
-    };
+    let actor = Actor::new(&context, request.headers());
     let bytes = Bytes::from_request(request, &()).await?;
     let decoded = decode_config_override(&bytes, OverrideKind::CyberArk)?;
     authorize(Some(Extension(context)), false, "update config overrides")?;
-    state.save(decoded.values, &actor).await?;
-    Ok(Json(Success {
-        status: "success",
-        message: "CyberArk configuration updated successfully".to_owned(),
-    }))
+    Ok(Json(state.save(decoded.values, &actor).await?))
 }
 async fn delete(
     State(state): State<CyberArkState>,
     caller: Option<Extension<AuthContext>>,
-    request: Request,
+    headers: HeaderMap,
 ) -> Result<Json<Success>, RouteError> {
     let context = authorize(caller, false, "delete config overrides")?;
-    let actor = Actor {
-        identity: audit_caller_identity(Some(&context.principal)),
-        changed_by: changed_by_header(request.headers()),
-    };
-    state.delete(&actor).await?;
-    Ok(Json(Success {
-        status: "success",
-        message: "CyberArk configuration deleted successfully".to_owned(),
-    }))
+    let actor = Actor::new(&context, &headers);
+    Ok(Json(state.delete(&actor).await?))
 }
 async fn probe(
     State(state): State<CyberArkState>,
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<Success>, RouteError> {
     authorize(caller, false, "test CyberArk connection")?;
-    Ok(Json(Success {
-        status: "success",
-        message: state.probe().await?,
-    }))
+    Ok(Json(state.probe().await?))
 }

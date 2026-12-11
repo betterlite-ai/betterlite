@@ -121,7 +121,8 @@ impl<T: ConjurTransport> CyberArkSecretManager<T> {
     }
 
     pub fn settings(&self) -> &CyberArkSettings {
-        &self.settings
+        let Self { settings, .. } = self;
+        settings
     }
 
     pub async fn authorization(&self) -> Result<SecretString, CyberArkError<T::Error>> {

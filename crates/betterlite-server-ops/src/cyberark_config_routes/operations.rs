@@ -1,9 +1,15 @@
 use super::{error::RouteError, state::CyberArkState};
-use crate::settings_api::override_environment::snapshot_mapping;
+use crate::settings_api::{
+    audit_header::changed_by_header, override_environment::snapshot_mapping,
+};
+use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_server_base::audit_events::{enums::AuditAction, identity::CallerIdentity};
+use betterlite_server_base::{
+    audit_events::{enums::AuditAction, identity::CallerIdentity},
+    auth_context::AuthContext,
+};
 use betterlite_server_management::{
     config_override_support::{
         audit::{OverrideAuditEntry, submit_override_audit_log},
@@ -13,12 +19,27 @@ use betterlite_server_management::{
         persist::persist_cyberark_config,
     },
     env_value_codec::decrypt_env,
+    sso_settings_routes::state::audit_caller_identity,
 };
+use serde::Serialize;
 use std::sync::PoisonError;
 
+#[derive(Serialize)]
+pub(super) struct Success {
+    pub(super) status: &'static str,
+    pub(super) message: String,
+}
 pub(super) struct Actor {
     pub identity: CallerIdentity,
     pub changed_by: Option<String>,
+}
+impl Actor {
+    pub(super) fn new(context: &AuthContext, headers: &HeaderMap) -> Self {
+        Self {
+            identity: audit_caller_identity(Some(&context.principal)),
+            changed_by: changed_by_header(headers),
+        }
+    }
 }
 impl CyberArkState {
     pub(super) async fn read(&self) -> Result<ConfigOverrideSettingsResponse, RouteError> {
@@ -35,7 +56,11 @@ impl CyberArkState {
             field_schema: field_schema(OverrideKind::CyberArk),
         })
     }
-    pub(super) async fn save(&self, mut values: Object, actor: &Actor) -> Result<(), RouteError> {
+    pub(super) async fn save(
+        &self,
+        mut values: Object,
+        actor: &Actor,
+    ) -> Result<Success, RouteError> {
         let database = self.database.as_ref().ok_or(RouteError::NoDatabase)?;
         let row = database.fetch().await?;
         let before = self.prior(row.as_ref())?;
@@ -64,9 +89,12 @@ impl CyberArkState {
             AuditAction::Created
         };
         self.audit_change(actor, action, Some(&before), Some(&values));
-        Ok(())
+        Ok(Success {
+            status: "success",
+            message: "CyberArk configuration updated successfully".to_owned(),
+        })
     }
-    pub(super) async fn delete(&self, actor: &Actor) -> Result<(), RouteError> {
+    pub(super) async fn delete(&self, actor: &Actor) -> Result<Success, RouteError> {
         let database = self.database.as_ref().ok_or(RouteError::NoDatabase)?;
         let row = database.fetch().await?;
         let before = row
@@ -81,7 +109,10 @@ impl CyberArkState {
         if deleted {
             self.audit_change(actor, AuditAction::Deleted, before.as_ref(), None);
         }
-        Ok(())
+        Ok(Success {
+            status: "success",
+            message: "CyberArk configuration deleted successfully".to_owned(),
+        })
     }
     fn prior(&self, stored: Option<&JsonValue>) -> Result<Object, RouteError> {
         match stored {

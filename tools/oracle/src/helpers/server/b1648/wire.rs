@@ -83,7 +83,7 @@ fn upstream_request(request: &HttpRequest) -> JsonValue {
         "url": request.url.clone(),
         "authorization": authorization(&request.headers),
         "verify_tls": verify_tls(&request.tls),
-        "certificate": certificate(request),
+        "certificate": certificate(request).unwrap_or(JsonValue::Null),
     })
 }
 
@@ -110,12 +110,10 @@ const fn verify_tls(tls: &TlsVerification) -> bool {
     }
 }
 
-fn certificate(request: &HttpRequest) -> JsonValue {
-    match &request.certificate {
-        Some(cert) => json!({
-            "certificate": cert.certificate_path.clone(),
-            "key": cert.key_path.clone(),
-        }),
-        None => JsonValue::Null,
-    }
+fn certificate(request: &HttpRequest) -> Option<JsonValue> {
+    let certificate = request.certificate.as_ref()?;
+    Some(json!({
+        "certificate": certificate.certificate_path.clone(),
+        "key": certificate.key_path.clone(),
+    }))
 }
