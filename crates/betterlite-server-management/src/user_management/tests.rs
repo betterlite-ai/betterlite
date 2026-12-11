@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::fields::{request_fields, response_fields};
+use super::fields::{Fields, NewUserResponse, request_fields, response_fields};
 use crate::proxy_request_contracts::user::NewUserRequest;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -37,8 +37,8 @@ fn response_fields_no_token_id_key_default() {
             "actual".to_owned()
         )]))
     );
-    assert!(!response.contains_key("token_id"));
-    assert!(!response.contains_key("token"));
+    assert_eq!(response.get("token_id"), Some(&JsonData::Null));
+    assert_eq!(response.get("token"), Some(&JsonData::Null));
     assert!(!response.contains_key("unknown"));
     assert_eq!(response.get("model_max_budget"), Some(&JsonData::Null));
 }
@@ -248,4 +248,364 @@ async fn native_user_creation_has_no_license_count_or_cap(
             "hook"
         ]
     );
+}
+
+mod database;
+use self::database::{DEFAULT_TEAMS, Database, MEMBERSHIP, TEAM, USER};
+use axum::http::StatusCode;
+use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
+use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::team_rows::member::{Member, MemberRole};
+
+#[tokio::test]
+async fn upserted_user_joins_default_teams() {
+    let db = Database::open(DEFAULT_TEAMS).await;
+    db.exec(TEAM, &[]).await;
+    let lookup = db
+        .state
+        .auth_key_validation
+        .user_lookup(&db.state, None)
+        .unwrap();
+    let user = lookup
+        .get_user_object(UserLookupRequest {
+            user_id: Some("upserted"),
+            user_email: Some("upserted@example.com"),
+            user_id_upsert: true,
+            check_db_only: Some(true),
+            sso_user_id: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.user_id, "upserted");
+    assert!(db.flag(MEMBERSHIP, &[&"upserted"]).await);
+    let row = db.pool.get().await.unwrap().query_one(r#"SELECT members_with_roles::TEXT FROM "LiteLLM_TeamTable" WHERE team_id='default-team'"#, &[]).await.unwrap();
+    let roster: Vec<Member> = serde_json::from_str(&row.get::<_, String>(0)).unwrap();
+    assert_eq!(
+        roster[0].base.user_email.as_deref(),
+        Some("upserted@example.com")
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn generated_key_authenticates_hash_only_storage() {
+    let db = Database::open("").await;
+    let (status, fields) = db
+        .request(
+            r#"{"user_id":"key-user","user_email":"key@example.com"}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let JsonData::String(raw) = &fields["key"] else {
+        panic!("a generated key")
+    };
+    assert!(raw.starts_with("sk-"));
+    let outcome = db.state.creation_test_authenticate(raw).await.unwrap();
+    let hash = hash_token(raw);
+    assert_eq!(outcome.hashed_token, hash);
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_VerificationToken" WHERE token=$1 AND user_id='key-user')"#, &[&hash]).await);
+    assert!(
+        !db.flag(
+            r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_VerificationToken" WHERE token=$1)"#,
+            &[&raw]
+        )
+        .await
+    );
+    assert_eq!(fields.get("token"), Some(&JsonData::Null));
+    assert_eq!(fields.get("token_id"), Some(&JsonData::Null));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn failure_keeps_prior_rows() {
+    let db = Database::open(DEFAULT_TEAMS).await;
+    db.exec(TEAM, &[]).await;
+    let (status, fields) = db
+        .request(
+            r#"{"user_id":"partial","organizations":["missing-org"],"auto_create_key":false}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fields["key"], JsonData::String(String::new()));
+    assert!(db.flag(USER, &[&"partial"]).await);
+    assert!(db.flag(MEMBERSHIP, &[&"partial"]).await);
+    db.exec(r#"ALTER TABLE "LiteLLM_UserTable" ADD CONSTRAINT fail_create CHECK (user_id != 'rejected')"#, &[]).await;
+    let (failed, _) = db
+        .request(
+            r#"{"user_id":"rejected","object_permission":{"mcp_servers":[]}}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(failed, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        db.flag(
+            r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_ObjectPermissionTable")"#,
+            &[]
+        )
+        .await
+    );
+    assert!(!db.flag(USER, &[&"rejected"]).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn generation_user_type_router_none() {
+    let db = Database::open("").await;
+    let (status, fields) = db.request(r#"{"user_id":"no-key","auto_create_key":false,"models":["not-a-router-model"],"max_budget":17}"#, "proxy_admin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fields["key"], JsonData::String(String::new()));
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id='no-key' AND max_budget=17)"#, &[]).await);
+    assert!(
+        !db.flag(
+            r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_VerificationToken" WHERE user_id='no-key')"#,
+            &[]
+        )
+        .await
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn password_removed_and_orgs_not_forwarded() {
+    let harness = Harness::default();
+    let _response = harness.run(r#"{"user_id":"requested","user_email":"user@example.com","password":null,"organizations":[],"teams":[]}"#, Some(UserRole::ProxyAdmin), true).await.unwrap();
+    let fields = harness.sent.lock().unwrap();
+    assert!(!fields.contains_key("password"));
+    assert!(!fields.contains_key("organizations"));
+    assert!(!fields.contains_key("auto_create_key"));
+}
+
+#[tokio::test]
+async fn enrollment_user_role_and_null_member_budget() {
+    let db = Database::open("").await;
+    db.exec(TEAM, &[]).await;
+    let (status, _) = db.request(r#"{"user_id":"legacy","team_id":"default-team","user_email":"legacy@example.com","auto_create_key":false}"#, "proxy_admin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE user_id='legacy' AND team_id='default-team' AND budget_id IS NULL)"#, &[]).await);
+    let client = db.pool.get().await.unwrap();
+    let row = client.query_one(r#"SELECT members_with_roles::TEXT FROM "LiteLLM_TeamTable" WHERE team_id='default-team'"#, &[]).await.unwrap();
+    let roster: Vec<Member> = serde_json::from_str(&row.get::<_, String>(0)).unwrap();
+    assert_eq!(roster[0].role, MemberRole::User);
+    assert_eq!(
+        roster[0].base.user_email.as_deref(),
+        Some("legacy@example.com")
+    );
+    drop(client);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn actual_teams_refetched() {
+    let db = Database::open(DEFAULT_TEAMS).await;
+    db.exec(TEAM, &[]).await;
+    let (status, response) = db.request(r#"{"user_id":"partial-teams","auto_create_key":false,"teams":["missing-team","default-team"]}"#, "proxy_admin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        response["teams"],
+        JsonData::Array(vec![JsonData::String("default-team".to_owned())])
+    );
+    let (empty_status, suppressed) = db
+        .request(
+            r#"{"user_id":"empty-teams","auto_create_key":false,"teams":[]}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(empty_status, StatusCode::OK);
+    assert_eq!(suppressed["teams"], JsonData::Array(vec![]));
+    assert!(!db.flag(MEMBERSHIP, &[&"empty-teams"]).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn organizations_after_team_fetch() {
+    let harness = Harness::default();
+    let _response = harness.run(r#"{"user_id":"requested","user_email":"user@example.com","organizations":["first","second"]}"#, Some(UserRole::ProxyAdmin), true).await.unwrap();
+    assert_eq!(
+        *harness.calls.lock().unwrap(),
+        [
+            "id",
+            "email",
+            "object",
+            "generation",
+            "team:default",
+            "fetch",
+            "org:first",
+            "org:second",
+            "hook"
+        ]
+    );
+}
+
+use std::fs::read_to_string;
+use std::sync::Arc;
+use tempfile::NamedTempFile;
+use tracing::subscriber::set_default;
+use tracing_subscriber::fmt;
+
+#[rstest]
+#[case::role(r#"{"user_role":"proxy_admin"}"#, "internal_user", 403)]
+#[case::delegation(r#"{"permissions":{}}"#, "internal_user", 403)]
+#[case::duration(r#"{"budget_duration":"invalid"}"#, "proxy_admin", 400)]
+#[case::failure(r#"{"duration":"invalid"}"#, "proxy_admin", 500)]
+#[tokio::test]
+async fn route_logs_and_maps_each_error_class(
+    #[case] input: &str,
+    #[case] role: &str,
+    #[case] code: u16,
+) {
+    let db = Database::open("").await;
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let guard = set_default(subscriber);
+    let (status, response) = db.request(input, role).await;
+    assert_eq!(status.as_u16(), code);
+    let JsonData::Object(error) = &response["error"] else {
+        panic!("a proxy error")
+    };
+    assert_eq!(
+        error["type"],
+        JsonData::String("internal_server_error".to_owned())
+    );
+    assert_eq!(error["code"], JsonData::String(code.to_string()));
+    assert_eq!(error["param"], JsonData::Null);
+    let logs = read_to_string(log.path()).unwrap();
+    assert_eq!(logs.matches("/user/new: creation failed").count(), 1);
+    drop(guard);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn scheduled_hook_persists_created_user_audit() {
+    let db = Database::open("litellm_settings:\n  store_audit_logs: true\n").await;
+    let (status, _) = db
+        .request(
+            r#"{"user_id":"audited","auto_create_key":false}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    db.drain().await;
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_AuditLog" WHERE object_id='audited' AND action='created' AND changed_by='test-admin')"#, &[]).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn legacy_http_denial_keeps_created_user() {
+    let db = Database::open("").await;
+    db.exec(TEAM, &[]).await;
+    let (status, response) = db
+        .request(
+            r#"{"user_id":"denied-enrollment","team_id":"default-team","auto_create_key":false}"#,
+            "internal_user",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["teams"], JsonData::Array(vec![]));
+    assert!(db.flag(USER, &[&"denied-enrollment"]).await);
+    assert!(!db.flag(MEMBERSHIP, &[&"denied-enrollment"]).await);
+    db.close().await;
+}
+
+#[rstest]
+#[case::absent(r#"{"key":"raw","user_role":null,"teams":null}"#, "null")]
+#[case::untyped_list(
+    r#"{"key":"raw","teams":["id",{"team_id":"id"},7]}"#,
+    r#"["id",{"team_id":"id"},7]"#
+)]
+#[test]
+fn reusable_response_contract(#[case] input: &str, #[case] teams: &str) {
+    let decoded = NewUserResponse::read(serde_json::from_str(input).unwrap()).unwrap();
+    let fields: Fields = serde_json::from_value(serde_json::to_value(decoded).unwrap()).unwrap();
+    assert_eq!(
+        fields["teams"],
+        serde_json::from_str::<JsonData>(teams).unwrap()
+    );
+    assert_eq!(fields["user_role"], JsonData::Null);
+    assert_eq!(fields["model_max_budget"], JsonData::Null);
+    assert_eq!(fields["token_id"], JsonData::Null);
+}
+
+#[test]
+fn response_keeps_declared_values_and_validates() {
+    let input = decode_key_request(br#"{"token":"raw-key","key":"ignored","token_id":"stored-hash","user_id":"created","user_alias":"Alias","user_role":"proxy_admin_viewer","max_budget":0,"user_email":"x@example.com","teams":[],"model_max_budget":"{\"model\":{\"max_budget\":2}}","created_at":"2026-01-01T00:00:00Z"}"#).unwrap().object().unwrap();
+    let fields = response_fields(input, None).unwrap();
+    assert_eq!(fields["key"], JsonData::String("raw-key".to_owned()));
+    assert_eq!(
+        fields["user_role"],
+        JsonData::String("proxy_admin_viewer".to_owned())
+    );
+    assert_eq!(fields["teams"], JsonData::Array(vec![]));
+    assert_eq!(fields["user_alias"], JsonData::String("Alias".to_owned()));
+    assert_eq!(
+        fields["model_max_budget"],
+        serde_json::from_str::<JsonData>(r#"{"model":{"max_budget":2}}"#).unwrap()
+    );
+    assert_ne!(fields["created_at"], JsonData::Null);
+}
+
+#[tokio::test]
+async fn explicit_team_record_preserves_role_and_budget() {
+    let db = Database::open("").await;
+    db.exec(TEAM, &[]).await;
+    let (status, response) = db.request(r#"{"user_id":"team-admin","auto_create_key":false,"teams":[{"team_id":"default-team","user_role":"admin","max_budget_in_team":0}]}"#, "proxy_admin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        response["teams"],
+        JsonData::Array(vec![JsonData::String("default-team".to_owned())])
+    );
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" m JOIN "LiteLLM_BudgetTable" b ON m.budget_id=b.budget_id WHERE m.user_id='team-admin' AND b.max_budget=0)"#, &[]).await);
+    db.close().await;
+}
+
+#[rstest]
+#[case::admin("proxy_admin", true)]
+#[case::ordinary("internal_user", false)]
+#[tokio::test]
+async fn organization_enrollment_respects_access(#[case] role: &str, #[case] enrolled: bool) {
+    let db = Database::open("").await;
+    db.exec(r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id,created_by,updated_by) VALUES ('org-budget','test','test')"#, &[]).await;
+    db.exec(r#"INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by) VALUES ('org','Org','org-budget','{}','test','test')"#, &[]).await;
+    db.exec(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('test-admin','internal_user')"#, &[]).await;
+    let (status, _) = db
+        .request(
+            r#"{"user_id":"org-member","organizations":["org"],"auto_create_key":false}"#,
+            role,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_OrganizationMembership" WHERE user_id='org-member' AND organization_id='org' AND user_role='internal_user')"#, &[]).await, enrolled);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn invitation_delivery_failure_is_background_only() {
+    let db = Database::open("  alerting: [email]\n").await;
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let guard = set_default(subscriber);
+    let (status, _) = db.request(r#"{"user_id":"invited","user_email":"invited@example.com","send_invite_email":true,"auto_create_key":false}"#, "proxy_admin").await;
+    assert_eq!(status, StatusCode::OK);
+    db.drain().await;
+    assert!(
+        db.flag(
+            r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_InvitationLink" WHERE user_id='invited')"#,
+            &[]
+        )
+        .await
+    );
+    let messages = read_to_string(log.path()).unwrap();
+    assert!(messages.contains("Error sending email alert: the email could not be sent"));
+    drop(guard);
+    db.close().await;
 }

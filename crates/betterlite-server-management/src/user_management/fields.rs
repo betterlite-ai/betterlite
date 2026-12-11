@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server_base::key_fields::decode::{TypedValue, to_json};
+use betterlite_server_base::key_fields::decode::{TypedValue, decode_group, to_json};
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 
@@ -54,41 +54,52 @@ pub fn response_fields(
     if let Some(teams) = attached {
         row.insert("teams".to_owned(), to_json(&teams)?);
     }
-    let user = response_user(&row)?;
-    let missing_model_budget = !row.contains_key("model_max_budget");
-    let key = GenerateKeyResponse::read(&TypedValue {
-        json: JsonData::Object(row),
-    })?;
-    let mut response = key.project()?.resolved;
-    response.remove("token");
-    response.remove("token_id");
-    response.extend([
-        ("max_budget".to_owned(), to_json(&user.max_budget)?),
-        ("user_email".to_owned(), to_json(&user.user_email)?),
-        ("user_alias".to_owned(), to_json(&user.user_alias)?),
-        ("user_role".to_owned(), to_json(&user.user_role)?),
-        ("teams".to_owned(), to_json(&user.teams)?),
-    ]);
-    if missing_model_budget {
-        response.insert("model_max_budget".to_owned(), JsonData::Null);
+    Ok(NewUserResponse::read(row)?.fields)
+}
+
+// The inherited key contract owns its validators; this response adds the user fields and defaults.
+#[derive(Clone, serde::Serialize)]
+#[serde(transparent)]
+pub struct NewUserResponse {
+    fields: Fields,
+}
+
+impl NewUserResponse {
+    pub fn read(row: Fields) -> Result<Self, FieldError> {
+        let user = response_user(&row)?;
+        let teams: ResponseTeams = decode_group(&row)?;
+        let missing_model_budget = !row.contains_key("model_max_budget");
+        let key = GenerateKeyResponse::read(&TypedValue {
+            json: JsonData::Object(row),
+        })?;
+        let mut response = key.project()?.resolved;
+        response.extend([
+            ("max_budget".to_owned(), to_json(&user.max_budget)?),
+            ("user_email".to_owned(), to_json(&user.user_email)?),
+            ("user_alias".to_owned(), to_json(&user.user_alias)?),
+            ("user_role".to_owned(), to_json(&user.user_role)?),
+            ("teams".to_owned(), to_json(&teams.teams)?),
+        ]);
+        if missing_model_budget {
+            response.insert("model_max_budget".to_owned(), JsonData::Null);
+        }
+        Ok(Self { fields: response })
     }
-    Ok(response)
 }
 
 fn response_user(row: &Fields) -> Result<NewUserRequest, FieldError> {
-    let user_fields: Fields = [
-        "max_budget",
-        "user_email",
-        "user_alias",
-        "user_role",
-        "teams",
-    ]
-    .iter()
-    .filter_map(|name| {
-        row.get(*name)
-            .map(|value| ((*name).to_owned(), value.clone()))
-    })
-    .collect();
+    let user_fields: Fields = ["max_budget", "user_email", "user_alias", "user_role"]
+        .iter()
+        .filter_map(|name| {
+            row.get(*name)
+                .map(|value| ((*name).to_owned(), value.clone()))
+        })
+        .collect();
     let user = NewUserRequest::from_value(&serde_json::to_value(user_fields)?)?;
     Ok(user)
+}
+
+#[derive(serde::Deserialize)]
+struct ResponseTeams {
+    teams: Option<Vec<JsonData>>,
 }

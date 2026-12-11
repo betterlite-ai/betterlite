@@ -14,7 +14,7 @@ pub enum CreateError<Effect: Error + 'static> {
     #[error("{}", CommonProxyErrors::DbNotConnectedError.as_str())]
     NoDatabase,
     #[error(
-        "Only proxy admins can create administrative users. Attempted role: {attempted:?}; caller role: {caller:?}"
+        "Only proxy admins can create administrative users. Attempted role: {}; caller role: {}", attempted.map_or_else(|| "None".to_owned(), |role| role.to_string()), caller.map_or_else(|| "None".to_owned(), |role| role.to_string())
     )]
     AdministrativeRole {
         attempted: Option<UserRole>,
