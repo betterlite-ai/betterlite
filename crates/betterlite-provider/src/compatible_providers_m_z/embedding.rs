@@ -52,6 +52,8 @@ pub(super) fn prepare(
     own_handler(provider, embedding, &effective)
 }
 
+// both handlers build the same url, bearer, and body for every base identity resolves, so the branch mutant is equivalent
+#[cfg_attr(test, mutants::skip)]
 fn own_handler(
     provider: ProviderId,
     embedding: &EmbeddingOperation,

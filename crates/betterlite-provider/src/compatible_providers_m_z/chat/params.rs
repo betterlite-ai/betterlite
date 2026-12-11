@@ -165,6 +165,13 @@ pub(super) fn map(
             .map_err(rejected)?;
         return convert(mapped);
     }
+    if provider == ProviderId::Zai {
+        return copy_supported(
+            &listed.standard,
+            ZaiChatConfig::supported_params(reasoning, model),
+            CompletionTokenRename::Keep,
+        );
+    }
     let parent = OpenAiConfig {
         family: ConfigFamily::Other,
         api_key: None,

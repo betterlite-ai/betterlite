@@ -50,6 +50,12 @@ fn model_catalog(capability: bool) -> Arc<ModelCatalog> {
     Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap())
 }
 
+fn reasoning_catalog() -> Arc<ModelCatalog> {
+    let source =
+        r#"{"zai/glm-4":{"litellm_provider":"zai","mode":"chat","supports_reasoning":true}}"#;
+    Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap())
+}
+
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
@@ -478,6 +484,10 @@ fn zai_keeps_cache_control() {
     let properties = object(&parameters["properties"]);
     let property = object(&properties["a"]);
     assert!(!property.contains_key("pattern"));
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer zai-key"
+    );
 }
 
 #[test]
@@ -765,4 +775,195 @@ fn sail_global_drop_params_drops_an_unknown_tier() {
         false,
     );
     assert!(body(&prepared).get("service_tier").is_none());
+}
+
+#[test]
+fn zai_thinking_follows_the_catalog_capability() {
+    let params = r#"{"model":"glm-4","api_base":"https://zai.test/v1","api_key":"zai-key"}"#;
+    let request = r#"{"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}"#;
+    let bare = deployment("", &[], params);
+    let error = chat_error("zai", &bare, request);
+    assert!(matches!(error, OperationError::Parameters { .. }));
+    let reasoned = deployment_with_catalog("", &[], params, reasoning_catalog());
+    let prepared = chat("zai", &reasoned, request, false);
+    let prepared_body = body(&prepared);
+    let thinking = object(&prepared_body["thinking"]);
+    assert_eq!(
+        thinking.get("type"),
+        Some(&Json::Text(String::from("enabled")))
+    );
+}
+
+#[test]
+fn an_explicit_content_type_is_not_replaced() {
+    let lowercase = deployment(
+        "litellm_settings:\n  headers:\n    content-type: text/lower\n",
+        &[],
+        r#"{"model":"nadir-model"}"#,
+    );
+    let prepared = chat(
+        "nadir",
+        &lowercase,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.headers.get("content-type").unwrap(),
+        "text/lower"
+    );
+    let uppercase = deployment(
+        "litellm_settings:\n  headers:\n    Content-Type: text/upper\n",
+        &[],
+        r#"{"model":"nadir-model"}"#,
+    );
+    let prepared = chat(
+        "nadir",
+        &uppercase,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.headers.get("Content-Type").unwrap(),
+        "text/upper"
+    );
+}
+
+#[test]
+fn each_chat_host_appends_its_own_endpoint() {
+    let maritalk = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1/"}"#,
+    );
+    let prepared = chat(
+        "maritalk",
+        &maritalk,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://mock.test/v1//chat/completions"
+    );
+    let moonshot = deployment(
+        "",
+        &[],
+        r#"{"model":"kimi","api_base":"https://moonshot.test/v1/","api_key":"moonshot-key"}"#,
+    );
+    let prepared = chat(
+        "moonshot",
+        &moonshot,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://moonshot.test/v1//chat/completions"
+    );
+    let ovhcloud = deployment(
+        "",
+        &[("OVHCLOUD_API_KEY", "environment-key")],
+        r#"{"model":"ovh-model","api_base":"https://ovh.test/v1/"}"#,
+    );
+    let prepared = chat(
+        "ovhcloud",
+        &ovhcloud,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://ovh.test/v1/chat/completions"
+    );
+    let sail = deployment(
+        "",
+        &[("SAIL_API_KEY", "environment-key")],
+        r#"{"model":"sail-model","api_base":"https://sail.test/v1/chat/completions"}"#,
+    );
+    let prepared = chat(
+        "sail",
+        &sail,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://sail.test/v1/chat/completions"
+    );
+    let empty_config_base = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n  api_base: \"\"\n",
+        &[],
+        r#"{"model":"ovh-model"}"#,
+    );
+    let prepared = chat(
+        "ovhcloud",
+        &empty_config_base,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+    );
+}
+
+#[test]
+fn embedding_hosts_resolve_chat_and_embedding_identity_separately() {
+    let chat_deployment = deployment(
+        "litellm_settings:\n  api_base: https://global.test/v1\n",
+        &[("SAMBANOVA_API_BASE", "https://env.test/v1")],
+        r#"{"model":"llama"}"#,
+    );
+    let prepared = chat(
+        "sambanova",
+        &chat_deployment,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://env.test/v1/chat/completions"
+    );
+    let embedding_deployment = deployment(
+        "litellm_settings:\n  api_base: https://global.test/v1\n",
+        &[("NEBIUS_API_BASE", "https://env.test/v1")],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding(
+        "nebius",
+        &embedding_deployment,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://global.test/v1/embeddings"
+    );
+}
+
+#[test]
+fn a_global_api_key_is_the_last_fallback_for_a_known_host() {
+    let selected = deployment(
+        "litellm_settings:\n  api_key: global-key\n",
+        &[],
+        r#"{"model":"nebius-model","api_base":"https://nebius.test/v1"}"#,
+    );
+    let prepared = chat(
+        "nebius",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"temperature":0.5,"seed":7}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer global-key"
+    );
+    let prepared_body = body(&prepared);
+    assert_eq!(
+        prepared_body.get("temperature"),
+        Some(&serde_json::from_str::<Json>("0.5").unwrap())
+    );
+    assert_eq!(
+        prepared_body.get("seed"),
+        Some(&serde_json::from_str::<Json>("7").unwrap())
+    );
 }

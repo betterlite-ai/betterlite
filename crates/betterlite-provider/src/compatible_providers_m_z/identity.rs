@@ -206,7 +206,13 @@ fn standard_resolution(provider: ProviderId, lookup: &Lookup<'_>) -> Resolved {
                 api_base,
                 api_key,
             },
-            &globals(lookup.settings),
+            &GlobalCredentials {
+                api_key: lookup.settings.common.api_key.clone(),
+                api_base: lookup.settings.common.api_base.clone(),
+                xai_key: None,
+                inception_key: None,
+                lemonade_key: None,
+            },
             &lookup.environment,
         )
         .ok()
@@ -253,16 +259,6 @@ const fn is_other_defaults(provider: ProviderId) -> bool {
             | ProviderId::Morph
             | ProviderId::Wandb
     )
-}
-
-fn globals(settings: &Settings) -> GlobalCredentials {
-    GlobalCredentials {
-        api_key: settings.common.api_key.clone(),
-        api_base: settings.common.api_base.clone(),
-        xai_key: None,
-        inception_key: None,
-        lemonade_key: None,
-    }
 }
 
 fn base_of(lookup: &Lookup<'_>, variable: &str, default_base: &str) -> String {
