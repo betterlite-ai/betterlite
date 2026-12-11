@@ -899,7 +899,7 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call(
     let app = params_chat_application(address, ", reasoning_effort: low").await;
     let body = requested.map_or_else(
         || String::from(r#"{"model":"effort-model","messages":[{"role":"user","content":"hi"}]}"#),
-        |value| format!(r#"{{"model":"effort-model","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"{value}"}}"#),
+        |value| format!(r#"{{"model":"effort-model","messages":[{{"role":"user","content":"hi"}}],"reasoning_effort":"{value}"}}"#),
     );
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
