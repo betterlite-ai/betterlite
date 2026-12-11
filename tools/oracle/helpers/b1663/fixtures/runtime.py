@@ -1,5 +1,6 @@
 import copy
 import sys
+from http import HTTPStatus
 from types import ModuleType
 from typing import Literal, TypedDict
 
@@ -133,7 +134,7 @@ async def request(value: Input, proxy: Proxy) -> Answer:
     return {
         "status": response.status_code,
         "body": TypeAdapter(JsonValue).validate_json(response.content)
-        if response.status_code < 400
+        if response.status_code < HTTPStatus.BAD_REQUEST
         else None,
         "saved": proxy.proxy_config.saved,
         "reloads": proxy.proxy_config.reloads,

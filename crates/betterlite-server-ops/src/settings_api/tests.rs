@@ -15,6 +15,8 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]
+#[case::prediction("POST", "/cost/predict-cache")]
+#[case::cache_requests("GET", "/cost_optimization/prompt_caching/requests")]
 #[case::semantic_get("GET", "/get/mcp_semantic_filter_settings")]
 #[case::semantic_patch("PATCH", "/update/mcp_semantic_filter_settings")]
 #[case::websearch_get("GET", "/get/websearch_interception_settings")]
