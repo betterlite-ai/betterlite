@@ -41,22 +41,25 @@ pub(super) async fn read(
         .reload_config()
         .await
         .map_err(SettingsUpdateError::from)?;
-    let active = if kind == SearchKind::WebSearch {
-        Some(active(state).await)
-    } else {
-        None
-    };
-    let values = if let Some(registered) = active {
-        websearch_values(&config.values, registered)
-    } else {
-        settings_block(&config.values, kind.setting().as_str())
-            .map_err(SettingsUpdateError::from)?
+    let (values, active_on_this_pod) = match kind {
+        SearchKind::WebSearch => {
+            let registered = active(state).await;
+            (
+                websearch_values(&config.values, registered),
+                Some(registered),
+            )
+        }
+        SearchKind::Semantic | SearchKind::ToolSearch => (
+            settings_block(&config.values, kind.setting().as_str())
+                .map_err(SettingsUpdateError::from)?,
+            None,
+        ),
     };
     let settings = decode_search_settings(&serde_json::to_vec(&values)?, kind)
         .map_err(|error| SearchError::Stored(Box::new(error)))?;
     Ok(SearchResponse {
         settings: settings_with_schema(&settings.record(kind)?),
-        active_on_this_pod: active,
+        active_on_this_pod,
     })
 }
 
