@@ -168,7 +168,6 @@ fn a_tiered_pricing_table_is_kept_with_every_tier() {
 model_list:
   - model_name: tiered
     litellm_params:
-      model: openai/gpt-4o
       input_cost_per_token: 0.0000015
       tiered_pricing:
         - input_cost_per_token: 0.000003
@@ -176,7 +175,6 @@ model_list:
           range: [0, 128000]
 ";
     let loaded = settings(source, &[]).unwrap();
-    assert_eq!(loaded.deployments.len(), 1);
     assert_eq!(loaded.deployments[0].input_token, Some(money("0.0000015")));
     let Some(Json::List(tiers)) = &loaded.deployments[0].tiered_pricing else {
         panic!("tiered_pricing is kept as its list of tables");

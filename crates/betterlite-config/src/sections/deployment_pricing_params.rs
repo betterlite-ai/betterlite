@@ -44,10 +44,10 @@ impl Section for ModelList<String> {
                 let Ok((loose, _ignored)) = parse_view::<ModelList<Json>>(source) else {
                     return Err(strict);
                 };
-                match first_container_path(&loose) {
-                    Some(path) => Err(ConfigError::InvalidScalar { path, value: false }),
-                    None => Err(strict),
-                }
+                first_container_path(&loose).map_or_else(
+                    || Err(strict),
+                    |path| Err(ConfigError::InvalidScalar { path, value: false }),
+                )
             }
         }
     }
