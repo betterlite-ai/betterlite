@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::str::FromStr as _;
 
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
@@ -114,7 +115,8 @@ fn key_fields(
         user_rpm_limit: rpm,
         user_model_max_budget: model_max,
     };
-    let mut map = match fields_json(&fields)? {
+    let text = serde_json::to_string(&fields).map_err(construction_failure)?;
+    let mut map = match serde_json::from_str::<JsonData>(&text).map_err(construction_failure)? {
         JsonData::Object(map) => map,
         JsonData::Null
         | JsonData::Bool(_)
@@ -149,7 +151,8 @@ fn extend(
     fields: &mut BTreeMap<String, JsonData>,
     grants: &TeamGrants,
 ) -> Result<(), Box<AuthFailure>> {
-    match fields_json(grants)? {
+    let text = serde_json::to_string(grants).map_err(construction_failure)?;
+    match serde_json::from_str::<JsonData>(&text).map_err(construction_failure)? {
         JsonData::Object(mut grants) => {
             fields.append(&mut grants);
             Ok(())
@@ -171,12 +174,10 @@ fn is_delegated(result: &BuilderResult) -> bool {
         .is_some_and(|agent| agent.mode == ManagedAgentMode::Delegated)
 }
 
-fn fields_json<T: Serialize>(value: &T) -> Result<JsonData, Box<AuthFailure>> {
-    let text = serde_json::to_string(value).map_err(construction_failure)?;
-    serde_json::from_str(&text).map_err(construction_failure)
-}
-
-fn construction_failure(error: impl std::fmt::Display) -> Box<AuthFailure> {
+fn construction_failure<E>(error: E) -> Box<AuthFailure>
+where
+    E: Display,
+{
     errors::missing(&format!(
         "the resolved JWT identity could not build a virtual key: {error}"
     ))

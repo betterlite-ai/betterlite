@@ -98,8 +98,12 @@ fn compose(state: &Arc<ServerState>) -> Result<Ports, Box<AuthFailure>> {
     Ok(Ports {
         backend: Some(Arc::new(backend)),
         mapping,
+        agents: None,
         verification,
-        ..Ports::default()
+        users: None,
+        projects: None,
+        models: None,
+        budgets: None,
     })
 }
 

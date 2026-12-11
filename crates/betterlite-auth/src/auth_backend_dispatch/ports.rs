@@ -14,8 +14,7 @@ use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_prefetch::rows::CachedProject;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-// The JWT ports keep the failure their implementation raised. An auth failure, expired_key
-// included, reaches the response untouched; an agent identity failure converts through B8646.
+// The JWT ports keep the failure their implementation raised; an agent identity failure converts through B8646.
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum AuthError {
     #[error(transparent)]

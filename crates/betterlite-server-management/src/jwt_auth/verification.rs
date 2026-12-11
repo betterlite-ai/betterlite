@@ -1,10 +1,10 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_backend_dispatch::ports::ClaimsVerification;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_verification::errors::into_proxy_exception;
 use betterlite_auth::jwt_verification::source::PublicKeySource;
 use betterlite_auth::jwt_verification::verifier::JwtVerifier;
@@ -39,7 +39,8 @@ impl Authenticator for JwtAuthentication {
                 .get_oidc_userinfo(presented)
                 .await
                 .map_err(authentication_failure)?;
-            document(&userinfo)?
+            let text = serde_json::to_string(&userinfo).map_err(authentication_failure)?;
+            serde_json::from_str(&text).map_err(authentication_failure)?
         } else {
             self.verifier
                 .auth_jwt(presented, self.source.as_ref())
@@ -83,14 +84,12 @@ impl ClaimsVerification for VerificationPort {
     }
 }
 
-fn authentication_failure(error: impl std::fmt::Display) -> Box<AuthFailure> {
+fn authentication_failure<E>(error: E) -> Box<AuthFailure>
+where
+    E: Display,
+{
     Box::new(AuthFailure::Other {
         message: error.to_string(),
         param: None,
     })
-}
-
-fn document<T: serde::Serialize + ?Sized>(value: &T) -> Result<TypedValue, Box<AuthFailure>> {
-    let text = serde_json::to_string(value).map_err(authentication_failure)?;
-    serde_json::from_str(&text).map_err(authentication_failure)
 }

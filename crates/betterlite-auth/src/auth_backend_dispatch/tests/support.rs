@@ -183,8 +183,8 @@ impl FakeMapping {
             recorder,
             outcome,
             registered: None,
-            sentinel: Arc::new(Mutex::new(None)),
-            identity: Arc::new(Mutex::new(None)),
+            sentinel: Arc::default(),
+            identity: Arc::default(),
         }
     }
 }

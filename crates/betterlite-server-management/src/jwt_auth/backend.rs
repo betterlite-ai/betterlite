@@ -5,52 +5,60 @@ use async_trait::async_trait;
 use betterlite_auth::agent_policy::routes::managed_agent_route_allowed;
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
+use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_backend_dispatch::ports::{
     AGENTS_MISSING, AgentIdentity, AuthBackend, AuthError, AuthenticatedKey, RequestContext,
 };
-use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_user_lookup::roles::RolePermissions;
 use betterlite_auth::jwt_claims::claims::JwtClaims;
-use betterlite_auth::jwt_claims::identity::IdentityClaims as _;
-use betterlite_auth::jwt_claims::orgs::OrgClaims as _;
 use betterlite_auth::jwt_db_teams::ResolvedTeam;
-use betterlite_auth::jwt_keys::agent::{AgentLookup, NoRegisteredAgents};
+use betterlite_auth::jwt_keys::agent::AgentLookup;
 use betterlite_auth::jwt_permissions::role::check_rbac_role;
 use betterlite_auth::jwt_permissions::scope::check_scope_based_access;
 use betterlite_auth::jwt_provisioning::objects::ObjectRequest;
-use betterlite_auth::jwt_provisioning::user_info::{UserInfo, get_user_info};
 use betterlite_auth::jwt_role_claims::rbac::{rbac_role, scopes};
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
-use betterlite_auth::jwt_team_selection::agent::resolve_agent_id;
 use betterlite_config::sections::auth_user_lookup::RbacRole;
 use betterlite_config::sections::jwt_settings::Settings;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 
+use self::requests::{
+    authenticated, autonomous_result, btree_headers, denied, identity_context, requested_model,
+};
 use super::admin::{
     AdminDependencies, AdminInput, AdminTeamAttach, AdminUsers, ClaimIdentitySource, identity_admin,
 };
-use super::identity::{claim_failure, role_failure, selection_failure};
-use super::result::{BuilderResult, user_api_key_auth};
+use super::identity::role_failure;
+use super::result::BuilderResult;
 use super::settings::ClaimSettings;
 use super::team::{TeamRequest, TeamStage};
 use super::verification::Authenticator;
 
+mod requests;
+
 // The identity authorize_jwt resolves before its admin branch, in LiteLLM's read order.
-struct PolicyContext {
-    scopes: Vec<String>,
-    user_id: Option<String>,
-    user_email: Option<String>,
-    valid_user_email: Option<bool>,
-    org_id: Option<String>,
-    end_user_id: Option<String>,
-    team_id: Option<String>,
-    agent_id: Option<String>,
+pub(super) struct PolicyContext {
+    pub(super) scopes: Vec<String>,
+    pub(super) user_id: Option<String>,
+    pub(super) user_email: Option<String>,
+    pub(super) valid_user_email: Option<bool>,
+    pub(super) org_id: Option<String>,
+    pub(super) end_user_id: Option<String>,
+    pub(super) team_id: Option<String>,
+    pub(super) agent_id: Option<String>,
 }
 
-// JWTAuthManager.auth_builder behind B875's port: authenticate, managed identity, policy, admin, then the team stage.
+// The policy result and the request parts both later stages read.
+struct PostPolicy<'a, 'parts> {
+    claims: &'a VerifiedClaims,
+    context: PolicyContext,
+    request: &'a RequestContext<'parts>,
+    headers: BTreeMap<String, String>,
+    token: SecretString,
+    managed: Option<ManagedAgentContext>,
+}
+
+// JWTAuthManager.auth_builder behind B875's port: authenticate, managed identity, policy, then the admin or team result.
 pub struct Backend {
     pub settings: Arc<Settings>,
     pub claims: ClaimSettings,
@@ -82,17 +90,18 @@ impl AuthBackend for Backend {
         }
         let view = self.view(&claims);
         let context = self.policy(&view, managed.as_ref(), &request)?;
-        let headers = btree_headers(request.headers);
-        let admin = self
-            .admin(&claims, &context, &request, &headers, &token)
-            .await?;
-        if let Some(result) = admin {
+        let stage = PostPolicy {
+            claims: &claims,
+            context,
+            request: &request,
+            headers: btree_headers(request.headers),
+            token,
+            managed,
+        };
+        if let Some(result) = self.admin(&stage).await? {
             return authenticated(result);
         }
-        let result = self
-            .team_authorize(&claims, &context, &request, &headers, token, managed)
-            .await?;
-        authenticated(result)
+        authenticated(self.team_authorize(stage).await?)
     }
 }
 
@@ -135,9 +144,7 @@ impl Backend {
             ));
         }
         let Some(agents) = self.agents.as_deref() else {
-            return Err(AuthError::Failure(
-                betterlite_auth::auth_backend_dispatch::errors::missing(AGENTS_MISSING),
-            ));
+            return Err(AuthError::Failure(errors::missing(AGENTS_MISSING)));
         };
         agents.record(agent).await?;
         Ok(())
@@ -174,78 +181,63 @@ impl Backend {
         identity_context(self, view, managed, role, granted)
     }
 
-    async fn admin(
-        &self,
-        claims: &VerifiedClaims,
-        context: &PolicyContext,
-        request: &RequestContext<'_>,
-        headers: &BTreeMap<String, String>,
-        token: &SecretString,
-    ) -> Result<Option<BuilderResult>, AuthError> {
-        let deps = AdminDependencies {
-            settings: &self.settings,
-            attach: self.attach.as_deref(),
-            users: self.users.as_deref(),
-            identity: self.admin_identity.as_deref(),
-            database: self.database,
-        };
+    async fn admin(&self, stage: &PostPolicy<'_, '_>) -> Result<Option<BuilderResult>, AuthError> {
         let input = AdminInput {
-            claims,
-            scopes: &context.scopes,
-            route: request.route,
-            headers,
-            token: token.clone(),
-            user_id: context.user_id.clone(),
-            user_email: context.user_email.clone(),
-            org_id: context.org_id.clone(),
-            agent_id: context.agent_id.clone(),
+            claims: stage.claims,
+            scopes: &stage.context.scopes,
+            route: stage.request.route,
+            headers: &stage.headers,
+            token: stage.token.clone(),
+            user_id: stage.context.user_id.clone(),
+            user_email: stage.context.user_email.clone(),
+            org_id: stage.context.org_id.clone(),
+            agent_id: stage.context.agent_id.clone(),
             team_id_upsert: Some(self.settings.teams.team_id_upsert),
             provisioning: true,
         };
-        identity_admin(input, &deps)
+        identity_admin(input, &self.admin_dependencies())
             .await
             .map_err(AuthError::Failure)
     }
 
-    async fn team_authorize(
-        &self,
-        claims: &VerifiedClaims,
-        context: &PolicyContext,
-        request: &RequestContext<'_>,
-        headers: &BTreeMap<String, String>,
-        token: SecretString,
-        managed: Option<ManagedAgentContext>,
-    ) -> Result<BuilderResult, AuthError> {
-        let facts = RequestFacts {
-            route: request.route.to_owned(),
-            method: request.method.map(str::to_owned),
-            headers: headers.clone(),
-            requested_model: requested_model(request.body).map(str::to_owned),
-        };
-        let identity = ObjectRequest {
-            user_id: context.user_id.clone(),
-            user_email: context.user_email.clone(),
-            org_id: context.org_id.clone(),
-            end_user_id: context.end_user_id.clone(),
-            valid_user_email: context.valid_user_email,
-            ..ObjectRequest::default()
-        };
+    async fn team_authorize(&self, stage: PostPolicy<'_, '_>) -> Result<BuilderResult, AuthError> {
+        let facts = request_facts(stage.request, &stage.headers);
         let input = TeamRequest {
-            claims: claims.as_ref().clone(),
-            identity,
-            team: ResolvedTeam {
-                team_id: context.team_id.clone(),
-                ..ResolvedTeam::default()
+            claims: stage.claims.as_ref().clone(),
+            identity: ObjectRequest {
+                user_id: stage.context.user_id.clone(),
+                user_email: stage.context.user_email.clone(),
+                org_id: stage.context.org_id.clone(),
+                end_user_id: stage.context.end_user_id.clone(),
+                valid_user_email: stage.context.valid_user_email,
+                org_alias: None,
+                team_id: None,
+                user_id_upsert: None,
             },
-            token,
-            agent_id: context.agent_id.clone(),
-            managed,
+            team: ResolvedTeam {
+                team_id: stage.context.team_id.clone(),
+                team: None,
+                membership: None,
+            },
+            token: stage.token,
+            agent_id: stage.context.agent_id.clone(),
+            managed: stage.managed,
             provisioning: Some(self.settings.claims.user_id_upsert),
         };
         self.team
             .authorize(input, &facts)
             .await
             .map_err(AuthError::Failure)
+    }
+
+    fn admin_dependencies(&self) -> AdminDependencies<'_> {
+        AdminDependencies {
+            settings: &self.settings,
+            attach: self.attach.as_deref(),
+            users: self.users.as_deref(),
+            identity: self.admin_identity.as_deref(),
+            database: self.database,
+        }
     }
 
     fn scopes(&self, view: &JwtClaims<'_>) -> Result<Vec<String>, AuthError> {
@@ -257,127 +249,13 @@ impl Backend {
             .map(str::to_owned)
             .collect())
     }
+}
 
-    fn agent_lookup(&self) -> &dyn AgentLookup {
-        self.agent_lookup.as_deref().unwrap_or(&NoRegisteredAgents)
+fn request_facts(request: &RequestContext<'_>, headers: &BTreeMap<String, String>) -> RequestFacts {
+    RequestFacts {
+        route: request.route.to_owned(),
+        method: request.method.map(str::to_owned),
+        headers: headers.clone(),
+        requested_model: requested_model(request.body).map(str::to_owned),
     }
-}
-
-// The ids authorize_jwt reads after the policy checks: object id, user info, org, end user, RBAC overrides and the agent.
-fn identity_context(
-    backend: &Backend,
-    view: &JwtClaims<'_>,
-    managed: Option<&ManagedAgentContext>,
-    role: Option<RbacRole>,
-    granted: Vec<String>,
-) -> Result<PolicyContext, AuthError> {
-    let object_id = view
-        .object_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
-    let info = match managed {
-        Some(agent) => managed_info(agent),
-        None => get_user_info(view).map_err(|error| AuthError::Failure(claim_failure(error)))?,
-    };
-    let org_id = view
-        .org_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
-    let end_user_id = view
-        .end_user_id(None)
-        .map_err(|error| AuthError::Failure(claim_failure(error)))?;
-    let (team_id, user_id) = object_identity(role, object_id, info.user_id);
-    let agent_id = match managed {
-        Some(agent) => Some(agent.agent_id.clone()),
-        None => resolve_agent_id(view, backend.agent_lookup())
-            .map_err(|error| AuthError::Failure(selection_failure(error)))?,
-    };
-    Ok(PolicyContext {
-        scopes: granted,
-        user_id,
-        user_email: info.user_email,
-        valid_user_email: info.valid_user_email,
-        org_id,
-        end_user_id,
-        team_id,
-        agent_id,
-    })
-}
-
-fn authenticated(result: BuilderResult) -> Result<AuthenticatedKey, AuthError> {
-    let user_object = result.user_object.clone();
-    let is_proxy_admin = result.is_proxy_admin;
-    let token = user_api_key_auth(&result).map_err(AuthError::Failure)?;
-    Ok(AuthenticatedKey {
-        token,
-        user_object,
-        is_proxy_admin,
-    })
-}
-
-fn managed_info(agent: &ManagedAgentContext) -> UserInfo {
-    UserInfo {
-        user_id: agent.user_id.clone(),
-        user_email: None,
-        valid_user_email: None,
-    }
-}
-
-// A team-role token asserts its team id, an internal-user token its user id, and an admin token neither.
-fn object_identity(
-    role: Option<RbacRole>,
-    object_id: Option<String>,
-    user_id: Option<String>,
-) -> (Option<String>, Option<String>) {
-    match (role, object_id) {
-        (Some(RbacRole::Team), Some(id)) => (Some(id), user_id),
-        (Some(RbacRole::InternalUser), Some(id)) => (None, Some(id)),
-        (Some(RbacRole::ProxyAdmin | RbacRole::Team | RbacRole::InternalUser) | None, _) => {
-            (None, user_id)
-        }
-    }
-}
-
-fn autonomous_result(
-    token: &SecretString,
-    claims: &VerifiedClaims,
-    agent: &ManagedAgentContext,
-) -> BuilderResult {
-    BuilderResult {
-        is_proxy_admin: false,
-        team_id: None,
-        team_object: None,
-        user_id: None,
-        user_email: None,
-        user_object: None,
-        org_id: None,
-        end_user_id: None,
-        token: token.clone(),
-        team_membership: None,
-        claims: claims.as_ref().clone(),
-        agent_id: Some(agent.agent_id.clone()),
-        managed: Some(agent.clone()),
-    }
-}
-
-fn requested_model(body: &JsonObject) -> Option<&str> {
-    match body.get("model") {
-        Some(Json::Text(model)) => Some(model.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
-}
-
-fn btree_headers(headers: &IndexMap<String, String>) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
-}
-
-fn denied(status: u16, detail: &str) -> AuthError {
-    AuthError::Failure(Box::new(AuthFailure::Http {
-        detail: detail.to_owned(),
-        param: None,
-        status_code: status,
-        invalid_virtual_key: false,
-    }))
 }

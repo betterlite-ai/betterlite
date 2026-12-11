@@ -821,8 +821,7 @@ async fn budget_429_envelope() {
     assert_eq!(exception.message, "over the gpt-4o model budget");
 }
 
-// JWTHandler.auth_jwt raises expired_key with its own type and 401; the dispatch hands that
-// envelope to the response unchanged instead of rebuilding an auth_error around it.
+// JWTHandler.auth_jwt raises expired_key with its own type and 401; the dispatch returns that envelope unchanged.
 #[tokio::test]
 async fn expired_key_envelope_passes_through() {
     let expired = ProxyException::new(ProxyExceptionInit {
@@ -873,8 +872,7 @@ async fn identity_failure_keeps_its_status() {
     assert_eq!(exception.param.as_deref(), Some("None"));
 }
 
-// user_api_key_auth_from_result marks a delegated managed-agent JWT, and admission consumes the
-// proof exactly once.
+// user_api_key_auth_from_result marks a delegated managed-agent JWT, and admission consumes the proof once.
 #[test]
 fn verified_delegation_constructor_consumed_once() {
     let mut delegated = token(&[("user_id", "agent-1")]).verified_delegation();

@@ -1,478 +1,41 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod support;
 
-use async_trait::async_trait;
-use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
-use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
-use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_auth::agent_policy::ManagedAgentMode;
+use betterlite_auth::auth_backend_dispatch::dispatch::dispatch_jwt;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AgentIdentity, AuthBackend, AuthError, AuthenticatedKey, IdentityEvidence, JwtKeyMapping,
-    ModelFacts, ModelRequest, ModelResolver, PendingAutoRegister, Ports, RegistrationIdentity,
-    RequestContext, UserBudgets,
+    AuthBackend, AuthError, JwtKeyMapping, Ports, RequestContext,
 };
-use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
-use betterlite_auth::auth_cache::AuthCacheError;
-use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
-use betterlite_auth::auth_identity::errors::AuthError as IdentityError;
-use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
-use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
-use betterlite_auth::auth_user_lookup::error::UserLookupError;
-use betterlite_auth::auth_user_lookup::roles::RolePermissions;
-use betterlite_auth::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
-use betterlite_auth::identity_grants::records::{IdentityLoadError, ResolvedIdentity, UserQuery};
 use betterlite_auth::jwt_claims::claims::JwtClaims;
-use betterlite_auth::jwt_key_resolution::ports::{
-    KeyCreator, MappingCache, MappingWrite, MappingWriteError, NewKey, NewMapping,
-};
+use betterlite_auth::jwt_key_resolution::ports::{PendingAutoRegister, RegistrationIdentity};
 use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
-use betterlite_auth::jwt_keys::cache::KeyCache;
-use betterlite_auth::jwt_keys::clock::Clock;
-use betterlite_auth::jwt_keys::errors::KeyError;
-use betterlite_auth::jwt_keys::http::FetchError;
-use betterlite_auth::jwt_provisioning::error::ProvisioningError;
-use betterlite_auth::jwt_provisioning::objects::{IdentityReader, ObjectReaders, OrgReader};
-use betterlite_auth::jwt_provisioning::ports::EndUserRead;
-use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
-use betterlite_auth::jwt_verification::settings::JwtVerificationSettings;
-use betterlite_auth::jwt_verification::source::PublicKeySource;
-use betterlite_auth::jwt_verification::userinfo::{UserinfoHttp, UserinfoReply};
-use betterlite_auth::jwt_verification::verifier::JwtVerifier;
-use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::jwt_settings::Settings;
-use betterlite_config::sections::jwt_settings::groups::{ClaimFields, TeamFields};
-use betterlite_config::sections::jwt_settings::records::{OverridePath, RoutingOverride, Selector};
-use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_db::resource_rows::organization::OrganizationTable;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::Deserialize;
 
-use super::backend::Backend;
-use super::identity::resolve_claim_identity;
-use super::mapping::Mapping;
-use super::result::BuilderResult;
+use self::support::{
+    ADMIN_CLAIMS, FakeCache, IdentityAnswer, MAPPED_CLAIMS, MAPPER_CACHE_KEY, NoEndUsers, NoOrgs,
+    OPAQUE, PRESENTED, ROUTE, RecordingAgents, RecordingBackend, RecordingBudgets,
+    RecordingIdentity, RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated,
+    claims_settings, context, dispatch_settings, failing_mapping, jwt_authentication, jwt_backend,
+    jwt_dispatch, jwt_flags, key_view, managed_agent, managed_backend, mapping, override_for,
+    tenant_result, verification_port, verified,
+};
+use super::identity::{ObjectReaders, resolve_claim_identity};
 use super::settings::ClaimSettings;
-use super::team::{TeamRequest, TeamStage};
-use super::verification::{Authenticator, JwtAuthentication, VerificationPort};
-
-const ROUTE: &str = "/v1/chat/completions";
-const PRESENTED: &str = "a.b.c";
-const USER_CLAIMS: &str = r#"{"sub":"user-1","email":"user@example.com"}"#;
-const ADMIN_CLAIMS: &str =
-    r#"{"sub":"admin-1","email":"admin@example.com","scope":"litellm_proxy_admin"}"#;
-const MAPPED_CLAIMS: &str = r#"{"sub":"user-1","role":"admin"}"#;
-const MAPPER_CACHE_KEY: &str = "jwt_key_mapping:role:admin";
-
-fn claims_settings() -> Settings {
-    Settings {
-        claims: ClaimFields {
-            user_id_jwt_field: Some("sub".to_owned()),
-            user_email_jwt_field: Some("email".to_owned()),
-            org_id_jwt_field: Some("org_id".to_owned()),
-            ..ClaimFields::default()
-        },
-        teams: TeamFields {
-            team_id_jwt_field: Some("team_id".to_owned()),
-            ..TeamFields::default()
-        },
-        ..Settings::default()
-    }
-}
-
-fn verified(text: &str, settings: &Settings) -> VerifiedClaims {
-    let config = ClaimSettings::from_config(settings);
-    VerifiedClaims::new(
-        serde_json::from_str(text).unwrap(),
-        config.auth,
-        config.trusted_issuers,
-    )
-}
-
-fn jwt_flags() -> AuthModeFlags {
-    AuthModeFlags {
-        enable_jwt_auth: AuthModeSwitch(true),
-        enable_oauth2_auth: AuthModeSwitch(false),
-        enable_oauth2_proxy_auth: AuthModeSwitch(false),
-    }
-}
-
-fn dispatch_settings(mapping_configured: bool) -> DispatchSettings {
-    DispatchSettings {
-        flags: jwt_flags(),
-        mapping_configured,
-        mapping_ttl: 300.0,
-    }
-}
-
-fn jwt_backend(settings: &Settings, claims: VerifiedClaims, team: Arc<dyn TeamStage>) -> Backend {
-    Backend {
-        settings: Arc::new(settings.clone()),
-        claims: ClaimSettings::from_config(settings),
-        authentication: Arc::new(FakeAuthenticator {
-            claims,
-            trusted: false,
-        }),
-        agents: None,
-        agent_lookup: None,
-        team,
-        attach: None,
-        users: None,
-        admin_identity: None,
-        permissions: RolePermissions::default(),
-        database: false,
-    }
-}
-
-fn context<'parts>(
-    headers: &'parts IndexMap<String, String>,
-    query: &'parts JsonObject,
-    body: &'parts JsonObject,
-) -> RequestContext<'parts> {
-    RequestContext {
-        route: ROUTE,
-        method: Some("POST"),
-        headers,
-        query,
-        body,
-    }
-}
-
-fn jwt_dispatch(request: RequestContext<'_>) -> JwtDispatch<'_> {
-    JwtDispatch {
-        token: SecretString::from(PRESENTED.to_owned()),
-        request,
-        database: false,
-    }
-}
-
-fn tenant_result() -> BuilderResult {
-    BuilderResult {
-        is_proxy_admin: false,
-        team_id: Some("team-1".to_owned()),
-        team_object: None,
-        user_id: Some("user-1".to_owned()),
-        user_email: Some("user@example.com".to_owned()),
-        user_object: None,
-        org_id: None,
-        end_user_id: None,
-        token: SecretString::from("resolved-key".to_owned()),
-        team_membership: None,
-        claims: serde_json::from_str(r#"{"sub":"user-1"}"#).unwrap(),
-        agent_id: None,
-        managed: None,
-    }
-}
-
-fn override_for(issuer: &str) -> RoutingOverride {
-    RoutingOverride {
-        iss: Selector::One(issuer.to_owned()),
-        client_id: None,
-        scope: None,
-        aud: None,
-        path: OverridePath::Oauth2,
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ClaimsView {
-    sub: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct KeyView {
-    user_role: String,
-    user_id: Option<String>,
-    user_email: Option<String>,
-    team_id: Option<String>,
-    agent_id: Option<String>,
-    jwt_claims: Option<ClaimsView>,
-}
-
-fn key_view(token: &UserAPIKeyAuth) -> KeyView {
-    let text = serde_json::to_string(token).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-fn authenticated(outcome: Outcome) -> Box<UserAPIKeyAuth> {
-    match outcome {
-        Outcome::Authenticated(token) => token,
-    }
-}
-
-struct FakeAuthenticator {
-    claims: VerifiedClaims,
-    trusted: bool,
-}
-
-#[async_trait]
-impl Authenticator for FakeAuthenticator {
-    async fn authenticate(
-        &self,
-        _token: &SecretString,
-    ) -> Result<VerifiedClaims, Box<AuthFailure>> {
-        Ok(self.claims.clone())
-    }
-
-    fn managed_issuer_trusted(&self, _claims: &VerifiedClaims) -> bool {
-        self.trusted
-    }
-}
-
-struct TeamSeen {
-    user_id: Option<String>,
-    team_id: Option<String>,
-}
-
-struct RecordingTeam {
-    seen: Mutex<Vec<TeamSeen>>,
-    answer: Result<BuilderResult, AuthFailure>,
-}
-
-impl RecordingTeam {
-    fn call_count(&self) -> usize {
-        self.seen.lock().unwrap().len()
-    }
-
-    fn first_team_id(&self) -> Option<String> {
-        self.seen
-            .lock()
-            .unwrap()
-            .first()
-            .and_then(|seen| seen.team_id.clone())
-    }
-
-    fn first_user_id(&self) -> Option<String> {
-        self.seen
-            .lock()
-            .unwrap()
-            .first()
-            .and_then(|seen| seen.user_id.clone())
-    }
-}
-
-#[async_trait]
-impl TeamStage for RecordingTeam {
-    async fn authorize(
-        &self,
-        input: TeamRequest,
-        _request: &RequestFacts,
-    ) -> Result<BuilderResult, Box<AuthFailure>> {
-        self.seen.lock().unwrap().push(TeamSeen {
-            user_id: input.identity.user_id.clone(),
-            team_id: input.team.team_id.clone(),
-        });
-        self.answer.clone().map_err(Box::new)
-    }
-}
-
-#[derive(Default)]
-struct RecordingBackend {
-    calls: AtomicUsize,
-}
-
-impl RecordingBackend {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl AuthBackend for RecordingBackend {
-    async fn jwt(
-        &self,
-        _token: SecretString,
-        _request: RequestContext<'_>,
-    ) -> Result<AuthenticatedKey, AuthError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err(AuthError::Failure(Box::new(AuthFailure::Other {
-            message: "the mapped-key path must not build a JWT identity".to_owned(),
-            param: None,
-        })))
-    }
-}
-
-#[derive(Default)]
-struct RecordingModels {
-    seen: Mutex<Vec<Option<String>>>,
-}
-
-impl RecordingModels {
-    fn seen(&self) -> Vec<Option<String>> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl ModelResolver for RecordingModels {
-    async fn resolve(&self, request: ModelRequest<'_>) -> Result<ModelFacts, AuthFailure> {
-        self.seen
-            .lock()
-            .unwrap()
-            .push(request.team_id.map(str::to_owned));
-        Ok(ModelFacts {
-            label: "gpt-4o".to_owned(),
-            budget_names: vec!["monthly".to_owned()],
-            zero_cost: false,
-        })
-    }
-}
-
-#[derive(Default)]
-struct RecordingBudgets {
-    seen: Mutex<Vec<Vec<String>>>,
-}
-
-impl RecordingBudgets {
-    fn seen(&self) -> Vec<Vec<String>> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl UserBudgets for RecordingBudgets {
-    async fn check(&self, _token: &UserAPIKeyAuth, models: &[String]) -> Result<(), AuthFailure> {
-        self.seen.lock().unwrap().push(models.to_vec());
-        Ok(())
-    }
-}
-
-struct FakeCache {
-    values: BTreeMap<String, String>,
-}
-
-#[async_trait]
-impl MappingCache for FakeCache {
-    async fn get(&self, key: &str) -> Option<String> {
-        self.values.get(key).cloned()
-    }
-
-    async fn set(&self, _key: &str, _value: &str, _ttl: f64) -> Result<(), AuthFailure> {
-        Ok(())
-    }
-
-    async fn delete(&self, _key: &str) -> Result<(), AuthFailure> {
-        Ok(())
-    }
-}
-
-struct NoMappings;
-
-#[async_trait]
-impl JwtMappingSource for NoMappings {
-    async fn find_active_mapping(
-        &self,
-        _filter: &JwtMappingFilter,
-    ) -> Result<Option<JwtMappingRow>, JwtError> {
-        Ok(None)
-    }
-
-    async fn mappings_for_tokens(
-        &self,
-        _hashed_tokens: &[String],
-    ) -> Result<Vec<JwtMappingRow>, JwtError> {
-        Ok(Vec::new())
-    }
-}
-
-struct RevokedResolver {
-    failure: AuthFailure,
-}
-
-#[async_trait]
-impl MasterKeyResolver for RevokedResolver {
-    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
-        Err(self.failure.clone())
-    }
-}
-
-struct FailingKeys {
-    failure: AuthFailure,
-}
-
-#[async_trait]
-impl KeyCreator for FailingKeys {
-    async fn create(&self, _request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
-        Err(self.failure.clone())
-    }
-}
-
-struct NoKeys;
-
-#[async_trait]
-impl KeyCreator for NoKeys {
-    async fn create(&self, _request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
-        Err(AuthFailure::Other {
-            message: "the mapped-key path must not create a key".to_owned(),
-            param: None,
-        })
-    }
-}
-
-struct NoWrites;
-
-#[async_trait]
-impl MappingWrite for NoWrites {
-    async fn create(&self, _mapping: NewMapping<'_>) -> Result<(), MappingWriteError> {
-        Err(MappingWriteError::message(
-            "the test never writes a mapping".to_owned(),
-        ))
-    }
-
-    async fn delete_key(&self, _token_hash: &str) -> Result<(), MappingWriteError> {
-        Ok(())
-    }
-}
-
-fn mapping(settings: &Settings, cache: FakeCache, identity: AuthFailure) -> Mapping {
-    Mapping {
-        settings: Arc::new(settings.clone()),
-        source: Some(Arc::new(NoMappings)),
-        cache: Arc::new(cache),
-        identity: Arc::new(RevokedResolver { failure: identity }),
-        keys: Arc::new(NoKeys),
-        mappings: Arc::new(NoWrites),
-    }
-}
-
-fn failing_mapping(settings: Settings, creation: AuthFailure) -> Mapping {
-    Mapping {
-        settings: Arc::new(settings),
-        source: Some(Arc::new(NoMappings)),
-        cache: Arc::new(FakeCache {
-            values: BTreeMap::new(),
-        }),
-        identity: Arc::new(RevokedResolver {
-            failure: AuthFailure::Other {
-                message: "the test never resolves a key".to_owned(),
-                param: None,
-            },
-        }),
-        keys: Arc::new(FailingKeys {
-            failure: creation.clone(),
-        }),
-        mappings: Arc::new(NoWrites),
-    }
-}
+use super::verification::Authenticator;
 
 // auth_builder's standard path: the verified claim identity reaches the key the team stage resolved.
 #[tokio::test]
 async fn verified_jwt_request() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
     let backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team.clone());
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -509,14 +72,17 @@ async fn tenant_denied_no_dispatch() {
         status_code: 403,
         invalid_virtual_key: false,
     };
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Err(denial.clone()),
-    });
+    let team = Arc::new(RecordingTeam::new(Err(denial.clone())));
     let backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team.clone());
     let ports = Ports {
         backend: Some(Arc::new(backend)),
-        ..Ports::default()
+        mapping: None,
+        agents: None,
+        verification: None,
+        users: None,
+        projects: None,
+        models: None,
+        budgets: None,
     };
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -534,18 +100,19 @@ async fn tenant_denied_no_dispatch() {
 #[tokio::test]
 async fn jwt_common_budget_check() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
     let backend = jwt_backend(&settings, verified(USER_CLAIMS, &settings), team);
     let models = Arc::new(RecordingModels::default());
     let budgets = Arc::new(RecordingBudgets::default());
     let ports = Ports {
         backend: Some(Arc::new(backend)),
+        mapping: None,
+        agents: None,
+        verification: None,
+        users: None,
+        projects: None,
         models: Some(Arc::clone(&models)),
         budgets: Some(Arc::clone(&budgets)),
-        ..Ports::default()
     };
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -572,19 +139,21 @@ async fn jwt_mapped_key_revoked() {
         status_code: 401,
         invalid_virtual_key: true,
     };
-    let cache = FakeCache {
-        values: BTreeMap::from([(MAPPER_CACHE_KEY.to_owned(), "hashed-token".to_owned())]),
-    };
-    let mapping = mapping(&settings, cache, revoked.clone());
+    let cache = FakeCache::new(BTreeMap::from([(
+        MAPPER_CACHE_KEY.to_owned(),
+        "hashed-token".to_owned(),
+    )]));
+    let key_mapping = mapping(&settings, cache, revoked.clone());
     let recorder = Arc::new(RecordingBackend::default());
     let ports = Ports {
         backend: Some(Arc::clone(&recorder)),
-        mapping: Some(Arc::new(mapping)),
-        verification: Some(Arc::new(VerificationPort(Arc::new(FakeAuthenticator {
-            claims: verified(MAPPED_CLAIMS, &settings),
-            trusted: false,
-        })))),
-        ..Ports::default()
+        mapping: Some(Arc::new(key_mapping)),
+        agents: None,
+        verification: Some(verification_port(verified(MAPPED_CLAIMS, &settings))),
+        users: None,
+        projects: None,
+        models: None,
+        budgets: None,
     };
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -630,7 +199,7 @@ async fn registration_error() {
         status_code: 500,
         invalid_virtual_key: false,
     };
-    let mapping = failing_mapping(settings, creation.clone());
+    let key_mapping = failing_mapping(&settings, creation.clone());
     let pending = PendingAutoRegister {
         claim_field: "role".to_owned(),
         claim_value: "engineer".to_owned(),
@@ -644,7 +213,7 @@ async fn registration_error() {
         end_user_id: None,
         agent_id: None,
     };
-    let error = mapping
+    let error = key_mapping
         .register_after_policy(&pending, identity)
         .await
         .unwrap_err();
@@ -659,17 +228,20 @@ async fn registration_error() {
 async fn native_license_checks_and_paid_tier_quotas_are_absent_the_mit_behavior_is_ava() {
     let mut settings = claims_settings();
     settings.routes.admin_allowed_routes = vec!["openai_routes".to_owned()];
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Err(AuthFailure::Other {
-            message: "an admin never reaches the team stage".to_owned(),
-            param: None,
-        }),
-    });
+    let team = Arc::new(RecordingTeam::new(Err(AuthFailure::Other {
+        message: "an admin never reaches the team stage".to_owned(),
+        param: None,
+    })));
     let backend = jwt_backend(&settings, verified(ADMIN_CLAIMS, &settings), team.clone());
     let ports = Ports {
         backend: Some(Arc::new(backend)),
-        ..Ports::default()
+        mapping: None,
+        agents: None,
+        verification: None,
+        users: None,
+        projects: None,
+        models: None,
+        budgets: None,
     };
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -695,14 +267,10 @@ async fn opaque_token_reads_the_oidc_userinfo_document() {
     let authentication = jwt_authentication(&settings, None, None, true);
     let token = SecretString::from(OPAQUE.to_owned());
     let claims = authentication.authenticate(&token).await.unwrap();
-    assert_eq!(
-        claims
-            .as_ref()
-            .json
-            .get("sub")
-            .and_then(serde_json::Value::as_str),
-        Some("user-1")
-    );
+    let Some(sub) = claims.as_ref().json.get("sub") else {
+        panic!("the userinfo document must carry sub");
+    };
+    assert_eq!(sub.as_str(), Some("user-1"));
 }
 
 // authenticate_jwt decodes a JWT even with a UserInfo endpoint configured when the option is off.
@@ -752,101 +320,6 @@ fn managed_issuer_trust_requires_the_configured_issuer_and_audience() {
     );
 }
 
-const OPAQUE: &str = "opaque-token";
-
-struct MemoryCache;
-
-#[async_trait]
-impl KeyCache for MemoryCache {
-    async fn read_value(&self, _key: &str) -> Result<Option<Json>, AuthCacheError> {
-        Ok(None)
-    }
-
-    async fn write_value(
-        &self,
-        _key: &str,
-        _value: &Json,
-        _ttl_seconds: f64,
-    ) -> Result<(), AuthCacheError> {
-        Ok(())
-    }
-}
-
-struct UserinfoDocument;
-
-#[async_trait]
-impl UserinfoHttp for UserinfoDocument {
-    async fn get(
-        &self,
-        _url: &str,
-        _authorization: &str,
-        _accept: &str,
-    ) -> Result<UserinfoReply, FetchError> {
-        Ok(UserinfoReply {
-            status: 200,
-            body: br#"{"sub":"user-1","email":"user@example.com"}"#.to_vec(),
-        })
-    }
-
-    fn close(&self) {}
-}
-
-struct FrozenClock;
-
-#[async_trait]
-impl Clock for FrozenClock {
-    fn now(&self) -> f64 {
-        1_700_000_000.0
-    }
-
-    async fn sleep(&self, _delay: Duration) {}
-}
-
-struct UnusedSource;
-
-#[async_trait]
-impl PublicKeySource for UnusedSource {
-    async fn resolve_public_key(&self, _kid: Option<&str>) -> Result<Json, KeyError> {
-        Err(KeyError::Unreachable {
-            message: "the test never fetches a key".to_owned(),
-        })
-    }
-
-    async fn resolve_keys_for_url(
-        &self,
-        _jwks_url: &str,
-        _kid: Option<&str>,
-    ) -> Result<Json, KeyError> {
-        Err(KeyError::Unreachable {
-            message: "the test never fetches a key".to_owned(),
-        })
-    }
-}
-
-fn jwt_authentication(
-    settings: &Settings,
-    issuer: Option<&str>,
-    audience: Option<&str>,
-    oidc_userinfo_enabled: bool,
-) -> JwtAuthentication {
-    let claims = ClaimSettings::from_config(settings);
-    JwtAuthentication {
-        verifier: Arc::new(JwtVerifier::new(
-            Arc::new(JwtVerificationSettings {
-                audience: audience.map(str::to_owned),
-                issuer: issuer.map(str::to_owned),
-                jwt: settings.clone(),
-            }),
-            Arc::new(MemoryCache),
-            Arc::new(UserinfoDocument),
-            Arc::new(FrozenClock),
-        )),
-        source: Arc::new(UnusedSource),
-        settings: claims,
-        oidc_userinfo_enabled,
-    }
-}
-
 // _resolve_claim_identity keeps the canonical id the reader returned, not the id the token named.
 #[tokio::test]
 async fn claim_identity_uses_the_canonical_user_id() {
@@ -858,12 +331,12 @@ async fn claim_identity_uses_the_canonical_user_id() {
         settings: &claim_settings.auth,
         trusted_issuers: &claim_settings.trusted_issuers,
     };
-    let identity_reader = Arc::new(RecordingIdentity {
-        seen: Mutex::new(None),
-    });
+    let identity_reader = Arc::new(RecordingIdentity::new(IdentityAnswer::Canonical(
+        "canonical-1".to_owned(),
+    )));
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::clone(&identity_reader) as Arc<dyn IdentityReader>,
+        identity: Arc::clone(&identity_reader),
         end_users: Arc::new(NoEndUsers),
     };
     let identity = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -873,7 +346,7 @@ async fn claim_identity_uses_the_canonical_user_id() {
     assert!(identity.user_object.is_none());
     assert!(identity.agent_id.is_none());
     assert_eq!(
-        identity_reader.seen.lock().unwrap().clone(),
+        identity_reader.seen(),
         Some(SeenQuery {
             user_id: Some("user-1".to_owned()),
             user_email: Some("user@example.com".to_owned()),
@@ -895,9 +368,7 @@ async fn claim_identity_denies_a_disallowed_email_domain() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(RecordingIdentity {
-            seen: Mutex::new(None),
-        }),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Empty)),
         end_users: Arc::new(NoEndUsers),
     };
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -929,7 +400,7 @@ async fn claim_identity_keeps_its_typed_claim_failure() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(EmptyIdentity),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Empty)),
         end_users: Arc::new(NoEndUsers),
     };
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -959,7 +430,7 @@ async fn claim_identity_keeps_its_typed_role_failure() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(EmptyIdentity),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Empty)),
         end_users: Arc::new(NoEndUsers),
     };
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -986,7 +457,7 @@ async fn claim_identity_keeps_its_typed_selection_failure() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(EmptyIdentity),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Empty)),
         end_users: Arc::new(NoEndUsers),
     };
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -1013,7 +484,7 @@ async fn claim_identity_keeps_the_admin_id_when_the_user_is_gone() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(GoneIdentity),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Gone)),
         end_users: Arc::new(NoEndUsers),
     };
     let identity = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -1035,7 +506,7 @@ async fn claim_identity_refuses_a_gone_user_for_a_non_admin() {
     };
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::new(GoneIdentity),
+        identity: Arc::new(RecordingIdentity::new(IdentityAnswer::Gone)),
         end_users: Arc::new(NoEndUsers),
     };
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
@@ -1050,164 +521,14 @@ async fn claim_identity_refuses_a_gone_user_for_a_non_admin() {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct SeenQuery {
-    user_id: Option<String>,
-    user_email: Option<String>,
-    upsert: bool,
-}
-
-struct RecordingIdentity {
-    seen: Mutex<Option<SeenQuery>>,
-}
-
-#[async_trait]
-impl IdentityReader for RecordingIdentity {
-    async fn read_identity(
-        &self,
-        query: &UserQuery,
-        _team_id: Option<&str>,
-    ) -> Result<ResolvedIdentity, IdentityLoadError> {
-        *self.seen.lock().unwrap() = Some(SeenQuery {
-            user_id: query.user_id.clone(),
-            user_email: query.user_email.clone(),
-            upsert: query.upsert,
-        });
-        Ok(ResolvedIdentity {
-            user: None,
-            membership: None,
-            effective_user_id: Some("canonical-1".to_owned()),
-        })
-    }
-}
-
-struct GoneIdentity;
-
-#[async_trait]
-impl IdentityReader for GoneIdentity {
-    async fn read_identity(
-        &self,
-        _query: &UserQuery,
-        _team_id: Option<&str>,
-    ) -> Result<ResolvedIdentity, IdentityLoadError> {
-        Err(IdentityLoadError::User(Box::new(
-            UserLookupError::NotFound(IdentityError::UserNotFound {
-                user_id: "user-1".to_owned(),
-            }),
-        )))
-    }
-}
-
-struct EmptyIdentity;
-
-#[async_trait]
-impl IdentityReader for EmptyIdentity {
-    async fn read_identity(
-        &self,
-        _query: &UserQuery,
-        _team_id: Option<&str>,
-    ) -> Result<ResolvedIdentity, IdentityLoadError> {
-        Ok(ResolvedIdentity {
-            user: None,
-            membership: None,
-            effective_user_id: None,
-        })
-    }
-}
-
-struct NoOrgs;
-
-#[async_trait]
-impl OrgReader for NoOrgs {
-    async fn by_id(&self, _org_id: &str) -> Result<Option<OrganizationTable>, ProvisioningError> {
-        Ok(None)
-    }
-
-    async fn by_alias(
-        &self,
-        _org_alias: &str,
-    ) -> Result<Option<OrganizationTable>, ProvisioningError> {
-        Ok(None)
-    }
-}
-
-struct NoEndUsers;
-
-#[async_trait]
-impl EndUserRead for NoEndUsers {
-    async fn get_end_user_object(
-        &self,
-        _request: &EndUserRequest<'_>,
-    ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
-        Ok(None)
-    }
-}
-
-struct RecordingAgents {
-    answer: Option<ManagedAgentContext>,
-    recorded: AtomicUsize,
-}
-
-impl RecordingAgents {
-    fn recorded(&self) -> usize {
-        self.recorded.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl AgentIdentity for RecordingAgents {
-    async fn resolve(
-        &self,
-        _claims: &VerifiedClaims,
-    ) -> Result<Option<ManagedAgentContext>, AuthError> {
-        Ok(self.answer.clone())
-    }
-
-    async fn record(&self, _agent: &ManagedAgentContext) -> Result<IdentityEvidence, AuthError> {
-        self.recorded.fetch_add(1, Ordering::SeqCst);
-        Ok(IdentityEvidence)
-    }
-}
-
-fn managed_agent(mode: ManagedAgentMode) -> ManagedAgentContext {
-    ManagedAgentContext {
-        agent_id: "agent-1".to_owned(),
-        binding_revision: None,
-        mode,
-        user_id: Some("agent-owner".to_owned()),
-        subject_oid: None,
-    }
-}
-
-fn managed_backend(
-    settings: &Settings,
-    claims: VerifiedClaims,
-    trusted: bool,
-    agents: Arc<RecordingAgents>,
-    team: Arc<RecordingTeam>,
-) -> Backend {
-    let authenticator_claims = claims.clone();
-    let mut backend = jwt_backend(settings, claims, team);
-    backend.authentication = Arc::new(FakeAuthenticator {
-        claims: authenticator_claims,
-        trusted,
-    });
-    backend.agents = Some(agents as Arc<dyn AgentIdentity>);
-    backend
-}
-
 // authenticate_jwt's managed branch refuses an issuer the proxy's settings do not trust, before any evidence write.
 #[tokio::test]
 async fn managed_agent_requires_a_trusted_issuer() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
-    let agents = Arc::new(RecordingAgents {
-        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
-        recorded: AtomicUsize::new(0),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
+        ManagedAgentMode::Delegated,
+    ))));
     let backend = managed_backend(
         &settings,
         verified(USER_CLAIMS, &settings),
@@ -1252,14 +573,10 @@ async fn managed_agent_requires_a_trusted_issuer() {
 #[tokio::test]
 async fn managed_agent_route_is_admitted() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
-    let agents = Arc::new(RecordingAgents {
-        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
-        recorded: AtomicUsize::new(0),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
+        ManagedAgentMode::Delegated,
+    ))));
     let backend = managed_backend(
         &settings,
         verified(USER_CLAIMS, &settings),
@@ -1287,14 +604,10 @@ async fn managed_agent_route_is_admitted() {
 #[tokio::test]
 async fn managed_agent_route_is_refused() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
-    let agents = Arc::new(RecordingAgents {
-        answer: Some(managed_agent(ManagedAgentMode::Delegated)),
-        recorded: AtomicUsize::new(0),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
+        ManagedAgentMode::Delegated,
+    ))));
     let backend = managed_backend(
         &settings,
         verified(USER_CLAIMS, &settings),
@@ -1343,14 +656,10 @@ async fn managed_agent_route_is_refused() {
 #[tokio::test]
 async fn autonomous_managed_agent_skips_the_team_stage() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
-    let agents = Arc::new(RecordingAgents {
-        answer: Some(managed_agent(ManagedAgentMode::Autonomous)),
-        recorded: AtomicUsize::new(0),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(Some(managed_agent(
+        ManagedAgentMode::Autonomous,
+    ))));
     let backend = managed_backend(
         &settings,
         verified(USER_CLAIMS, &settings),
@@ -1379,14 +688,8 @@ async fn autonomous_managed_agent_skips_the_team_stage() {
 #[tokio::test]
 async fn unmanaged_jwt_skips_the_agent_port() {
     let settings = claims_settings();
-    let team = Arc::new(RecordingTeam {
-        seen: Mutex::new(Vec::new()),
-        answer: Ok(tenant_result()),
-    });
-    let agents = Arc::new(RecordingAgents {
-        answer: None,
-        recorded: AtomicUsize::new(0),
-    });
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let agents = Arc::new(RecordingAgents::new(None));
     let backend = managed_backend(
         &settings,
         verified(USER_CLAIMS, &settings),

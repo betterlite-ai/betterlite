@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -58,7 +59,10 @@ pub async fn resolve_claim_identity(
         user_email: info.user_email.clone(),
         valid_user_email: info.valid_user_email,
         user_id_upsert: Some(false),
-        ..ObjectRequest::default()
+        org_id: None,
+        org_alias: None,
+        end_user_id: None,
+        team_id: None,
     };
     let reads = ObjectReads {
         orgs: readers.orgs.as_ref(),
@@ -93,7 +97,10 @@ pub(crate) fn claim_failure(error: ClaimError) -> Box<AuthFailure> {
     })
 }
 
-pub(crate) fn role_failure(error: impl std::fmt::Display) -> Box<AuthFailure> {
+pub(crate) fn role_failure<E>(error: E) -> Box<AuthFailure>
+where
+    E: Display,
+{
     Box::new(AuthFailure::Other {
         message: error.to_string(),
         param: None,
