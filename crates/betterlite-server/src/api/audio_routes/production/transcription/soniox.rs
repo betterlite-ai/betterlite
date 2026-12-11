@@ -6,7 +6,7 @@ use betterlite_core::api::soniox::remote::transport::TokioSleeper;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
-use betterlite_core::api::transcription_call::target::InjectedTranscription;
+use betterlite_core::api::transcription_call::target::{InjectedTranscription, TranscriptionInput};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
@@ -40,6 +40,15 @@ pub(super) async fn soniox(
         timeout: input.timeout,
         atranscription: input.atranscription,
     };
+    let response = transcribe(server, &call, input).await?;
+    Ok(TranscriptionAnswer::Reply(Box::new(reply(response))))
+}
+
+async fn transcribe(
+    server: &ServerTranscription<'_>,
+    call: &PipelineCall<'_>,
+    input: &TranscriptionInput<'_>,
+) -> Result<SonioxTranscriptionResponse, DispatchFailure> {
     let sleeper = TokioSleeper;
     let pipeline = SonioxPipeline {
         provider: &server.state.shared.client,
@@ -65,10 +74,10 @@ pub(super) async fn soniox(
             response: &mut response,
             logger: &mut log,
         };
-        pipeline.transcribe::<ProxiedClient>(&call, target, None)
+        pipeline.transcribe::<ProxiedClient>(call, target, None)
     };
     job.await.map_err(|source| soniox_failure(&source))?;
-    Ok(TranscriptionAnswer::Reply(Box::new(reply(response))))
+    Ok(response)
 }
 
 fn reply(response: SonioxTranscriptionResponse) -> TranscriptionProviderReply {
