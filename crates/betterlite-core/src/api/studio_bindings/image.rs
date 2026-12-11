@@ -2,20 +2,18 @@ use std::collections::BTreeMap;
 
 use betterlite_prompts::arguments::json::Object;
 use betterlite_tokenizer::image::header::image_type;
-use http::header::{HeaderMap, HeaderName, HeaderValue};
-use secrecy::{ExposeSecret as _, SecretString};
+use http::header::HeaderMap;
+use secrecy::SecretString;
 
 use crate::api::image_input_options::mime::mime_for_image_type;
 
 use super::StudioBindingError;
+use super::headers::header_map;
 
 pub type ImageParams = Object;
 
 // The MIME reader a B998/B999 adapter calls; core injects B1120's header sniff as this callback.
 pub type MimeOf<'mime> = &'mime dyn Fn(&[u8]) -> &'static str;
-
-// The one header the Studio image leaves fill with the API key; the transport must not print it.
-const CREDENTIAL_HEADERS: [&str; 1] = ["x-goog-api-key"];
 
 // The wire request the Studio image leaves build: LiteLLM's URL, validation headers and JSON body.
 #[derive(Clone, Debug)]
@@ -28,28 +26,7 @@ pub struct NativeImageCall {
 impl NativeImageCall {
     // The transport's map; a credential header is marked sensitive so no client or log writes it out.
     pub fn header_map(&self) -> Result<HeaderMap, StudioBindingError> {
-        let mut headers = HeaderMap::with_capacity(self.headers.len());
-        for (name, value) in &self.headers {
-            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
-                StudioBindingError::Request {
-                    source: Box::new(http::Error::from(source)),
-                }
-            })?;
-            let mut header_value =
-                HeaderValue::from_str(value.expose_secret()).map_err(|source| {
-                    StudioBindingError::Request {
-                        source: Box::new(http::Error::from(source)),
-                    }
-                })?;
-            if CREDENTIAL_HEADERS
-                .iter()
-                .any(|credential| name.eq_ignore_ascii_case(credential))
-            {
-                header_value.set_sensitive(true);
-            }
-            headers.insert(header_name, header_value);
-        }
-        Ok(headers)
+        header_map(&self.headers)
     }
 }
 

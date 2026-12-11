@@ -1,4 +1,5 @@
 pub mod error;
+pub mod headers;
 pub mod image;
 
 pub use error::{StudioBindingError, UnbuiltOperation};
