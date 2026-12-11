@@ -749,3 +749,20 @@ fn sambanova_tools_follow_the_catalog_capability() {
     let error = chat_error("sambanova", &unsupported, request);
     assert!(matches!(error, OperationError::Parameters { .. }));
 }
+
+#[test]
+fn sail_global_drop_params_drops_an_unknown_tier() {
+    let mut selected = deployment(
+        "",
+        &[],
+        r#"{"model":"sail-model","api_base":"https://sail.test/v1","api_key":"sail-key"}"#,
+    );
+    selected.global_drop_params = true;
+    let prepared = chat(
+        "sail",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"service_tier":"bogus"}"#,
+        false,
+    );
+    assert!(body(&prepared).get("service_tier").is_none());
+}
