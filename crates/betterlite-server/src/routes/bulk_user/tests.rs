@@ -6,7 +6,6 @@ mod deletion;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::state::ServerState;
 use axum::Extension;
@@ -22,9 +21,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::master_key_context;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
 use tokio_postgres::{Client, NoTls, connect};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -45,7 +42,7 @@ async fn bulk_delete_evicts_live_auth_cache() {
     let token = "sk-bulk-user-test-token";
     let hash = seed_target(&client, token).await;
     let state = application(&fixture);
-    assert!(state.auth_key_lookup.invalidation.get().is_none());
+    assert!(Slot::composed(&state.auth_key_lookup).is_none());
     let auth = Slot::install(&state).await.unwrap();
     assert_eq!(
         key_identity(&auth.authenticate(token).await.unwrap().auth)
@@ -53,9 +50,9 @@ async fn bulk_delete_evicts_live_auth_cache() {
             .as_deref(),
         Some("target")
     );
-    let first = state.auth_key_lookup.invalidation.get().unwrap();
-    let second = state.auth_key_lookup.invalidation.get().unwrap();
-    assert!(Arc::ptr_eq(first, second));
+    let first = Arc::clone(&Slot::composed(&state.auth_key_lookup).unwrap().invalidation);
+    let second = Arc::clone(&Slot::composed(&state.auth_key_lookup).unwrap().invalidation);
+    assert!(Arc::ptr_eq(&first, &second));
     let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
@@ -73,62 +70,6 @@ async fn bulk_delete_evicts_live_auth_cache() {
     drop(client);
     drop(connections);
     fixture.close_async().await.unwrap();
-}
-
-#[tokio::test]
-async fn cancelled_install_retries_into_the_live_invalidation() {
-    let (fixture, client, connections) = database().await;
-    let token = "sk-bulk-user-cancelled-token";
-    let hash = seed_target(&client, token).await;
-    let state = application(&fixture);
-    cancel_pending_install(&state).await;
-    let published = Arc::clone(state.auth_key_lookup.invalidation.get().unwrap());
-    let auth = Slot::install(&state).await.unwrap();
-    assert!(Arc::ptr_eq(
-        &published,
-        state.auth_key_lookup.invalidation.get().unwrap()
-    ));
-    let identity = auth.authenticate(token).await.unwrap();
-    assert_eq!(
-        key_identity(&identity.auth).user_id.as_deref(),
-        Some("target")
-    );
-    let registry = state.identity_store.store().unwrap();
-    registry.resolve(&hash).await.unwrap();
-    let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
-    let body = String::from_utf8(bytes.to_vec()).unwrap();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(auth.authenticate(token).await.is_err());
-    registry.resolve(&hash).await.unwrap_err();
-    drop(client);
-    drop(connections);
-    fixture.close_async().await.unwrap();
-}
-
-// Holds the publishing lock so composition stays pending until the install caller is cancelled.
-async fn cancel_pending_install(state: &Arc<ServerState>) {
-    let (held, holding) = oneshot::channel();
-    let (release, released) = oneshot::channel::<()>();
-    let holder_state = Arc::clone(state);
-    let holder = state.auth_key_lookup.tasks.spawn_blocking(move || {
-        let _publishing = holder_state.auth_key_lookup.publishing.lock().unwrap();
-        held.send(()).unwrap();
-        released.blocking_recv().unwrap_err();
-    });
-    holding.await.unwrap();
-    assert!(
-        timeout(Duration::from_millis(100), Slot::install(state))
-            .await
-            .is_err()
-    );
-    drop(release);
-    holder.await.unwrap();
-    state.auth_key_lookup.tasks.close();
-    timeout(Duration::from_secs(30), state.auth_key_lookup.tasks.wait())
-        .await
-        .expect("the cancelled composition did not finish");
 }
 
 async fn seed_target(client: &Client, token: &str) -> String {

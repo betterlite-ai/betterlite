@@ -113,11 +113,8 @@ impl Backend {
         Slot::install(&self.server)
             .await
             .ok_or(Failure::Exception(BackendError::Unavailable))?;
-        self.server
-            .auth_key_lookup
-            .invalidation
-            .get()
-            .map(Arc::clone)
+        Slot::composed(&self.server.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation))
             .ok_or(Failure::Exception(BackendError::Unavailable))
     }
 }
