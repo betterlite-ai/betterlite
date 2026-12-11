@@ -12,6 +12,7 @@ use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::NamedTempFile;
+use tracing::subscriber::with_default;
 
 #[test]
 fn redis_family_selection() {
@@ -43,7 +44,7 @@ fn redis_failure_logs_without_credentials() {
         .without_time()
         .with_writer(Arc::new(captured.reopen().unwrap()))
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    with_default(subscriber, || {
         let event = ServiceEvent {
             call_type: "get",
             duration: Duration::ZERO,

@@ -9,6 +9,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
+    response::Response,
 };
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_redis_fixture::server::RedisFixture;
@@ -72,6 +73,26 @@ struct Claims {
 
 #[tokio::test]
 async fn password_login_routes_database() {
+    let (fixture, application) = login_database().await;
+    let response = application
+        .clone()
+        .oneshot(
+            Request::post("/v2/login")
+                .header("host", "proxy.example")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_return_redirect(application).await;
+    let claims = session_claims(response).await;
+    assert_persisted_key(&fixture, &claims.key).await;
+    fixture.close_async().await.unwrap();
+}
+
+async fn login_database() -> (PostgresFixture, Router) {
     let configured = Environment::parse_from(["login-routes-tests"])
         .url
         .map(SecretString::from);
@@ -90,18 +111,10 @@ async fn password_login_routes_database() {
         Router::new(),
         Router::new(),
     );
-    let response = application
-        .clone()
-        .oneshot(
-            Request::post("/v2/login")
-                .header("host", "proxy.example")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
+    (fixture, application)
+}
+
+async fn assert_return_redirect(application: Router) {
     let resumed = application.oneshot(
         Request::post("/login")
             .header("host", "proxy.example")
@@ -112,6 +125,9 @@ async fn password_login_routes_database() {
     assert_eq!(resumed.status(), 303);
     assert_eq!(resumed.headers()["location"], "/ui/models?view=mine");
     assert_eq!(resumed.headers().get_all("set-cookie").iter().count(), 2);
+}
+
+async fn session_claims(response: Response) -> Claims {
     let bytes = to_bytes(response.into_body(), 10000).await.unwrap();
     let payload: LoginPayload = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
@@ -127,7 +143,11 @@ async fn password_login_routes_database() {
     .claims;
     assert_eq!(claims.user_role, "proxy_admin");
     assert!(claims.key.starts_with("sk-"));
-    let hashed = hash_token(&claims.key);
+    claims
+}
+
+async fn assert_persisted_key(fixture: &PostgresFixture, key: &str) {
+    let hashed = hash_token(key);
     let (client, connection) =
         tokio_postgres::connect(fixture.options.url.expose_secret(), tokio_postgres::NoTls)
             .await
@@ -147,7 +167,6 @@ async fn password_login_routes_database() {
     assert!(row.get::<_, Vec<String>>(1).is_empty());
     drop(client);
     driver.shutdown().await;
-    fixture.close_async().await.unwrap();
 }
 
 #[test]
