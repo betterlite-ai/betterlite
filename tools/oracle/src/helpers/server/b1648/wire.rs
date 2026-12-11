@@ -111,9 +111,9 @@ const fn verify_tls(tls: &TlsVerification) -> bool {
 }
 
 fn certificate(request: &HttpRequest) -> Option<JsonValue> {
-    let certificate = request.certificate.as_ref()?;
+    let pair = request.certificate.as_ref()?;
     Some(json!({
-        "certificate": certificate.certificate_path.clone(),
-        "key": certificate.key_path.clone(),
+        "certificate": pair.certificate_path.clone(),
+        "key": pair.key_path.clone(),
     }))
 }
