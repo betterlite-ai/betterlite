@@ -25,6 +25,20 @@ pub(super) enum RawModalities {
     Other(IgnoredAny),
 }
 
+pub(super) fn modalities(
+    raw: Option<RawModalities>,
+    path: &str,
+) -> Result<Option<Vec<String>>, ConfigError> {
+    match raw {
+        None => Ok(None),
+        Some(RawModalities::Many(items)) => Ok(Some(items)),
+        Some(RawModalities::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        }),
+    }
+}
+
 // A number field's scalar, read from the YAML spelling or the environment variable it names.
 pub(super) fn resolved_scalar<T, L, F>(
     raw: Option<RawParam>,

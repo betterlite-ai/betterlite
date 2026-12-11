@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the full param fixture and the corpus replay read as one table of values"
+)]
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

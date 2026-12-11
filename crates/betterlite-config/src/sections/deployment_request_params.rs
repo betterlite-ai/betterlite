@@ -7,8 +7,8 @@ use crate::resolve::parse_integer;
 use crate::sections::Section;
 
 use convert::{
-    RawModalities, RawParam, Shape, check_shape, flag_param, number, parse_seed, resolved_scalar,
-    text_param,
+    RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
+    resolved_scalar, text_param,
 };
 
 mod convert;
@@ -26,28 +26,59 @@ struct RawDeployment {
     litellm_params: RawParams,
 }
 
-// every OpenAI chat request param a deployment may carry; the structured ones keep the JSON LiteLLM forwards
+// every OpenAI chat request param a deployment may carry, split by how its value reads
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
-    reasoning_effort: Option<RawParam>,
+    #[serde(flatten)]
+    numbers: RawNumbers,
+    #[serde(flatten)]
+    texts: RawTexts,
+    #[serde(flatten)]
+    flags: RawFlags,
+    #[serde(flatten)]
+    structured: RawStructured,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawNumbers {
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
     #[serde(rename = "n")]
     choice_count: Option<RawParam>,
-    stop: Option<Json>,
     max_tokens: Option<RawParam>,
     max_completion_tokens: Option<RawParam>,
     presence_penalty: Option<RawParam>,
     frequency_penalty: Option<RawParam>,
-    logit_bias: Option<Json>,
-    user: Option<RawParam>,
-    response_format: Option<Json>,
     seed: Option<RawParam>,
-    tools: Option<Json>,
-    tool_choice: Option<Json>,
+    top_logprobs: Option<RawParam>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawTexts {
+    reasoning_effort: Option<RawParam>,
+    user: Option<RawParam>,
+    service_tier: Option<RawParam>,
+    prompt_cache_key: Option<RawParam>,
+    prompt_cache_retention: Option<RawParam>,
+    safety_identifier: Option<RawParam>,
+    verbosity: Option<RawParam>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawFlags {
     parallel_tool_calls: Option<RawParam>,
     logprobs: Option<RawParam>,
-    top_logprobs: Option<RawParam>,
+    store: Option<RawParam>,
+}
+
+// the structured params stay the JSON LiteLLM forwards, so each needs only its shape checked
+#[derive(Debug, Default, Deserialize)]
+struct RawStructured {
+    stop: Option<Json>,
+    logit_bias: Option<Json>,
+    response_format: Option<Json>,
+    tools: Option<Json>,
+    tool_choice: Option<Json>,
     modalities: Option<RawModalities>,
     prediction: Option<Json>,
     audio: Option<Json>,
@@ -55,12 +86,6 @@ struct RawParams {
     function_call: Option<Json>,
     thinking: Option<Json>,
     web_search_options: Option<Json>,
-    service_tier: Option<RawParam>,
-    prompt_cache_key: Option<RawParam>,
-    prompt_cache_retention: Option<RawParam>,
-    safety_identifier: Option<RawParam>,
-    verbosity: Option<RawParam>,
-    store: Option<RawParam>,
     metadata: Option<Json>,
 }
 
@@ -135,85 +160,129 @@ fn deployment_params<L>(
 where
     L: EnvironmentLookup,
 {
+    let mut params = DeploymentRequestParams::default();
+    fill_numbers(&mut params, raw.numbers, prefix, lookup)?;
+    fill_texts(&mut params, raw.texts, prefix, lookup)?;
+    fill_flags(&mut params, raw.flags, prefix, lookup)?;
+    fill_structured(&mut params, raw.structured, prefix)?;
+    Ok(params)
+}
+
+fn fill_numbers<L>(
+    params: &mut DeploymentRequestParams,
+    raw: RawNumbers,
+    prefix: &str,
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
     let path = |key: &str| format!("{prefix}.{key}");
-    let modalities = match raw.modalities {
-        None => None,
-        Some(RawModalities::Many(items)) => Some(items),
-        Some(RawModalities::Other(_)) => {
-            return Err(ConfigError::InvalidScalar {
-                path: path("modalities"),
-                value: false,
-            });
-        }
-    };
-    Ok(DeploymentRequestParams {
-        reasoning_effort: text_param(raw.reasoning_effort, &path("reasoning_effort"), lookup)?,
-        temperature: resolved_scalar(raw.temperature, &path("temperature"), lookup, number)?,
-        top_p: resolved_scalar(raw.top_p, &path("top_p"), lookup, number)?,
-        choice_count: resolved_scalar(raw.choice_count, &path("n"), lookup, parse_integer)?,
-        stop: check_shape(raw.stop, &path("stop"), Shape::Stop)?,
-        max_tokens: resolved_scalar(raw.max_tokens, &path("max_tokens"), lookup, parse_integer)?,
-        max_completion_tokens: resolved_scalar(
-            raw.max_completion_tokens,
-            &path("max_completion_tokens"),
-            lookup,
-            parse_integer,
-        )?,
-        presence_penalty: resolved_scalar(
-            raw.presence_penalty,
-            &path("presence_penalty"),
-            lookup,
-            number,
-        )?,
-        frequency_penalty: resolved_scalar(
-            raw.frequency_penalty,
-            &path("frequency_penalty"),
-            lookup,
-            number,
-        )?,
-        logit_bias: check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?,
-        user: text_param(raw.user, &path("user"), lookup)?,
-        response_format: check_shape(raw.response_format, &path("response_format"), Shape::Object)?,
-        seed: resolved_scalar(raw.seed, &path("seed"), lookup, parse_seed)?,
-        tools: check_shape(raw.tools, &path("tools"), Shape::List)?,
-        tool_choice: check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?,
-        parallel_tool_calls: flag_param(
-            raw.parallel_tool_calls,
-            &path("parallel_tool_calls"),
-            lookup,
-        )?,
-        logprobs: flag_param(raw.logprobs, &path("logprobs"), lookup)?,
-        top_logprobs: resolved_scalar(
-            raw.top_logprobs,
-            &path("top_logprobs"),
-            lookup,
-            parse_integer,
-        )?,
-        modalities,
-        prediction: check_shape(raw.prediction, &path("prediction"), Shape::Object)?,
-        audio: check_shape(raw.audio, &path("audio"), Shape::Object)?,
-        functions: check_shape(raw.functions, &path("functions"), Shape::List)?,
-        function_call: check_shape(
-            raw.function_call,
-            &path("function_call"),
-            Shape::TextOrObject,
-        )?,
-        thinking: check_shape(raw.thinking, &path("thinking"), Shape::Object)?,
-        web_search_options: check_shape(
-            raw.web_search_options,
-            &path("web_search_options"),
-            Shape::Object,
-        )?,
-        service_tier: text_param(raw.service_tier, &path("service_tier"), lookup)?,
-        prompt_cache_key: text_param(raw.prompt_cache_key, &path("prompt_cache_key"), lookup)?,
-        prompt_cache_retention: text_param(
-            raw.prompt_cache_retention,
-            &path("prompt_cache_retention"),
-            lookup,
-        )?,
-        safety_identifier: text_param(raw.safety_identifier, &path("safety_identifier"), lookup)?,
-        verbosity: text_param(raw.verbosity, &path("verbosity"), lookup)?,
-        store: flag_param(raw.store, &path("store"), lookup)?,
-        metadata: check_shape(raw.metadata, &path("metadata"), Shape::Object)?,
-    })
+    params.temperature = resolved_scalar(raw.temperature, &path("temperature"), lookup, number)?;
+    params.top_p = resolved_scalar(raw.top_p, &path("top_p"), lookup, number)?;
+    params.choice_count = resolved_scalar(raw.choice_count, &path("n"), lookup, parse_integer)?;
+    params.max_tokens =
+        resolved_scalar(raw.max_tokens, &path("max_tokens"), lookup, parse_integer)?;
+    params.max_completion_tokens = resolved_scalar(
+        raw.max_completion_tokens,
+        &path("max_completion_tokens"),
+        lookup,
+        parse_integer,
+    )?;
+    params.presence_penalty = resolved_scalar(
+        raw.presence_penalty,
+        &path("presence_penalty"),
+        lookup,
+        number,
+    )?;
+    params.frequency_penalty = resolved_scalar(
+        raw.frequency_penalty,
+        &path("frequency_penalty"),
+        lookup,
+        number,
+    )?;
+    params.seed = resolved_scalar(raw.seed, &path("seed"), lookup, parse_seed)?;
+    params.top_logprobs = resolved_scalar(
+        raw.top_logprobs,
+        &path("top_logprobs"),
+        lookup,
+        parse_integer,
+    )?;
+    Ok(())
+}
+
+fn fill_texts<L>(
+    params: &mut DeploymentRequestParams,
+    raw: RawTexts,
+    prefix: &str,
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let path = |key: &str| format!("{prefix}.{key}");
+    params.reasoning_effort = text_param(raw.reasoning_effort, &path("reasoning_effort"), lookup)?;
+    params.user = text_param(raw.user, &path("user"), lookup)?;
+    params.service_tier = text_param(raw.service_tier, &path("service_tier"), lookup)?;
+    params.prompt_cache_key = text_param(raw.prompt_cache_key, &path("prompt_cache_key"), lookup)?;
+    params.prompt_cache_retention = text_param(
+        raw.prompt_cache_retention,
+        &path("prompt_cache_retention"),
+        lookup,
+    )?;
+    params.safety_identifier =
+        text_param(raw.safety_identifier, &path("safety_identifier"), lookup)?;
+    params.verbosity = text_param(raw.verbosity, &path("verbosity"), lookup)?;
+    Ok(())
+}
+
+fn fill_flags<L>(
+    params: &mut DeploymentRequestParams,
+    raw: RawFlags,
+    prefix: &str,
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let path = |key: &str| format!("{prefix}.{key}");
+    params.parallel_tool_calls = flag_param(
+        raw.parallel_tool_calls,
+        &path("parallel_tool_calls"),
+        lookup,
+    )?;
+    params.logprobs = flag_param(raw.logprobs, &path("logprobs"), lookup)?;
+    params.store = flag_param(raw.store, &path("store"), lookup)?;
+    Ok(())
+}
+
+fn fill_structured(
+    params: &mut DeploymentRequestParams,
+    raw: RawStructured,
+    prefix: &str,
+) -> Result<(), ConfigError> {
+    let path = |key: &str| format!("{prefix}.{key}");
+    params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
+    params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
+    params.response_format =
+        check_shape(raw.response_format, &path("response_format"), Shape::Object)?;
+    params.tools = check_shape(raw.tools, &path("tools"), Shape::List)?;
+    params.tool_choice = check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?;
+    params.modalities = modalities(raw.modalities, &path("modalities"))?;
+    params.prediction = check_shape(raw.prediction, &path("prediction"), Shape::Object)?;
+    params.audio = check_shape(raw.audio, &path("audio"), Shape::Object)?;
+    params.functions = check_shape(raw.functions, &path("functions"), Shape::List)?;
+    params.function_call = check_shape(
+        raw.function_call,
+        &path("function_call"),
+        Shape::TextOrObject,
+    )?;
+    params.thinking = check_shape(raw.thinking, &path("thinking"), Shape::Object)?;
+    params.web_search_options = check_shape(
+        raw.web_search_options,
+        &path("web_search_options"),
+        Shape::Object,
+    )?;
+    params.metadata = check_shape(raw.metadata, &path("metadata"), Shape::Object)?;
+    Ok(())
 }
