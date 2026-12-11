@@ -1,7 +1,16 @@
 import json
 import os
 from collections.abc import Callable
-from typing import Final, Literal, Never, NotRequired, Protocol, TypeAlias, TypedDict, runtime_checkable
+from typing import (
+    Final,
+    Literal,
+    Never,
+    NotRequired,
+    Protocol,
+    TypeAlias,
+    TypedDict,
+    runtime_checkable,
+)
 
 import litellm
 from litellm.llms.gemini.audio_transcription.transformation import GeminiAudioTranscriptionConfig
@@ -99,16 +108,16 @@ class TranscriptionConfig(Protocol):
     ]
 
 
-# litellm's config classes carry untyped parameters, so each protocol is the declared shape
+# litellm's configs are untyped, so each protocol gives the shape and __new__ skips the constructor
 GENERATION: Final[GenerationConfig] = TypeAdapter[GenerationConfig](
     GenerationConfig, config=ARBITRARY_TYPES
 ).validate_python(GoogleImageGenConfig())
 EDIT: Final[EditConfig] = TypeAdapter[EditConfig](
     EditConfig, config=ARBITRARY_TYPES
-).validate_python(GeminiImageEditConfig())
+).validate_python(GeminiImageEditConfig.__new__(GeminiImageEditConfig))
 TRANSCRIPTION: Final[TranscriptionConfig] = TypeAdapter[TranscriptionConfig](
     TranscriptionConfig, config=ARBITRARY_TYPES
-).validate_python(GeminiAudioTranscriptionConfig())
+).validate_python(GeminiAudioTranscriptionConfig.__new__(GeminiAudioTranscriptionConfig))
 
 
 class Environment(TypedDict):
@@ -163,27 +172,29 @@ def apply_environment(environment: Environment) -> None:
         os.environ["GEMINI_API_BASE"] = environment["gemini_api_base"]
 
 
-def generation_value(call: GenerationInput) -> JsonValue:
-    apply_environment(call["environment"])
-    api_key = call.get("api_key")
-    api_base = call.get("api_base")
-    given = call.get("options")
+def studio_call(
+    input_value: GenerationInput | EditInput | TranscriptionInput,
+) -> tuple[str | None, str | None, JsonObject]:
+    apply_environment(input_value["environment"])
+    given = input_value.get("options")
     params: JsonObject = {} if given is None else given
+    return input_value.get("api_key"), input_value.get("api_base"), params
+
+
+def generation_value(call: GenerationInput) -> JsonValue:
+    api_key, api_base, params = studio_call(call)
     headers = GENERATION.validate_environment({}, call["model"], [], {}, {}, api_key, api_base)
     mapped = GENERATION.map_openai_params(params, {}, call["model"], DROP_PARAMS)
     body = GENERATION.transform_image_generation_request(
         call["model"], call["prompt"], mapped, {}, headers
     )
     url = GENERATION.get_complete_url(api_base, api_key, call["model"], {}, {}, None)
-    return JSON.validate_python({"url": url, "headers": headers, "body": body})
+    answer: JsonObject = {"url": url, "headers": headers, "body": body}
+    return JSON.validate_python(answer)
 
 
 def edit_value(call: EditInput) -> JsonValue:
-    apply_environment(call["environment"])
-    api_key = call.get("api_key")
-    api_base = call.get("api_base")
-    given = call.get("options")
-    params: JsonObject = {} if given is None else given
+    api_key, api_base, params = studio_call(call)
     image = bytes.fromhex(call["image"])
     headers = EDIT.validate_environment({}, call["model"], api_key, {}, api_base)
     mapped = EDIT.map_openai_params(params, call["model"], DROP_PARAMS)
@@ -191,21 +202,21 @@ def edit_value(call: EditInput) -> JsonValue:
         call["model"], call.get("prompt"), image, mapped, {}, headers
     )
     url = EDIT.get_complete_url(call["model"], api_base, {})
-    return JSON.validate_python({"url": url, "headers": headers, "body": body})
+    answer: JsonObject = {"url": url, "headers": headers, "body": body}
+    return JSON.validate_python(answer)
 
 
 def transcription_value(call: TranscriptionInput) -> JsonValue:
-    apply_environment(call["environment"])
-    api_key = call.get("api_key")
-    api_base = call.get("api_base")
-    given = call.get("options")
-    params: JsonObject = {} if given is None else given
+    api_key, api_base, params = studio_call(call)
     audio = (call["filename"], bytes.fromhex(call["audio"]))
-    headers = TRANSCRIPTION.validate_environment({}, call["model"], [], params, {}, api_key, api_base)
+    headers = TRANSCRIPTION.validate_environment(
+        {}, call["model"], [], params, {}, api_key, api_base
+    )
     url = TRANSCRIPTION.get_complete_url(api_base, api_key, call["model"], params, {}, None)
     data = TRANSCRIPTION.transform_audio_transcription_request(call["model"], audio, params, {})
     body = JSON.validate_json(json.dumps(data.data))
-    return JSON.validate_python({"url": url, "headers": headers, "body": body})
+    answer: JsonObject = {"url": url, "headers": headers, "body": body}
+    return JSON.validate_python(answer)
 
 
 def run(input_value: Call) -> JsonValue:
