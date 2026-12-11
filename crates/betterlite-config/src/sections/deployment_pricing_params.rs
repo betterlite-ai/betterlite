@@ -14,7 +14,8 @@ mod tests;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ModelList<V> {
-    #[serde(default)]
+    // the path form keeps a plain default out of the impl's bounds, so the Json view needs no Default on V
+    #[serde(default = "Vec::new")]
     model_list: Vec<RawDeployment<V>>,
 }
 

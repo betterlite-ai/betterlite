@@ -189,13 +189,13 @@ model_list:
     assert_eq!(
         tier.get("input_cost_per_token"),
         Some(&Json::Number(
-            Number::from_f64(0.000003_f64).expect("a tier price is finite")
+            Number::from_f64(0.000_003_f64).expect("a tier price is finite")
         ))
     );
     assert_eq!(
         tier.get("output_cost_per_token"),
         Some(&Json::Number(
-            Number::from_f64(0.000006_f64).expect("a tier price is finite")
+            Number::from_f64(0.000_006_f64).expect("a tier price is finite")
         ))
     );
     assert_eq!(
