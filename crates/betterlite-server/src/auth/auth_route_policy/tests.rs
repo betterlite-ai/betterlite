@@ -29,8 +29,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const ROUTE: &str = "/user/new";
-// the assembled router serves POST /user/new itself, so the probe merges at a management route it leaves unserved
-const PROBE_ROUTE: &str = "/user/bulk_update";
+// no production router serves this path, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/probe/downstream";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 
