@@ -1,0 +1,9 @@
+task: B1647
+deviations:
+  - what: Vault initialization and probe errors retain their status but redact upstream diagnostic values.
+    why: Authentication exceptions can contain tokens or TLS material; responses and Debug output must not disclose credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L418-L428
+  - what: Vault probes refuse redirects.
+    why: Forwarding the custom X-Vault-Token header to a redirect target can disclose credentials to another authority.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L618
+kept_bugs: []

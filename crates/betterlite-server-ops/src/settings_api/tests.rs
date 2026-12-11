@@ -15,6 +15,10 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]
+#[case::vault_read("GET", "/config_overrides/hashicorp_vault")]
+#[case::vault_save("POST", "/config_overrides/hashicorp_vault")]
+#[case::vault_delete("DELETE", "/config_overrides/hashicorp_vault")]
+#[case::vault_probe("POST", "/config_overrides/hashicorp_vault/test_connection")]
 #[case::discount_update("PATCH", "/config/cost_discount_config")]
 #[case::margin_read("GET", "/config/cost_margin_config")]
 #[case::unpriced_update("PATCH", "/config/block_requests_for_models_without_pricing")]

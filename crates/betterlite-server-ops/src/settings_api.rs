@@ -4,6 +4,7 @@ use crate::{
     config_overlay_port::ConfigOverlayPort,
     coordination_redis_routes::{route as redis_routes, state::CoordinationRedisRoutesState},
     signup_defaults_routes::{routes as signup_routes, state::SignupState},
+    vault_config_routes::{self, state::VaultState},
 };
 use axum::Router;
 use betterlite_logging::registry::CallbackRegistry;
@@ -42,6 +43,7 @@ pub struct SettingsState {
     pub theme: UiThemeState,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub banner: BannerState,
+    pub vault: VaultState,
 }
 
 pub struct SettingsRouters {
@@ -74,7 +76,8 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         .merge(sso_settings_routes::routes(state.sso, sso))
         .merge(theme.keyed)
         .merge(callback_metadata_routes::router(state.callbacks))
-        .merge(user_banner_routes::router(state.banner));
+        .merge(user_banner_routes::router(state.banner))
+        .merge(vault_config_routes::router(state.vault));
     SettingsRouters {
         keyed,
         public: theme
