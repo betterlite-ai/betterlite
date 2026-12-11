@@ -1,0 +1,59 @@
+name: user-bulk-update-selection-omitted-vs-null
+config: |
+  general_settings:
+    master_key: oracle-master
+    password_policy_check_breached_passwords: false
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {"user_id": "owner", "user_email": "owner@example.com"}
+      - {"user_id": "other", "user_email": "other@example.com"}
+    keys:
+      - {token: sk-owner, user_id: owner, role: internal_user}
+      - {token: sk-other, user_id: other, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/bulk_update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        litellm-changed-by: delegated-caller
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /user/bulk_update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        litellm-changed-by: delegated-caller
+      body: {"user_updates":null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/loc
+          why: B2334 retains the validation status; validators format their issue locations differently.
+  - request:
+      method: POST
+      path: /user/bulk_update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        litellm-changed-by: delegated-caller
+      body: {"users":[{"user_id":"owner"}],"all_users":true,"user_updates":{}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/loc
+          why: B2334 owns the field validation issue formatting.

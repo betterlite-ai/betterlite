@@ -1,0 +1,46 @@
+{
+  "kind": "helper",
+  "name": "requests-query-validation-422",
+  "call": {
+    "b3125": {
+      "mode": "ready",
+      "method": "GET",
+      "path": "/cost_optimization/prompt_caching/requests?start_date=2026-01-01T00:00:00&end_date=2026-01-02T00:00:00&page_size=0",
+      "headers": {},
+      "body": null
+    }
+  },
+  "calls": [
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "GET",
+        "path": "/cost_optimization/prompt_caching/requests?start_date=2026-01-01T00:00:00&end_date=2026-01-02T00:00:00&page_size=101",
+        "headers": {},
+        "body": null
+      }
+    },
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "GET",
+        "path": "/cost_optimization/prompt_caching/requests?start_date=2026-01-01T00:00:00&end_date=2026-01-02T00:00:00&filter=other",
+        "headers": {},
+        "body": null
+      }
+    },
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "GET",
+        "path": "/cost_optimization/prompt_caching/requests?start_date=bad",
+        "headers": {},
+        "body": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
