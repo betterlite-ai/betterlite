@@ -1,0 +1,99 @@
+{
+  "kind": "helper",
+  "name": "bedrock-invoke-cohere-body-shapes",
+  "call": {
+    "bedrock_invoke_request": {
+      "transform": {
+        "requests": [
+          {
+            "model": "cohere.command-r-plus",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "message": "caller",
+              "chat_history": [
+                "old"
+              ],
+              "k": 5
+            }
+          },
+          {
+            "model": "invoke/cohere.command-r-plus",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "stream": true,
+              "prompt": "caller"
+            }
+          },
+          {
+            "model": "us.cohere.command-r",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "stream": false
+            }
+          },
+          {
+            "model": "cohere.command-text-v14",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "stream": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  "calls": [
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "cohere_defaults": [
+            {
+              "preamble": "",
+              "seed": 0,
+              "max_tokens": 7,
+              "return_prompt": false
+            }
+          ],
+          "requests": [
+            {
+              "model": "cohere.command-r-plus",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "optional_params": {
+                "max_tokens": 3
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
