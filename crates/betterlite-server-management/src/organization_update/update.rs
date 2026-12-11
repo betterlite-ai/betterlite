@@ -4,7 +4,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -150,7 +149,7 @@ fn json_fields(fields: JsonObject) -> Result<BTreeMap<String, JsonData>, LegacyE
     Ok(converted)
 }
 
-// model_dump(exclude_none=True), the merged metadata, the supplied grants and the actor, then jsonify_object
+// model_dump(exclude_none=True), the merged metadata, the supplied grants and the actor, stored as objects
 pub(super) fn update_fields(
     data: &OrganizationTableUpdate,
     stored_metadata: Option<&JsonData>,
@@ -169,7 +168,7 @@ pub(super) fn update_fields(
         payload.insert(PERMISSION_FIELD.to_owned(), JsonData::Object(fields));
     }
     payload.insert(UPDATED_BY_FIELD.to_owned(), JsonData::String(updated_by));
-    Ok(jsonify_object(&payload, &SerdeJsonEncoder))
+    Ok(payload)
 }
 
 // B157's _update_dictionary over the stored metadata: stored JSON text is parsed back first

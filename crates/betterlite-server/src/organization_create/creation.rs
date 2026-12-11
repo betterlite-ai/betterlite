@@ -13,8 +13,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::key_user_writes::json_text::SerdeJsonEncoder;
-use betterlite_db::key_user_writes::json_text::jsonify_object;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 
@@ -70,11 +68,10 @@ pub async fn create_organization(
     check_request_models(state, &caller, &request, user_object.as_ref())?;
     let metadata = partition_metadata(&request, &mut fields);
     let organization = organization_row(&request, &fields, metadata.as_ref(), &actor)?;
-    let record = jsonify_object(&organization, &SerdeJsonEncoder);
     let logged =
-        serde_json::to_string_pretty(&record).map_err(OrganizationCreateError::Encoding)?;
+        serde_json::to_string_pretty(&organization).map_err(OrganizationCreateError::Encoding)?;
     tracing::info!("new_organization_row: {logged}");
-    let created = organization_store.create_organization(record).await?;
+    let created = organization_store.create_organization(organization).await?;
     let row = organization_row_of(&created)?;
     Ok(response_of(row, &request, metadata, budget_table))
 }
