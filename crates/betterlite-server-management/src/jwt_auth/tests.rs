@@ -14,19 +14,28 @@ use betterlite_auth::auth_backend_dispatch::ports::{
 };
 use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
 use betterlite_auth::auth_cache::AuthCacheError;
+use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
+use betterlite_auth::auth_identity::errors::AuthError as IdentityError;
 use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
+use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::roles::RolePermissions;
 use betterlite_auth::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
+use betterlite_auth::identity_grants::records::{IdentityLoadError, ResolvedIdentity, UserQuery};
+use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_key_resolution::ports::{
     KeyCreator, MappingCache, MappingWrite, MappingWriteError, NewKey, NewMapping,
 };
+use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
 use betterlite_auth::jwt_keys::cache::KeyCache;
 use betterlite_auth::jwt_keys::clock::Clock;
 use betterlite_auth::jwt_keys::errors::KeyError;
 use betterlite_auth::jwt_keys::http::FetchError;
+use betterlite_auth::jwt_provisioning::error::ProvisioningError;
+use betterlite_auth::jwt_provisioning::objects::{IdentityReader, ObjectReaders, OrgReader};
+use betterlite_auth::jwt_provisioning::ports::EndUserRead;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
 use betterlite_auth::jwt_verification::settings::JwtVerificationSettings;
 use betterlite_auth::jwt_verification::source::PublicKeySource;
@@ -37,6 +46,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_settings::groups::{ClaimFields, TeamFields};
 use betterlite_config::sections::jwt_settings::records::{OverridePath, RoutingOverride, Selector};
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
@@ -44,6 +55,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use super::backend::Backend;
+use super::identity::resolve_claim_identity;
 use super::mapping::Mapping;
 use super::result::BuilderResult;
 use super::settings::ClaimSettings;
@@ -829,5 +841,301 @@ fn jwt_authentication(
         source: Arc::new(UnusedSource),
         settings: claims,
         oidc_userinfo_enabled,
+    }
+}
+
+// _resolve_claim_identity keeps the canonical id the reader returned, not the id the token named.
+#[tokio::test]
+async fn claim_identity_uses_the_canonical_user_id() {
+    let mut settings = claims_settings();
+    settings.claims.user_id_upsert = true;
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(USER_CLAIMS).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let identity_reader = Arc::new(RecordingIdentity {
+        seen: Mutex::new(None),
+    });
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::clone(&identity_reader) as Arc<dyn IdentityReader>,
+        end_users: Arc::new(NoEndUsers),
+    };
+    let identity = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap();
+    assert_eq!(identity.user_id.as_deref(), Some("canonical-1"));
+    assert!(identity.user_object.is_none());
+    assert!(identity.agent_id.is_none());
+    assert_eq!(
+        identity_reader.seen.lock().unwrap().clone(),
+        Some(SeenQuery {
+            user_id: Some("user-1".to_owned()),
+            user_email: Some("user@example.com".to_owned()),
+            upsert: false,
+        })
+    );
+}
+
+// _resolve_claim_identity denies a token whose email is outside the enforced domain before any write.
+#[tokio::test]
+async fn claim_identity_denies_a_disallowed_email_domain() {
+    let mut settings = claims_settings();
+    settings.claims.user_allowed_email_domain = Some("example.com".to_owned());
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(r#"{"sub":"user-1","email":"user@elsewhere.test"}"#).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(RecordingIdentity {
+            seen: Mutex::new(None),
+        }),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap_err();
+    match *failure {
+        AuthFailure::Proxy {
+            exception,
+            invalid_virtual_key,
+        } => {
+            assert_eq!(exception.error_type, "auth_error");
+            assert_eq!(exception.param.as_deref(), Some("user_email"));
+            assert_eq!(exception.code, "403");
+            assert!(!invalid_virtual_key);
+        }
+        other => panic!("a disallowed email domain keeps its proxy denial, got {other:?}"),
+    }
+}
+
+// A claim of the wrong type keeps its typed failure instead of becoming an empty identity.
+#[tokio::test]
+async fn claim_identity_keeps_its_typed_claim_failure() {
+    let settings = claims_settings();
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(r#"{"sub":5}"#).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(EmptyIdentity),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap_err();
+    match *failure {
+        AuthFailure::Other { message, param } => {
+            assert!(
+                message.contains("does not hold the declared type"),
+                "{message}"
+            );
+            assert_eq!(param, None);
+        }
+        other => panic!("a claim type failure stays an auth failure, got {other:?}"),
+    }
+}
+
+// A scope claim of the wrong type keeps the role failure it raised.
+#[tokio::test]
+async fn claim_identity_keeps_its_typed_role_failure() {
+    let settings = claims_settings();
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(r#"{"sub":"user-1","scope":5}"#).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(EmptyIdentity),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap_err();
+    match *failure {
+        AuthFailure::Other { message, .. } => {
+            assert!(message.contains("scope claim holds number"), "{message}");
+        }
+        other => panic!("a scope type failure stays an auth failure, got {other:?}"),
+    }
+}
+
+// An unregistered agent claim is the 403 the agent selection raised.
+#[tokio::test]
+async fn claim_identity_keeps_its_typed_selection_failure() {
+    let mut settings = claims_settings();
+    settings.claims.agent_id_jwt_field = Some("agent".to_owned());
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(r#"{"sub":"user-1","agent":"ghost"}"#).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(EmptyIdentity),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap_err();
+    match *failure {
+        AuthFailure::Proxy { exception, .. } => {
+            assert_eq!(exception.error_type, "auth_error");
+            assert_eq!(exception.code, "403");
+        }
+        other => panic!("an unregistered agent keeps its selection denial, got {other:?}"),
+    }
+}
+
+// An admin token whose user row is gone keeps the id the claims named.
+#[tokio::test]
+async fn claim_identity_keeps_the_admin_id_when_the_user_is_gone() {
+    let settings = claims_settings();
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(ADMIN_CLAIMS).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(GoneIdentity),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let identity = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap();
+    assert_eq!(identity.user_id.as_deref(), Some("admin-1"));
+    assert!(identity.user_object.is_none());
+}
+
+// The same gone row fails a non-admin token instead of becoming an identity.
+#[tokio::test]
+async fn claim_identity_refuses_a_gone_user_for_a_non_admin() {
+    let settings = claims_settings();
+    let claim_settings = ClaimSettings::from_config(&settings);
+    let claims = JwtClaims {
+        claims: serde_json::from_str(USER_CLAIMS).unwrap(),
+        settings: &claim_settings.auth,
+        trusted_issuers: &claim_settings.trusted_issuers,
+    };
+    let readers = ObjectReaders {
+        orgs: Arc::new(NoOrgs),
+        identity: Arc::new(GoneIdentity),
+        end_users: Arc::new(NoEndUsers),
+    };
+    let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
+        .await
+        .unwrap_err();
+    match *failure {
+        AuthFailure::Proxy { exception, .. } => {
+            assert_eq!(exception.error_type, "auth_error");
+            assert_eq!(exception.code, "401");
+        }
+        other => panic!("a gone user keeps its lookup failure, got {other:?}"),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SeenQuery {
+    user_id: Option<String>,
+    user_email: Option<String>,
+    upsert: bool,
+}
+
+struct RecordingIdentity {
+    seen: Mutex<Option<SeenQuery>>,
+}
+
+#[async_trait]
+impl IdentityReader for RecordingIdentity {
+    async fn read_identity(
+        &self,
+        query: &UserQuery,
+        _team_id: Option<&str>,
+    ) -> Result<ResolvedIdentity, IdentityLoadError> {
+        *self.seen.lock().unwrap() = Some(SeenQuery {
+            user_id: query.user_id.clone(),
+            user_email: query.user_email.clone(),
+            upsert: query.upsert,
+        });
+        Ok(ResolvedIdentity {
+            user: None,
+            membership: None,
+            effective_user_id: Some("canonical-1".to_owned()),
+        })
+    }
+}
+
+struct GoneIdentity;
+
+#[async_trait]
+impl IdentityReader for GoneIdentity {
+    async fn read_identity(
+        &self,
+        _query: &UserQuery,
+        _team_id: Option<&str>,
+    ) -> Result<ResolvedIdentity, IdentityLoadError> {
+        Err(IdentityLoadError::User(Box::new(
+            UserLookupError::NotFound(IdentityError::UserNotFound {
+                user_id: "user-1".to_owned(),
+            }),
+        )))
+    }
+}
+
+struct EmptyIdentity;
+
+#[async_trait]
+impl IdentityReader for EmptyIdentity {
+    async fn read_identity(
+        &self,
+        _query: &UserQuery,
+        _team_id: Option<&str>,
+    ) -> Result<ResolvedIdentity, IdentityLoadError> {
+        Ok(ResolvedIdentity {
+            user: None,
+            membership: None,
+            effective_user_id: None,
+        })
+    }
+}
+
+struct NoOrgs;
+
+#[async_trait]
+impl OrgReader for NoOrgs {
+    async fn by_id(&self, _org_id: &str) -> Result<Option<OrganizationTable>, ProvisioningError> {
+        Ok(None)
+    }
+
+    async fn by_alias(
+        &self,
+        _org_alias: &str,
+    ) -> Result<Option<OrganizationTable>, ProvisioningError> {
+        Ok(None)
+    }
+}
+
+struct NoEndUsers;
+
+#[async_trait]
+impl EndUserRead for NoEndUsers {
+    async fn get_end_user_object(
+        &self,
+        _request: &EndUserRequest<'_>,
+    ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
+        Ok(None)
     }
 }
