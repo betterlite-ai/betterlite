@@ -257,6 +257,15 @@ async fn studio_embeddings_count_the_formatted_input_with_the_model_tokenizer() 
     assert_eq!(response.usage.total_tokens, 2);
 }
 
+// An empty deployment base is absent, not an empty custom base the call would have to filter again
+#[test]
+fn an_absent_deployment_base_stays_absent_for_the_embedding_call() {
+    let request = embedding_request(EmbeddingInput::Text(String::from("hello")));
+    let prepared =
+        embedding::prepare(&embedding_operation(request), &deployment(None, "")).unwrap();
+    assert!(prepared.api_base.is_none());
+}
+
 // The adapter never reads the environment: with no deployment key the call fails before any request.
 #[tokio::test]
 async fn studio_embeddings_never_ask_vertex_for_a_token() {
