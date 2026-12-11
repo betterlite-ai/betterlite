@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod urls;
 use crate::routes::{
     router,
     tests::{empty_config, state_for},

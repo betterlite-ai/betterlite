@@ -1615,7 +1615,6 @@ dependencies = [
  "betterlite-reporting",
  "betterlite-secret-managers",
  "betterlite-secrets",
- "betterlite-server-base",
  "betterlite-sigv4",
  "chrono",
  "deadpool-postgres",

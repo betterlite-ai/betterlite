@@ -56,7 +56,6 @@ uuid.workspace = true
 [dev-dependencies]
 betterlite-db = { path = "../betterlite-db" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
-betterlite-server-base = { path = "../betterlite-server-base" }
 deadpool-postgres.workspace = true
 insta = { version = "1.49.0", default-features = false, features = ["yaml"] }
 mutants = "0.0.4"

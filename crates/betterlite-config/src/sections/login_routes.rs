@@ -79,12 +79,11 @@ fn inferred_redis(settings: &Settings) -> Option<RedisOverrides> {
         return None;
     }
     let overrides = RedisOverrides::default();
-    match resolve_redis_kwargs(overrides.clone(), ClientKind::Async, settings) {
-        Ok(_) => Some(overrides),
-        Err(_) => {
-            tracing::warn!("Invalid inferred Redis settings; login codes stay in memory");
-            None
-        }
+    if resolve_redis_kwargs(overrides.clone(), ClientKind::Async, settings).is_ok() {
+        Some(overrides)
+    } else {
+        tracing::warn!("Invalid inferred Redis settings; login codes stay in memory");
+        None
     }
 }
 const REDIS_ENV: &[&str] = &[

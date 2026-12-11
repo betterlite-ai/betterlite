@@ -1,6 +1,5 @@
 #![cfg(test)]
 use crate::loader::ConfigLoader;
-use betterlite_server_base::custom_url::CustomUrls;
 use std::collections::BTreeMap;
 
 #[test]
@@ -12,16 +11,13 @@ fn login_url_defaults() {
     .unwrap();
     assert_eq!(config.sections.login_return.control_plane_url, None);
     assert!(config.sections.login_routes.redis.is_none());
-    let urls = CustomUrls {
-        proxy_base_url: config.sections.proxy_base_url.proxy_base_url,
-    };
-    let root = &config.sections.request_root_paths.server_root_path;
-    assert_eq!(
-        format!(
-            "{}/ui?login=success",
-            urls.custom_url("http://proxy/", root).trim_end_matches('/')
-        ),
-        "http://proxy/ui?login=success"
+    assert_eq!(config.sections.proxy_base_url.proxy_base_url, None);
+    assert!(
+        config
+            .sections
+            .request_root_paths
+            .server_root_path
+            .is_empty()
     );
     assert!(
         config
@@ -50,16 +46,9 @@ fn proxy_base_override() {
         config.sections.login_return.control_plane_url.as_deref(),
         Some("https://cp.example")
     );
-    let urls = CustomUrls {
-        proxy_base_url: config.sections.proxy_base_url.proxy_base_url,
-    };
     assert_eq!(
-        format!(
-            "{}/ui?login=success",
-            urls.custom_url("http://internal/", "")
-                .trim_end_matches('/')
-        ),
-        "https://public.example/base/ui?login=success"
+        config.sections.proxy_base_url.proxy_base_url.as_deref(),
+        Some("https://public.example/base/")
     );
     assert!(
         loader
@@ -86,26 +75,16 @@ fn request_root_not_duplicated() {
     .load("{}")
     .unwrap();
     assert_eq!(
+        config.sections.proxy_base_url.proxy_base_url.as_deref(),
+        Some("https://public.example/gateway")
+    );
+    assert_eq!(
+        config.sections.request_root_paths.server_root_path,
+        "/gateway"
+    );
+    assert_eq!(
         config.sections.request_root_paths.server_root_paths,
         ["/gateway", "/alternate"]
-    );
-    let _paths = betterlite_server_base::middleware::request_root_paths::RootPaths::from_settings(
-        &config.sections.request_root_paths,
-    )
-    .unwrap();
-    let urls = CustomUrls {
-        proxy_base_url: config.sections.proxy_base_url.proxy_base_url,
-    };
-    assert_eq!(
-        format!(
-            "{}/ui?login=success",
-            urls.custom_url(
-                "http://proxy/gateway/",
-                &config.sections.request_root_paths.server_root_path
-            )
-            .trim_end_matches('/')
-        ),
-        "https://public.example/gateway/ui?login=success"
     );
 }
 
@@ -120,16 +99,7 @@ fn empty_control_plane_disables_v3() {
         config.sections.login_return.control_plane_url.as_deref(),
         Some("")
     );
-    let urls = CustomUrls {
-        proxy_base_url: config.sections.proxy_base_url.proxy_base_url,
-    };
-    assert_eq!(
-        format!(
-            "{}/ui?login=success",
-            urls.custom_url("http://proxy/", "").trim_end_matches('/')
-        ),
-        "http://proxy/ui?login=success"
-    );
+    assert_eq!(config.sections.proxy_base_url.proxy_base_url, None);
 }
 
 #[test]
