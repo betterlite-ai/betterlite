@@ -191,9 +191,6 @@ where
             .map(SecretString::from),
         provider_environment,
         json_provider_credentials,
-        agent_hosts: agent_host_settings::Settings::default(),
-        hosted_chat: hosted_chat_settings::Settings::default(),
-        gdc: gdc_settings::Settings::default(),
-        gdc_models: BTreeMap::new(),
+        ..Settings::default()
     })
 }
