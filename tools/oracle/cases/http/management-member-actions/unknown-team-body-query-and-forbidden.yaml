@@ -1,0 +1,25 @@
+name: b067-unknown-team-body-query-and-forbidden
+config: |
+  general_settings:
+    master_key: oracle-b067
+env: {"ORACLE_CASE_GROUP": "b067-unknown-team-body-query-and-forbidden"}
+upstream: []
+database:
+  seed: {"users": [{"user_id": "first", "user_email": "first@example.com"}, {"user_id": "second", "user_email": "second@example.com"}, {"user_id": "admin"}, {"user_id": "orgadmin"}], "keys": [{"token": "sk-team-admin", "user_id": "admin", "role": "internal_user", "metadata": {"allow_litellm_changed_by_header": true}}, {"token": "sk-org-admin", "user_id": "orgadmin", "role": "internal_user"}, {"token": "sk-member", "user_id": "second", "role": "internal_user"}], "dashboard": {}}
+steps:
+  - request: {"method": "POST", "path": "/team/new", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"team_id": "team", "team_alias": "B067 team", "members_with_roles": [{"user_id": "first", "user_email": "first@example.com", "role": "user"}, {"user_id": "second", "user_email": "second@example.com", "role": "user"}, {"user_id": "admin", "role": "admin"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/created_at", "why": "Each database assigns its own creation timestamp."}, {"pointer": "/updated_at", "why": "Each database assigns its own update timestamp."}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/absent/members/bulk_update", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/management/v1/teams/absent/members/bulk_delete", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_update", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_id": "first", "role": "admin"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [], "expected_difference": [{"pointer": "/detail", "reference": "members.0.role: Extra inputs are not permitted", "rust": "unknown field `role`, expected one of `user_id`, `user_email`, `max_budget_in_team`, `tpm_limit`, `rpm_limit`, `budget_duration`, `allowed_models`", "why": "B1231 returns the native serde field diagnostic, without the pydantic location prefix.", "link": "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/teams.py#L104-L109"}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_delete", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}], "extra": 1}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [], "expected_difference": [{"pointer": "/detail", "reference": "extra: Extra inputs are not permitted", "rust": "unknown field `extra`, expected `members`", "why": "B1231 returns the native serde field diagnostic.", "link": "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/teams.py#L104-L109"}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_delete?extra=1", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_update", "headers": {"authorization": "Bearer sk-member", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_delete", "headers": {"authorization": "Bearer sk-member", "content-type": "application/json"}, "body": {"members": [{"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}

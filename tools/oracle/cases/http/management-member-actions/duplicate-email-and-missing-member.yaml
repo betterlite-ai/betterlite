@@ -1,0 +1,13 @@
+name: b067-duplicate-email-and-missing-member
+config: |
+  general_settings:
+    master_key: oracle-b067
+env: {"ORACLE_CASE_GROUP": "b067-duplicate-email-and-missing-member"}
+upstream: []
+database:
+  seed: {"users": [{"user_id": "first", "user_email": "first@example.com"}, {"user_id": "second", "user_email": "second@example.com"}, {"user_id": "admin"}, {"user_id": "orgadmin"}], "keys": [{"token": "sk-team-admin", "user_id": "admin", "role": "internal_user", "metadata": {"allow_litellm_changed_by_header": true}}, {"token": "sk-org-admin", "user_id": "orgadmin", "role": "internal_user"}, {"token": "sk-member", "user_id": "second", "role": "internal_user"}], "dashboard": {}}
+steps:
+  - request: {"method": "POST", "path": "/team/new", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"team_id": "team", "team_alias": "B067 team", "members_with_roles": [{"user_id": "first", "user_email": "first@example.com", "role": "user"}, {"user_id": "second", "user_email": "second@example.com", "role": "user"}, {"user_id": "admin", "role": "admin"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/created_at", "why": "Each database assigns its own creation timestamp."}, {"pointer": "/updated_at", "why": "Each database assigns its own update timestamp."}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_delete", "headers": {"authorization": "Bearer oracle-b067", "content-type": "application/json"}, "body": {"members": [{"user_email": "second@example.com"}, {"user_id": "missing"}, {"user_email": "second@example.com"}, {"user_id": "first"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}
