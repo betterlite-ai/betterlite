@@ -385,10 +385,8 @@ async fn team_all_active() {
             .collect::<Vec<_>>(),
         ["a", "future", "z"]
     );
-    assert_eq!(
-        serde_json::to_string(&found.first().unwrap().snapshot["spend"]).unwrap(),
-        "0.0"
-    );
+    let spend = serde_json::to_string(&found.first().unwrap().snapshot["spend"]).unwrap();
+    assert_eq!(spend, "0.0");
     let hashes = ["blocked", "equal", "expired", "other"].map(str::to_owned);
     let explicit = super::rows::select(
         Some(database.prisma()),
@@ -723,24 +721,18 @@ fn prisma_float_columns_stay_floats() {
     )
     .unwrap();
     let record = super::rows::prisma_record(fields);
+    assert_eq!(serde_json::to_string(&record["spend"]).unwrap(), "0.0");
     assert_eq!(
-        serde_json::to_string(&record.get("spend").unwrap()).unwrap(),
-        "0.0"
-    );
-    assert_eq!(
-        serde_json::to_string(&record.get("total_spend").unwrap()).unwrap(),
+        serde_json::to_string(&record["total_spend"]).unwrap(),
         "3.0"
     );
+    assert_eq!(serde_json::to_string(&record["max_budget"]).unwrap(), "4.0");
     assert_eq!(
-        serde_json::to_string(&record.get("max_budget").unwrap()).unwrap(),
-        "4.0"
-    );
-    assert_eq!(
-        serde_json::to_string(&record.get("max_parallel_requests").unwrap()).unwrap(),
+        serde_json::to_string(&record["max_parallel_requests"]).unwrap(),
         "5"
     );
     assert_eq!(
-        serde_json::to_string(&record.get("litellm_budget_table").unwrap()).unwrap(),
+        serde_json::to_string(&record["litellm_budget_table"]).unwrap(),
         r#"{"max_budget":4.0,"soft_budget":0.0,"temp_budget_increase":0.5}"#
     );
 }
