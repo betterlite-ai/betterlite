@@ -19,6 +19,7 @@ use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::provider_error::rendered;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -902,6 +903,7 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         executor,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
     )
     .await
     .unwrap();

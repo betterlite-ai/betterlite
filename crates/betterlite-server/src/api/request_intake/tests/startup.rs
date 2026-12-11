@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::net::TcpListener;
@@ -24,9 +25,15 @@ async fn intake_service_requires_valid_logging() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let error = run_with_listener(config, chat, listener, "127.0.0.1")
-        .await
-        .expect_err("invalid logging must stop startup");
+    let error = run_with_listener(
+        config,
+        chat,
+        listener,
+        "127.0.0.1",
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+    .expect_err("invalid logging must stop startup");
     assert!(matches!(
         error,
         ServerError::Logging(PipelineError::LogLevel(_))
@@ -43,9 +50,15 @@ async fn intake_application_keeps_server_routes() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let tasks = TaskTracker::new();
-    let app = application(&config, chat, Arc::new(AtomicBool::new(false)), &tasks)
-        .await
-        .expect("application");
+    let app = application(
+        &config,
+        chat,
+        Arc::new(AtomicBool::new(false)),
+        &tasks,
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+    .expect("application");
     let request = Request::get("/health/liveliness")
         .body(Body::empty())
         .expect("request");

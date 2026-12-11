@@ -6,6 +6,7 @@ use axum::Extension;
 use betterlite_config::loader::startup::{load_config, process_environment};
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::io;
@@ -80,9 +81,15 @@ pub fn serve_component(
         let shutting_down = Arc::new(AtomicBool::new(false));
         let outbound = chat.client.clone();
         let tasks = TaskTracker::new();
-        let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)
-            .await?
-            .layer(Extension(routes));
+        let app = application(
+            &config,
+            chat,
+            Arc::clone(&shutting_down),
+            &tasks,
+            Arc::new(PythonHooks::new(None)),
+        )
+        .await?
+        .layer(Extension(routes));
         let background = Background { outbound, tasks };
         Box::pin(serve(app, shutting_down, background, host, listener)).await
     });

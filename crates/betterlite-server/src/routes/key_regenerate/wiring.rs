@@ -170,7 +170,7 @@ pub(in crate::routes) fn limit_reads(
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(in crate::routes) fn timestamp() -> f64 {
+fn timestamp() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())

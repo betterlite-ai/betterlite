@@ -4,6 +4,7 @@ use crate::server::test_support::port_in_line;
 use crate::server::{run, run_with_listener};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::future::join_all;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -31,7 +32,13 @@ async fn run_serves_requests_with_the_chat_executor_it_was_given() {
         .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run_with_listener(config, chat, listener, "127.0.0.1"));
+    server.spawn(run_with_listener(
+        config,
+        chat,
+        listener,
+        "127.0.0.1",
+        Arc::new(PythonHooks::new(None)),
+    ));
     let answer = timeout(Duration::from_secs(30), post_chat_once_listening(port))
         .await
         .expect("the server did not answer within 30 seconds");
@@ -122,7 +129,13 @@ async fn bind_listener() -> (TcpListener, u16) {
 fn boot(config: Config, listener: TcpListener, tasks: &mut JoinSet<()>) {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     tasks.spawn(async move {
-        let serving = Box::pin(run_with_listener(config, chat, listener, "127.0.0.1"));
+        let serving = Box::pin(run_with_listener(
+            config,
+            chat,
+            listener,
+            "127.0.0.1",
+            Arc::new(PythonHooks::new(None)),
+        ));
         let _served = timeout(Duration::from_secs(30), serving).await;
     });
 }

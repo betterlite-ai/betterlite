@@ -17,6 +17,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rcgen::{CertificateParams, KeyPair};
@@ -654,6 +655,7 @@ async fn bridged_completion_application(address: SocketAddr) -> Router {
         chat,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
     )
     .await
     .unwrap()

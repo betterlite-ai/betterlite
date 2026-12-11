@@ -95,21 +95,17 @@ pub async fn run(
 ) -> Result<(), ServerError> {
     let listener = bind(host, port).await?;
     // a taken port stops startup before the application is built
-    Box::pin(serve_config(config, chat, listener, host, python_hooks)).await
+    Box::pin(run_with_listener(
+        config,
+        chat,
+        listener,
+        host,
+        python_hooks,
+    ))
+    .await
 }
 
-#[cfg(test)]
 pub async fn run_with_listener(
-    config: Config,
-    chat: ChatExecutor,
-    listener: TcpListener,
-    host: &str,
-) -> Result<(), ServerError> {
-    let hooks = Arc::new(PythonHooks::new(None));
-    serve_config(config, chat, listener, host, hooks).await
-}
-
-pub async fn serve_config(
     config: Config,
     chat: ChatExecutor,
     listener: TcpListener,
