@@ -31,8 +31,17 @@ fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
     };
     let caller = IndexMap::new();
     let options = InteractionOptions {
+        tools: None,
+        system_instruction: None,
         stream: Some(true),
-        ..InteractionOptions::default()
+        store: None,
+        background: None,
+        environment: None,
+        response_modalities: None,
+        previous_interaction_id: None,
+        response_format: None,
+        response_mime_type: None,
+        generation_config: None,
     };
     let request = InteractionCreate {
         model: Some("gemini/gemini-2.5-flash"),
@@ -85,8 +94,17 @@ fn interactions_create_composes_the_transformed_request() {
         wire_json(r#"{"aspect_ratio":"1:1"}"#),
     );
     let options = InteractionOptions {
+        tools: None,
+        system_instruction: None,
+        stream: None,
+        store: None,
+        background: None,
+        environment: None,
+        response_modalities: None,
+        previous_interaction_id: None,
+        response_format: None,
+        response_mime_type: None,
         generation_config: Some(generation_config),
-        ..InteractionOptions::default()
     };
     let input = wire_json(r#""draw a cat""#);
     let request = InteractionCreate {
