@@ -1,0 +1,252 @@
+{
+  "name": "b776-team-all-active",
+  "config": "# Separate fixture: blocked and expired keys plus active boundary rows.\ngeneral_settings:\n  master_key: oracle-master\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/team/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "team_id": "t",
+          "update_fields": {
+            "tags": [
+              "active"
+            ]
+          },
+          "all_keys_in_team": true
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/successful_updates/0/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/0/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/0/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/2/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/2/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/2/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/3/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/3/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/3/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/4/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/4/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/4/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/team/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "team_id": "t",
+          "update_fields": {
+            "tags": [
+              "explicit"
+            ]
+          },
+          "key_ids": [
+            "sk-blocked",
+            "sk-expired"
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/successful_updates/0/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/0/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/0/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/successful_updates/1/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          }
+        ]
+      }
+    }
+  ],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "users": [
+        {
+          "user_id": "owner"
+        },
+        {
+          "user_id": "outsider"
+        },
+        {
+          "user_id": "admin"
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "t"
+        },
+        {
+          "team_id": "empty"
+        },
+        {
+          "team_id": "other"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-second",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-outsider",
+          "user_id": "outsider"
+        },
+        {
+          "token": "sk-team-admin",
+          "user_id": "admin",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-blocked",
+          "user_id": "owner",
+          "team_id": "t",
+          "blocked": true
+        },
+        {
+          "token": "sk-expired",
+          "user_id": "owner",
+          "team_id": "t",
+          "expires": "2000-01-01T00:00:00Z"
+        },
+        {
+          "token": "sk-future",
+          "user_id": "owner",
+          "team_id": "t",
+          "expires": "2100-01-01T00:00:00Z"
+        },
+        {
+          "token": "sk-false",
+          "user_id": "owner",
+          "team_id": "t",
+          "blocked": false
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "t",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              },
+              {
+                "user_id": "owner",
+                "role": "user"
+              }
+            ]
+          },
+          {
+            "team_id": "empty",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "native_feature_eligibility": true
+}
