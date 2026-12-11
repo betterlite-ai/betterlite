@@ -1,0 +1,19 @@
+kind: helper
+name: cyberark-config-viewer-read-is-masked
+call:
+  b1648:
+    environment:
+      CYBERARK_API_BASE: "https://boot.example"
+      CYBERARK_ACCOUNT: "boot-account"
+      CYBERARK_USERNAME: "boot-user"
+      CYBERARK_API_KEY: "boot-secret"
+      CYBERARK_CLIENT_CERT: "/etc/conjur/boot.pem"
+      CYBERARK_CLIENT_KEY: "/etc/conjur/boot.key"
+      CYBERARK_SSL_VERIFY: "false"
+      CYBERARK_REFRESH_INTERVAL: "120"
+    steps:
+      - {method: GET, role: viewer}
+      - {method: GET, role: member}
+      - {method: GET, role: admin}
+env: {}
+compare: {ignore: []}
