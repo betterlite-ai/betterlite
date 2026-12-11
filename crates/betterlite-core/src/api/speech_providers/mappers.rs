@@ -20,10 +20,6 @@ const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
     "timestamp_granularities",
 ];
 
-fn object_of(params: &Params) -> Result<Object, MapperError> {
-    let encoded = serde_json::to_value(params).map_err(|source| records_error(&source))?;
-    serde_json::from_value(encoded).map_err(|source| records_error(&source))
-}
 fn records_error<E>(source: &E) -> MapperError
 where
     E: Display,
@@ -73,8 +69,12 @@ impl OptionalParamsMapper for SpeechProviderMapper {
         _model: &str,
         _drop_params: bool,
     ) -> Result<Params, MapperError> {
-        let non_default = object_of(non_default_params)?;
-        let mut mapped = object_of(&optional_params)?;
+        let non_default = serde_json::to_value(non_default_params)
+            .and_then(serde_json::from_value::<Object>)
+            .map_err(|source| records_error(&source))?;
+        let mut mapped = serde_json::to_value(optional_params)
+            .and_then(serde_json::from_value::<Object>)
+            .map_err(|source| records_error(&source))?;
         match self.family {
             Family::ElevenLabs => elevenlabs::map_openai_params(&non_default, &mut mapped),
             Family::Deepgram => mapped = deepgram::map_openai_params(&non_default, mapped),

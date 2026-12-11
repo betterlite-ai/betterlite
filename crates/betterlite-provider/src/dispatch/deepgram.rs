@@ -1,6 +1,7 @@
 use betterlite_core::api::deepgram::transcription::request::{
     self as deepgram, DeepgramTranscriptionConfig,
 };
+use betterlite_core::api::deepgram::transcription::response::decode_deepgram_transcript;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionData, AudioTranscriptionRequestData, TranscriptionResponse,
@@ -44,7 +45,7 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
         &self,
         raw_response: &UpstreamResponse,
     ) -> Result<TranscriptionResponse, TranscriptionContractError> {
-        let Ok(transcript) = deepgram::decode_deepgram_transcript(&raw_response.body) else {
+        let Ok(transcript) = decode_deepgram_transcript(&raw_response.body) else {
             return Err(RESPONSE_FAILURE);
         };
         let text = transcript.text.clone();
@@ -65,7 +66,11 @@ impl TranscriptionHttpConfig for DeepgramTranscription {
             .api_key
             .filter(|key| !key.is_empty())
             .map(SecretString::from);
-        Ok(self.settings.validate_environment(explicit.as_ref()))
+        Ok(self
+            .settings
+            .validate_environment(explicit.as_ref())
+            .into_iter()
+            .collect())
     }
     fn complete_transcription_url(&self, input: &UrlInput<'_>) -> Result<String, ConfigFailure> {
         Ok(self

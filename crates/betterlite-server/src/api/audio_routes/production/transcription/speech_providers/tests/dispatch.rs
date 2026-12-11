@@ -181,7 +181,7 @@ fn assert_speech_request(
 #[case::deepgram(
     "deepgram/nova-2",
     "/listen",
-    r#"{"results":{"channels":[{"alternatives":[{"transcript":"hello","confidence":0.9}]}]}}"#
+    r#"{"metadata":{"duration":1},"results":{"channels":[{"alternatives":[{"transcript":"hello","confidence":0.9}]}]}}"#
 )]
 #[case::hosted_vllm(
     "hosted_vllm/whisper-1",
