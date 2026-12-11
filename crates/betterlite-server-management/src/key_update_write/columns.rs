@@ -73,10 +73,10 @@ pub(super) fn token_write(patch: &Row) -> Result<TokenWrite, UpdateError> {
                 TokenSqlType::Boolean => TokenValue::Bool(convert(&name, &value)?),
                 TokenSqlType::BigInt => TokenValue::Integer(convert(&name, &value)?),
                 TokenSqlType::DoublePrecision => TokenValue::Number(convert(&name, &value)?),
-                TokenSqlType::Json => match value {
-                    JsonData::String(text) => TokenValue::Text(text),
-                    other => TokenValue::Json(other),
-                },
+                TokenSqlType::Json if matches!(value, JsonData::String(_)) => {
+                    TokenValue::Text(convert(&name, &value)?)
+                }
+                TokenSqlType::Json => TokenValue::Json(value),
                 TokenSqlType::Timestamp => TokenValue::Timestamp(convert(&name, &value)?),
                 TokenSqlType::TextArray => TokenValue::TextArray(convert(&name, &value)?),
             }
