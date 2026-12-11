@@ -21,8 +21,7 @@ pub struct ModelList<V> {
 
 #[derive(Debug, Deserialize)]
 struct RawDeployment<V> {
-    // typed as the pricing input itself, so every other litellm_params key stays for the other views to claim
-    // an Option adds a "?" path segment and would hide these keys from the unknown-key report
+    // the input struct itself, not an Option: a "?" path would hide unknown keys from the unsupported report
     #[serde(default = "DeploymentPricingInput::default")]
     litellm_params: DeploymentPricingInput<V>,
 }
