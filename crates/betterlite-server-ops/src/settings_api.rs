@@ -5,6 +5,7 @@ use crate::{
     coordination_redis_routes::{route as redis_routes, state::CoordinationRedisRoutesState},
     search_settings_routes::{routes as search_routes, state::SearchState},
     signup_defaults_routes::{routes as signup_routes, state::SignupState},
+    vault_config_routes::{self, state::VaultState},
 };
 use axum::Router;
 use betterlite_logging::registry::CallbackRegistry;
@@ -21,8 +22,10 @@ use betterlite_server_spend::cost_settings_routes::{
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+pub(crate) mod audit_header;
 mod fixtures;
 mod overlay;
+pub(crate) mod override_environment;
 mod tests;
 
 // These three bundles depend on ServerState in the parent crate; B8675 supplies them without a reverse dependency.
@@ -44,6 +47,7 @@ pub struct SettingsState {
     pub theme: UiThemeState,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub banner: BannerState,
+    pub vault: VaultState,
 }
 
 pub struct SettingsRouters {
@@ -78,7 +82,8 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         .merge(sso_settings_routes::routes(state.sso, sso))
         .merge(theme.keyed)
         .merge(callback_metadata_routes::router(state.callbacks))
-        .merge(user_banner_routes::router(state.banner));
+        .merge(user_banner_routes::router(state.banner))
+        .merge(vault_config_routes::router(state.vault));
     SettingsRouters {
         keyed,
         public: theme

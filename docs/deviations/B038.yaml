@@ -1,0 +1,11 @@
+task: B038
+deviations:
+  - what: >-
+      Compatible chat refuses a missing API key before transport with the typed MissingApiKey error,
+      which the gateway reports as 401. For Gradient, LiteLLM instead raises an unhandled ValueError
+      from validate_environment, reported as a 500 APIConnectionError.
+    why: >-
+      A missing credential is a configuration error, and no working setup relies on the unhandled
+      exception. The local refusal avoids sending an unauthenticated request and names the missing key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gradient_ai/chat/transformation.py#L78-L90
+kept_bugs: []
