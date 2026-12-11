@@ -147,3 +147,10 @@ path = "fuzz_targets/signup_defaults.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "search_settings"
+path = "fuzz_targets/search_settings.rs"
+test = false
+doc = false
+bench = false
