@@ -4,7 +4,7 @@ use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 
 use super::credentials::{get_ui_credentials, matches_credentials};
 use betterlite_config::sections::password_login::Settings;
-use chrono::{TimeDelta, TimeZone as _, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -16,7 +16,12 @@ use secrecy::{ExposeSecret as _, SecretString};
 fn ui_credential_absent_vs_empty(#[case] password: Option<&str>, #[case] expected: &str) {
     let mut settings = Settings {
         password: password.map(SecretString::from),
-        ..Settings::default()
+        username: "admin".to_owned(),
+        admin_id: "default_user_id".to_owned(),
+        experimental: None,
+        database_configured: false,
+        budget: Some(Decimal::ONE),
+        auth_header: Some("Authorization".to_owned()),
     };
     let master = SecretString::from("master");
     let (name, secret) = get_ui_credentials(&settings, Some(&master)).unwrap();
@@ -42,7 +47,11 @@ fn ui_exact_unicode_comparison(#[case] name: &str, #[case] password: &str, #[cas
     let settings = Settings {
         username: "\u{c4}lice".to_owned(),
         password: Some(SecretString::from("p\u{e4}ss")),
-        ..Settings::default()
+        admin_id: "default_user_id".to_owned(),
+        experimental: None,
+        database_configured: false,
+        budget: Some(Decimal::ONE),
+        auth_header: Some("Authorization".to_owned()),
     };
     assert_eq!(
         matches_credentials(&settings, None, name, &SecretString::from(password)).unwrap(),
@@ -83,7 +92,7 @@ async fn breach_due_boundary(#[case] elapsed: Option<i64>, #[case] expected: boo
 
 use super::LoginResult;
 use super::fixtures::Effect;
-use super::fixtures::scenario::{Outcome, Scenario, run};
+use super::fixtures::scenario::{DatabaseState, GateState, Outcome, Scenario, run};
 use super::ports::SessionRequest;
 use super::projection::create_ui_token_object;
 use betterlite_auth::sso_types::identity::LoginMethod;
@@ -91,6 +100,7 @@ use betterlite_config::sections::Sections;
 use betterlite_db::identity_rows::PydanticBool;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use serde_json::Number;
+use std::collections::BTreeMap;
 
 #[rstest]
 #[case::sso_complete_gate(
@@ -111,7 +121,23 @@ async fn gate_order(
         config: format!(
             "general_settings: {{disable_password_login_when_sso_enabled: {block_sso}}}"
         ),
-        ..Scenario::default()
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        username: "admin".to_owned(),
+        password: SecretString::from("master"),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState {
+            sso_ready: false,
+            blocked: false,
+        },
+        database: DatabaseState {
+            db_client: true,
+            global_db: true,
+        },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
+        previous_failure: true,
     };
     input.gates.sso_ready = ready;
     if !master {
@@ -145,7 +171,23 @@ async fn gate_order(
 async fn admin_key_arguments(#[case] config: &str, #[case] ready: bool) {
     let mut input = Scenario {
         config: config.to_owned(),
-        ..Scenario::default()
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        username: "admin".to_owned(),
+        password: SecretString::from("master"),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState {
+            sso_ready: false,
+            blocked: false,
+        },
+        database: DatabaseState {
+            db_client: true,
+            global_db: true,
+        },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
+        previous_failure: true,
     };
     input.gates.sso_ready = ready;
     input
@@ -209,7 +251,23 @@ async fn admin_failure_order(
 ) {
     let mut input = Scenario {
         failure: failure.map(str::to_owned),
-        ..Scenario::default()
+        config: "general_settings: {password_policy_check_breached_passwords: false}".to_owned(),
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        username: "admin".to_owned(),
+        password: SecretString::from("master"),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState {
+            sso_ready: false,
+            blocked: false,
+        },
+        database: DatabaseState {
+            db_client: true,
+            global_db: true,
+        },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        previous_failure: true,
     };
     if !database {
         input.env.remove("DATABASE_URL");
@@ -229,7 +287,15 @@ fn database_user() -> Scenario {
         username: "alice@example.com".to_owned(),
         password: SecretString::from("Tr0ub4dor&3-horse"),
         row: Some(serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice","user_email":"alice@example.com","user_role":"internal_user","password":"ed959ca4a127cf7607afafe90c900b004d51ae2e40be4d1419114915a1f3db01"}"#).unwrap()),
-        ..Scenario::default()
+        config: "general_settings: {password_policy_check_breached_passwords: false}".to_owned(),
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        master: Some(SecretString::from("master")),
+        gates: GateState { sso_ready: false, blocked: false },
+        database: DatabaseState { db_client: true, global_db: true },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
+        previous_failure: true,
     }
 }
 
@@ -415,7 +481,17 @@ async fn invalid_message_matches_env_policy(#[case] disabled: bool) {
 async fn ui_token_fields() {
     let mut input = Scenario {
         config: "general_settings: {litellm_key_header_name: null}\nlitellm_settings: {key_generation_settings: {personal_key_generation: {allowed_user_roles: [proxy_admin]}}}".to_owned(),
-        ..Scenario::default()
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        username: "admin".to_owned(),
+        password: SecretString::from("master"),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState { sso_ready: false, blocked: false },
+        database: DatabaseState { db_client: true, global_db: true },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
+        previous_failure: true,
     };
     input
         .env
@@ -486,7 +562,22 @@ async fn configured_credential_flow(#[case] username: &str, #[case] password: &s
     let mut input = Scenario {
         username: username.to_owned(),
         password: SecretString::from(password),
-        ..Scenario::default()
+        config: "general_settings: {password_policy_check_breached_passwords: false}".to_owned(),
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState {
+            sso_ready: false,
+            blocked: false,
+        },
+        database: DatabaseState {
+            db_client: true,
+            global_db: true,
+        },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
+        previous_failure: true,
     };
     input
         .env
@@ -509,7 +600,22 @@ async fn disabled_env_admin_is_counted() {
     let input = Scenario {
         config: "general_settings: {disable_env_credential_login: true}".to_owned(),
         previous_failure: false,
-        ..Scenario::default()
+        env: BTreeMap::from([("DATABASE_URL".to_owned(), String::new())]),
+        username: "admin".to_owned(),
+        password: SecretString::from("master"),
+        master: Some(SecretString::from("master")),
+        row: None,
+        gates: GateState {
+            sso_ready: false,
+            blocked: false,
+        },
+        database: DatabaseState {
+            db_client: true,
+            global_db: true,
+        },
+        now: DateTime::UNIX_EPOCH,
+        breached: false,
+        failure: None,
     };
     let outcome = run(&input).await.unwrap();
     assert_eq!(

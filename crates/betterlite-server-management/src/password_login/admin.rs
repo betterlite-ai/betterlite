@@ -28,7 +28,16 @@ impl AdminUpdate<'_> {
         request.fields.supplied.insert("user_role".to_owned());
         let authority = CreateCaller {
             user_role: Some(UserRole::ProxyAdmin),
-            ..CreateCaller::default()
+            user_id: None,
+            team_id: None,
+            is_session_token: false,
+            max_budget: None,
+            user_max_budget: None,
+            token: None,
+            api_key: None,
+            metadata: None,
+            team_metadata: None,
+            team_service_account: false,
         };
         let caller = UpdateCaller {
             caller: &authority,
