@@ -30,10 +30,10 @@ pub fn missing(message: &str) -> Box<AuthFailure> {
 pub fn denied(error: AuthError) -> Box<AuthFailure> {
     match error {
         AuthError::Failure(failure) => failure,
-        AuthError::Identity(error) => Box::new(AuthFailure::Http {
-            detail: error.message,
+        AuthError::Identity(identity) => Box::new(AuthFailure::Http {
+            detail: identity.message,
             param: None,
-            status_code: error.status,
+            status_code: identity.status,
             invalid_virtual_key: false,
         }),
     }

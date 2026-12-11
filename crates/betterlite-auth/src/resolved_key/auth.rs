@@ -203,7 +203,7 @@ impl UserAPIKeyAuth {
 
     // A delegated managed agent's JWT became this request's identity; admission consumes the proof once.
     #[must_use]
-    pub fn verified_delegation(mut self) -> Self {
+    pub const fn verified_delegation(mut self) -> Self {
         self.managed_delegation_verified = true;
         self
     }

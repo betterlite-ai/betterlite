@@ -737,7 +737,7 @@ pub(super) fn managed_backend(
         claims: authenticator_claims,
         trusted,
     });
-    backend.agents = Some(agents as Arc<dyn AgentIdentity>);
+    backend.agents = Some(agents);
     backend
 }
 

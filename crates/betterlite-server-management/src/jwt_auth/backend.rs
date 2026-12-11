@@ -16,7 +16,7 @@ use betterlite_auth::jwt_keys::agent::AgentLookup;
 use betterlite_auth::jwt_permissions::role::check_rbac_role;
 use betterlite_auth::jwt_permissions::scope::check_scope_based_access;
 use betterlite_auth::jwt_provisioning::objects::ObjectRequest;
-use betterlite_auth::jwt_role_claims::rbac::{rbac_role, scopes};
+use betterlite_auth::jwt_role_claims::{rbac::rbac_role, scopes::scopes};
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
 use betterlite_config::sections::jwt_settings::Settings;
 use secrecy::SecretString;

@@ -8,12 +8,12 @@ use std::sync::Arc;
 use betterlite_auth::agent_policy::ManagedAgentMode;
 use betterlite_auth::auth_backend_dispatch::dispatch::dispatch_jwt;
 use betterlite_auth::auth_backend_dispatch::ports::{
-    AuthBackend as _, AuthError, JwtKeyMapping as _, Ports, RequestContext,
+    AuthBackend as _, AuthError, JwtKeyMapping as _, PendingAutoRegister, Ports,
+    RegistrationIdentity, RequestContext,
 };
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::jwt_claims::claims::JwtClaims;
-use betterlite_auth::jwt_key_resolution::ports::{PendingAutoRegister, RegistrationIdentity};
 use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
@@ -112,8 +112,8 @@ async fn jwt_common_budget_check() {
         verification: None,
         users: None,
         projects: None,
-        models: Some(Arc::clone(&models)),
-        budgets: Some(Arc::clone(&budgets)),
+        models: Some(Arc::<RecordingModels>::clone(&models)),
+        budgets: Some(Arc::<RecordingBudgets>::clone(&budgets)),
     };
     let headers = IndexMap::new();
     let query = JsonObject::new();
@@ -147,7 +147,7 @@ async fn jwt_mapped_key_revoked() {
     let key_mapping = mapping(&settings, cache, revoked.clone());
     let recorder = Arc::new(RecordingBackend::default());
     let ports = Ports {
-        backend: Some(Arc::clone(&recorder)),
+        backend: Some(Arc::<RecordingBackend>::clone(&recorder)),
         mapping: Some(Arc::new(key_mapping)),
         agents: None,
         verification: Some(verification_port(verified(MAPPED_CLAIMS, &settings))),
@@ -337,7 +337,7 @@ async fn claim_identity_uses_the_canonical_user_id() {
     )));
     let readers = ObjectReaders {
         orgs: Arc::new(NoOrgs),
-        identity: Arc::clone(&identity_reader),
+        identity: Arc::<RecordingIdentity>::clone(&identity_reader),
         end_users: Arc::new(NoEndUsers),
     };
     let identity = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)

@@ -11,7 +11,7 @@ use betterlite_auth::jwt_provisioning::objects::{
 };
 use betterlite_auth::jwt_provisioning::ports::EndUserRead;
 use betterlite_auth::jwt_provisioning::user_info::get_user_info;
-use betterlite_auth::jwt_role_claims::rbac::{rbac_role, scopes};
+use betterlite_auth::jwt_role_claims::{rbac::rbac_role, scopes::scopes};
 use betterlite_auth::jwt_team_selection::agent::resolve_agent_id;
 use betterlite_auth::jwt_team_selection::error::TeamSelectionError;
 use betterlite_config::sections::auth_user_lookup::RbacRole;
@@ -24,7 +24,7 @@ pub struct ObjectReaders {
     pub end_users: Arc<dyn EndUserRead>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct ClaimIdentity {
     pub user_id: Option<String>,
     pub user_object: Option<LiteLLMUserTable>,

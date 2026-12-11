@@ -56,7 +56,7 @@ impl JwtKeyMapping for Mapping {
         self.cache
             .set(cache_key, value, ttl)
             .await
-            .map_err(AuthError::Failure)
+            .map_err(|error| AuthError::Failure(Box::new(error)))
     }
 
     async fn register_after_policy(
@@ -72,22 +72,23 @@ impl JwtKeyMapping for Mapping {
             keys: self.keys.as_ref(),
             mappings: self.mappings.as_ref(),
         };
-        let pending = ResolutionPending {
+        let resolution_pending = ResolutionPending {
             claim_field: pending.claim_field.clone(),
             claim_value: pending.claim_value.clone(),
             cache_key: pending.cache_key.clone(),
             jwt_issuer: pending.jwt_issuer.clone(),
         };
-        let identity = ResolutionIdentity {
+        let resolution_identity = ResolutionIdentity {
             team_id: identity.team_id.map(str::to_owned),
             user_id: identity.user_id.map(str::to_owned),
             org_id: identity.org_id.map(str::to_owned),
             end_user_id: identity.end_user_id.map(str::to_owned),
             agent_id: identity.agent_id.map(str::to_owned),
         };
-        let key = auto_register_jwt_mapping(&pending, &identity, &registration)
-            .await
-            .map_err(AuthError::Failure)?;
+        let key =
+            auto_register_jwt_mapping(&resolution_pending, &resolution_identity, &registration)
+                .await
+                .map_err(AuthError::Failure)?;
         Ok(Some(*key))
     }
 }
