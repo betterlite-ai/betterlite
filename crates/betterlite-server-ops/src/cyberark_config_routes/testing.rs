@@ -1,10 +1,12 @@
 #![cfg(any(test, feature = "testing"))]
 
+mod control;
+
+use self::control::Control;
 use super::{
-    state::{CyberArkControl, CyberArkState, Runtime},
+    state::{CyberArkState, Runtime},
     store::CyberArkStore,
 };
-use crate::db_settings_reload::ports::SecretManagerSelection;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::{auxiliary_repository::repository::TableError, stored_cipher::DbCipher};
@@ -26,7 +28,7 @@ use betterlite_server_management::{
         audit::ConfigOverrideAudit,
         environment::{EnvironmentSnapshot, RuntimeEnvironment},
         persist::{ConfigOverrideStore, ConfigOverrideStoreError},
-        state::{OverrideRuntimeState, SecretManagerInitError},
+        state::OverrideRuntimeState,
     },
 };
 use chrono::{DateTime, FixedOffset};
@@ -34,7 +36,7 @@ use secrecy::SecretString;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU16, Ordering},
     },
 };
@@ -58,7 +60,8 @@ impl ConfigOverrideStore for Store {
         if self.fail.load(Ordering::SeqCst) {
             return Err(ConfigOverrideStoreError::Table(TableError::MissingRow));
         }
-        *self.row.lock().unwrap() = Some(serde_json::from_str(config_value).unwrap());
+        let row = serde_json::from_str(config_value).map_err(TableError::Row)?;
+        *self.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
         Ok(())
     }
 }
@@ -66,10 +69,19 @@ impl ConfigOverrideStore for Store {
 #[async_trait]
 impl CyberArkStore for Store {
     async fn fetch(&self) -> Result<Option<JsonValue>, TableError> {
-        Ok(self.row.lock().unwrap().clone())
+        Ok(self
+            .row
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
     }
     async fn remove(&self) -> Result<bool, TableError> {
-        Ok(self.row.lock().unwrap().take().is_some())
+        Ok(self
+            .row
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some())
     }
 }
 
@@ -81,10 +93,15 @@ impl ConfigOverrideAudit for Audit {
         "audit-id".to_owned()
     }
     fn record_time(&self) -> DateTime<FixedOffset> {
-        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap()
+        DateTime::from_timestamp(1_767_225_600, 0)
+            .unwrap_or_default()
+            .fixed_offset()
     }
     fn submit(&self, record: AuditLogRecord) -> AuditSubmission {
-        self.0.lock().unwrap().push(record);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
         AuditSubmission::Accepted
     }
 }
@@ -99,7 +116,10 @@ pub struct Exchange {
 impl HttpExchange for Exchange {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
         let authenticate = request.url.ends_with("/authenticate");
-        self.calls.lock().unwrap().push(request);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request);
         Box::pin(async move {
             let status = if authenticate {
                 self.auth_status.load(Ordering::SeqCst)
@@ -122,56 +142,6 @@ impl HttpExchange for Exchange {
     }
 }
 
-pub struct Control {
-    pub client: Option<Arc<CyberArkSecretManager<ConjurHttpTransport>>>,
-    pub exchange: Arc<Exchange>,
-    pub initializations: Arc<Mutex<Vec<EnvironmentSnapshot>>>,
-    pub active: Option<KeyManagementSystem>,
-}
-
-impl SecretManagerSelection for Control {
-    fn active_manager(&self) -> Option<KeyManagementSystem> {
-        self.active
-    }
-    fn drop_active_manager(&mut self) {
-        self.client = None;
-        self.active = None;
-    }
-    fn initialize(
-        &mut self,
-        kind: KeyManagementSystem,
-        environment: &EnvironmentSnapshot,
-    ) -> Result<(), SecretManagerInitError> {
-        self.initializations
-            .lock()
-            .unwrap()
-            .push(environment.clone());
-        if kind == KeyManagementSystem::HashicorpVault {
-            self.active = Some(kind);
-            return Ok(());
-        }
-        let client = CyberArkSecretManager::new(
-            &environment.values,
-            ConjurHttpTransport {
-                exchange: Arc::<Exchange>::clone(&self.exchange),
-            },
-            Arc::new(Instant::now),
-        )
-        .map_err(|_| SecretManagerInitError {
-            message: "sensitive initialization detail".to_owned(),
-        })?;
-        self.client = Some(Arc::new(client));
-        self.active = Some(kind);
-        Ok(())
-    }
-}
-
-impl CyberArkControl for Control {
-    fn cyberark_client(&self) -> Option<Arc<CyberArkSecretManager<ConjurHttpTransport>>> {
-        self.client.as_ref().map(Arc::clone)
-    }
-}
-
 pub fn cipher(key: Option<&str>) -> Arc<DbCipher> {
     Arc::new(DbCipher {
         settings: CipherSettings {
@@ -191,7 +161,14 @@ pub struct Fixture {
     pub initializations: Arc<Mutex<Vec<EnvironmentSnapshot>>>,
 }
 
+impl Default for Fixture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Fixture {
+    #[must_use]
     pub fn new() -> Self {
         Self::seeded(
             BTreeMap::from([
@@ -213,26 +190,7 @@ impl Fixture {
             status: AtomicU16::new(200),
         });
         let initializations = Arc::new(Mutex::new(Vec::new()));
-        let mut control = Control {
-            client: None,
-            exchange: Arc::<Exchange>::clone(&exchange),
-            initializations: Arc::<Mutex<Vec<EnvironmentSnapshot>>>::clone(&initializations),
-            active: None,
-        };
-        if manager == Some(KeyManagementSystem::Cyberark)
-            && let Ok(client) = CyberArkSecretManager::new(
-                &boot,
-                ConjurHttpTransport {
-                    exchange: Arc::<Exchange>::clone(&exchange),
-                },
-                Arc::new(Instant::now),
-            )
-        {
-            control.client = Some(Arc::new(client));
-            control.active = Some(KeyManagementSystem::Cyberark);
-        } else if manager == Some(KeyManagementSystem::HashicorpVault) {
-            control.active = Some(KeyManagementSystem::HashicorpVault);
-        }
+        let control = control(&boot, manager, &exchange, &initializations);
         let state = CyberArkState {
             database: Some(Arc::<Store>::clone(&store)),
             cipher: cipher(Some("test-master-key")),
@@ -256,8 +214,45 @@ impl Fixture {
         }
     }
 
+    #[must_use]
     pub fn values(&self) -> BTreeMap<String, String> {
         let Self { state, .. } = self;
-        state.runtime.lock().unwrap().environment.snapshot().values
+        state
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .environment
+            .snapshot()
+            .values
     }
+}
+
+fn control(
+    boot: &BTreeMap<String, String>,
+    manager: Option<KeyManagementSystem>,
+    exchange: &Arc<Exchange>,
+    initializations: &Arc<Mutex<Vec<EnvironmentSnapshot>>>,
+) -> Control {
+    let mut control = Control {
+        client: None,
+        exchange: Arc::<Exchange>::clone(exchange),
+        initializations: Arc::<Mutex<Vec<EnvironmentSnapshot>>>::clone(initializations),
+        active: None,
+    };
+    if manager == Some(KeyManagementSystem::Cyberark)
+        && let Ok(client) = CyberArkSecretManager::new(
+            boot,
+            ConjurHttpTransport {
+                exchange: Arc::<Exchange>::clone(exchange),
+            },
+            Arc::new(Instant::now),
+        )
+    {
+        control.client = Some(Arc::new(client));
+        control.active = Some(KeyManagementSystem::Cyberark);
+    }
+    if manager == Some(KeyManagementSystem::HashicorpVault) {
+        control.active = Some(KeyManagementSystem::HashicorpVault);
+    }
+    control
 }
