@@ -222,5 +222,12 @@ async fn speech_providers_live_transcription(
     let first = captured.first().unwrap();
     assert_eq!(first.path, path);
     assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
+    if model.starts_with("elevenlabs/") {
+        assert!(
+            str::from_utf8(&first.body)
+                .unwrap()
+                .contains("language_code")
+        );
+    }
     server.abort();
 }
