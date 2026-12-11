@@ -52,6 +52,7 @@ pub struct SettingsRouters {
 }
 
 pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> SettingsRouters {
+    state.search.callbacks = Arc::clone(&state.callbacks);
     let cost = Arc::new(CostOverlay {
         reload: Arc::clone(&overlay),
         effects: state.cost,
