@@ -589,3 +589,83 @@ async fn negative_soft_budget_before_resolution() {
     assert_eq!(error.error_type, "auth_error");
     assert!(harness.events.lock().unwrap().is_empty());
 }
+
+#[test]
+fn prisma_record_carries_the_unloaded_relations() {
+    let permission = Row::from([(String::from("mcp_servers"), JsonData::Array(Vec::new()))]);
+    let fields = Row::from([
+        (
+            String::from("org_id"),
+            JsonData::String(String::from("org-1")),
+        ),
+        (
+            String::from("object_permission"),
+            JsonData::Object(permission),
+        ),
+    ]);
+    let policies = vec![JsonData::String(String::from("policy-one"))];
+    let record = super::record::prisma_record(fields, policies);
+    assert!(!record.contains_key("org_id"));
+    assert_eq!(
+        record.get("organization_id"),
+        Some(&JsonData::String(String::from("org-1")))
+    );
+    assert_eq!(
+        record.get("policies"),
+        Some(&JsonData::Array(vec![JsonData::String(String::from(
+            "policy-one"
+        ))]))
+    );
+    for relation in [
+        "litellm_organization_table",
+        "litellm_project_table",
+        "jwt_key_mappings",
+    ] {
+        assert_eq!(record.get(relation), Some(&JsonData::Null));
+    }
+    let Some(JsonData::Object(permission)) = record.get("object_permission") else {
+        panic!("the permission stays an object");
+    };
+    for relation in [
+        "agents_table",
+        "end_users",
+        "organizations",
+        "projects",
+        "teams",
+        "users",
+        "verification_tokens",
+    ] {
+        assert_eq!(permission.get(relation), Some(&JsonData::Null));
+    }
+}
+
+#[test]
+fn prisma_record_defaults_an_absent_organization_and_permission() {
+    let record = super::record::prisma_record(Row::new(), Vec::new());
+    assert_eq!(record.get("organization_id"), Some(&JsonData::Null));
+    assert_eq!(record.get("policies"), Some(&JsonData::Array(Vec::new())));
+    assert!(!record.contains_key("object_permission"));
+}
+
+#[test]
+fn policies_reads_the_stored_list_and_defaults_to_empty() {
+    let stored = Row::from([(
+        String::from("policies"),
+        JsonData::Array(vec![
+            JsonData::String(String::from("one")),
+            JsonData::String(String::from("two")),
+        ]),
+    )]);
+    assert_eq!(
+        super::record::policies(Some(&stored)),
+        [
+            JsonData::String(String::from("one")),
+            JsonData::String(String::from("two"))
+        ]
+    );
+    let null = Row::from([(String::from("policies"), JsonData::Null)]);
+    assert!(super::record::policies(Some(&null)).is_empty());
+    let missing = Row::new();
+    assert!(super::record::policies(Some(&missing)).is_empty());
+    assert!(super::record::policies(None).is_empty());
+}

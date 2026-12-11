@@ -1,9 +1,12 @@
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::key_user_writes::{KeyUserWrites, WritePorts};
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_logging::callback_config::FeatureFlags;
+use betterlite_server_base::key_fields::decode::to_object;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::management_guards::amounts::Amount as GuardAmount;
 use betterlite_server_management::key_management::error::CaughtFailure;
@@ -15,6 +18,7 @@ use betterlite_server_management::key_patch_fields::transaction::KeyPatchWrite;
 use betterlite_server_management::key_patch_fields::transaction::update_key_row_with_soft_budget as write_soft_budget; // ast-grep-ignore: no-long-names - LiteLLM names the soft-budget transaction this way
 use betterlite_server_management::key_policy_fields::KeyClock;
 use betterlite_server_management::key_update::ports::WriteMode;
+use betterlite_server_management::key_update::record;
 use secrecy::ExposeSecret as _;
 
 use super::ProductionEffects;
@@ -103,9 +107,17 @@ async fn ordinary(
         .update_key(requested, &fields)
         .await
         .map_err(|error| failure(error.to_string()))?;
-    Ok(Some(
-        updated.stored.and_then(|row| row.dict).unwrap_or_default(),
-    ))
+    let Some(model) = updated.data else {
+        return Ok(Some(Row::new()));
+    };
+    let policies = record::policies(
+        updated
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.dict.as_ref()),
+    );
+    let dump = to_object(&model).map_err(|error| failure(error.to_string()))?;
+    Ok(Some(record::prisma_record(dump, policies)))
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -141,5 +153,39 @@ async fn soft(
     let outcome = write_soft_budget(prisma, &write)
         .await
         .map_err(CaughtFailure::from)?;
-    Ok(Some(outcome.data))
+    if outcome.data.is_empty() {
+        return Ok(Some(outcome.data));
+    }
+    let policies = stored_policies(prisma, &outcome.token).await?;
+    Ok(Some(record::prisma_record(outcome.data, policies)))
+}
+
+const POLICIES_SQL: &str =
+    "SELECT \"policies\" FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = $1::text";
+
+// The soft-budget transaction answers the model dump, which does not carry the policies column
+#[cfg_attr(test, mutants::skip)]
+async fn stored_policies(
+    prisma: PrismaClient<'_>,
+    token: &str,
+) -> Result<Vec<JsonData>, CaughtFailure> {
+    let session = prisma
+        .writer
+        .session()
+        .await
+        .map_err(|error| failure(error.to_string()))?;
+    let Some(row) = session
+        .query_opt(POLICIES_SQL, &[&token])
+        .await
+        .map_err(|error| failure(error.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    let policies: Option<Vec<String>> =
+        row.try_get(0).map_err(|error| failure(error.to_string()))?;
+    Ok(policies
+        .unwrap_or_default()
+        .into_iter()
+        .map(JsonData::String)
+        .collect())
 }

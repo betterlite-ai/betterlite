@@ -2,6 +2,7 @@ pub mod changed_by;
 pub mod error;
 pub mod fixtures;
 pub mod ports;
+pub mod record;
 mod tests;
 
 use betterlite_db::budget_permission_rows::JsonData;
