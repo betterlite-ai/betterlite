@@ -10,5 +10,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     budget_list::router(BudgetListState::for_server(state))
         .merge(spend_facets::routes(state))
         .merge(member_actions::routes(state))
-        .layer(DefaultBodyLimit::max(1_048_576))
+        .layer(DefaultBodyLimit::max(0x0010_0000))
 }

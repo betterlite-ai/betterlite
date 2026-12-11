@@ -15,11 +15,14 @@ use uuid::Uuid;
 pub(super) struct BudgetTable<'tx>(pub &'tx Transaction);
 
 impl BudgetTable<'_> {
-    async fn rows<T: DeserializeOwned>(
+    async fn rows<T>(
         &self,
         sql: &str,
         parameters: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<T>, MemberBudgetError> {
+    ) -> Result<Vec<T>, MemberBudgetError>
+    where
+        T: DeserializeOwned,
+    {
         let rows = self.0.query(sql, parameters).await.map_err(|error| {
             MemberBudgetError::Decode(serde_json::Error::io(io::Error::other(error)))
         })?;

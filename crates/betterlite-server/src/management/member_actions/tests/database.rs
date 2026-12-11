@@ -17,6 +17,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::fs::read_to_string;
 
 #[derive(Parser)]
 struct Environment {
@@ -31,7 +32,7 @@ pub(super) async fn setup() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresS
     let mut statements = pinned_schema::statements().await.unwrap();
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/management/member_actions/fixtures/seed.sql");
-    statements.push(tokio::fs::read_to_string(seed).await.unwrap());
+    statements.push(read_to_string(seed).await.unwrap());
     let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
         .resolve()
         .await
@@ -72,6 +73,13 @@ async fn removal_keeps_input_order() {
         result.data[2].error.as_deref(),
         Some("Duplicate member in request")
     );
+    assert_removed(&store).await;
+    drop(state);
+    drop(store);
+    fixture.close_async().await.unwrap();
+}
+
+async fn assert_removed(store: &PostgresStore) {
     let client = store.session().await.unwrap();
     let count: i64 = client
         .query_one(
@@ -92,10 +100,6 @@ async fn removal_keeps_input_order() {
         .get(0);
     assert!(!roster.contains("first"));
     assert!(roster.contains("admin"));
-    drop(client);
-    drop(state);
-    drop(store);
-    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -103,8 +107,29 @@ async fn budgets_preserve_presence_and_shared_rows() {
     let (fixture, state, store) = setup().await;
     let (status, body) = request(&state, "bulk_update", r#"{"members":[{"user_id":"first","max_budget_in_team":0},{"user_id":"missing"},{"user_email":"first@example.com","rpm_limit":99},{"user_id":"second"}]}"#).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_budget_rows(&body);
+    let (clear_status, cleared) = request(&state, "bulk_update", r#"{"members":[{"user_id":"first","max_budget_in_team":null,"rpm_limit":null,"allowed_models":null}]}"#).await;
+    assert_eq!(clear_status, StatusCode::OK, "{cleared}");
+    let inherited: ResourceResponse<Vec<TeamMemberBudgetUpdateResult>> =
+        serde_json::from_str(&cleared).unwrap();
+    assert_eq!(inherited.data[0].budget_id, None);
+    assert_eq!(inherited.data[0].max_budget.unwrap().0.to_string(), "50");
+    assert!(cleared.contains("team_default"));
+    let client = store.session().await.unwrap();
+    let limits: (String, i64) = {
+        let row = client.query_one(r#"SELECT max_budget::text,rpm_limit FROM "LiteLLM_BudgetTable" WHERE budget_id='shared'"#, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(limits, ("50".to_owned(), 10));
+    drop(client);
+    drop(state);
+    drop(store);
+    fixture.close_async().await.unwrap();
+}
+
+fn assert_budget_rows(body: &str) {
     let result: ResourceResponse<Vec<TeamMemberBudgetUpdateResult>> =
-        serde_json::from_str(&body).unwrap();
+        serde_json::from_str(body).unwrap();
     assert_eq!(
         result
             .data
@@ -127,23 +152,6 @@ async fn budgets_preserve_presence_and_shared_rows() {
     assert_eq!(result.data[0].max_budget.unwrap().0.to_string(), "0");
     assert_ne!(result.data[0].budget_id.as_deref(), Some("shared"));
     assert_eq!(result.data[3].budget_id.as_deref(), Some("shared"));
-    let (clear_status, cleared) = request(&state, "bulk_update", r#"{"members":[{"user_id":"first","max_budget_in_team":null,"rpm_limit":null,"allowed_models":null}]}"#).await;
-    assert_eq!(clear_status, StatusCode::OK, "{cleared}");
-    let inherited: ResourceResponse<Vec<TeamMemberBudgetUpdateResult>> =
-        serde_json::from_str(&cleared).unwrap();
-    assert_eq!(inherited.data[0].budget_id, None);
-    assert_eq!(inherited.data[0].max_budget.unwrap().0.to_string(), "50");
-    assert!(cleared.contains("team_default"));
-    let client = store.session().await.unwrap();
-    let limits: (String, i64) = {
-        let row = client.query_one(r#"SELECT max_budget::text,rpm_limit FROM "LiteLLM_BudgetTable" WHERE budget_id='shared'"#, &[]).await.unwrap();
-        (row.get(0), row.get(1))
-    };
-    assert_eq!(limits, ("50".to_owned(), 10));
-    drop(client);
-    drop(state);
-    drop(store);
-    fixture.close_async().await.unwrap();
 }
 
 #[rstest]
@@ -157,11 +165,10 @@ async fn problems_and_transaction_rollback(#[case] action: &str) {
         .batch_execute(r#"DELETE FROM "LiteLLM_TeamTable" WHERE team_id='team'"#)
         .await
         .unwrap();
-    {
-        let (status, body) = request(&state, action, r#"{"members":[{"user_id":"first"}]}"#).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-        assert!(body.contains("team-not-found"));
-    }
+    let (missing_status, missing_body) =
+        request(&state, action, r#"{"members":[{"user_id":"first"}]}"#).await;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND, "{missing_body}");
+    assert!(missing_body.contains("team-not-found"));
     client.batch_execute(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,members_with_roles) VALUES ('team','[{"user_id":"first","role":"user"},{"user_id":"second","role":"user"}]'); CREATE FUNCTION fail_second() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.user_id='second' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_member BEFORE INSERT OR UPDATE ON "LiteLLM_TeamMembership" FOR EACH ROW EXECUTE FUNCTION fail_second();"#).await.unwrap();
     let (status, body) = request(&state, "bulk_update", r#"{"members":[{"user_id":"first","max_budget_in_team":7},{"user_id":"second","max_budget_in_team":8}]}"#).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");

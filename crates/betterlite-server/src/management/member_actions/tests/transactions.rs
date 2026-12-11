@@ -73,7 +73,10 @@ async fn cross_team_sharing_and_private_edits() {
         )
         .await
         .unwrap();
-    let rates: BTreeMap<String, i64> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    let rates: BTreeMap<String, i64> = rows
+        .iter()
+        .map(|entry| (entry.get(0), entry.get(1)))
+        .collect();
     assert_eq!(rates.get("shared"), Some(&10));
     drop(client);
     drop(state);

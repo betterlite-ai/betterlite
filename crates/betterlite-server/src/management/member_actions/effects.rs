@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub(super) struct Effects {
     pub invalidation: Arc<AuthInvalidation>,
     pub keys: KeyEventAudit,
-    sink: Arc<AuditEventSink>,
+    pub sink: Arc<AuditEventSink>,
 }
 
 impl Effects {

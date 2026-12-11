@@ -21,7 +21,7 @@ use deadpool_postgres::Client;
 use jiff::tz::TimeZoneDatabase;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, error::Elapsed, timeout, timeout_at};
 use tokio_postgres::{Row, types::ToSql};
 
 pub(super) struct Transactions {
@@ -43,8 +43,10 @@ pub(super) enum TransactionError {
     Query(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Decode(#[from] serde_json::Error),
-    #[error("the member budget transaction timed out")]
-    Timeout,
+    #[error("the member budget transaction timed out: {0}")]
+    Timeout(#[from] Elapsed),
+    #[error("the member budget deadline cannot be represented")]
+    DeadlineOverflow,
     #[error("the member budget transaction is closed")]
     Closed,
 }
@@ -73,7 +75,7 @@ impl Transaction {
         let client = self.client.as_ref().ok_or(TransactionError::Closed)?;
         timeout_at(self.deadline, client.query(sql, parameters))
             .await
-            .map_err(|_| TransactionError::Timeout)?
+            .map_err(TransactionError::from)?
             .map_err(TransactionError::from)
     }
 }
@@ -83,11 +85,13 @@ impl MemberBudgetTransactions for Transactions {
     async fn begin(&self) -> Result<Box<dyn MemberBudgetTransaction>, TeamMemberBudgetError> {
         let client = timeout(BATCH_TX_TIMEOUT, self.store.session())
             .await
-            .map_err(|_| TransactionError::Timeout)?
+            .map_err(TransactionError::from)?
             .map_err(TransactionError::from)?;
         let transaction = Transaction {
             client: Some(client),
-            deadline: Instant::now() + BATCH_TX_TIMEOUT,
+            deadline: Instant::now()
+                .checked_add(BATCH_TX_TIMEOUT)
+                .ok_or(TransactionError::DeadlineOverflow)?,
             reset: self.reset.clone(),
         };
         transaction.query("BEGIN", &[]).await?;

@@ -53,7 +53,7 @@ async fn send(app: Router, action: &str, body: &str) -> (StatusCode, String) {
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 

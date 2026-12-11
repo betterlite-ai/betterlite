@@ -98,17 +98,14 @@ async fn action(
         Ok(input) => input,
         Err(problem) => return problem.into_response(),
     };
-    let auth = match default_management_auth(context.principal.source_key.0.as_ref()) {
-        Ok(auth) => auth,
-        Err(_) => {
-            return problem(
-                500,
-                "internal-server-error",
-                "Internal server error",
-                input.failure(),
-            )
-            .into_response();
-        }
+    let Ok(auth) = default_management_auth(context.principal.source_key.0.as_ref()) else {
+        return problem(
+            500,
+            "internal-server-error",
+            "Internal server error",
+            input.failure(),
+        )
+        .into_response();
     };
     managed(Call {
         state: &state,
