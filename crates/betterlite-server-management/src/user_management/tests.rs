@@ -80,9 +80,10 @@ async fn duration_before_duplicate_id_before_duplicate_email(
     #[case] duplicate: Option<DuplicateField>,
     #[case] calls: Vec<String>,
 ) {
+    let defaults = Harness::default();
     let harness = Harness {
         duplicate,
-        ..Harness::default()
+        ..defaults
     };
     let error = harness
         .run(input, Some(UserRole::ProxyAdmin), true)
@@ -132,9 +133,10 @@ async fn permission_delegation_before_any_write() {
 
 #[tokio::test]
 async fn object_permission_written_before_generation() {
+    let defaults = Harness::default();
     let harness = Harness {
         fail_generation: true,
-        ..Harness::default()
+        ..defaults
     };
     let error = harness
         .run(IDENTITY, Some(UserRole::ProxyAdmin), true)
@@ -204,9 +206,10 @@ async fn legacy_team_id_precedes_teams() {
 
 #[tokio::test]
 async fn response_validation_before_scheduled_user_hook() {
+    let defaults = Harness::default();
     let harness = Harness {
         null_token: true,
-        ..Harness::default()
+        ..defaults
     };
     let error = harness
         .run(IDENTITY, Some(UserRole::ProxyAdmin), true)
