@@ -107,11 +107,12 @@ pub(super) struct FakeBackend {
 
 impl FakeBackend {
     pub(super) fn new(recorder: Recorder, key: AuthenticatedKey) -> Self {
+        let seen = Arc::new(Mutex::new(None));
         Self {
             recorder,
             key,
             failure: None,
-            seen: Arc::new(Mutex::new(None)),
+            seen,
         }
     }
 }

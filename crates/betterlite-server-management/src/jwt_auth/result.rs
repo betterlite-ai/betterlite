@@ -5,7 +5,7 @@ use std::str::FromStr as _;
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::identity_grants::team_grants::{TeamGrants, team_grants};
+use betterlite_auth::identity_grants::team_grants::team_grants;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::managed_admission::managed_token;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -144,14 +144,7 @@ fn add_team_grants(
         result.team_membership.as_ref(),
         result.user_id.as_deref(),
     );
-    extend(fields, &grants)
-}
-
-fn extend(
-    fields: &mut BTreeMap<String, JsonData>,
-    grants: &TeamGrants,
-) -> Result<(), Box<AuthFailure>> {
-    let text = serde_json::to_string(grants).map_err(construction_failure)?;
+    let text = serde_json::to_string(&grants).map_err(construction_failure)?;
     match serde_json::from_str::<JsonData>(&text).map_err(construction_failure)? {
         JsonData::Object(mut grants) => {
             fields.append(&mut grants);

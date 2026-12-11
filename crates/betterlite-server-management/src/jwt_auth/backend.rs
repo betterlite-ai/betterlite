@@ -181,19 +181,7 @@ impl Backend {
     }
 
     async fn admin(&self, stage: &PostPolicy<'_, '_>) -> Result<Option<BuilderResult>, AuthError> {
-        let input = AdminInput {
-            claims: stage.claims,
-            scopes: &stage.context.scopes,
-            route: stage.request.route,
-            headers: &stage.headers,
-            token: stage.token.clone(),
-            user_id: stage.context.user_id.clone(),
-            user_email: stage.context.user_email.clone(),
-            org_id: stage.context.org_id.clone(),
-            agent_id: stage.context.agent_id.clone(),
-            team_id_upsert: Some(self.settings.teams.team_id_upsert),
-            provisioning: true,
-        };
+        let input = stage.admin_input(&self.settings);
         identity_admin(input, &self.admin_dependencies())
             .await
             .map_err(AuthError::Failure)
@@ -256,5 +244,24 @@ fn request_facts(request: &RequestContext<'_>, headers: &BTreeMap<String, String
         method: request.method.map(str::to_owned),
         headers: headers.clone(),
         requested_model: requested_model(request.body).map(str::to_owned),
+    }
+}
+
+impl PostPolicy<'_, '_> {
+    // The admin branch's input, read from the stage the policy checks left behind.
+    fn admin_input(&self, settings: &Settings) -> AdminInput<'_> {
+        AdminInput {
+            claims: self.claims,
+            scopes: &self.context.scopes,
+            route: self.request.route,
+            headers: &self.headers,
+            token: self.token.clone(),
+            user_id: self.context.user_id.clone(),
+            user_email: self.context.user_email.clone(),
+            org_id: self.context.org_id.clone(),
+            agent_id: self.context.agent_id.clone(),
+            team_id_upsert: Some(settings.teams.team_id_upsert),
+            provisioning: true,
+        }
     }
 }
