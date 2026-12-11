@@ -29,7 +29,7 @@ pub(super) async fn read(
         return unauthenticated();
     };
     if !caller_has_admin_view(&context.principal) {
-        return RouteError::Forbidden.into_response();
+        return RouteError::Forbidden("view config overrides").into_response();
     }
     match operations::read(&state).await {
         Ok(reply) => Json(reply).into_response(),
@@ -51,7 +51,7 @@ pub(super) async fn save(
         Err(error) => return RouteError::Decode(error).into_response(),
     };
     if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden.into_response();
+        return RouteError::Forbidden("update config overrides").into_response();
     }
     match operations::save(&state, values, &actor(&context.principal, &headers)).await {
         Ok(reply) => Json(reply).into_response(),
@@ -68,7 +68,7 @@ pub(super) async fn delete(
         return unauthenticated();
     };
     if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden.into_response();
+        return RouteError::Forbidden("delete config overrides").into_response();
     }
     match operations::delete(&state, &actor(&context.principal, &headers)).await {
         Ok(reply) => Json(reply).into_response(),
@@ -84,7 +84,7 @@ pub(super) async fn probe(
         return unauthenticated();
     };
     if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return RouteError::Forbidden.into_response();
+        return RouteError::Forbidden("test Vault connection").into_response();
     }
     match test_connection(&state).await {
         Ok(reply) => Json(reply).into_response(),

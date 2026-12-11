@@ -143,6 +143,13 @@ async fn postgres_crud_and_delete_failure() {
     .unwrap();
     drop(seed);
     assert_eq!(store.read().await.unwrap(), Some(JsonValue::Null));
+    let update = pool.get().await.unwrap();
+    update
+        .batch_execute("UPDATE \"LiteLLM_ConfigOverrides\" SET config_value = NULL")
+        .await
+        .unwrap();
+    drop(update);
+    assert_eq!(store.read().await.unwrap(), Some(JsonValue::Null));
     let app = router(fixture.state.clone());
     assert_eq!(
         request(
@@ -163,7 +170,10 @@ async fn postgres_crud_and_delete_failure() {
     );
     let client = pool.get().await.unwrap();
     client.batch_execute("CREATE FUNCTION reject_delete() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''denied''; END'; CREATE TRIGGER reject_delete BEFORE DELETE ON \"LiteLLM_ConfigOverrides\" FOR EACH ROW EXECUTE FUNCTION reject_delete()").await.unwrap();
-    assert_eq!(request(&app, "DELETE", PATH, "").await.0, 500);
+    let (status, error) = request(&app, "DELETE", PATH, "").await;
+    assert_eq!(status, 500);
+    assert_eq!(error["error"]["type"], "internal_server_error");
+    assert_eq!(error["error"]["message"], "Internal server error");
     assert_eq!(fixture.values()["HCP_VAULT_TOKEN"], "new-secret");
     assert_eq!(fixture.audit.0.lock().unwrap().len(), 1);
     client
@@ -173,17 +183,18 @@ async fn postgres_crud_and_delete_failure() {
     assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
     assert_eq!(request(&app, "DELETE", PATH, "").await.0, 200);
     assert!(store.read().await.unwrap().is_none());
-    let audits = fixture.audit.0.lock().unwrap();
-    assert!(
-        audits[1]
-            .before_value
-            .as_ref()
-            .unwrap()
-            .to_string()
-            .contains("vault_token")
-    );
-    assert_eq!(audits.len(), 2);
-    drop(audits);
+    {
+        let audits = fixture.audit.0.lock().unwrap();
+        assert!(
+            audits[1]
+                .before_value
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("vault_token")
+        );
+        assert_eq!(audits.len(), 2);
+    }
     drop(client);
     pool.close();
     database.close_async().await.unwrap();

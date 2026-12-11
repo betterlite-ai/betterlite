@@ -245,7 +245,9 @@ async fn active_probe_uses_login_namespace() {
     let calls = fixture.exchange.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].url, "https://vault/base/v1/auth/token/lookup-self");
+    assert_eq!(calls[0].headers[0].0, "x-vault-token");
     assert_eq!(calls[0].headers[0].1.expose(), "token");
+    assert_eq!(calls[0].headers[1].0, "x-vault-namespace");
     assert_eq!(calls[0].headers[1].1.expose(), "login");
     assert!(calls[0].body.is_none());
     assert_eq!(calls[0].method, HttpMethod::Get);
@@ -294,6 +296,7 @@ async fn request_body_is_bounded() {
 }
 
 #[rstest]
+#[case::timeout(0, 502)]
 #[case::below(199, 502)]
 #[case::first(200, 200)]
 #[case::last(299, 200)]
@@ -318,6 +321,12 @@ async fn probe_status_boundaries(#[case] upstream: u16, #[case] status: u16) {
     assert_eq!(actual, status);
     if status == 200 {
         assert_eq!(body["status"], "success");
+        assert_eq!(
+            body["message"],
+            "Successfully connected to Vault at https://vault"
+        );
+    } else {
+        assert_eq!(body["detail"], "Vault token validation failed");
     }
     let calls = fixture.exchange.calls.lock().unwrap();
     assert_eq!(calls[0].headers.len(), 1);
@@ -331,4 +340,20 @@ fn diagnostics_are_redacted() {
         message: "credential".to_owned(),
     });
     assert_eq!(format!("{error:?}"), "Failed to initialize Vault");
+}
+
+#[rstest]
+#[case::field(r#"{"vault_token":{"credential":"secret"}}"#, Some("vault_token"))]
+#[case::shape(r#"["secret"]"#, None)]
+#[case::json(r#"{"secret""#, None)]
+#[tokio::test]
+async fn request_decode_errors_are_redacted(#[case] body: &str, #[case] field: Option<&str>) {
+    let fixture = Fixture::new();
+    let (status, error) = request(&router(fixture.state.clone()), "POST", PATH, body).await;
+    assert_eq!(status, 422);
+    assert_eq!(error["detail"][0]["loc"][0], "body");
+    assert_eq!(error["detail"][0]["loc"][1].as_str(), field);
+    assert!(!error.to_string().contains("secret"));
+    assert!(fixture.values().is_empty());
+    assert!(fixture.store.row.lock().unwrap().is_none());
 }

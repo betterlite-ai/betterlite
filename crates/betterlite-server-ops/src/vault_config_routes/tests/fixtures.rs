@@ -97,8 +97,12 @@ impl HttpExchange for Exchange {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
         self.calls.lock().unwrap().push(request);
         Box::pin(async {
+            let status = self.status.load(Ordering::SeqCst);
+            if status == 0 {
+                return Err(HttpError::Timeout);
+            }
             Ok(HttpResponse {
-                status: self.status.load(Ordering::SeqCst),
+                status,
                 body: b"{}".to_vec(),
             })
         })
@@ -223,5 +227,10 @@ pub(crate) async fn request(
         .unwrap();
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    let reply: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    if status == 200 && method != "GET" {
+        assert_eq!(reply["status"], "success");
+        assert!(reply["message"].as_str().unwrap().contains("Vault"));
+    }
+    (status, reply)
 }

@@ -7,6 +7,7 @@ use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_secret_managers::{
     secret_read_dispatch::http_transport::HttpError, vault::error::VaultError,
 };
+use betterlite_server_base::json_body::BodyError;
 use betterlite_server_management::{
     config_override_support::{
         decode::{OverrideDecodeError, StoredOverrideError},
@@ -19,16 +20,18 @@ use serde::Serialize;
 use std::fmt;
 
 #[derive(thiserror::Error)]
-pub enum RouteError {
-    #[error("Only proxy administrators can change Vault settings")]
-    Forbidden,
+pub(super) enum RouteError {
+    #[error("Only admin users can {0}")]
+    Forbidden(&'static str),
     #[error("Database not connected. Please connect a database.")]
     NoDatabase,
-    #[error("Vault address is required")]
+    #[error("Vault Address is required")]
     Address,
-    #[error("A complete Vault authentication method is required")]
+    #[error(
+        "At least one authentication method is required: provide a Token, both AppRole Role ID and Secret ID, or both Client Certificate and Client Key"
+    )]
     Authentication,
-    #[error("Hashicorp Vault is not configured")]
+    #[error("Hashicorp Vault is not configured. Save a configuration first.")]
     NotVault,
     #[error("Failed to initialize Vault")]
     Initialize(#[source] SecretManagerInitError),
@@ -58,17 +61,24 @@ struct Detail {
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Address | Self::Authentication | Self::NotVault => StatusCode::BAD_REQUEST,
             Self::Login(_) | Self::Probe(_) | Self::ProbeStatus => StatusCode::BAD_GATEWAY,
-            Self::Decode(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::NoDatabase
-            | Self::Initialize(_)
-            | Self::Stored(_)
+            Self::Decode(error) => return validation_error(error).into_response(),
+            Self::NoDatabase | Self::Initialize(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Stored(_)
             | Self::Database(_)
             | Self::Persist(_)
             | Self::Encrypt(_)
-            | Self::Serialize(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::Serialize(_) => {
+                let body = InternalBody {
+                    error: InternalMessage {
+                        message: "Internal server error",
+                        error_type: "internal_server_error",
+                    },
+                };
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
+            }
         };
         (
             status,
@@ -77,6 +87,33 @@ impl IntoResponse for RouteError {
             }),
         )
             .into_response()
+    }
+}
+
+#[derive(Serialize)]
+struct InternalBody {
+    error: InternalMessage,
+}
+
+#[derive(Serialize)]
+struct InternalMessage {
+    message: &'static str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
+}
+
+fn validation_error(error: &OverrideDecodeError) -> BodyError {
+    match error {
+        OverrideDecodeError::Field { source, .. } => BodyError::value_error(
+            &["body", &source.path().to_string()],
+            "Expected a string or null".to_owned(),
+        ),
+        OverrideDecodeError::Json(_) => {
+            BodyError::value_error(&["body"], "Invalid JSON".to_owned())
+        }
+        OverrideDecodeError::NotAnObject => {
+            BodyError::value_error(&["body"], "Expected an object".to_owned())
+        }
     }
 }
 

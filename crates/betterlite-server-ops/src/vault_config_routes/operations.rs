@@ -55,10 +55,9 @@ pub(super) async fn save(
         if let Some(JsonValue::String(text)) = before
             .get(field.name)
             .filter(|_| !values.contains_key(field.name))
+            && !text.is_empty()
         {
-            if !text.is_empty() {
-                values.insert(field.name.to_owned(), JsonValue::String(text.clone()));
-            }
+            values.insert(field.name.to_owned(), JsonValue::String(text.clone()));
         }
     }
     values.retain(|_, value| !matches!(value, JsonValue::String(text) if text.is_empty()));
