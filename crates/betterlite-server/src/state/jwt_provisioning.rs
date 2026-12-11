@@ -62,11 +62,6 @@ impl Slot {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-
-    pub(super) fn install(&self, services: Arc<Services>) -> Arc<Services> {
-        let mut installed = self.services.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(installed.get_or_insert(services))
-    }
 }
 
 // authorize_jwt's writes over B808's team_member_add and B10024's roster patch, plus B723's one-column role update.

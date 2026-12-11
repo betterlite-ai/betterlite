@@ -22,7 +22,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 pub(super) type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 pub(crate) struct Built {
@@ -60,8 +60,13 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         memberships: Arc::clone(&memberships),
     };
     let services = services(state, store, cache, identity, Arc::clone(&central.org));
+    let mut installed = state
+        .jwt_provisioning
+        .services
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     Ok(Built {
-        services: state.jwt_provisioning.install(services),
+        services: Arc::clone(installed.get_or_insert(services)),
         users,
         memberships,
         central,
