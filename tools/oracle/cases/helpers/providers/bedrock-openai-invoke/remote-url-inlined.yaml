@@ -1,0 +1,97 @@
+{
+  "kind": "helper",
+  "name": "remote-url-inlined",
+  "call": {
+    "bedrock_openai_invoke": {
+      "catalog": [],
+      "action": "body",
+      "surface": "runtime",
+      "model": "openai.gpt-oss-120b-1:0",
+      "base": null,
+      "options": {
+        "stream": true
+      },
+      "requested": {},
+      "stream": false,
+      "mode": "sync",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "http://fixture.test/image",
+                "detail": "high",
+                "format": "png"
+              }
+            }
+          ]
+        }
+      ],
+      "headers": {},
+      "api_key": null,
+      "bearer": null,
+      "fields": null,
+      "metadata": {},
+      "global_drop": false,
+      "drop_params": false,
+      "replace_tokens": false,
+      "supports_reasoning": true,
+      "data_urls": {
+        "http://fixture.test/image": "data:image/png;base64,eA=="
+      }
+    }
+  },
+  "calls": [
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "body",
+        "surface": "runtime",
+        "model": "openai.gpt-oss-120b-1:0",
+        "base": null,
+        "options": {
+          "stream": true
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "async",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "http://fixture.test/image",
+                  "detail": "high",
+                  "format": "png"
+                }
+              }
+            ]
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {
+          "http://fixture.test/image": "data:image/png;base64,eA=="
+        }
+      }
+    }
+  ],
+  "env": {
+    "AWS_REGION_NAME": "us-west-2",
+    "AWS_EC2_METADATA_DISABLED": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

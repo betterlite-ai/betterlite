@@ -1,0 +1,40 @@
+{
+  "kind": "helper",
+  "name": "max-completion-tokens",
+  "call": {
+    "bedrock_openai_invoke": {
+      "catalog": [],
+      "action": "alias",
+      "surface": "runtime",
+      "model": "openai.gpt-oss-120b-1:0",
+      "base": null,
+      "options": {},
+      "requested": {},
+      "stream": false,
+      "mode": "sync",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "headers": {},
+      "api_key": null,
+      "bearer": null,
+      "fields": null,
+      "metadata": {},
+      "global_drop": false,
+      "drop_params": false,
+      "replace_tokens": false,
+      "supports_reasoning": true,
+      "data_urls": {}
+    }
+  },
+  "env": {
+    "AWS_REGION_NAME": "us-west-2",
+    "AWS_EC2_METADATA_DISABLED": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}
