@@ -91,6 +91,14 @@ model_list:
 }
 
 #[rstest]
+#[case::absent("router_settings: {}\n")]
+#[case::empty("model_list: []\n")]
+fn a_config_without_deployments_has_an_empty_list(#[case] source: &str) {
+    let loaded = settings(source, &[]).unwrap();
+    assert!(loaded.deployments.is_empty());
+}
+
+#[rstest]
 #[case::word("expensive")]
 #[case::list("[1]")]
 #[case::mapping("{amount: 1}")]
