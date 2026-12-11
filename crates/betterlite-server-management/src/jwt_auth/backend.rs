@@ -123,8 +123,7 @@ impl Backend {
         claims: &VerifiedClaims,
     ) -> Result<Option<ManagedAgentContext>, AuthError> {
         let Some(agents) = self.agents.as_deref() else {
-            // without a database resolve_managed_agent answers None; with one it must read the store,
-            // so a missing port is a named failure rather than every managed agent passing as unmanaged
+            // with a database resolve_managed_agent must read the store, so a missing port is a named failure
             if self.database {
                 return Err(AuthError::Failure(errors::missing(AGENT_IDENTITY_MISSING)));
             }
