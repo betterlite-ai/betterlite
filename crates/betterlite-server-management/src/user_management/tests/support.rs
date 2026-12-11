@@ -53,10 +53,18 @@ impl Harness {
     ) -> Result<Fields, CreateError<GenerationFailure>> {
         let request = NewUserRequest::from_value(&serde_json::from_str(input).unwrap()).unwrap();
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
-        let base = CreateCaller::default();
         let caller = CreateCaller {
+            user_id: None,
             user_role: role,
-            ..base
+            team_id: None,
+            is_session_token: false,
+            max_budget: None,
+            user_max_budget: None,
+            token: None,
+            api_key: None,
+            metadata: None,
+            team_metadata: None,
+            team_service_account: false,
         };
         let defaults = user_fields::Settings::default();
         let teams = default_user_teams::Settings {
