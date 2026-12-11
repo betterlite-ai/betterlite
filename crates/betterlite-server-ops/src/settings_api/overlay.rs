@@ -1,4 +1,6 @@
-use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use self::error::reload;
+use crate::config_overlay_port::ConfigOverlayPort;
+
 use async_trait::async_trait;
 use betterlite_server_management::{
     allowed_ip_routes::overlay as ips, sso_settings_routes::state as sso,
@@ -7,35 +9,23 @@ use betterlite_server_management::{
 use betterlite_server_spend::cost_settings_routes::port as cost;
 use std::sync::Arc;
 
+mod error;
+
 pub(super) struct ReloadOverlay(pub(super) Arc<dyn ConfigOverlayPort>);
 
 #[async_trait]
 impl sso::ConfigOverlayPort for ReloadOverlay {
     async fn reload_config(&self) -> Result<(), sso::ConfigOverlayPortError> {
-        self.0
-            .reload_config()
+        reload::<sso::ConfigOverlayPortError>(self.0.as_ref())
             .await
             .map(|_| ())
-            .map_err(|error| match error {
-                ConfigOverlayPortError::DatabaseUnavailable => {
-                    sso::ConfigOverlayPortError::DatabaseUnavailable
-                }
-                ConfigOverlayPortError::Reload => sso::ConfigOverlayPortError::Reload,
-                ConfigOverlayPortError::PassThrough => sso::ConfigOverlayPortError::PassThrough,
-            })
     }
 }
 
 #[async_trait]
 impl theme::ConfigOverlayPort for ReloadOverlay {
     async fn reload_config(&self) -> Result<theme::ReloadedConfig, theme::ConfigOverlayPortError> {
-        let loaded = self.0.reload_config().await.map_err(|error| match error {
-            ConfigOverlayPortError::DatabaseUnavailable => {
-                theme::ConfigOverlayPortError::DatabaseUnavailable
-            }
-            ConfigOverlayPortError::Reload => theme::ConfigOverlayPortError::Reload,
-            ConfigOverlayPortError::PassThrough => theme::ConfigOverlayPortError::PassThrough,
-        })?;
+        let loaded = reload::<theme::ConfigOverlayPortError>(self.0.as_ref()).await?;
         Ok(theme::ReloadedConfig {
             values: loaded.values,
             baseline: loaded.baseline,
@@ -51,17 +41,9 @@ pub(super) struct IpOverlay {
 #[async_trait]
 impl ips::ConfigOverlayPort for IpOverlay {
     async fn reload_config(&self) -> Result<ips::ConfigValues, ips::ConfigOverlayPortError> {
-        self.reload
-            .reload_config()
+        reload::<ips::ConfigOverlayPortError>(self.reload.as_ref())
             .await
             .map(|loaded| loaded.values)
-            .map_err(|error| match error {
-                ConfigOverlayPortError::DatabaseUnavailable => {
-                    ips::ConfigOverlayPortError::DatabaseUnavailable
-                }
-                ConfigOverlayPortError::Reload => ips::ConfigOverlayPortError::Reload,
-                ConfigOverlayPortError::PassThrough => ips::ConfigOverlayPortError::PassThrough,
-            })
     }
     async fn save_config(
         &self,
@@ -88,18 +70,7 @@ impl cost::ConfigOverlayPort for CostOverlay {
         self.effects.block_unpriced()
     }
     async fn reload_config(&self) -> Result<cost::ConfigSnapshot, cost::ConfigOverlayPortError> {
-        let loaded = self
-            .reload
-            .reload_config()
-            .await
-            .map_err(|error| match error {
-                ConfigOverlayPortError::DatabaseUnavailable => {
-                    cost::ConfigOverlayPortError::DatabaseUnavailable
-                }
-                ConfigOverlayPortError::Reload | ConfigOverlayPortError::PassThrough => {
-                    cost::ConfigOverlayPortError::Reload
-                }
-            })?;
+        let loaded = reload::<cost::ConfigOverlayPortError>(self.reload.as_ref()).await?;
         Ok(cost::ConfigSnapshot {
             values: loaded.values,
             baseline: loaded.baseline,

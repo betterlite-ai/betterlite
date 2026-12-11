@@ -70,27 +70,7 @@ struct Metadata {
 async fn lists_live_registry_without_credentials() {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(20)));
     let app = router(Arc::clone(&registry)).layer(Extension(master_caller()));
-    for (name, list) in [
-        ("general", CallbackList::Callbacks),
-        ("success", CallbackList::Success),
-        ("failure", CallbackList::Failure),
-        ("both", CallbackList::Success),
-        ("both", CallbackList::Failure),
-        ("input", CallbackList::Input),
-        ("success", CallbackList::Success),
-    ] {
-        let identity = CallbackIdentity {
-            class_name: name.to_owned(),
-            attributes: IndexMap::from([(
-                "token".to_owned(),
-                Attribute::Text("private".to_owned()),
-            )]),
-        };
-        let _registration = registry
-            .write()
-            .await
-            .register(identity, CallbackSink::Tracing, list);
-    }
+    register_fixtures(&mut registry.write().await);
     let response = app
         .oneshot(Request::get("/callbacks/list").body(Body::empty()).unwrap())
         .await
@@ -117,4 +97,25 @@ async fn lists_live_registry_without_credentials() {
             .unwrap()
             .contains("private")
     );
+}
+
+fn register_fixtures(registry: &mut CallbackRegistry) {
+    for (name, list) in [
+        ("general", CallbackList::Callbacks),
+        ("success", CallbackList::Success),
+        ("failure", CallbackList::Failure),
+        ("both", CallbackList::Success),
+        ("both", CallbackList::Failure),
+        ("input", CallbackList::Input),
+        ("success", CallbackList::Success),
+    ] {
+        let identity = CallbackIdentity {
+            class_name: name.to_owned(),
+            attributes: IndexMap::from([(
+                "token".to_owned(),
+                Attribute::Text("private".to_owned()),
+            )]),
+        };
+        let _registration = registry.register(identity, CallbackSink::Tracing, list);
+    }
 }

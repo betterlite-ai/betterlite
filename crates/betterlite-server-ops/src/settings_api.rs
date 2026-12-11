@@ -20,7 +20,6 @@ use betterlite_server_spend::cost_settings_routes::{
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-#[cfg(test)]
 mod fixtures;
 mod overlay;
 mod tests;
