@@ -99,7 +99,10 @@ async fn slot_stage_hands_on_the_caller(#[case] stage: CredentialStage) {
 #[case::provisioning(CredentialStage::JwtProvisioning, "jwt_provisioning")]
 #[case::team_authorization(CredentialStage::JwtTeamAuthorization, "jwt_team_authorization")]
 #[tokio::test]
-async fn ruled_stage_answers_not_built(#[case] stage: CredentialStage, #[case] name: &str) {
+async fn ruled_stage_without_inputs_is_rejected(
+    #[case] stage: CredentialStage,
+    #[case] name: &str,
+) {
     let mut request = Request::get("/v1/chat/completions")
         .body(Body::empty())
         .unwrap();
@@ -131,10 +134,7 @@ async fn ruled_stage_answers_not_built(#[case] stage: CredentialStage, #[case] n
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("internal_server_error"), "{text}");
-    assert!(
-        text.contains(&format!("does not run the {name} auth stage yet")),
-        "{text}"
-    );
+    assert!(text.contains(&missing_stage_message(stage, name)), "{text}");
     assert!(text.contains("\"code\":\"500\""), "{text}");
 }
 
@@ -156,9 +156,11 @@ fn missing_caller_is_missing() {
 }
 
 #[test]
-fn default_run_answers_not_built() {
+fn unprepared_authorization_is_rejected() {
     let input = CredentialInput::JwtTeamAuthorization(Box::new(JwtTeamAuthorizationStageInput {
         context: master_caller(),
+        work: None,
+        authorization: None,
     }));
     let staged = StageInput::Credential(input);
     let master = SecretString::from(MASTER_TEXT.to_owned());
@@ -169,21 +171,23 @@ fn default_run_answers_not_built() {
     )
     .unwrap_err();
     let StageFailure::Credential(stage, exception) = &failure else {
-        panic!("a step with no run body answers not built");
+        panic!("an input without completed authorization is rejected");
     };
     assert_eq!(*stage, CredentialStage::JwtTeamAuthorization);
     assert_eq!(exception.error_type, "internal_server_error");
     assert_eq!(exception.code, "500");
     assert_eq!(
         exception.message,
-        "betterlite does not run the jwt_team_authorization auth stage yet"
+        "JWT team authorization context is unavailable"
     );
 }
 
 #[test]
-fn raised_exception_keeps_the_not_built_answer() {
+fn raised_exception_keeps_missing_context_answer() {
     let input = CredentialInput::JwtTeamAuthorization(Box::new(JwtTeamAuthorizationStageInput {
         context: master_caller(),
+        work: None,
+        authorization: None,
     }));
     let master = SecretString::from(MASTER_TEXT.to_owned());
     let failure = dispatch(
@@ -197,7 +201,7 @@ fn raised_exception_keeps_the_not_built_answer() {
     assert_eq!(exception.code, "500");
     assert_eq!(
         exception.message,
-        "betterlite does not run the jwt_team_authorization auth stage yet"
+        "JWT team authorization context is unavailable"
     );
 }
 
@@ -215,4 +219,12 @@ fn backend_check_hands_on_the_caller_only_where_listed() {
     .unwrap();
     assert_eq!(forwarded.principal.subject, subject);
     dispatch(AuthBackend::AuthRequestPolicy, &input, &master).unwrap_err();
+}
+
+fn missing_stage_message(stage: CredentialStage, name: &str) -> String {
+    if stage == CredentialStage::JwtTeamAuthorization {
+        String::from("JWT team authorization context is unavailable")
+    } else {
+        format!("does not run the {name} auth stage yet")
+    }
 }
