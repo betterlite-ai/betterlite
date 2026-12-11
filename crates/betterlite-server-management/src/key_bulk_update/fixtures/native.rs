@@ -1,5 +1,5 @@
 use super::super::super::{
-    BulkRuntime, error::BulkError, request::Item, runtime::NativeRuntime, selection::Query,
+    BulkRuntime as _, error::BulkError, request::Item, runtime::NativeRuntime, selection::Query,
 };
 use crate::{
     access_group_sync::key::KeyAccessGroupUpdate,
@@ -131,17 +131,21 @@ pub(crate) async fn exercise(principal: &Principal) {
         timezones: &zones,
         llm_router_present: false,
     };
+    exercise_runtime(&deps).await;
+}
+
+async fn exercise_runtime(deps: &PatchDeps<'_>) {
     let hooks = KeyHooks::default();
     let runtime = NativeRuntime {
         context: UpdateContext {
-            deps: &deps,
+            deps,
             teams: &Denied,
             hooks: &hooks,
             upperbound: None,
             time: TimeContext {
-                now,
+                now: deps.clocks.reset_now,
                 timezone: None,
-                database: &zones,
+                database: deps.timezones,
             },
             existing: None,
             effects: &Denied,
@@ -164,15 +168,15 @@ async fn assertions(runtime: &NativeRuntime<'_>) {
         runtime.refetch(&item.key).await.unwrap_err(),
         BulkError::Http { status: 500, .. }
     ));
-    assert!(
-        runtime
-            .select(Query::Explicit {
-                team_id: "t",
-                hashes: &[]
-            })
-            .await
-            .is_err()
-    );
+    let missing = runtime
+        .select(Query::Explicit {
+            team_id: "t",
+            hashes: &[],
+        })
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(missing, BulkError::Http { status: 500, .. }));
     let anchor = serde_json::from_str(r#"{"token":"x","team_id":"t"}"#).unwrap();
     assert!(
         matches!(runtime.authorize(&anchor).await.unwrap_err(),BulkError::Update(source) if matches!(*source,UpdateError::TeamAccess(TeamAccessError::Denied)))

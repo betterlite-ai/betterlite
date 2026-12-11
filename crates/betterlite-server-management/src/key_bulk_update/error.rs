@@ -3,6 +3,8 @@ use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
+use std::num::TryFromIntError;
+use tokio::time::error::Elapsed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BulkError {
@@ -18,8 +20,10 @@ pub enum BulkError {
     Update(Box<UpdateError>),
     #[error(transparent)]
     Guard(#[from] ManagementGuardError),
+    #[error("key query timed out")]
+    Timeout(#[from] Elapsed),
     #[error("batch count cannot be represented")]
-    Count(#[from] std::num::TryFromIntError),
+    Count(#[from] TryFromIntError),
 }
 
 impl From<UpdateError> for BulkError {

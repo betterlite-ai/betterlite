@@ -67,7 +67,7 @@ pub(super) async fn execute(
     state: &Arc<ServerState>,
     call: Call<'_>,
 ) -> Result<BulkUpdateKeyResponse, BulkError> {
-    let caller = CreateCaller::from_auth(call.auth).map_err(|_| UNAVAILABLE)?;
+    let caller = CreateCaller::from_auth(call.auth).map_err(|_source| UNAVAILABLE)?;
     if matches!(call.input, Input::Ordinary(_)) && !caller.is_proxy_admin() {
         return Err(BulkError::Http {
             status: 403,
@@ -110,7 +110,7 @@ impl Executor<'_> {
             Vec::new(),
         )));
         let rows = McpTableStore::new(Some(client), redis_config_change_publisher(None))
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|_source| UNAVAILABLE)?;
         let policy = Policy {
             teams: &self.services.central.team_lookup,
             client,

@@ -59,6 +59,7 @@ pub async fn select(
     })
 }
 
+#[must_use]
 pub fn deduplicate(ids: &[String]) -> Vec<SecretString> {
     let mut seen = BTreeSet::new();
     ids.iter()

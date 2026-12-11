@@ -3,8 +3,10 @@ use super::super::{
 };
 use crate::key_patch_fields::Row;
 use async_trait::async_trait;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::decode_mapping;
+use betterlite_server_base::key_fields::bulk::BulkUpdateKeyResponse;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -58,7 +60,7 @@ impl BulkRuntime for Runtime {
     async fn select(&self, selection: Query<'_>) -> Result<Vec<StoredKey>, BulkError> {
         match selection {
             Query::Active { team_id, .. } => {
-                self.calls.lock().unwrap().push(format!("active:{team_id}"))
+                self.calls.lock().unwrap().push(format!("active:{team_id}"));
             }
             Query::Explicit { team_id, hashes } => self
                 .calls
@@ -93,4 +95,50 @@ pub(super) fn stored(document: &str) -> StoredKey {
     let snapshot: Row = serde_json::from_str(document).unwrap();
     let row = decode_mapping(snapshot.clone()).unwrap();
     StoredKey { row, snapshot }
+}
+
+pub(super) fn assert_result_order(response: &BulkUpdateKeyResponse) {
+    assert_eq!(response.total_requested, 5);
+    assert_eq!(
+        response
+            .successful_updates
+            .iter()
+            .map(|entry| entry.key.expose_secret())
+            .collect::<Vec<_>>(),
+        ["z", "a", "z"]
+    );
+    assert_eq!(
+        response
+            .failed_updates
+            .iter()
+            .map(|entry| entry.key.expose_secret())
+            .collect::<Vec<_>>(),
+        ["fail-a", "fail-b"]
+    );
+}
+
+pub(super) fn assert_snapshot(response: &BulkUpdateKeyResponse) {
+    let snapshot = &response
+        .failed_updates
+        .first()
+        .unwrap()
+        .key_info
+        .as_ref()
+        .unwrap()
+        .0;
+    assert_eq!(
+        snapshot.get("key_alias"),
+        Some(&JsonData::String(String::from("before")))
+    );
+    assert!(!snapshot.contains_key("token"));
+    assert!(!snapshot.contains_key("org_id"));
+    assert_eq!(
+        snapshot.get("organization_id"),
+        Some(&JsonData::String(String::from("org")))
+    );
+    assert_eq!(
+        snapshot.get("aliases"),
+        Some(&JsonData::String(String::from(r#"{"alias":"model"}"#)))
+    );
+    assert!(response.failed_updates.last().unwrap().key_info.is_none());
 }

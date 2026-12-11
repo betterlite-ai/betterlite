@@ -28,8 +28,7 @@ pub async fn refetch(
     key: &SecretString,
 ) -> Result<Option<Row>, BulkError> {
     let hashed = hash_token_if_needed(key.expose_secret());
-    let rows = query(client, UNIQUE, &[&hashed]).await?;
-    Ok(rows.into_iter().next())
+    Ok(query(client, UNIQUE, &[&hashed]).await?.into_iter().next())
 }
 
 pub async fn select(
@@ -79,14 +78,10 @@ async fn query(
             })
             .collect()
     };
-    timeout(DEFAULT_QUERY_TIMEOUT, read)
-        .await
-        .map_err(|_| BulkError::Http {
-            status: 500,
-            message: "key query timed out",
-        })?
+    timeout(DEFAULT_QUERY_TIMEOUT, read).await?
 }
 
+#[must_use]
 pub fn prisma_record(mut fields: Row) -> Row {
     for name in [
         "litellm_budget_table",

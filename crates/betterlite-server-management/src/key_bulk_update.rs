@@ -44,7 +44,7 @@ pub struct Batch<'call> {
     pub now: DateTime<Utc>,
 }
 
-pub fn admit(batch: &Batch<'_>, count: usize) -> Result<(), BulkError> {
+pub const fn admit(batch: &Batch<'_>, count: usize) -> Result<(), BulkError> {
     if !batch.admin {
         return Err(BulkError::Http {
             status: 403,

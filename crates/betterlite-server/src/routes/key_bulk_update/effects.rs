@@ -43,7 +43,7 @@ impl Executor<'_> {
             },
         );
         let deployments =
-            DeploymentSet::from_config(&self.state.config).map_err(|_| UNAVAILABLE)?;
+            DeploymentSet::from_config(&self.state.config).map_err(|_source| UNAVAILABLE)?;
         self.with_writes(deps, teams, (&models, &deployments)).await
     }
 
@@ -59,7 +59,7 @@ impl Executor<'_> {
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
         };
-        let jitter = SystemJitter::try_new().map_err(|_| UNAVAILABLE)?;
+        let jitter = SystemJitter::try_new().map_err(|_source| UNAVAILABLE)?;
         let writes = WritePorts {
             clock: &SystemWriteClock,
             jitter: &jitter,

@@ -61,7 +61,7 @@ fn assemble(
         users: user_store,
         now: SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_source| UNAVAILABLE)?
             .as_secs_f64(),
     };
     Ok(Services {

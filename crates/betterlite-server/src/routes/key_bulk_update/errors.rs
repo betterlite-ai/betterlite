@@ -36,6 +36,7 @@ pub(super) fn response(error: &BulkError) -> Response {
             }
             detail(None, false, String::new())
         }
+        BulkError::Timeout(_) => detail(Some(500), true, error.to_string()),
         BulkError::Row(_) | BulkError::Database(_) | BulkError::Count(_) => {
             detail(None, false, String::new())
         }

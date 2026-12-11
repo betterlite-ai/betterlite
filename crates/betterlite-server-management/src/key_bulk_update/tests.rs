@@ -10,6 +10,11 @@ use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use secrecy::SecretString;
 use std::collections::BTreeSet;
+use std::error::Error as _;
+use std::future::pending;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::time::timeout;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::key_fields::decode::decode_key_request;
@@ -59,7 +64,7 @@ fn bulk_presence_keeps_only_declared_fields() {
 #[test]
 fn bulk_item_contract_rejects_missing_key() {
     let input = decode_key_request(br#"{"keys":[{"tags":[]}]}"#).unwrap();
-    assert!(request::ordinary(&input).is_err());
+    request::ordinary(&input).err().unwrap();
 }
 
 #[rstest]
@@ -84,9 +89,7 @@ fn bulk_admission(
         now: Utc::now(),
     };
     let error = super::admit(&batch, count).unwrap_err();
-    assert!(
-        matches!(error, super::error::BulkError::Http { status: actual, .. } if actual == status)
-    );
+    assert!(matches!(error, BulkError::Http { status: actual, .. } if actual == status));
 }
 
 #[test]
@@ -110,7 +113,7 @@ use super::{Batch, bulk_update_keys, team::bulk_update_team_keys};
 use betterlite_server_base::key_fields::bulk::BulkUpdateTeamKeysRequest;
 use chrono::Utc;
 use fixtures::Runtime;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 #[tokio::test]
 async fn bulk_mixed_success() {
@@ -132,18 +135,9 @@ async fn bulk_mixed_success() {
     assert_eq!(response.total_requested, 3);
     assert_eq!(response.successful_updates.len(), 2);
     assert_eq!(response.failed_updates.len(), 1);
-    assert_eq!(
-        response.failed_updates.first().unwrap().key.expose_secret(),
-        "fail"
-    );
-    let info = &response
-        .failed_updates
-        .first()
-        .unwrap()
-        .key_info
-        .as_ref()
-        .unwrap()
-        .0;
+    let failed = response.failed_updates.first().unwrap();
+    assert_eq!(failed.key.expose_secret(), "fail");
+    let info = &failed.key_info.as_ref().unwrap().0;
     assert!(!info.contains_key("token"));
     assert_eq!(
         info.get("key_alias"),
@@ -180,23 +174,7 @@ async fn result_order() {
     )
     .await
     .unwrap();
-    assert_eq!(response.total_requested, 5);
-    assert_eq!(
-        response
-            .successful_updates
-            .iter()
-            .map(|entry| entry.key.expose_secret())
-            .collect::<Vec<_>>(),
-        ["z", "a", "z"]
-    );
-    assert_eq!(
-        response
-            .failed_updates
-            .iter()
-            .map(|entry| entry.key.expose_secret())
-            .collect::<Vec<_>>(),
-        ["fail-a", "fail-b"]
-    );
+    fixtures::assert_result_order(&response);
     assert_eq!(
         runtime
             .calls
@@ -222,7 +200,7 @@ fn duplicate_selection() {
     assert_eq!(
         unique
             .iter()
-            .map(|key| key.expose_secret())
+            .map(ExposeSecret::expose_secret)
             .collect::<Vec<_>>(),
         ["sk-secret", "other"]
     );
@@ -235,15 +213,17 @@ fn duplicate_selection() {
 )]
 #[case::empty(r#"{"team_id":"t","key_ids":[],"update_fields":{"tags":[]}}"#)]
 fn team_selection_required(#[case] document: &str) {
-    assert!(
-        BulkUpdateTeamKeysRequest::read(&decode_key_request(document.as_bytes()).unwrap()).is_err()
-    );
+    BulkUpdateTeamKeysRequest::read(&decode_key_request(document.as_bytes()).unwrap()).unwrap_err();
 }
 
 #[tokio::test]
 async fn non_admin_selection_denied() {
-    let mut runtime = Runtime::default();
-    runtime.deny = true;
+    let runtime = Runtime {
+        rows: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        deny: true,
+        refetch_error: false,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -269,10 +249,14 @@ async fn non_admin_selection_denied() {
 
 #[tokio::test]
 async fn team_failure_uses_snapshot() {
-    let mut runtime = Runtime::default();
-    runtime.rows = vec![fixtures::stored(
-        r#"{"token":"fail","team_id":"t","key_alias":"before","organization_id":"org","policies":["p"],"aliases":"{\"alias\":\"model\"}"}"#,
-    )];
+    let runtime = Runtime {
+        rows: vec![fixtures::stored(
+            r#"{"token":"fail","team_id":"t","key_alias":"before","organization_id":"org","policies":["p"],"aliases":"{\"alias\":\"model\"}"}"#,
+        )],
+        calls: Mutex::new(Vec::new()),
+        deny: false,
+        refetch_error: false,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -292,29 +276,7 @@ async fn team_failure_uses_snapshot() {
     assert_eq!(response.total_requested, 2);
     assert!(response.successful_updates.is_empty());
     assert_eq!(response.failed_updates.len(), 2);
-    let snapshot = &response
-        .failed_updates
-        .first()
-        .unwrap()
-        .key_info
-        .as_ref()
-        .unwrap()
-        .0;
-    assert_eq!(
-        snapshot.get("key_alias"),
-        Some(&JsonData::String(String::from("before")))
-    );
-    assert!(!snapshot.contains_key("token"));
-    assert!(!snapshot.contains_key("org_id"));
-    assert_eq!(
-        snapshot.get("organization_id"),
-        Some(&JsonData::String(String::from("org")))
-    );
-    assert_eq!(
-        snapshot.get("aliases"),
-        Some(&JsonData::String(String::from(r#"{"alias":"model"}"#)))
-    );
-    assert!(response.failed_updates.last().unwrap().key_info.is_none());
+    fixtures::assert_snapshot(&response);
     assert_eq!(
         *runtime.calls.lock().unwrap(),
         ["explicit:t:fail,missing", "update:fail:true"]
@@ -323,8 +285,12 @@ async fn team_failure_uses_snapshot() {
 
 #[tokio::test]
 async fn failure_refetch_swallowed() {
-    let mut runtime = Runtime::default();
-    runtime.refetch_error = true;
+    let runtime = Runtime {
+        rows: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        deny: false,
+        refetch_error: true,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -369,13 +335,11 @@ async fn partial_db_failure() {
         .as_ref()
         .unwrap();
     let budget: Decimal =
-        serde_json::from_str(&serde_json::to_string(failed.0.get("max_budget").unwrap()).unwrap())
-            .unwrap();
+        serde_json::from_str(&serde_json::to_string(&failed.0["max_budget"]).unwrap()).unwrap();
     assert_eq!(budget, Decimal::from(10_u32));
     let final_row = runtime.0.database.key_row("stored-hash").await.unwrap();
     let final_budget: Decimal =
-        serde_json::from_str(&serde_json::to_string(final_row.get("max_budget").unwrap()).unwrap())
-            .unwrap();
+        serde_json::from_str(&serde_json::to_string(&final_row["max_budget"]).unwrap()).unwrap();
     assert_eq!(final_budget, Decimal::from(20_u32));
     runtime.0.database.close().await;
 }
@@ -404,12 +368,7 @@ async fn team_all_active() {
             .collect::<Vec<_>>(),
         ["a", "future", "z"]
     );
-    let hashes = vec![
-        String::from("blocked"),
-        String::from("equal"),
-        String::from("expired"),
-        String::from("other"),
-    ];
+    let hashes = ["blocked", "equal", "expired", "other"].map(str::to_owned);
     let explicit = super::rows::select(
         Some(database.prisma()),
         super::selection::Query::Explicit {
@@ -433,8 +392,12 @@ async fn team_all_active() {
 #[case::over_501(502, false)]
 #[tokio::test]
 async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
-    let mut runtime = Runtime::default();
-    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#)];
+    let runtime = Runtime {
+        rows: vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#)],
+        calls: Mutex::new(Vec::new()),
+        deny: false,
+        refetch_error: false,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -463,8 +426,12 @@ async fn team_input_limit(#[case] count: usize, #[case] accepted: bool) {
 
 #[tokio::test]
 async fn team_all_over_limit() {
-    let mut runtime = Runtime::default();
-    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 501];
+    let runtime = Runtime {
+        rows: vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 501],
+        calls: Mutex::new(Vec::new()),
+        deny: false,
+        refetch_error: false,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -586,8 +553,12 @@ async fn native_executor_ports() {
 
 #[tokio::test]
 async fn team_all_exactly_500() {
-    let mut runtime = Runtime::default();
-    runtime.rows = vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 500];
+    let runtime = Runtime {
+        rows: vec![fixtures::stored(r#"{"token":"same","team_id":"t"}"#); 500],
+        calls: Mutex::new(Vec::new()),
+        deny: false,
+        refetch_error: false,
+    };
     let identity = serde_json::from_str::<Principal>(fixtures::PRINCIPAL).unwrap();
     let batch = Batch {
         runtime: &runtime,
@@ -665,28 +636,10 @@ async fn team_scan_caps_at_501() {
     .await
     .unwrap();
     assert_eq!(selected.len(), 501);
-    assert_eq!(
-        selected
-            .first()
-            .unwrap()
-            .row
-            .token
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "0001"
-    );
-    assert_eq!(
-        selected
-            .last()
-            .unwrap()
-            .row
-            .token
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "0501"
-    );
+    let first = selected.first().unwrap().row.token.as_ref().unwrap();
+    let last = selected.last().unwrap().row.token.as_ref().unwrap();
+    assert_eq!(first.expose_secret(), "0001");
+    assert_eq!(last.expose_secret(), "0501");
     database.close().await;
 }
 
@@ -740,4 +693,13 @@ fn prisma_snapshot_preserves_relations() {
         record.get("policies"),
         Some(&JsonData::Array(vec![JsonData::String(String::from("p"))]))
     );
+}
+
+#[tokio::test]
+async fn timeout_preserves_source() {
+    let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let error = BulkError::from(elapsed);
+    assert!(matches!(error, BulkError::Timeout(_)));
+    assert_eq!(error.to_string(), "key query timed out");
+    assert!(error.source().is_some());
 }
