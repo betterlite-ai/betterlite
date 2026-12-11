@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::{CapabilityPredicates, CapabilityRequest};
@@ -7,24 +8,38 @@ use betterlite_prompts::media_fetch::error::ImageFetchError;
 
 pub(super) struct Capabilities(pub bool);
 impl CapabilityPredicates for Capabilities {
-    async fn supports_factory(&mut self, _: &CapabilityRequest<'_>, _: &str) -> bool {
-        self.0
-    }
-    async fn declared_value_factory(
+    fn supports_factory(
         &mut self,
         _: &CapabilityRequest<'_>,
         _: &str,
-    ) -> Option<String> {
-        None
+    ) -> impl Future<Output = bool> {
+        ready(self.0)
     }
-    async fn is_explicitly_disabled_factory(&mut self, _: &CapabilityRequest<'_>, _: &str) -> bool {
-        false
+    fn declared_value_factory(
+        &mut self,
+        _: &CapabilityRequest<'_>,
+        _: &str,
+    ) -> impl Future<Output = Option<String>> {
+        ready(None)
     }
-    async fn supports_native_streaming(&mut self, _: &CapabilityRequest<'_>) -> Json {
-        Json::Bool(false)
+    fn is_explicitly_disabled_factory(
+        &mut self,
+        _: &CapabilityRequest<'_>,
+        _: &str,
+    ) -> impl Future<Output = bool> {
+        ready(false)
     }
-    async fn supports_response_schema(&mut self, _: &CapabilityRequest<'_>) -> bool {
-        false
+    fn supports_native_streaming(
+        &mut self,
+        _: &CapabilityRequest<'_>,
+    ) -> impl Future<Output = Json> {
+        ready(Json::Bool(false))
+    }
+    fn supports_response_schema(
+        &mut self,
+        _: &CapabilityRequest<'_>,
+    ) -> impl Future<Output = bool> {
+        ready(false)
     }
 }
 
@@ -41,12 +56,17 @@ impl Fetcher<'_> {
 }
 
 impl RemoteMediaFetcher for Fetcher<'_> {
-    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
-        self.lookup(url).map(str::to_owned)
+    fn convert_url(&self, url: &str) -> impl Future<Output = Result<String, ImageFetchError>> {
+        ready(self.lookup(url).map(str::to_owned))
     }
-    async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
-        urls.iter()
-            .map(|url| self.lookup(url).map(str::to_owned))
-            .collect()
+    fn convert_urls(
+        &self,
+        urls: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> {
+        ready(
+            urls.iter()
+                .map(|url| self.lookup(url).map(str::to_owned))
+                .collect(),
+        )
     }
 }

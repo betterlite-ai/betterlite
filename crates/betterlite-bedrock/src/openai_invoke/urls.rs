@@ -58,7 +58,7 @@ pub fn region_from_path(options: &Params, model: &str) -> Result<Params, UrlErro
     Ok(copied)
 }
 
-pub fn complete_url(request: UrlRequest<'_>) -> Result<String, UrlError> {
+pub fn complete_url(request: &UrlRequest<'_>) -> Result<String, UrlError> {
     if request.surface == Surface::Runtime
         && let Some(base) = request
             .api_base
@@ -66,7 +66,7 @@ pub fn complete_url(request: UrlRequest<'_>) -> Result<String, UrlError> {
     {
         return Ok(base.trim_end_matches('/').to_owned());
     }
-    let endpoint = resolve_endpoint(&request)?;
+    let endpoint = resolve_endpoint(request)?;
     match request.surface {
         Surface::Invoke => {
             let identifier = encode_runtime_modelid_arn(model_id(request.model));

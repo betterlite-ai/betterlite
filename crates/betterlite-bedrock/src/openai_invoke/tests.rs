@@ -33,7 +33,7 @@ fn url_examples(
     #[case] expected: &str,
 ) {
     let options = serde_json::from_str("{}").unwrap();
-    let actual = complete_url(UrlRequest {
+    let actual = complete_url(&UrlRequest {
         surface,
         model,
         api_base: base,
@@ -132,7 +132,7 @@ async fn openai_invoke_cases(#[case] check: Check) {
 }
 
 fn url(surface: Surface, model: &str, base: Option<&str>, options: &str, stream: bool) -> String {
-    complete_url(UrlRequest {
+    complete_url(&UrlRequest {
         surface,
         model,
         api_base: base,
@@ -155,7 +155,7 @@ fn auth_headers() {
         litellm_params: &IndexMap::new(),
     };
     assert_eq!(
-        validate_environment(Surface::Runtime, input)
+        validate_environment(Surface::Runtime, &input)
             .unwrap()
             .get("Authorization")
             .unwrap(),
@@ -163,7 +163,7 @@ fn auth_headers() {
     );
     let output = validate_environment(
         Surface::Runtime,
-        HeaderInput {
+        &HeaderInput {
             headers: &caller,
             api_key: None,
             configured_bearer: Some(&token),

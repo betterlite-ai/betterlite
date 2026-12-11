@@ -36,7 +36,7 @@ pub struct HeaderInput<'call> {
 
 pub fn validate_environment(
     surface: Surface,
-    input: HeaderInput<'_>,
+    input: &HeaderInput<'_>,
 ) -> Result<IndexMap<String, String>, AuthError> {
     match surface {
         Surface::Invoke => Ok(merge_invoke_headers(

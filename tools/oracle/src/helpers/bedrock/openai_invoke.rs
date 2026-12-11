@@ -114,7 +114,7 @@ async fn run(input: &Input) -> HelperResult {
         Action::Url => {
             let options = serde_json::from_slice(&serde_json::to_vec(&input.options)?)?;
             Output::Url(
-                complete_url(UrlRequest {
+                complete_url(&UrlRequest {
                     surface: input.surface,
                     model: &input.model,
                     api_base: input.base.as_deref(),
@@ -159,7 +159,7 @@ fn headers(input: &Input) -> Result<IndexMap<String, String>, Box<HelperError>> 
     let params = IndexMap::from([("metadata".to_owned(), RequestValue::Mapping(metadata))]);
     validate_environment(
         input.surface,
-        HeaderInput {
+        &HeaderInput {
             headers: &input.headers,
             api_key: input.api_key.as_ref(),
             configured_bearer: input.bearer.as_ref(),

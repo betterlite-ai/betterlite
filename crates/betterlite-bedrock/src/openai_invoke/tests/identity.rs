@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -168,7 +169,10 @@ struct Probe {
 }
 
 impl Signer for Probe {
-    async fn sign(&self, request: SignRequest<'_>) -> Result<AwsSignedRequest, SigningError> {
+    fn sign(
+        &self,
+        request: SignRequest<'_>,
+    ) -> impl Future<Output = Result<AwsSignedRequest, SigningError>> {
         let region: Option<String> = request
             .optional_params
             .get("aws_region_name")
@@ -186,12 +190,12 @@ impl Signer for Probe {
         assert!(request.request_data.contains_key("input"));
         assert!(request.api_key.is_some());
         assert!(request.configured_bearer.is_some());
-        Ok(AwsSignedRequest {
+        ready(Ok(AwsSignedRequest {
             method: "POST".to_owned(),
             url: request.api_base.to_owned(),
             headers: Vec::new(),
             body: vec![1],
-        })
+        }))
     }
 }
 

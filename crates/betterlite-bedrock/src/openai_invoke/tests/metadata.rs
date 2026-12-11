@@ -49,7 +49,7 @@ fn invoke_metadata_ownership(
     let token = SecretString::from("unused-fixture-token");
     let result = validate_environment(
         Surface::Invoke,
-        HeaderInput {
+        &HeaderInput {
             headers: &headers,
             api_key: Some(&token),
             configured_bearer: Some(&token),
