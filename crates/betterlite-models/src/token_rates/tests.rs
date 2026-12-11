@@ -411,7 +411,7 @@ fn the_input_struct_names_every_pricing_field_by_its_wire_name() {
     let source = format!("{{{},{}}}", entries.join(","), nested.join(","));
     let input = serde_json::from_str::<DeploymentPricingInput<Decimal>>(&source)
         .expect("every price key the input struct names parses");
-    assert_eq!(DeploymentPricingInput::<Decimal>::JSON_WIRE_NAMES.len(), 2);
+    assert_eq!(json_names.len(), 2);
     assert_eq!(input.tiered_pricing, Some(Json::List(Vec::new())));
     assert_eq!(input.search_context_query, Some(Json::List(Vec::new())));
     let pricing = input
