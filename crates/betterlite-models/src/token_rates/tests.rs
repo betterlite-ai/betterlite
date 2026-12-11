@@ -423,8 +423,8 @@ fn the_input_struct_names_every_pricing_field_by_its_wire_name() {
     let mut expected = names.to_vec();
     expected.extend_from_slice(json_names);
     expected.sort_unstable();
-    let named = prices.keys().map(String::as_str).collect::<Vec<&str>>();
-    assert_eq!(named, expected);
+    let actual = prices.keys().map(String::as_str).collect::<Vec<&str>>();
+    assert_eq!(actual, expected);
 }
 
 #[test]
