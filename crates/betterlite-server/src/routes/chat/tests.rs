@@ -1,18 +1,16 @@
 #![cfg(test)]
 
 use crate::server::application;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use std::sync::atomic::AtomicBool;
 use tokio::task::JoinSet;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -25,7 +23,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
