@@ -66,7 +66,13 @@ async fn run_on_port_zero_logs_the_port_it_listens_on() {
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run(config, chat, "127.0.0.1", 0));
+    server.spawn(run(
+        config,
+        chat,
+        "127.0.0.1",
+        0,
+        Arc::new(PythonHooks::new(None)),
+    ));
     let started = Instant::now();
     let port = loop {
         let lines = fs::read_to_string(log.path()).unwrap();

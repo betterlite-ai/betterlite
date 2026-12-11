@@ -41,15 +41,17 @@ pub(super) const UPDATE_PATH: &str = "/key/update";
 const FUNCTION_NAME: &str = "update_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 
+pub(super) type UpdateParts = (
+    Option<Extension<AuthContext>>,
+    Extension<TaskTracker>,
+    Extension<Arc<PythonHooks>>,
+    HeaderMap,
+);
+
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn update(
     State(state): State<Arc<UpdateState>>,
-    (context, Extension(tasks), Extension(python), headers): (
-        Option<Extension<AuthContext>>,
-        Extension<TaskTracker>,
-        Extension<Arc<PythonHooks>>,
-        HeaderMap,
-    ),
+    (context, Extension(tasks), Extension(python), headers): UpdateParts,
     body: Bytes,
 ) -> Response {
     let Some((auth, principal)) = authenticate(context) else {

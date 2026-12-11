@@ -32,7 +32,7 @@ use betterlite_secret_managers::secret_contracts::options::{
 };
 use secrecy::SecretString;
 
-fn event(response: &Option<Row>) -> UpdatedEvent {
+fn event(response: Option<&Row>) -> UpdatedEvent {
     let decoded = decode_key_request(br#"{"key":"sk-event","key_alias":"new"}"#).unwrap();
     updated(
         UpdateKeyRequest::read(&decoded).unwrap(),
@@ -47,7 +47,7 @@ fn event_preserves_response_and_resolved_key() {
         String::from("key_alias"),
         JsonData::String(String::from("new")),
     )]);
-    let built = event(&Some(response.clone()));
+    let built = event(Some(&response));
     assert_eq!(
         built.response,
         JsonData::Object(Row::from([
@@ -72,7 +72,7 @@ fn event_preserves_response_and_resolved_key() {
 
 #[test]
 fn event_preserves_missing_response() {
-    let built = event(&None);
+    let built = event(None);
     assert_eq!(built.response, JsonData::Null);
     assert_eq!(built.row.key_alias.as_deref(), Some("old"));
 }
@@ -96,7 +96,7 @@ async fn tracked_event_dispatches_updated_audit() {
         delivery,
     };
     events.schedule(
-        event(&None),
+        event(None),
         KeyEventCaller {
             identity: CallerIdentity {
                 user_id: Some(String::from("owner")),

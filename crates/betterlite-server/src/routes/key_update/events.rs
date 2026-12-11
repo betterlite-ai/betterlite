@@ -45,17 +45,18 @@ pub(super) fn configured(
 pub(super) fn updated(
     data: UpdateKeyRequest,
     row: LiteLLMVerificationToken,
-    response: &Option<Row>,
+    response: Option<&Row>,
 ) -> UpdatedEvent {
-    let envelope = response.as_ref().map_or(JsonData::Null, |stored| {
+    let envelope = response.map_or(JsonData::Null, |stored| {
         let token = data
             .base
             .key_fields
             .key
             .as_ref()
             .and_then(Option::as_ref)
-            .map(|key| JsonData::String(hash_token_if_needed(key.expose_secret())))
-            .unwrap_or(JsonData::Null);
+            .map_or(JsonData::Null, |key| {
+                JsonData::String(hash_token_if_needed(key.expose_secret()))
+            });
         JsonData::Object(Row::from([
             (String::from("token"), token),
             (String::from("data"), JsonData::Object(stored.clone())),

@@ -30,7 +30,7 @@ use betterlite_server_management::key_update::changed_by::ChangedBy;
 use betterlite_server_management::key_update::error::resolve_failure;
 use betterlite_server_management::key_update::ports::{UpdateEffects, WriteMode};
 use betterlite_server_management::key_update_write::effects::{
-    SupervisedUpdateEvents, UpdateEvents,
+    SupervisedUpdateEvents, UpdateEvents as _,
 };
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use chrono::{DateTime, Utc};
@@ -244,7 +244,7 @@ impl UpdateEffects for ProductionEffects<'_> {
     ) {
         if let Some(events) = &self.events {
             events.schedule(
-                events::updated(data, existing, response),
+                events::updated(data, existing, response.as_ref()),
                 self.caller.key_event_caller(),
                 self.changed_by.event,
             );
