@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_openai::chat::ChatRequest;
@@ -129,6 +130,36 @@ fn provider_resolution_tests_behavior(#[case] params: &str, #[case] expected: &s
         Provider::OpenAi {
             model: expected.to_owned()
         }
+    );
+}
+
+#[test]
+fn a_deployments_reasoning_effort_reaches_its_chat_deployment() {
+    let yaml = "\
+model_list:
+  - model_name: plain
+    litellm_params:
+      model: openai/plain
+      api_key: k
+  - model_name: effort
+    litellm_params:
+      model: openai/effort
+      api_key: k
+      reasoning_effort: low
+";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [plain, effort] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert_eq!(plain.request_params, DeploymentRequestParams::default());
+    assert_eq!(
+        effort.request_params.reasoning_effort.as_deref(),
+        Some("low")
     );
 }
 

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ModelDeployment;
 use betterlite_http::url_policy::base::ConfiguredBase;
@@ -93,6 +94,8 @@ pub struct ChatDeployment {
     pub global_drop_params: bool,
     // the model_list entry's litellm_params.drop_params and additional_drop_params
     pub drop_policy: DeploymentDropPolicy,
+    // the model_list entry's own request params, which a call takes when the request leaves them out
+    pub request_params: DeploymentRequestParams,
 }
 
 impl ChatDeployment {
@@ -153,6 +156,7 @@ impl ChatDeployment {
             tpm: params.tpm.unwrap_or_default(),
             global_drop_params: defaults.global_drop_params,
             drop_policy: DeploymentDropPolicy::default(),
+            request_params: DeploymentRequestParams::default(),
             litellm_model,
             provider: resolved.provider,
         })

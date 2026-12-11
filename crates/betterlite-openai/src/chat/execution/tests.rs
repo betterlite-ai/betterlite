@@ -101,7 +101,18 @@ fn resolved_deployments(entries: &str) -> Vec<ChatDeployment> {
     config
         .model_list
         .iter()
-        .map(|deployment| ChatDeployment::resolve(deployment, &defaults).unwrap())
+        .enumerate()
+        .map(|(index, deployment)| {
+            let mut resolved = ChatDeployment::resolve(deployment, &defaults).unwrap();
+            resolved.request_params = config
+                .sections
+                .deployment_request_params
+                .deployments
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            resolved
+        })
         .collect()
 }
 
@@ -209,6 +220,38 @@ async fn sends_the_mapped_body_and_answers_with_the_requested_model() {
 }
 
 #[rstest]
+#[case::the_deployments_effort_fills_an_absent_one(Some("low"), None, Some("low"))]
+#[case::the_requests_effort_wins(Some("low"), Some("high"), Some("high"))]
+#[case::a_deployment_without_an_effort_sends_none(None, None, None)]
+#[tokio::test]
+async fn a_deployment_effort_reaches_the_upstream_body(
+    #[case] declared: Option<&str>,
+    #[case] requested: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let (listener, base) = listen().await;
+    let effort_param =
+        declared.map_or_else(String::new, |value| format!(", reasoning_effort: {value}"));
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{effort_param}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let body = requested.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    let upstream: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let observed = upstream.get("reasoning_effort").and_then(Value::as_str);
+    assert_eq!(observed, expected);
+}
+
+#[rstest]
 #[case::provider_error(400, ANSWER, Duration::ZERO, "status 400")]
 #[case::not_a_completion(200, "[]", Duration::ZERO, "not a chat completion")]
 #[case::slower_than_the_timeout(
@@ -288,9 +331,16 @@ async fn refuses_calls_it_cannot_make(
 )]
 #[case::buffered(r#"{"messages":[]}"#, None)]
 fn stream_options_preserve_caller(#[case] input: &str, #[case] usage: Option<bool>) {
-    let chat = executor("[]", 1, None, MockPermission::default());
+    let chat = executor(
+        "[{model_name: g, litellm_params: {model: openai/up, api_key: k}}]",
+        1,
+        None,
+        MockPermission::default(),
+    );
     let request = ChatRequest::parse(input.as_bytes()).unwrap();
-    let body = chat.body(&request, "up").unwrap();
+    let body = chat
+        .body(chat.deployments.first().unwrap(), &request, "up")
+        .unwrap();
     assert_eq!(
         body.get("stream"),
         request.stream.then_some(&Value::Bool(true))
