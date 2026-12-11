@@ -62,6 +62,8 @@ fn key(settings: &Settings, field: usize) -> Option<&str> {
 #[case::wandb_base("WANDB_API_BASE")]
 #[case::sambanova_key("SAMBANOVA_API_KEY")]
 #[case::sambanova_base("SAMBANOVA_API_BASE")]
+#[case::sail_key("SAIL_API_KEY")]
+#[case::sail_base("SAIL_API_BASE")]
 #[case::llama_key("LLAMA_API_KEY")]
 #[case::llama_base("LLAMA_API_BASE")]
 #[case::moonshot_key("MOONSHOT_API_KEY")]

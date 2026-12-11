@@ -17,6 +17,8 @@ const VARIABLES: &[&str] = &[
     "WANDB_API_BASE",
     "SAMBANOVA_API_KEY",
     "SAMBANOVA_API_BASE",
+    "SAIL_API_KEY",
+    "SAIL_API_BASE",
     "LLAMA_API_KEY",
     "LLAMA_API_BASE",
     "MOONSHOT_API_KEY",
