@@ -10,6 +10,7 @@ use betterlite_server_management::management_envelopes::ResourceResponse;
 use betterlite_server_management::team_request_contracts::bulk_members::{
     TeamMemberBudgetUpdateResult, TeamMemberDeleteResult,
 };
+use betterlite_server_management::team_request_contracts::values::BudgetSource;
 use clap::Parser;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -118,6 +119,16 @@ async fn budgets_preserve_presence_and_shared_rows() {
         [true, false, false, true]
     );
     assert_eq!(result.data[0].rpm_limit, Some(10));
+    assert_eq!(result.data[0].max_budget_source, Some(BudgetSource::Member));
+    assert_eq!(
+        result.data[0].allowed_models.as_deref(),
+        Some(["model-a".to_owned()].as_slice())
+    );
+    assert_eq!(result.data[1].user_id.as_deref(), Some("missing"));
+    assert_eq!(
+        result.data[2].user_email.as_deref(),
+        Some("first@example.com")
+    );
     assert_eq!(result.data[0].max_budget.unwrap().0.to_string(), "0");
     assert_ne!(result.data[0].budget_id.as_deref(), Some("shared"));
     assert_eq!(result.data[3].budget_id.as_deref(), Some("shared"));

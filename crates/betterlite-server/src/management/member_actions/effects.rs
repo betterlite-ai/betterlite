@@ -69,7 +69,7 @@ impl Effects {
     }
 }
 
-struct Unconfigured;
+pub(super) struct Unconfigured;
 impl AuditCallbackRegistry for Unconfigured {
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
         None

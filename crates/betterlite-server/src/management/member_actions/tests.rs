@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod database;
+mod effects;
 mod scoped;
 mod transactions;
 
@@ -10,7 +11,9 @@ use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::auth_context::{AuthContext, master_key_context};
+use betterlite_server_management::management_envelopes::ProblemDetail;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -62,7 +65,13 @@ async fn missing_database_is_a_problem(#[case] action: &str) {
     let state = state_for(&empty_config());
     let (status, body) = request(&state, action, r#"{"members":[{"user_id":"u"}]}"#).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("urn:litellm:error:database-not-connected"));
+    let problem: ProblemDetail = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem.r#type, "urn:litellm:error:database-not-connected");
+    assert_eq!(problem.title, "Database not connected");
+    assert_eq!(
+        problem.detail,
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
 }
 
 #[rstest]
@@ -160,4 +169,29 @@ fn completion_names_and_failures() {
     assert_eq!(problem.0.title, "Internal server error");
     assert_eq!(problem.0.r#type, "urn:litellm:error:internal-server-error");
     assert_eq!(problem.0.detail, "Failed to remove team members.");
+}
+
+#[rstest]
+#[case::outer(
+    "bulk_delete",
+    r#"{"members":[{"user_id":"first"}],"extra":1}"#,
+    "extra: unknown field `extra`, expected `members`"
+)]
+#[case::role(
+    "bulk_update",
+    r#"{"members":[{"user_id":"first","role":"admin"}]}"#,
+    "role: unknown field `role`, expected one of `user_id`, `user_email`, `max_budget_in_team`, `tpm_limit`, `rpm_limit`, `budget_duration`, `allowed_models`"
+)]
+#[tokio::test]
+async fn body_diagnostics_are_native(
+    #[case] action: &str,
+    #[case] body: &str,
+    #[case] detail: &str,
+) {
+    let state = state_for(&empty_config());
+    let (status, response) = request(&state, action, body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: ProblemDetail = serde_json::from_str(&response).unwrap();
+    assert_eq!(problem.r#type, "urn:litellm:error:invalid-request-body");
+    assert_eq!(problem.detail, detail);
 }
