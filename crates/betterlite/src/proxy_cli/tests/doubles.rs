@@ -268,8 +268,10 @@ impl LifespanRunner for RecordingRunner {
                 .run(
                     inputs.config,
                     &inputs.environment,
-                    &inputs.host,
-                    inputs.port,
+                    ServeAddress {
+                        host: &inputs.host,
+                        port: inputs.port,
+                    },
                     Arc::clone(&inputs.python_hooks),
                 )
                 .await
