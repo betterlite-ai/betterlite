@@ -1,6 +1,9 @@
 #![cfg(test)]
 
 use crate::compatible_providers::Compatible;
+use crate::operation::{ChatOperation, EmbeddingOperation, OperationError, OperationRequest};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest};
 use crate::provider::Adapter as _;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_config::loader::ConfigLoader;
@@ -8,10 +11,114 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
+    let lookup = environment
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime =
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
+    resolved.regional = Some(Arc::new(runtime));
+    resolved
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn prepared(slug: &str, operation: &OperationRequest, deployment: &Deployment) -> PreparedRequest {
+    Compatible::from_slug(slug)
+        .unwrap()
+        .prepare(operation, deployment, &catalog())
+        .unwrap()
+}
+
+fn chat(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: serde_json::from_str(body).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let PreparedRequest::Chat(chat) = prepared(slug, &operation, deployment) else {
+        panic!("the {slug} chat request prepared as something else");
+    };
+    *chat
+}
+
+fn stream(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let operation = OperationRequest::Stream(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: serde_json::from_str(body).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let PreparedRequest::Stream(chat) = prepared(slug, &operation, deployment) else {
+        panic!("the {slug} stream request prepared as something else");
+    };
+    *chat
+}
+
+fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: deployment.model.clone(),
+        request: serde_json::from_str(body).unwrap(),
+    }));
+    let PreparedRequest::Embedding(prepared) = prepared(slug, &operation, deployment) else {
+        panic!("the {slug} embedding request prepared as something else");
+    };
+    *prepared
+}
+
+fn chat_error(slug: &str, deployment: &Deployment, body: &str) -> OperationError {
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: serde_json::from_str(body).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    Compatible::from_slug(slug)
+        .unwrap()
+        .prepare(&operation, deployment, &catalog())
+        .unwrap_err()
+}
+
+fn body(prepared: &PreparedChat) -> Object {
+    serde_json::from_slice(&prepared.http.body).unwrap()
+}
+
+fn message_text(value: Option<&Json>) -> &str {
+    let Some(Json::Text(text)) = value else {
+        panic!("the value is not text: {value:?}");
+    };
+    text
+}
+
+fn list(value: Option<&Json>) -> &[Json] {
+    let Some(Json::List(items)) = value else {
+        panic!("the value is not a list: {value:?}");
+    };
+    items
+}
+
+fn object(value: &Json) -> &Object {
+    let Json::Object(fields) = value else {
+        panic!("the value is not an object: {value:?}");
+    };
+    fields
+}
 
 #[rstest]
 #[case::maritalk("maritalk")]
@@ -61,4 +168,449 @@ async fn runtime_carries_loaded_settings() {
         "fixture-ovhcloud"
     );
     assert!(runtime.compatible_m_z.drop_params);
+}
+
+#[test]
+fn a_to_l_hosts_stay_on_b038_binding() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"deepseek-chat","api_base":"https://mock.test/v1","api_key":"fixture-key"}"#,
+    );
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: selected.model.clone(),
+        request: serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    assert!(matches!(
+        prepared("deepseek", &operation, &selected),
+        PreparedRequest::Compatible(_)
+    ));
+}
+
+#[test]
+fn maritalk_setting_key_beats_environment_and_keeps_stream_flag() {
+    let selected = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[
+            ("MARITALK_API_KEY", "environment-key"),
+            ("MARITALK_API_BASE", "https://maritalk.test/api"),
+        ],
+        r#"{"model":"sabia"}"#,
+    );
+    let prepared = chat(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://maritalk.test/api/chat/completions"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer fixture-maritalk"
+    );
+    assert!(!format!("{prepared:?}").contains("fixture-maritalk"));
+    let body = body(&prepared);
+    assert_eq!(body.get("stream"), Some(&Json::Bool(false)));
+    assert!(body.get("stream_options").is_none());
+}
+
+#[test]
+fn maritalk_explicit_key_and_base_win() {
+    let selected = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[("MARITALK_API_BASE", "https://maritalk.test/api")],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1","api_key":"explicit-key"}"#,
+    );
+    let prepared = chat(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://mock.test/v1/chat/completions"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer explicit-key"
+    );
+}
+
+#[test]
+fn maritalk_without_any_key_is_rejected() {
+    let selected = deployment("", &[], r#"{"model":"sabia"}"#);
+    let error = chat_error(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert!(matches!(error, OperationError::MissingApiKey));
+}
+
+#[test]
+fn maritalk_ignores_litellm_headers() {
+    let selected = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n  headers:\n    x-tenant: tenant\n",
+        &[],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
+    );
+    let prepared = chat(
+        "maritalk",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert!(prepared.http.headers.get("x-tenant").is_none());
+    assert_eq!(
+        prepared.http.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+}
+
+#[test]
+fn nadir_base_from_environment_and_headers_from_litellm() {
+    let selected = deployment(
+        "litellm_settings:\n  headers:\n    x-tenant: tenant\n",
+        &[("NADIR_API_BASE", "https://nadir.test/v1")],
+        r#"{"model":"nadir-model"}"#,
+    );
+    let prepared = chat(
+        "nadir",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://nadir.test/v1/chat/completions"
+    );
+    assert_eq!(prepared.http.headers.get("x-tenant").unwrap(), "tenant");
+    assert!(prepared.http.headers.get("authorization").is_none());
+    assert_eq!(
+        prepared.http.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+}
+
+#[test]
+fn nadir_context_headers_replace_litellm_headers() {
+    let selected = deployment(
+        "litellm_settings:\n  headers:\n    x-tenant: tenant\n",
+        &[],
+        r#"{"model":"nadir-model","api_base":"https://mock.test/v1","api_key":"nadir-key"}"#,
+    );
+    let prepared = chat(
+        "nadir",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-context":"context"}}"#,
+    );
+    assert_eq!(prepared.http.headers.get("x-context").unwrap(), "context");
+    assert!(prepared.http.headers.get("x-tenant").is_none());
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer nadir-key"
+    );
+}
+
+#[test]
+fn ovhcloud_chat_prefers_its_own_key_and_context_headers_only() {
+    let selected = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n  headers:\n    x-tenant: tenant\n",
+        &[
+            ("OVHCLOUD_API_KEY", "environment-key"),
+            ("OVHCLOUD_API_BASE", "https://ovh.test/v1"),
+        ],
+        r#"{"model":"ovh-model"}"#,
+    );
+    let prepared = chat(
+        "ovhcloud",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-context":"context"}}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://ovh.test/v1/chat/completions"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer fixture-ovhcloud"
+    );
+    assert_eq!(prepared.http.headers.get("x-context").unwrap(), "context");
+    assert!(prepared.http.headers.get("x-tenant").is_none());
+}
+
+#[test]
+fn novita_requires_its_key_and_marks_its_source() {
+    let missing = deployment("", &[], r#"{"model":"novita-model"}"#);
+    let error = chat_error(
+        "novita",
+        &missing,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert!(error.to_string().contains("Missing Novita AI API Key"));
+    let selected = deployment(
+        "",
+        &[("NOVITA_API_KEY", "environment-key")],
+        r#"{"model":"novita-model"}"#,
+    );
+    let prepared = chat(
+        "novita",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
+    assert_eq!(
+        prepared.http.headers.get("x-novita-source").unwrap(),
+        "litellm"
+    );
+}
+
+#[test]
+fn zai_keeps_cache_control() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"glm-4","api_base":"https://zai.test/v1","api_key":"zai-key"}"#,
+    );
+    let prepared = chat(
+        "zai",
+        &selected,
+        r#"{"messages":[{"role":"system","content":"You are helpful.","cache_control":{"type":"ephemeral"}},{"role":"user","content":[{"type":"text","text":"Hello","cache_control":{"type":"ephemeral"}}]}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string","pattern":"\\p{Cc}"}}}},"cache_control":{"type":"ephemeral"}}]}"#,
+    );
+    let body = body(&prepared);
+    let messages = list(body.get("messages"));
+    assert!(object(&messages[0]).contains_key("cache_control"));
+    let tools = list(body.get("tools"));
+    let tool = object(&tools[0]);
+    assert!(tool.contains_key("cache_control"));
+    let function = object(&tool["function"]);
+    let parameters = object(&function["parameters"]);
+    let properties = object(&parameters["properties"]);
+    let property = object(&properties["a"]);
+    assert!(!property.contains_key("pattern"));
+}
+
+#[test]
+fn sambanova_flattens_message_content_lists() {
+    let selected = deployment(
+        "",
+        &[("SAMBANOVA_API_KEY", "samba-key")],
+        r#"{"model":"llama","api_base":"https://samba.test/v1"}"#,
+    );
+    let prepared = chat(
+        "sambanova",
+        &selected,
+        r#"{"messages":[{"role":"user","content":[{"type":"text","text":"Hello"},{"type":"text","text":" world"}]}],"max_completion_tokens":16}"#,
+    );
+    let body = body(&prepared);
+    let messages = list(body.get("messages"));
+    let message = object(&messages[0]);
+    assert_eq!(message_text(message.get("content")), "Hello world");
+    assert_eq!(
+        body.get("max_completion_tokens"),
+        Some(&serde_json::from_str::<Json>("16").unwrap())
+    );
+}
+
+#[test]
+fn sail_translates_service_tier_and_flattens_extra_body() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"sail-model","api_base":"https://sail.test/v1","api_key":"sail-key"}"#,
+    );
+    let prepared = chat(
+        "sail",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"service_tier":"flex","extra_body":{"custom":"value","metadata":{"trace":"t"}}}"#,
+    );
+    let body = body(&prepared);
+    assert!(body.get("service_tier").is_none());
+    assert!(body.get("extra_body").is_none());
+    assert_eq!(body.get("custom"), Some(&Json::Text(String::from("value"))));
+    let metadata = object(&body["metadata"]);
+    assert_eq!(
+        metadata.get("completion_window"),
+        Some(&Json::Text(String::from("flex")))
+    );
+    assert_eq!(metadata.get("trace"), Some(&Json::Text(String::from("t"))));
+}
+
+#[test]
+fn moonshot_turns_required_tool_choice_into_a_message() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"kimi","api_base":"https://moonshot.test/v1","api_key":"moonshot-key"}"#,
+    );
+    let prepared = chat(
+        "moonshot",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}"#,
+    );
+    let body = body(&prepared);
+    assert!(body.get("tool_choice").is_none());
+    let messages = list(body.get("messages"));
+    assert_eq!(messages.len(), 2);
+    let last = object(&messages[1]);
+    assert_eq!(
+        message_text(last.get("content")),
+        "Please select a tool to handle the current issue."
+    );
+}
+
+#[test]
+fn maritalk_stream_request_prepares_a_stream() {
+    let selected = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
+    );
+    let prepared = stream(
+        "maritalk",
+        &selected,
+        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(body(&prepared).get("stream"), Some(&Json::Bool(true)));
+}
+
+#[test]
+fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
+    let maritalk = deployment(
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
+        &[],
+        r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
+    );
+    let prepared = stream(
+        "maritalk",
+        &maritalk,
+        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let prepared_body = body(&prepared);
+    let options = object(&prepared_body["stream_options"]);
+    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+    let morph = deployment(
+        "",
+        &[],
+        r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#,
+    );
+    let prepared = stream(
+        "morph",
+        &morph,
+        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert!(body(&prepared).get("stream_options").is_none());
+}
+
+#[test]
+fn nebius_embedding_uses_environment_identity() {
+    let selected = deployment(
+        "",
+        &[
+            ("NEBIUS_API_KEY", "environment-key"),
+            ("NEBIUS_API_BASE", "https://nebius.test/v1"),
+        ],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding("nebius", &selected, r#"{"model":"alias","input":"hello"}"#);
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://nebius.test/v1/embeddings"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
+    let body = body(&prepared);
+    assert_eq!(
+        body.get("model"),
+        Some(&Json::Text(String::from("embed-model")))
+    );
+    assert_eq!(body.get("input"), Some(&Json::Text(String::from("hello"))));
+    assert_eq!(prepared.client_model.as_deref(), Some("alias"));
+}
+
+#[test]
+fn wandb_embedding_keeps_its_scheme_carrying_default_base() {
+    let selected = deployment(
+        "",
+        &[("WANDB_API_KEY", "environment-key")],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding("wandb", &selected, r#"{"model":"alias","input":["a","b"]}"#);
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://api.inference.wandb.ai/v1/embeddings"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
+}
+
+#[test]
+fn sambanova_embedding_keeps_its_own_handler() {
+    let selected = deployment(
+        "",
+        &[("SAMBANOVA_API_KEY", "environment-key")],
+        r#"{"model":"embed-model","api_base":"https://samba.test/v1"}"#,
+    );
+    let prepared = embedding(
+        "sambanova",
+        &selected,
+        r#"{"model":"alias","input":["a","b"]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://samba.test/v1/embeddings"
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
+    let body = body(&prepared);
+    assert_eq!(
+        body.get("model"),
+        Some(&Json::Text(String::from("embed-model")))
+    );
+}
+
+#[test]
+fn ovhcloud_embedding_does_not_read_the_chat_key() {
+    let selected = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
+        &[("OVHCLOUD_API_BASE", "https://ovh.test/v1")],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding(
+        "ovhcloud",
+        &selected,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(prepared.http.url.as_str(), "https://ovh.test/v1/embeddings");
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer None"
+    );
+    let from_environment = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
+        &[
+            ("OVHCLOUD_API_KEY", "environment-key"),
+            ("OVHCLOUD_API_BASE", "https://ovh.test/v1"),
+        ],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding(
+        "ovhcloud",
+        &from_environment,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer environment-key"
+    );
 }
