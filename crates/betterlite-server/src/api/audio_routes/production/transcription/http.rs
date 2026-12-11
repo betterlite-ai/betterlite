@@ -7,8 +7,8 @@ use betterlite_core::api::transcription_call::target::{
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
 };

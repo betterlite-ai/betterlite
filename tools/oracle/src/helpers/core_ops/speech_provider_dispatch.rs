@@ -76,7 +76,7 @@ impl Helper for Op {
     }
 }
 
-fn config_name(config: AudioTranscriptionConfigTag) -> &'static str {
+const fn config_name(config: AudioTranscriptionConfigTag) -> &'static str {
     match config {
         AudioTranscriptionConfigTag::Soniox => "soniox",
         AudioTranscriptionConfigTag::Deepgram => "deepgram",

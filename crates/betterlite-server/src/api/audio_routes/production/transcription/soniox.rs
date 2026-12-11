@@ -64,19 +64,19 @@ async fn transcribe(
         env: &env,
     };
     let mut response = SonioxTranscriptionResponse::default();
-    let job = {
-        let mut audio = AudioFile::Tuple(AudioTuple {
-            filename: &input.file.filename,
-            content: Some(TupleContent::Bytes(&input.file.file_content)),
-        });
-        let target = PipelineTarget {
-            audio_file: Some(&mut audio),
-            response: &mut response,
-            logger: &mut log,
-        };
-        pipeline.transcribe::<ProxiedClient>(call, target, None)
+    let mut audio = AudioFile::Tuple(AudioTuple {
+        filename: &input.file.filename,
+        content: Some(TupleContent::Bytes(&input.file.file_content)),
+    });
+    let target = PipelineTarget {
+        audio_file: Some(&mut audio),
+        response: &mut response,
+        logger: &mut log,
     };
-    job.await.map_err(|source| soniox_failure(&source))?;
+    pipeline
+        .transcribe::<ProxiedClient>(call, target, None)
+        .await
+        .map_err(|source| soniox_failure(&source))?;
     Ok(response)
 }
 

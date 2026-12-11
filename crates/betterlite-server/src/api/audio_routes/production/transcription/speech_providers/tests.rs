@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use betterlite_core::api::deepgram::transcription::request::DeepgramTranscriptionConfig;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::api::transcription_contract::{
-    AudioFile, AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionRequestData,
+    AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionRequestData,
 };
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::api::transcription_contract::AudioTranscriptionConfig as _;
+use betterlite_provider::api::transcription_contract::{AudioFile, AudioTranscriptionConfig as _};
 use betterlite_provider::api::transcription_http::config::{
     Headers, TranscriptionHttpConfig, UrlInput, Validation,
 };

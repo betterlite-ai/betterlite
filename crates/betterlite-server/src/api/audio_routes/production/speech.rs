@@ -51,11 +51,11 @@ pub(super) async fn speech(
     let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
-    let content = dispatch
+    let audio = dispatch
         .speech(&request, &mut logging, &state.executor.redactor)
         .await
         .map_err(failure)?;
-    Ok(served(content, deployment))
+    Ok(served(audio, deployment))
 }
 
 fn request(
