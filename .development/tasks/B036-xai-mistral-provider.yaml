@@ -69,6 +69,7 @@ description: >-
   provider.rs, operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-core/src/api/responses_routes/configs.rs"
     - crates/betterlite-provider/src/xai_mistral.rs
     - crates/betterlite-provider/src/xai_mistral/**
     - crates/betterlite-provider/Cargo.toml
