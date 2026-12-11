@@ -682,6 +682,27 @@ fn sambanova_embedding_keeps_its_own_handler() {
 }
 
 #[test]
+fn sambanova_embedding_keeps_a_base_that_names_the_endpoint() {
+    let selected = deployment(
+        "",
+        &[
+            ("SAMBANOVA_API_KEY", "environment-key"),
+            ("SAMBANOVA_API_BASE", "https://samba.test/v1/embeddings"),
+        ],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding(
+        "sambanova",
+        &selected,
+        r#"{"model":"alias","input":["a","b"]}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://samba.test/v1/embeddings"
+    );
+}
+
+#[test]
 fn ovhcloud_embedding_does_not_read_the_chat_key() {
     let selected = deployment(
         "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
