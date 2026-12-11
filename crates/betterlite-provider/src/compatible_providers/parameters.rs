@@ -19,8 +19,7 @@ use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 
-// These registry records carry no param_mappings, and LiteLLM's own config for them is OpenAILikeChatConfig,
-// which replaces max_completion_tokens with max_tokens.
+// These records carry no param_mappings, and LiteLLM's config for them, OpenAILikeChatConfig, renames max_completion_tokens.
 const OPENAI_LIKE_FALLBACK_PROVIDERS: [ProviderId; 4] = [
     ProviderId::Abliteration,
     ProviderId::Aihubmix,
