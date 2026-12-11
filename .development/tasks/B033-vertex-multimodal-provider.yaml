@@ -39,6 +39,8 @@ description: >-
   prepared.rs as they are.
 scope:
   paths:
+    - crates/betterlite-server/src/routes/audio.rs
+    - crates/betterlite-server/src/api/audio_routes/production.rs
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_media_dispatch.rs
     - crates/betterlite-provider/src/vertex_media_dispatch/**
