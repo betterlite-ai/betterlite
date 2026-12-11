@@ -1,0 +1,27 @@
+task: B795
+deviations:
+  - what: The route currently constructs its own authentication cache and an invalidation transport without a pub/sub endpoint, so it cannot evict the cache used by authentication or broadcast to other workers.
+    why: This is an unresolved scope blocker, not accepted parity. The live cache is private to state/auth_key_lookup/compose.rs and the shared user-cache assembly belongs to B8610. B795's scope excludes those state files; the endpoint must not be considered complete until that dependency is exposed and used.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1983-L1990
+  - what: Enabled configured audit callbacks cause an explicit 500 response naming the callbacks instead of delivery through the production audit service.
+    why: B8872 and B8613 have not exposed the production callback service to this route. Database audits use B792's existing AuditEventSink and tracked task spawner; the same limitation is recorded by B792.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L140-L146
+  - what: Per-user updates inherit B792's missing revoked-session cache eviction and empty MCP server registry.
+    why: Session eviction wiring is owned by B789/B8610 and the configured MCP registry by B9997. B795 reuses the existing per-user service rather than introducing competing implementations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1787-L1792
+  - what: Schema errors identify the request body rather than the specific nested field in the validation error location.
+    why: B2334 exposes the typed decoder without nested FastAPI error locations; the existing server validation renderer retains its body location.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1842
+  - what: An invalidation error waits for the remaining operations in its current batch before entering fallback.
+    why: Structured futures keep already-started work owned by the request; asyncio.gather can raise while its siblings continue. Later batches are not started, and successful batches remain limited to 50 operations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1983-L1990
+kept_bugs:
+  - what: A failed fast update retries the first snapshot user and then returns 500 because the fallback patch has no user_email attribute. Earlier writes are not rolled back.
+    why: The task explicitly requires this observable failure and its persisted effects.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2021-L2037
+  - what: A result-building failure after at least one fast success returns only the accumulated results with zero failures and the original requested count.
+    why: The pinned endpoint exposes these counts after a successful direct write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2029-L2037
+  - what: A per-user insert can persist and still be reported as a failed row when B792's bare-model audit handling fails.
+    why: The reused B792 service preserves the pinned committed-insert failure documented in docs/deviations/B792.yaml.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1355-L1371
