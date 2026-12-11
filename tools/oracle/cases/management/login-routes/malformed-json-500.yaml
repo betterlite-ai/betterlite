@@ -15,10 +15,8 @@ steps:
 - request:
     method: POST
     path: /v2/login
-    headers:
-      content-type: application/json
     body:
-      fixture: binary-response.bin
+      fixture: nlp-cloud-stream.bin
       content_type: application/json
     body_kind: bytes
   compare:
