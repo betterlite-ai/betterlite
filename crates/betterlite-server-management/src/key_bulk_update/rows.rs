@@ -8,6 +8,7 @@ use betterlite_db::{
     postgres_store::errors::backend,
     table_ops::DEFAULT_QUERY_TIMEOUT,
 };
+use serde_json::Number;
 use tokio::time::timeout;
 use tokio_postgres::types::ToSql;
 
@@ -20,6 +21,8 @@ pub struct StoredKey {
 const ACTIVE: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND (blocked = false OR blocked IS NULL) AND (expires IS NULL OR expires > $2) ORDER BY token ASC LIMIT 501";
 const EXPLICIT: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND token = ANY($2)";
 pub(super) const UNIQUE: &str = "SELECT row_to_json(x)::text FROM (SELECT v.*, to_jsonb(b.*) AS litellm_budget_table FROM \"LiteLLM_VerificationToken\" v LEFT JOIN \"LiteLLM_BudgetTable\" b ON v.budget_id = b.budget_id WHERE v.token = $1) x";
+const KEY_FLOATS: &[&str] = &["spend", "total_spend", "max_budget"];
+const BUDGET_FLOATS: &[&str] = &["max_budget", "soft_budget", "temp_budget_increase"];
 
 pub async fn select(
     client: Option<PrismaClient<'_>>,
@@ -34,11 +37,10 @@ pub async fn select(
         }
     };
     rows.into_iter()
-        .map(|snapshot| {
-            Ok(StoredKey {
-                row: decode_mapping(snapshot.clone())?,
-                snapshot,
-            })
+        .map(|mut snapshot| {
+            let row = decode_mapping(snapshot.clone())?;
+            floats(&mut snapshot, KEY_FLOATS);
+            Ok(StoredKey { row, snapshot })
         })
         .collect()
 }
@@ -82,5 +84,21 @@ pub fn prisma_record(mut fields: Row) -> Row {
     ] {
         fields.entry(name.to_owned()).or_insert(JsonData::Null);
     }
+    floats(&mut fields, KEY_FLOATS);
+    if let Some(JsonData::Object(budget)) = fields.get_mut("litellm_budget_table") {
+        floats(budget, BUDGET_FLOATS);
+    }
     fields
+}
+
+// Prisma hands a Float column to Python as a float, so a response writes 0.0 where jsonb writes 0.
+fn floats(fields: &mut Row, names: &[&str]) {
+    for name in names {
+        let Some(JsonData::Number(number)) = fields.get_mut(*name) else {
+            continue;
+        };
+        if let Some(value) = number.as_f64().and_then(Number::from_f64) {
+            *number = value;
+        }
+    }
 }
