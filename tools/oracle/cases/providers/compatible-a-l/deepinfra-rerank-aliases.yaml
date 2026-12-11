@@ -3,17 +3,20 @@ name: deepinfra-rerank-aliases
 config: |
   general_settings: {master_key: oracle-master}
   router_settings: {num_retries: 0}
+  environment_variables:
+    DEEPINFRA_API_BASE: "{{upstream}}/v1/openai"
   model_list:
-    - model_name: rerank
-      litellm_params: {"model": "deepinfra/rerank-model", "api_base": "{{upstream}}/v1/openai", "api_key": "oracle-key"}
-env: {}
+    - model_name: deepinfra/rerank-model
+      litellm_params: {"model": "deepinfra/rerank-model"}
+env:
+  DEEPINFRA_API_KEY: oracle-key
 steps:
   - name: alias-0
     request:
       method: POST
       path: /v2/rerank
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "rerank", "query": "hello", "documents": ["first", "second"]}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
     compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
   - name: alias-1
@@ -21,7 +24,7 @@ steps:
       method: POST
       path: /v1/rerank
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "rerank", "query": "hello", "documents": ["first", "second"]}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
     compare: *comparison
   - name: alias-2
@@ -29,6 +32,6 @@ steps:
       method: POST
       path: /rerank
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "rerank", "query": "hello", "documents": ["first", "second"]}
+      body: {"model": "deepinfra/rerank-model", "query": "hello", "documents": ["first", "second"]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"request_id": "rerank-fixture", "scores": [0.75, 0.25], "input_tokens": 3}}]
     compare: *comparison
