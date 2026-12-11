@@ -8,8 +8,6 @@ use betterlite_db::{
     postgres_store::errors::backend,
     table_ops::DEFAULT_QUERY_TIMEOUT,
 };
-use betterlite_server_base::key_fields::shared::hash_token_if_needed;
-use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 use tokio_postgres::types::ToSql;
 
@@ -21,15 +19,7 @@ pub struct StoredKey {
 
 const ACTIVE: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND (blocked = false OR blocked IS NULL) AND (expires IS NULL OR expires > $2) ORDER BY token ASC LIMIT 501";
 const EXPLICIT: &str = "SELECT row_to_json(v)::text FROM \"LiteLLM_VerificationToken\" v WHERE team_id = $1 AND token = ANY($2)";
-const UNIQUE: &str = "SELECT row_to_json(x)::text FROM (SELECT v.*, to_jsonb(b.*) AS litellm_budget_table FROM \"LiteLLM_VerificationToken\" v LEFT JOIN \"LiteLLM_BudgetTable\" b ON v.budget_id = b.budget_id WHERE v.token = $1) x";
-
-pub async fn refetch(
-    client: Option<PrismaClient<'_>>,
-    key: &SecretString,
-) -> Result<Option<Row>, BulkError> {
-    let hashed = hash_token_if_needed(key.expose_secret());
-    Ok(query(client, UNIQUE, &[&hashed]).await?.into_iter().next())
-}
+pub(super) const UNIQUE: &str = "SELECT row_to_json(x)::text FROM (SELECT v.*, to_jsonb(b.*) AS litellm_budget_table FROM \"LiteLLM_VerificationToken\" v LEFT JOIN \"LiteLLM_BudgetTable\" b ON v.budget_id = b.budget_id WHERE v.token = $1) x";
 
 pub async fn select(
     client: Option<PrismaClient<'_>>,
@@ -53,7 +43,7 @@ pub async fn select(
         .collect()
 }
 
-async fn query(
+pub(super) async fn query(
     client: Option<PrismaClient<'_>>,
     sql: &str,
     parameters: &[&(dyn ToSql + Sync)],

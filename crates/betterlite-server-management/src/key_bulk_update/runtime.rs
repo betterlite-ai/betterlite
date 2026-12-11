@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{BulkRuntime, error::BulkError, request::Item, rows, selection::Query};
 use crate::key_limit_policy::upperbound::TimeContext;
@@ -41,7 +42,9 @@ impl BulkRuntime for NativeRuntime<'_> {
     }
 
     async fn refetch(&self, key: &SecretString) -> Result<Option<Row>, BulkError> {
-        rows::refetch(self.context.deps.client, key).await
+        let hashed = hash_token_if_needed(key.expose_secret());
+        let records = rows::query(self.context.deps.client, rows::UNIQUE, &[&hashed]).await?;
+        Ok(records.into_iter().next())
     }
 
     async fn select(&self, selection: Query<'_>) -> Result<Vec<rows::StoredKey>, BulkError> {
