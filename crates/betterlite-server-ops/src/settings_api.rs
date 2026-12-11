@@ -59,6 +59,7 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         effects: state.allowed_ips.overlay,
     });
     let sso = Arc::new(ReloadOverlay(Arc::clone(&overlay)));
+    let ui = ui_routes::routes(state.ui);
     let theme = ui_theme_routes::routes(state.theme, Arc::new(ReloadOverlay(Arc::clone(&overlay))));
     let keyed = Router::new()
         .merge(cost_routes::router(cost))
@@ -68,13 +69,13 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         .merge(state.parent.releases)
         .merge(signup_routes::router(state.signup, overlay))
         .merge(allowed_ip_routes::routes(state.allowed_ips))
-        .merge(ui_routes::routes(state.ui))
+        .merge(ui.keyed)
         .merge(sso_settings_routes::routes(state.sso, sso))
         .merge(theme.keyed)
         .merge(callback_metadata_routes::router(state.callbacks))
         .merge(user_banner_routes::router(state.banner));
     SettingsRouters {
         keyed,
-        public: theme.public,
+        public: theme.public.merge(ui.public),
     }
 }

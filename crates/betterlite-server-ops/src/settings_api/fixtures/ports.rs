@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use betterlite_config::ui_settings::UiSettingsDict;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_server_base::audit_events::{identity::CallerIdentity, record::AuditLogRecord};
 use betterlite_server_management::{
     allowed_ip_routes::{audit::ConfigAudit, overlay as ips},
@@ -9,7 +10,7 @@ use betterlite_server_management::{
     config_override_support::audit::ConfigOverrideAudit,
     jobs::ptu::attribution::PtuAttribution,
     sso_settings_routes::state::StoreModelInDb,
-    ui_settings_routes::ports::{UiSettingsAudit, UiSettingsCache},
+    ui_settings_routes::ports::{UiSettingsAudit, UiSettingsCache, UiSettingsStore},
     ui_settings_state::derived::PtuCostFlag,
     ui_theme_routes::ports as theme,
 };
@@ -98,6 +99,15 @@ impl ConfigOverrideAudit for Ports {
 impl StoreModelInDb for Ports {
     fn enabled(&self) -> bool {
         false
+    }
+}
+#[async_trait]
+impl UiSettingsStore for Ports {
+    async fn stored_ui_settings(&self) -> Result<Option<String>, TableError> {
+        Ok(None)
+    }
+    async fn upsert_ui_settings(&self, _settings: &str) -> Result<(), TableError> {
+        panic!("the composition fixture must not save UI settings")
     }
 }
 #[async_trait]

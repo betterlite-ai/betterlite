@@ -45,7 +45,7 @@ fn parse(bytes: &[u8], kind: InputKind) -> Result<Banner, BannerInputError> {
     if input.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
         return Err(BannerInputError::NotAnObject);
     }
-    let banner: Banner = match kind {
+    let banner = match kind {
         InputKind::Update => {
             let update: Update = record(input)?;
             Banner {
@@ -66,7 +66,10 @@ fn parse(bytes: &[u8], kind: InputKind) -> Result<Banner, BannerInputError> {
     Ok(banner)
 }
 
-fn record<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, BannerInputError> {
+fn record<T>(bytes: &[u8]) -> Result<T, BannerInputError>
+where
+    T: DeserializeOwned,
+{
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let record = serde_path_to_error::deserialize(&mut decoder)?;
     decoder.end()?;

@@ -1,7 +1,6 @@
 use super::super::model::Banner;
-use super::support::{Fake, app, send};
+use super::support::{Fake, app, assert_publication_audit, publish_twice, send};
 use axum::{body::Body, http::Request};
-use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use rstest::rstest;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -42,33 +41,7 @@ async fn auth_and_no_database(
 #[tokio::test]
 async fn republishes_and_replaces_all_fields() {
     let fake = Arc::new(Fake::default());
-    let first = send(
-        app(&fake, true),
-        "/update/user_banner",
-        Some(r#"{"enabled":true,"message":"hello","severity":"error"}"#),
-        Some("platform_admin"),
-    )
-    .await;
-    assert_eq!(first.0.as_u16(), 200);
-    assert_eq!(first.1["message"], "User banner updated successfully");
-    let second = send(
-        app(&fake, true),
-        "/update/user_banner",
-        Some(r#"{"enabled":true,"message":"hello","severity":"error"}"#),
-        Some("platform_admin"),
-    )
-    .await;
-    assert_ne!(
-        first.1["banner"]["revision"],
-        second.1["banner"]["revision"]
-    );
-    let revision = second.1["banner"]["revision"].as_str().unwrap();
-    assert_eq!(revision.len(), 32);
-    assert!(
-        revision
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    );
+    publish_twice(&fake).await;
     let third = send(
         app(&fake, true),
         "/update/user_banner",
@@ -88,27 +61,7 @@ async fn republishes_and_replaces_all_fields() {
     )
     .await;
     assert_eq!(read.1, third.1["banner"]);
-    let records = fake.records.lock().unwrap();
-    assert_eq!(records.len(), 3);
-    let record = records.last().unwrap();
-    assert_eq!(record.object_id, "user_banner");
-    assert_eq!(record.action, AuditAction::Updated);
-    assert_eq!(record.table_name, AuditTable::UiSettings);
-    let before: Banner = serde_json::from_str(
-        records
-            .first()
-            .unwrap()
-            .before_value
-            .as_ref()
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(before, Banner::default());
-    let after: Banner =
-        serde_json::from_str(record.updated_values.as_ref().unwrap().as_str().unwrap()).unwrap();
-    assert_eq!(after.message, "replacement");
+    assert_publication_audit(&fake.records.lock().unwrap());
 }
 
 #[rstest]

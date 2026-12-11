@@ -13,7 +13,7 @@ use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
@@ -48,8 +48,8 @@ async fn save_precedes_audit_and_failure_submits_nothing(#[case] reject_audit: b
     assert_eq!(adapter.read().await.unwrap(), None);
     let audit = Arc::new(Fake {
         reject_audit,
-        raw: std::sync::Mutex::new(None),
-        records: std::sync::Mutex::new(Vec::new()),
+        raw: Mutex::new(None),
+        records: Mutex::new(Vec::new()),
         fail_save: false,
     });
     let state = BannerState {

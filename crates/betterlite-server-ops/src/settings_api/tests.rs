@@ -5,9 +5,10 @@ mod overlay;
 use super::{fixtures::settings, routes};
 use crate::signup_defaults_routes::testing::Fixture;
 use axum::{
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use std::sync::Arc;
@@ -36,7 +37,6 @@ use tower::ServiceExt as _;
 #[case::signup("GET", "/get/internal_user_settings")]
 #[case::team("GET", "/get/default_team_settings")]
 #[case::ips("GET", "/get/allowed_ips")]
-#[case::ui("GET", "/get/ui_settings")]
 #[case::sso("GET", "/get/sso_settings")]
 #[case::theme("PATCH", "/update/ui_theme_settings")]
 #[case::logo("POST", "/upload/logo")]
@@ -74,6 +74,35 @@ async fn mounts_each_keyed_bundle(#[case] method: &str, #[case] path: &str) {
         .await
         .unwrap();
     assert_eq!(public.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn ui_settings_get_is_public() {
+    let fake = Arc::new(Fixture::default());
+    let bundled = routes(settings(&fake), Arc::<Fixture>::clone(&fake));
+    let response = bundled
+        .public
+        .oneshot(
+            Request::get("/get/ui_settings")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["values"]["enable_chat_ui"], false);
+    let absent = bundled
+        .keyed
+        .oneshot(
+            Request::get("/get/ui_settings")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(absent.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

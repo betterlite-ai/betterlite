@@ -82,7 +82,7 @@ fn management(
     BannerState,
 ) {
     let ui = UiSettingsRoutesState {
-        store: None,
+        store: Some(Arc::<Ports>::clone(ports)),
         config: Arc::new(SharedSettingsStore::new(
             SettingsStore::from(Section::GeneralSettings),
             false,

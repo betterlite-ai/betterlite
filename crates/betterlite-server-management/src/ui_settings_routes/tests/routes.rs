@@ -53,6 +53,7 @@ fn admin_context() -> AuthContext {
 async fn update_route_requires_an_authenticated_caller() {
     let harness = Harness::new(None, "{}", true);
     let response = routes(harness.state.clone())
+        .keyed
         .oneshot(
             Request::builder()
                 .method("PATCH")
@@ -70,6 +71,7 @@ async fn update_route_requires_an_authenticated_caller() {
 async fn update_route_answers_an_admin_patch_and_audits_the_key_identity() {
     let harness = Harness::new(Some(r#"{"enable_chat_ui": true}"#), "{}", true);
     let response = routes(harness.state.clone())
+        .keyed
         .oneshot(
             Request::builder()
                 .method("PATCH")

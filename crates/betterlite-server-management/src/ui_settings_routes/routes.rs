@@ -16,11 +16,20 @@ use super::state::UiSettingsRoutesState;
 pub const GET_UI_SETTINGS_PATH: &str = "/get/ui_settings";
 pub const UPDATE_UI_SETTINGS_PATH: &str = "/update/ui_settings";
 
-pub fn routes(state: UiSettingsRoutesState) -> Router {
-    Router::new()
-        .route(GET_UI_SETTINGS_PATH, get(get_ui_settings))
-        .route(UPDATE_UI_SETTINGS_PATH, patch(update_ui_settings))
-        .with_state(state)
+pub struct UiSettingsRouters {
+    pub public: Router,
+    pub keyed: Router,
+}
+
+pub fn routes(state: UiSettingsRoutesState) -> UiSettingsRouters {
+    UiSettingsRouters {
+        public: Router::new()
+            .route(GET_UI_SETTINGS_PATH, get(get_ui_settings))
+            .with_state(state.clone()),
+        keyed: Router::new()
+            .route(UPDATE_UI_SETTINGS_PATH, patch(update_ui_settings))
+            .with_state(state),
+    }
 }
 
 async fn get_ui_settings(State(state): State<UiSettingsRoutesState>) -> Response {

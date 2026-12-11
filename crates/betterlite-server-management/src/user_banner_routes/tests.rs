@@ -7,7 +7,7 @@ mod support;
 use super::decode::{InputKind, decode_user_banner_input};
 use super::model::{Banner, Severity};
 use rstest::rstest;
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 #[rstest]
 #[case::absent("{}")]
@@ -27,10 +27,10 @@ fn defaults(#[case] input: &str) {
 #[case::boolean(r#"{"enabled":"true"}"#)]
 #[case::message(r#"{"message":3}"#)]
 #[case::severity(r#"{"severity":"critical"}"#)]
-#[case::enabled(r#"{"enabled":true,"message":" \n\t "}"#)]
+#[case::enabled(r#"{"enabled":true,"message":" \n\t\u2003"}"#)]
 #[case::string(r#""{}""#)]
 fn invalid_updates_and_safe_stored_fallback(#[case] input: &str) {
-    assert!(decode_user_banner_input(input.as_bytes(), InputKind::Update).is_err());
+    decode_user_banner_input(input.as_bytes(), InputKind::Update).unwrap_err();
     assert_eq!(
         decode_user_banner_input(input.as_bytes(), InputKind::Stored).unwrap(),
         Banner::default()
@@ -42,7 +42,7 @@ fn invalid_updates_and_safe_stored_fallback(#[case] input: &str) {
 #[case::limit(4000, true)]
 #[case::outside(4001, false)]
 fn unicode_length(#[case] length: usize, #[case] valid: bool) {
-    let input = format!(r#"{{"message":"{}"}}"#, "🦀".repeat(length));
+    let input = format!(r#"{{"message":"{}"}}"#, "\u{1f980}".repeat(length));
     assert_eq!(
         decode_user_banner_input(input.as_bytes(), InputKind::Update).is_ok(),
         valid
@@ -83,7 +83,7 @@ fn stored_objects_and_strings(#[case] severity: &str, #[case] expected: Severity
 
 #[rstest]
 fn replays_the_user_banner_input_corpus(#[files("fuzz/corpus/user_banner_input/*")] path: PathBuf) {
-    let bytes = std::fs::read(path).unwrap();
+    let bytes = fs::read(path).unwrap();
     drop(decode_user_banner_input(&bytes, InputKind::Update));
     decode_user_banner_input(&bytes, InputKind::Stored).unwrap();
 }
@@ -116,7 +116,7 @@ fn invalid_field_is_named(#[case] input: &str, #[case] field: &str) {
 
 #[test]
 fn trailing_document_is_not_accepted() {
-    assert!(decode_user_banner_input(b"{} {}", InputKind::Update).is_err());
+    decode_user_banner_input(b"{} {}", InputKind::Update).unwrap_err();
     assert_eq!(
         decode_user_banner_input(br#"{"message":"discard"} {}"#, InputKind::Stored).unwrap(),
         Banner::default()
