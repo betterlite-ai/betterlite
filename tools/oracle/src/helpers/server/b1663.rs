@@ -152,7 +152,7 @@ fn state(input: &Input, fake: &Arc<Fixture>) -> SearchState {
     }
 }
 
-fn request(input: &Input) -> Result<Request<Body>, HelperError> {
+fn request(input: &Input) -> Result<Request<Body>, Box<HelperError>> {
     let mut caller = master_caller();
     caller.principal.source_key.0 = None;
     caller.principal.roles = vec![if input.admin.0 {
