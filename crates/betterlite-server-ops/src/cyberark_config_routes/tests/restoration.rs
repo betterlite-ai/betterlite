@@ -13,22 +13,7 @@ use std::sync::atomic::Ordering;
 #[tokio::test]
 async fn persistence_failure_falls_back_to_vault(#[case] invalid_previous: bool) {
     let fixture = Fixture::new();
-    {
-        let mut runtime = fixture.state.runtime.lock().unwrap();
-        if invalid_previous {
-            runtime
-                .environment
-                .boot
-                .insert("CYBERARK_REFRESH_INTERVAL".to_owned(), "invalid".to_owned());
-        } else {
-            runtime.environment.boot.clear();
-        }
-        runtime
-            .environment
-            .boot
-            .insert("HCP_VAULT_ADDR".to_owned(), "https://vault".to_owned());
-        runtime.marker.vault_last_config = Some(JsonValue::Bool(true))
-    };
+    seed_previous_vault_state(&fixture, invalid_previous);
     fixture.store.fail.store(true, Ordering::SeqCst);
     let (status, reply) = request(&router(fixture.state.clone()), "POST", PATH, r#"{"cyberark_api_base":"https://new","cyberark_api_key":"new-secret","refresh_interval":"300"}"#).await;
     assert_eq!(status, 500);
@@ -43,6 +28,24 @@ async fn persistence_failure_falls_back_to_vault(#[case] invalid_previous: bool)
     assert!(runtime.control.cyberark_client().is_none());
     drop(runtime);
     assert!(fixture.audit.0.lock().unwrap().is_empty());
+}
+
+fn seed_previous_vault_state(fixture: &Fixture, invalid_previous: bool) {
+    let mut runtime = fixture.state.runtime.lock().unwrap();
+    if invalid_previous {
+        runtime
+            .environment
+            .boot
+            .insert("CYBERARK_REFRESH_INTERVAL".to_owned(), "invalid".to_owned());
+    } else {
+        runtime.environment.boot.clear();
+    }
+    runtime
+        .environment
+        .boot
+        .insert("HCP_VAULT_ADDR".to_owned(), "https://vault".to_owned());
+    runtime.marker.vault_last_config = Some(JsonValue::Bool(true));
+    drop(runtime);
 }
 
 #[tokio::test]

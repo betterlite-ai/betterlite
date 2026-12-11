@@ -106,21 +106,16 @@ async fn delete_twice_and_check_boot(app: &Router, fixture: &Fixture) {
     assert_eq!(fixture.values()["CYBERARK_API_KEY"], "boot-secret");
     assert_eq!(fixture.values()["CYBERARK_ACCOUNT"], "boot-account");
     assert_eq!(fixture.values()["CYBERARK_USERNAME"], "boot-user");
-    {
-        let runtime = fixture.state.runtime.lock().unwrap();
-        assert!(runtime.marker.cyberark_last_config.is_none());
-        assert_eq!(
-            runtime
-                .control
-                .cyberark_client()
-                .unwrap()
-                .settings()
-                .account,
-            "boot-account"
-        );
-        drop(runtime);
-    }
+    assert_boot_runtime(fixture);
     assert_eq!(request(app, "DELETE", PATH, "").await.0, 200);
+}
+
+fn assert_boot_runtime(fixture: &Fixture) {
+    let runtime = fixture.state.runtime.lock().unwrap();
+    assert!(runtime.marker.cyberark_last_config.is_none());
+    let client = runtime.control.cyberark_client().unwrap();
+    drop(runtime);
+    assert_eq!(client.settings().account, "boot-account");
 }
 
 fn assert_audit_trail(fixture: &Fixture) {

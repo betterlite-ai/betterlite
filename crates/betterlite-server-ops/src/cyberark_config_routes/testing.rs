@@ -181,6 +181,7 @@ impl Fixture {
         )
     }
 
+    #[must_use]
     pub fn seeded(boot: BTreeMap<String, String>, manager: Option<KeyManagementSystem>) -> Self {
         let store = Arc::new(Store::default());
         let audit = Arc::new(Audit::default());
