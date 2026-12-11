@@ -1,12 +1,13 @@
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number, resolve_string};
 use crate::sections::bedrock_legacy_models::families::{
-    Ai21Values, AnthropicValues, CohereValues, LlamaValues, MistralValues, Penalty, Resolved,
-    TitanValues,
+    Ai21Values, AnthropicValues, CohereValues, LlamaValues, MistralValues, Penalty, PenaltyValue,
+    Resolved, StopValue, TitanValues,
 };
 
 // Every configured key keeps the class dictionary spelling it writes; resolve groups them into the family views.
@@ -22,9 +23,9 @@ pub(super) struct ModelValues {
     pub(super) top_k: Option<Number>,
     pub(super) stop_sequences_camel: Option<Vec<String>>,
     pub(super) stop_sequences: Option<Vec<String>>,
-    pub(super) stop: Option<Vec<String>>,
+    pub(super) stop: Option<StopValue>,
     pub(super) frequence_penalty: Option<Penalty>,
-    pub(super) presence_penalty: Option<Penalty>,
+    pub(super) presence_penalty: Option<PenaltyValue>,
     pub(super) count_penalty: Option<Penalty>,
     pub(super) return_likelihood: Option<String>,
     pub(super) anthropic_version: Option<String>,
@@ -167,6 +168,24 @@ fn anthropic_view(values: &ModelValues, default_max_tokens: i64) -> AnthropicVal
     }
 }
 
+// OpenAI's stop is one string or a list of strings, and the Bedrock list keeps its own shape.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawStop {
+    One(String),
+    Many(Vec<String>),
+    Other(IgnoredAny),
+}
+
+// AI21's penalty block is a free-form map; an OpenAI deployment carries a bare number in the slot.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawPenalty {
+    Block(Penalty),
+    Number(RawNumber),
+    Other(IgnoredAny),
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct RawValues {
     #[serde(rename = "maxTokens")]
@@ -183,11 +202,11 @@ pub(super) struct RawValues {
     #[serde(rename = "stopSequences")]
     stop_sequences_camel: Option<Vec<String>>,
     stop_sequences: Option<Vec<String>>,
-    stop: Option<Vec<String>>,
+    stop: Option<RawStop>,
     #[serde(rename = "frequencePenalty")]
     frequence_penalty: Option<Penalty>,
     #[serde(rename = "presencePenalty")]
-    presence_penalty: Option<Penalty>,
+    presence_penalty: Option<RawPenalty>,
     #[serde(rename = "countPenalty")]
     count_penalty: Option<Penalty>,
     return_likelihood: Option<String>,
@@ -229,9 +248,9 @@ where
         top_k: resolve_number(raw.top_k, &path("top_k"), lookup, number)?,
         stop_sequences_camel: raw.stop_sequences_camel,
         stop_sequences: raw.stop_sequences,
-        stop: raw.stop,
+        stop: stop_value(raw.stop, &path("stop"))?,
         frequence_penalty: raw.frequence_penalty,
-        presence_penalty: raw.presence_penalty,
+        presence_penalty: penalty_value(raw.presence_penalty, &path("presencePenalty"), lookup)?,
         count_penalty: raw.count_penalty,
         return_likelihood: match raw.return_likelihood {
             None => None,
@@ -242,6 +261,40 @@ where
             Some(text) => Some(resolve_string(text, &path("anthropic_version"), lookup)?),
         },
     })
+}
+
+fn stop_value(raw: Option<RawStop>, path: &str) -> Result<Option<StopValue>, ConfigError> {
+    match raw {
+        None => Ok(None),
+        Some(RawStop::One(text)) => Ok(Some(StopValue::One(text))),
+        Some(RawStop::Many(items)) => Ok(Some(StopValue::Many(items))),
+        Some(RawStop::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        }),
+    }
+}
+
+fn penalty_value<L>(
+    raw: Option<RawPenalty>,
+    path: &str,
+    lookup: &L,
+) -> Result<Option<PenaltyValue>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match raw {
+        None => Ok(None),
+        Some(RawPenalty::Block(fields)) => Ok(Some(PenaltyValue::Block(fields))),
+        Some(RawPenalty::Number(scalar)) => {
+            let parsed = resolve_number(Some(scalar), path, lookup, number)?;
+            Ok(parsed.map(PenaltyValue::Number))
+        }
+        Some(RawPenalty::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        }),
+    }
 }
 
 fn integer(text: &str, path: &str) -> Result<i64, ConfigError> {

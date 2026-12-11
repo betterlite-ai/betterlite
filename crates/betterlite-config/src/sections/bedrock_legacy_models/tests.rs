@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::families::{Penalty, Resolved};
+use super::families::{Penalty, PenaltyValue, Resolved, StopValue};
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::types::Config;
 
@@ -261,9 +261,32 @@ fn ai21_frequence_penalty() {
 }
 
 fn ai21_presence_penalty() {
-    assert_penalty("presencePenalty", |values| {
-        values.ai21.presence_penalty.clone()
-    });
+    let expected = (
+        PenaltyValue::Block(penalty(1)),
+        PenaltyValue::Block(penalty(2)),
+    );
+    assert_resolved(
+        "presencePenalty",
+        "{scale: 1}",
+        "{scale: 2}",
+        expected,
+        |values| values.ai21.presence_penalty.clone(),
+    );
+    let numeric = resolved_from(&deployment("presencePenalty: 0.5"));
+    assert_eq!(
+        numeric.ai21.presence_penalty,
+        Some(PenaltyValue::Number("0.5".parse().unwrap()))
+    );
+    let zero = resolved_from(&deployment("presencePenalty: 0"));
+    assert_eq!(
+        zero.ai21.presence_penalty,
+        Some(PenaltyValue::Number("0".parse().unwrap()))
+    );
+    let wrong = load(&deployment("presencePenalty: [1]")).unwrap_err();
+    assert!(
+        matches!(&wrong, ConfigError::InvalidScalar { path, value: false } if *path == path_of("presencePenalty")),
+        "{wrong}"
+    );
 }
 
 fn ai21_count_penalty() {
@@ -335,9 +358,35 @@ fn mistral_top_k() {
 }
 
 fn mistral_stop() {
-    assert_list("stop", &["END"], &["STOP"], |values| {
+    let expected = (
+        StopValue::Many(words(&["END"])),
+        StopValue::Many(words(&["STOP"])),
+    );
+    assert_resolved("stop", "[END]", "[STOP]", expected, |values| {
         values.mistral.stop.clone()
     });
+    let single = resolved_from(&deployment("stop: END"));
+    assert_eq!(single.mistral.stop, Some(StopValue::One("END".to_owned())));
+    let empty = resolved_from(&deployment("stop: []"));
+    assert_eq!(empty.mistral.stop, Some(StopValue::Many(Vec::new())));
+    let wrong = load(&deployment("stop: [1]")).unwrap_err();
+    assert!(
+        matches!(&wrong, ConfigError::InvalidScalar { path, value: false } if *path == path_of("stop")),
+        "{wrong}"
+    );
+}
+
+fn openai_shapes_load_on_an_openai_deployment() {
+    let config = load(
+        "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n      presence_penalty: 0.5\n      stop: \"END\"\n",
+    )
+    .unwrap();
+    let params = &config.sections.deployment_request_params.deployments[0];
+    assert_eq!(params.presence_penalty, Some("0.5".parse().unwrap()));
+    assert_eq!(params.stop, Some(Json::Text("END".to_owned())));
+    let families = resolved(&config, 0);
+    assert_eq!(families.ai21.presence_penalty, None);
+    assert_eq!(families.mistral.stop, None);
 }
 
 fn titan_max_token_count() {
@@ -480,6 +529,7 @@ fn rejects_unrelated_key() {
 #[case::loads_amazonmistralconfig_top_p(mistral_top_p)]
 #[case::loads_amazonmistralconfig_top_k(mistral_top_k)]
 #[case::loads_amazonmistralconfig_stop(mistral_stop)]
+#[case::openai_shapes_load_on_an_openai_deployment(openai_shapes_load_on_an_openai_deployment)]
 #[case::loads_amazontitanconfig_maxtokencount(titan_max_token_count)]
 #[case::loads_amazontitanconfig_stopsequences(titan_stop_sequences)]
 #[case::loads_amazontitanconfig_temperature(titan_temperature)]
