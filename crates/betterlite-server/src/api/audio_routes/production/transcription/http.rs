@@ -20,7 +20,7 @@ use betterlite_provider::api::transcription_http::{
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
@@ -78,12 +78,15 @@ pub(super) async fn native(
     }
 }
 
-async fn post<C: TranscriptionHttpConfig>(
+async fn post<C>(
     server: &ServerTranscription<'_>,
     config: &C,
     input: &TranscriptionInput<'_>,
     provider: &str,
-) -> Result<TranscriptionAnswer, DispatchFailure> {
+) -> Result<TranscriptionAnswer, DispatchFailure>
+where
+    C: TranscriptionHttpConfig,
+{
     let encoded_optional = serde_json::to_value(&input.optional_params).map_err(dispatch_encode)?;
     let optional: Object = serde_json::from_value(encoded_optional).map_err(dispatch_encode)?;
     let encoded_litellm = serde_json::to_value(&input.litellm_params).map_err(dispatch_encode)?;
@@ -99,7 +102,7 @@ async fn post<C: TranscriptionHttpConfig>(
         audio_file: audio,
         optional_params: &optional,
         litellm_params: &litellm,
-        api_key: input.api_key.map(|key| key.expose_secret().as_str()),
+        api_key: input.api_key.map(ExposeSecret::expose_secret),
         api_base: input.api_base,
         custom_llm_provider: provider,
         headers: Some(&headers),

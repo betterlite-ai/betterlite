@@ -36,7 +36,10 @@ fn mapper_error(source: serde_json::Error) -> MapperError {
         message: source.to_string(),
     }
 }
-fn records_error<E: Display>(source: &E) -> MapperError {
+fn records_error<E>(source: &E) -> MapperError
+where
+    E: Display,
+{
     MapperError {
         status_code: 400,
         message: source.to_string(),
@@ -97,11 +100,11 @@ impl OptionalParamsMapper for SpeechProviderMapper {
                 mapped.extend(options);
             }
             Family::HostedVllm => {
-                for (name, value) in &non_default {
-                    if HOSTED_VLLM_SUPPORTED.contains(&name.as_str()) {
-                        mapped.insert(name.clone(), value.clone());
-                    }
-                }
+                mapped.extend(
+                    non_default
+                        .into_iter()
+                        .filter(|(name, _value)| HOSTED_VLLM_SUPPORTED.contains(&name.as_str())),
+                );
             }
         }
         serde_json::from_value(Value::Object(mapped)).map_err(mapper_error)

@@ -13,7 +13,7 @@ use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
 use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::openai_base_config::Object;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use uuid::Uuid;
 
 use super::super::support::pre_post_env;
@@ -32,7 +32,7 @@ pub(super) async fn soniox(
         model: input.model,
         optional_params: &optional,
         headers: operation.headers.cloned().unwrap_or_default(),
-        api_key: input.api_key.map(|key| key.expose_secret().as_str()),
+        api_key: input.api_key.map(ExposeSecret::expose_secret),
         api_base: input.api_base,
         environment: server.environment,
         timeout: input.timeout,

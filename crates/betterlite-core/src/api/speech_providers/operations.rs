@@ -10,7 +10,7 @@ use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport, read_er
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use url::Url;
 
@@ -120,10 +120,7 @@ where
             litellm_params: operation.litellm_params.clone(),
             kwargs: &operation.kwargs,
             api_base: operation.api_base.as_deref(),
-            api_key: operation
-                .api_key
-                .as_ref()
-                .map(|key| key.expose_secret().as_str()),
+            api_key: operation.api_key.as_ref().map(ExposeSecret::expose_secret),
             environment: RegionEnvironment {
                 region_name: self.environment.get("AWS_REGION_NAME").map(String::as_str),
                 region: self.environment.get("AWS_REGION").map(String::as_str),

@@ -47,10 +47,10 @@ fn params(source: &str) -> Params {
     serde_json::from_str(source).expect("JSON params")
 }
 fn mapped(mapper: &dyn OptionalParamsMapper, source: &str) -> serde_json::Value {
-    let mapped = mapper
+    let output = mapper
         .map_openai_params(&params(source), Params::new(), "model", false)
         .expect("mapped params");
-    serde_json::to_value(mapped).expect("serialized params")
+    serde_json::to_value(output).expect("serialized params")
 }
 fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
     SpeechMappingOptions {
@@ -130,8 +130,9 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
         request
             .url
             .query_pairs()
-            .find(|(name, _)| name == "output_format"),
-        Some((String::from("output_format"), String::from("pcm_44100")))
+            .find(|(name, _)| name == "output_format")
+            .map(|(_name, value)| value.into_owned()),
+        Some(String::from("pcm_44100"))
     );
     let RequestBody::Json(body) = request.body else {
         panic!("the ElevenLabs request body is JSON");
