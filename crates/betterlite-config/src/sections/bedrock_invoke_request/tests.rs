@@ -1,0 +1,142 @@
+#![cfg(test)]
+
+use super::Settings;
+use crate::loader::{ConfigError, ConfigLoader};
+use rstest::rstest;
+use std::collections::BTreeMap;
+
+fn load(fields: &str, global: &str, environment: &BTreeMap<String, String>) -> Settings {
+    let deployment = if fields.is_empty() {
+        "model_list:\n- model_name: unit\n  litellm_params: {model: bedrock/unit}\n".to_owned()
+    } else {
+        format!(
+            "model_list:\n- model_name: unit\n  litellm_params: {{model: bedrock/unit, {fields}}}\n"
+        )
+    };
+    let settings = if global.is_empty() {
+        String::new()
+    } else {
+        format!("litellm_settings: {{{global}}}\n")
+    };
+    ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&format!("{deployment}{settings}"))
+    .unwrap()
+    .sections
+    .bedrock_invoke_request
+}
+
+#[rstest]
+#[case::loads_custom_prompt_dict("custom_prompt_dict", "{\"unit\": {\"roles\": {}}}", "")]
+#[case::loads_hf_model_name("hf_model_name", "\"local/template\"", "")]
+#[case::loads_amazoncoherechatconfig_documents("documents", "[]", "[{\"title\":\"global\"}]")]
+#[case::loads_amazoncoherechatconfig_search_queries_only("search_queries_only", "false", "true")]
+#[case::loads_amazoncoherechatconfig_preamble("preamble", "\"\"", "\"global\"")]
+#[case::loads_amazoncoherechatconfig_max_tokens("max_tokens", "0", "32")]
+#[case::loads_amazoncoherechatconfig_temperature("temperature", "0", "0.7")]
+#[case::loads_amazoncoherechatconfig_p("p", "0", "0.9")]
+#[case::loads_amazoncoherechatconfig_k("k", "0", "40")]
+#[case::loads_amazoncoherechatconfig_prompt_truncation("prompt_truncation", "\"\"", "\"AUTO\"")]
+#[case::loads_amazoncoherechatconfig_frequency_penalty("frequency_penalty", "0", "0.3")]
+#[case::loads_amazoncoherechatconfig_presence_penalty("presence_penalty", "0", "0.2")]
+#[case::loads_amazoncoherechatconfig_seed("seed", "0", "42")]
+#[case::loads_amazoncoherechatconfig_return_prompt("return_prompt", "false", "true")]
+#[case::loads_amazoncoherechatconfig_stop_sequences("stop_sequences", "[]", "[\"END\"]")]
+#[case::loads_amazoncoherechatconfig_raw_prompting("raw_prompting", "false", "true")]
+fn bedrock_invoke_request_config_cases(
+    #[case] key: &str,
+    #[case] explicit: &str,
+    #[case] fallback: &str,
+) {
+    if matches!(key, "custom_prompt_dict" | "hf_model_name") {
+        prompts(key, explicit);
+        return;
+    }
+    let environment = BTreeMap::new();
+    let blank = load("", "", &environment);
+    assert_eq!(
+        blank.resolve(0).cohere,
+        super::values::CohereValues::default()
+    );
+    // A deployment value wins over the global default.
+    let configured = load(
+        &format!("{key}: {explicit}"),
+        &format!("{key}: {fallback}"),
+        &environment,
+    );
+    let expected = serde_json::from_str(&format!("{{\"{key}\":{explicit}}}")).unwrap();
+    assert_eq!(configured.resolve(0).cohere, expected);
+    // A deployment without the key falls back to the global default.
+    let global = serde_json::from_str(&format!("{{\"{key}\":{fallback}}}")).unwrap();
+    assert_eq!(configured.resolve(1).cohere, global);
+    // An explicit null is the same as an absent deployment value.
+    let null = load(
+        &format!("{key}: null"),
+        &format!("{key}: {fallback}"),
+        &environment,
+    );
+    assert_eq!(null.resolve(0).cohere, global);
+    // An environment reference is parsed into the field's type.
+    let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
+    assert_eq!(
+        load(&format!("{key}: os.environ/VALUE"), "", &variables)
+            .resolve(0)
+            .cohere,
+        global
+    );
+    // An empty environment string counts as unset.
+    let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
+    let unset = load(
+        &format!("{key}: os.environ/VALUE"),
+        &format!("{key}: {fallback}"),
+        &empty,
+    );
+    assert_eq!(unset.resolve(0).cohere, global);
+}
+
+fn prompts(key: &str, value: &str) {
+    let empty = load("", "", &BTreeMap::new()).resolve(0);
+    assert!(empty.custom_prompt_dict.is_empty());
+    assert_eq!(empty.hf_model_name, None);
+    let configured = load(&format!("{key}: {value}"), "", &BTreeMap::new()).resolve(0);
+    let expected = serde_json::from_str(&format!("{{\"{key}\":{value}}}")).unwrap();
+    assert_eq!(configured, expected);
+    // custom_prompt_dict and hf_model_name are deployment inputs, so a global value is not read.
+    let global_only = load("", &format!("{key}: {value}"), &BTreeMap::new()).resolve(0);
+    assert_eq!(global_only, empty);
+}
+
+#[test]
+fn resolves_an_environment_reference() {
+    let environment = BTreeMap::from([("TOKENS".to_owned(), "0.4".to_owned())]);
+    let configured = load("temperature: os.environ/TOKENS", "", &environment).resolve(0);
+    let expected = serde_json::from_str("{\"temperature\":0.4}").unwrap();
+    assert_eq!(configured.cohere, expected);
+}
+
+#[test]
+fn reports_a_missing_environment_reference() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:\n- model_name: unit\n  litellm_params: {model: bedrock/unit, max_tokens: os.environ/ABSENT}\n",
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigError::MissingEnvironment { ref variable, .. } if variable == "ABSENT"
+    ));
+}
+
+#[test]
+fn rejects_unrelated_keys() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let error = loader
+        .load("litellm_settings: {cohere_unknown: true}")
+        .unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { .. }));
+}
