@@ -282,7 +282,7 @@ async fn active_probe_uses_login_namespace() {
             "HCP_VAULT_TOKEN".to_owned(),
             Some("changed-token".to_owned()),
         );
-        drop(runtime)
+        drop(runtime);
     };
     assert_eq!(
         request(&app, "POST", PROBE_PATH, r#"{"url":"https://attacker"}"#)

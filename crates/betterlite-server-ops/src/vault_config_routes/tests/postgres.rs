@@ -53,7 +53,7 @@ async fn postgres_initialization_rolls_back() {
             "HCP_VAULT_REFRESH_INTERVAL".to_owned(),
             "invalid".to_owned(),
         );
-        drop(runtime)
+        drop(runtime);
     };
     let previous = fixture.values();
     let (status, error) = request(
@@ -141,7 +141,7 @@ async fn postgres_crud_and_delete_failure() {
         let before = audits[1].before_value.as_ref().unwrap().to_string();
         assert!(before.contains("vault_token"));
         assert_eq!(audits.len(), 2);
-        drop(audits)
+        drop(audits);
     };
     pool.close();
     database.close_async().await.unwrap();
