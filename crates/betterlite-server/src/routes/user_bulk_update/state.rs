@@ -43,7 +43,7 @@ pub(super) struct BulkState {
 
 impl BulkState {
     #[cfg_attr(test, mutants::skip)]
-    pub fn build(server: &Arc<ServerState>) -> Self {
+    pub(super) fn build(server: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(server);
         let sessions = store.as_ref().map(|writer| {
             Arc::new(PostgresUiSessions {
@@ -71,7 +71,7 @@ impl BulkState {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    pub fn effects(
+    pub(super) fn effects(
         &self,
         auth: UserAPIKeyAuth,
         caller: CallerIdentity,

@@ -112,7 +112,8 @@ pub(crate) fn schedule_audit(backend: &PostgresBulk<'_>) {
         .schedule_audit(UserUpdateAudit {
             user_id: String::from("caller"),
             changed_by: Some(String::from("header")),
-            before_value: Some(String::from("Updated 1 users")),
+            // The sink parses string values as serialized JSON, as pydantic's Json field does.
+            before_value: Some(String::from("{}")),
             after_value: String::from("{}"),
         })
         .unwrap();

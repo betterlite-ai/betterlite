@@ -718,6 +718,38 @@ async fn postgres_adapter_effects() {
 }
 
 #[tokio::test]
+async fn bulk_audit_sentence_not_stored() {
+    use super::effects::BulkEffects as _;
+    use super::postgres::PostgresBulk;
+    use crate::user_update::effects::UserUpdateAudit;
+    use betterlite_db::postgres_store::session::PostgresStore;
+    use fixtures::live::{Records, sink};
+    use std::sync::Arc;
+    use tokio_util::task::TaskTracker;
+
+    let tasks = TaskTracker::new();
+    let (mut users, checker) =
+        fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
+    let records = Arc::new(Records::default());
+    users.audit = Some(Arc::new(sink(&records, tasks.clone())));
+    let backend = PostgresBulk {
+        users: &users,
+        checker: &checker,
+    };
+    backend
+        .schedule_audit(UserUpdateAudit {
+            user_id: String::from("caller"),
+            changed_by: Some(String::from("header")),
+            before_value: Some(String::from("Updated 1 users")),
+            after_value: String::from("{}"),
+        })
+        .unwrap();
+    tasks.close();
+    tasks.wait().await;
+    assert!(records.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn admin_may_change_role() {
     let harness = Harness::new(1);
     let result = harness

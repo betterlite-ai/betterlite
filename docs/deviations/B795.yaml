@@ -28,3 +28,6 @@ kept_bugs:
   - what: A per-user insert can persist and still be reported as a failed row when B792's bare-model audit handling fails.
     why: The reused B792 service preserves the pinned committed-insert failure documented in docs/deviations/B792.yaml.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1355-L1371
+  - what: The bulk audit passes before_value as the plain sentence 'Updated N users', which LiteLLM's Json-typed field cannot parse, so its audit task fails and no audit row is stored; betterlite's shared audit sink parses string values as serialized JSON the same way and likewise stores no row.
+    why: The pinned endpoint's bulk audit write fails silently, and keeping that behavior leaves a setup that reads audit rows identical; the endpoint still schedules the same audit request with user_id, changed_by, before_value and after_value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2011-L2012
