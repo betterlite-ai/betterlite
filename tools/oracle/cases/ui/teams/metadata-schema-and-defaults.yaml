@@ -1,0 +1,27 @@
+name: ui-teams-metadata-schema-and-defaults
+config: |
+  general_settings:
+    master_key: sk-test
+    team_metadata_schema: [{key: cost_center, label: Cost center}]
+env: {ORACLE_CASE_GROUP: ui-teams-settings, STORE_MODEL_IN_DB: "true"}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request: {method: GET, path: /team/metadata_schema, headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: null}
+    captures: [{name: label, source: {body: {pointer: /fields/0/label}}}]
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: &defaults {method: GET, path: /get/default_team_settings, headers: *admin, body: null}
+    compare: *json
+  - request:
+      method: PATCH
+      path: /update/default_team_settings
+      headers: *admin
+      body: {models: [gpt-4o], max_budget: 12.5, budget_duration: 7d, tpm_limit: 500, rpm_limit: 10,
+        team_member_permissions: [/key/generate], organization_id: null}
+    captures: [{name: saved, source: {body: {pointer: /settings/budget_duration}}}]
+    compare: *json
+  - request: *defaults
+    captures: [{name: selected, source: {body: {pointer: /values/models/0}}}]
+    compare: *json
