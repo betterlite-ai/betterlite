@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod corpus;
 mod postgres;
 
 use betterlite_config::ui_theme::UIThemeEnvironment;
