@@ -8,7 +8,9 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackFuture, AuditCallbackRegistry as _,
 };
-use betterlite_server_base::audit_events::sink::AuditLogRepository as _;
+use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
+use betterlite_server_base::audit_events::record::AuditLogRecord;
+use betterlite_server_base::audit_events::sink::{AuditLogRepository as _, AuditRepositoryError};
 use tokio_util::task::TaskTracker;
 
 use super::{Repository, Slot};
@@ -55,6 +57,26 @@ fn the_repository_follows_the_writer_store() {
     assert!(with_db.sink.repository.available());
     let no_store = Repository { store: None };
     assert!(!no_store.available());
+}
+
+#[tokio::test]
+async fn a_missing_writer_store_rejects_audit_rows() {
+    let repository = Repository { store: None };
+    let record = AuditLogRecord {
+        id: String::from("audit-id"),
+        updated_at: "2025-01-01T00:00:00+00:00".parse().unwrap(),
+        changed_by: None,
+        changed_by_api_key: None,
+        action: AuditAction::Created,
+        table_name: AuditTable::User,
+        object_id: String::from("user-id"),
+        before_value: None,
+        updated_values: None,
+    };
+    assert!(matches!(
+        repository.insert_audit_log(&record).await,
+        Err(AuditRepositoryError::Unavailable)
+    ));
 }
 
 #[test]
