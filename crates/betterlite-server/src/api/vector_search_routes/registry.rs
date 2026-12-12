@@ -176,7 +176,7 @@ impl ObjectPermissionLookup for Stores {
 
     async fn load_permission(
         &self,
-        id: &str,
+        object_permission_id: &str,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
         let stores = self.teams.database.as_ref().map(|db| PermissionStores {
             normal: db.permission_reader.as_ref(),
@@ -186,7 +186,7 @@ impl ObjectPermissionLookup for Stores {
             cache: self.teams.permission_cache.as_ref(),
             stores,
         };
-        get_object_permission(&source, id, false).await
+        get_object_permission(&source, object_permission_id, false).await
     }
 }
 

@@ -232,11 +232,12 @@ impl Arguments {
         }
         let provider = resolve_provider("create", self.custom_llm_provider.as_deref())?;
         if matches!(provider.tag, Tag::Gemini) {
-            let name = if let Some(Json::Text(name)) = self.params.get("name") {
-                Some(name.as_str())
-            } else {
-                None
-            };
+            let name = self.params.get("name").and_then(|value| match value {
+                Json::Text(text) => Some(text.as_str()),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            });
             Ok(Some(serde_json::to_vec(&create_request(name, "").body)?))
         } else {
             Ok(None)

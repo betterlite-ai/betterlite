@@ -88,14 +88,14 @@ impl SearchConfig for FileSearch {
     fn validate_environment(
         &self,
         headers: Headers,
-        params: &Params,
+        litellm_params: &Params,
     ) -> Result<Headers, SearchError> {
-        let fields = options(params)?;
+        let fields = options(litellm_params)?;
         Ok(self.headers(headers, fields.api_key, fields.model))
     }
 
-    fn complete_url(&self, params: &Params) -> Result<String, SearchError> {
-        let fields = options(params)?;
+    fn complete_url(&self, litellm_params: &Params) -> Result<String, SearchError> {
+        let fields = options(litellm_params)?;
         Ok(fields
             .api_base
             .unwrap_or_else(|| self.settings.api_base.clone()))

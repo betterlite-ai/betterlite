@@ -22,7 +22,7 @@ use betterlite_openai::vector_stores::Headers;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use http::{HeaderMap, Method, Response};
 use jiff::tz::TimeZone;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
 use super::{FileSearch, Transport};
 
@@ -42,8 +42,10 @@ fn studio_search_plan() {
         .validate_environment(Headers::new(), &params)
         .unwrap();
     assert_eq!(
-        headers.get("x-goog-api-key").unwrap().expose_secret(),
-        "key"
+        headers
+            .get("x-goog-api-key")
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("key")
     );
     let base = config.complete_url(&params).unwrap();
     assert_eq!(base, "https://studio.example");
@@ -96,8 +98,10 @@ fn studio_create_plan() {
     };
     let headers = provider.validate_environment(Headers::new(), &params);
     assert_eq!(
-        headers.get("x-goog-api-key").unwrap().expose_secret(),
-        "create-key"
+        headers
+            .get("x-goog-api-key")
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("create-key")
     );
     assert_eq!(
         provider.complete_url(&params).unwrap(),
