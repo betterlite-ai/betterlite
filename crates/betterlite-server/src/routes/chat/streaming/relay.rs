@@ -108,11 +108,11 @@ fn text_frame(
     model: &str,
     include_usage: bool,
 ) -> Result<Option<Bytes>, HttpError> {
-    let value = chat_chunk(chunk, model, include_usage).map_err(|error| {
+    let framed = chat_chunk(chunk, model, include_usage).map_err(|error| {
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
     })?;
-    let Some(value) = value else {
+    let Some(value) = framed else {
         return Ok(None);
     };
     let text = serde_json::to_string(&value).map_err(|error| {

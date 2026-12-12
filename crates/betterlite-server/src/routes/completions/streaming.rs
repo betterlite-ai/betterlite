@@ -112,9 +112,8 @@ pub(crate) async fn provider_stream(
         .await
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
-    let result = provider.decode(&prepared, answer).map_err(chat_error)?;
-    let result = committed(result).await?;
-    Ok((result, upstream_headers))
+    let decoded = provider.decode(&prepared, answer).map_err(chat_error)?;
+    Ok((committed(decoded).await?, upstream_headers))
 }
 
 // the chat route's auto-injected usage options have no place in a bridged completion's provider body

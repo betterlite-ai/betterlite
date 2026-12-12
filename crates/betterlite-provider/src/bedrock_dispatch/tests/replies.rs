@@ -256,9 +256,7 @@ struct IdentityDelta {
     content: Option<String>,
 }
 
-// The wrapper keeps one id and creation time and gives the assistant role to its first delta only.
-#[tokio::test]
-async fn llama_stream_identity() {
+fn llama_stream_body() -> Vec<u8> {
     let events = STANDARD.decode(LLAMA_STREAM).unwrap();
     let mut response = answer(
         "200 OK",
@@ -267,7 +265,11 @@ async fn llama_stream_identity() {
     );
     response.truncate(response.len().saturating_sub(events.len()));
     response.extend(events);
-    let serving = serve(response, Duration::ZERO).unwrap();
+    response
+}
+
+async fn llama_stream_text() -> String {
+    let serving = serve(llama_stream_body(), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.model = "invoke/meta.llama".to_owned();
     inputs.api_base = format!("http://{}", serving.address);
@@ -289,7 +291,13 @@ async fn llama_stream_identity() {
     else {
         panic!("missing stream")
     };
-    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap()
+}
+
+// The wrapper keeps one id and creation time and gives the assistant role to its first delta only.
+#[tokio::test]
+async fn llama_stream_identity() {
+    let text = llama_stream_text().await;
     let frames: Vec<ChunkIdentity> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))

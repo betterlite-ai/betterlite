@@ -94,7 +94,19 @@ fn error_status(event: &Json) -> Option<u16> {
 pub(super) async fn committed(result: OperationResult) -> Result<OperationResult, CallError<ChatError>> {
     let mut frames = match result {
         OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) => frames,
-        other => return Ok(other),
+        other @ (
+            OperationResult::Chat(_) | OperationResult::Embedding(_) | OperationResult::Stream(_) | OperationResult::OutputLimit { .. }
+            | OperationResult::AiohttpOpenAi(_) | OperationResult::OpenAi(_) | OperationResult::Azure(_) | OperationResult::AzureAi(_)
+            | OperationResult::Anthropic(_) | OperationResult::Bedrock(_) | OperationResult::VertexAi(_) | OperationResult::Gemini(_)
+            | OperationResult::XaiMistral(_) | OperationResult::EmbeddingRerank(_) | OperationResult::Compatible(_) | OperationResult::Legacy(_)
+            | OperationResult::SelfHosted(_) | OperationResult::Image(_) | OperationResult::Rerank(_) | OperationResult::File(_)
+            | OperationResult::Batch(_) | OperationResult::Responses(_) | OperationResult::Transcription(_) | OperationResult::Speech(_)
+            | OperationResult::Messages(_) | OperationResult::OpenAiMedia(_) | OperationResult::OpenAiResource(_) | OperationResult::OpenAiAssistant(_)
+            | OperationResult::AzureMedia(_) | OperationResult::AzureResource(_) | OperationResult::FoundryResource(_) | OperationResult::BedrockChat(_)
+            | OperationResult::BedrockOther(_) | OperationResult::BedrockServices(_) | OperationResult::BedrockImage(_) | OperationResult::BedrockAgent(_)
+            | OperationResult::BedrockInteractive(_) | OperationResult::VertexPartner(_) | OperationResult::VertexMedia(_) | OperationResult::VertexService(_)
+            | OperationResult::VertexEmbedding(_) | OperationResult::Regional(_)
+        ) => return Ok(other),
     };
     let first = frames.next().await;
     if let Some(Ok(frame)) = &first
@@ -108,8 +120,8 @@ pub(super) async fn committed(result: OperationResult) -> Result<OperationResult
         #[rustfmt::skip]
         return Err(CallError::Route(ChatError::Provider { response: Box::new(UpstreamResponse { status, headers: HeaderMap::new(), body }) }));
     }
-    let frames = stream::iter(first).chain(frames).boxed();
-    let passed = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
+    let chained = stream::iter(first).chain(frames).boxed();
+    let passed = OperationResult::BedrockChat(BedrockChatResult::Stream(chained));
     Ok(passed)
 }
 

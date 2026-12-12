@@ -1,3 +1,4 @@
+use super::Completion;
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
 use super::runtime::{mantle_globals, regions, signing_options};
@@ -16,6 +17,7 @@ use betterlite_bedrock::agentcore_request::{
 };
 use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::credentials::CredentialSource as _;
+use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::openai_invoke::Surface;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_bedrock::signing::service::{ServiceName, ServiceRequest, sign_service_request};
@@ -187,27 +189,12 @@ pub(super) fn signing(error: SigningError) -> OperationError {
 #[rustfmt::skip]
 async fn agentcore(inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: RegionInputs<'_>) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
-    let mut options = call.optional.clone();
-    if let Some(endpoint) = &call.api_base {
-        #[rustfmt::skip]
-        options.insert("aws_bedrock_runtime_endpoint".to_owned(), convert(endpoint)?);
-    }
+    let options = agentcore_options(call)?;
     let mut headers = pairs(&call.headers);
-    let mut payload = agentcore_payload(
-        &convert::<_, Vec<_>>(&inputs.chat.request.messages)?,
-        &options,
-        &call.metadata,
-        &mut headers,
-        (inputs.runtime.sources.clock.next_id)(),
-    )
-    .map_err(rejected)?;
+    let mut payload = agentcore_payload(&convert::<_, Vec<_>>(&inputs.chat.request.messages)?, &options, &call.metadata, &mut headers, (inputs.runtime.sources.clock.next_id)()).map_err(rejected)?;
     // LiteLLM's HTTP composition merges extra_body over the transformed AgentCore payload before signing.
-    if let Some(extra) = &call.extra_body {
-        let fields: IndexMap<String, Json> = convert(extra)?;
-        payload.extend(fields);
-    }
+    if let Some(extra) = &call.extra_body { let fields: IndexMap<String, Json> = convert(extra)?; payload.extend(fields); }
     let url = agentcore_url(&call.model, &options).map_err(rejected)?;
-    #[rustfmt::skip]
     let request = agentcore_signing::SignRequest {
         headers: &headers, optional_params: &options, request_data: &payload, api_base: &url,
         model: Some(&call.model), api_key: call.api_key.as_ref(),
@@ -215,18 +202,21 @@ async fn agentcore(inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: R
         now: (inputs.runtime.sources.now)(),
     };
     let credentials = &inputs.runtime.credentials;
-    agentcore_signing::sign_request(request, |_, region| {
-        credentials
-            .resolve(settings.clone(), region.to_owned())
-            .boxed()
-    })
-    .await
-    .map_err(|error| {
-        if let AgentCoreRequestError::Signing { source } = error {
-            return signing(source);
-        }
-        rejected(error)
-    })
+    agentcore_signing::sign_request(request, |_, region| credentials.resolve(settings.clone(), region.to_owned()).boxed())
+        .await
+        .map_err(|error| {
+            if let AgentCoreRequestError::Signing { source } = error {
+                return signing(source);
+            }
+            rejected(error)
+        })
+}
+
+#[rustfmt::skip]
+fn agentcore_options(call: &Completion) -> Result<ParamMap, OperationError> {
+    let mut options = call.optional.clone();
+    if let Some(endpoint) = &call.api_base { options.insert("aws_bedrock_runtime_endpoint".to_owned(), convert(endpoint)?); }
+    Ok(options)
 }
 
 fn pairs(headers: &BTreeMap<String, String>) -> Vec<(String, Option<String>)> {

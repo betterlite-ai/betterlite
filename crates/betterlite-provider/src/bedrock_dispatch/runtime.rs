@@ -50,53 +50,39 @@ impl state::IdSource for Sources {
 pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>, platform: Option<&claude_platform_inputs::PlatformInputs>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(model_id.as_bytes());
-    let mut hash = |field: Option<&str>| match field {
-        None => hasher.update([0_u8]),
-        Some(text) => {
-            hasher.update([1_u8]);
-            hasher.update(text.len().to_be_bytes());
-            hasher.update(text.as_bytes());
-        }
-    };
-    if let Some(aws) = settings {
-        let tags = aws
-            .session_tags
-            .as_ref()
-            .and_then(|value| serde_json::to_string(value).ok());
-        for field in [
-            aws.access_key_id.as_ref().map(ExposeSecret::expose_secret),
-            aws.secret_access_key
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            aws.session_token.as_ref().map(ExposeSecret::expose_secret),
-            aws.region_name.as_deref(),
-            aws.session_name.as_deref(),
-            aws.profile_name.as_deref(),
-            aws.role_name.as_deref(),
-            aws.web_identity_token
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            aws.sts_endpoint.as_deref(),
-            aws.external_id.as_deref(),
-            tags.as_deref(),
-            aws.role_arn.as_deref(),
-            aws.web_identity_token_file.as_deref(),
-            aws.bearer_token.as_ref().map(ExposeSecret::expose_secret),
-        ] {
-            hash(field);
-        }
-    }
-    if let Some(platform) = platform {
-        for field in [
-            platform.workspace_id.as_deref(),
-            platform.aws_workspace_id.as_deref(),
-            platform.anthropic_hyphen_workspace_id.as_deref(),
-            platform.anthropic_workspace_id.as_deref(),
-        ] {
-            hash(field);
-        }
-    }
+    if let Some(aws) = settings { hash_aws_fields(&mut hasher, aws); }
+    if let Some(inputs) = platform { hash_platform_fields(&mut hasher, inputs); }
     hex::encode(hasher.finalize())
+}
+
+#[rustfmt::skip]
+fn hash_aws_fields(hasher: &mut Sha256, aws: &AwsSettings) {
+    let tags = aws.session_tags.as_ref().and_then(|value| serde_json::to_string(value).ok());
+    hash_fields(hasher, &[
+        aws.access_key_id.as_ref().map(ExposeSecret::expose_secret), aws.secret_access_key.as_ref().map(ExposeSecret::expose_secret),
+        aws.session_token.as_ref().map(ExposeSecret::expose_secret), aws.region_name.as_deref(), aws.session_name.as_deref(),
+        aws.profile_name.as_deref(), aws.role_name.as_deref(), aws.web_identity_token.as_ref().map(ExposeSecret::expose_secret),
+        aws.sts_endpoint.as_deref(), aws.external_id.as_deref(), tags.as_deref(), aws.role_arn.as_deref(),
+        aws.web_identity_token_file.as_deref(), aws.bearer_token.as_ref().map(ExposeSecret::expose_secret),
+    ]);
+}
+
+#[rustfmt::skip]
+fn hash_platform_fields(hasher: &mut Sha256, inputs: &claude_platform_inputs::PlatformInputs) {
+    hash_fields(hasher, &[
+        inputs.workspace_id.as_deref(), inputs.aws_workspace_id.as_deref(),
+        inputs.anthropic_hyphen_workspace_id.as_deref(), inputs.anthropic_workspace_id.as_deref(),
+    ]);
+}
+
+#[rustfmt::skip]
+fn hash_fields(hasher: &mut Sha256, fields: &[Option<&str>]) {
+    for field in fields {
+        match field {
+            None => hasher.update([0_u8]),
+            Some(text) => { hasher.update([1_u8]); hasher.update(text.len().to_be_bytes()); hasher.update(text.as_bytes()); }
+        }
+    }
 }
 
 pub struct BedrockRuntime {

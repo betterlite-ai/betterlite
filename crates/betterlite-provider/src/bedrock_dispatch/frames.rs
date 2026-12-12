@@ -207,51 +207,39 @@ fn project(chunk: InvokeChunk, clock: DecoderClock) -> Result<StreamReply, Failu
 
 type Replies = BoxStream<'static, Result<StreamReply, Failure>>;
 
+#[rustfmt::skip]
+fn apply_identity(reply: &mut StreamReply, identity: &mut Option<(String, i64)>, sent_first: &mut bool) {
+    let (id, created) = identity.get_or_insert_with(|| (reply.id.clone(), reply.created));
+    reply.id.clone_from(id);
+    reply.created = *created;
+    if *sent_first { for choice in &mut reply.choices { choice.delta.role = None; } }
+    if !*sent_first && let Some(choice) = reply.choices.first_mut() { choice.delta.role = Some(String::from("assistant")); *sent_first = true; }
+}
+
+#[rustfmt::skip]
+fn stamp_identity(stop: &mut StreamReply, identity: Option<&(String, i64)>) {
+    if let Some((id, created)) = identity { stop.id.clone_from(id); stop.created = *created; }
+}
+
 // A provider may close the stream without a finish reason; the wrapper keeps one id and creation time and gives the first chunk the assistant role.
+#[rustfmt::skip]
 fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
     relay(
         async_stream::stream! {
-            let mut done = false;
             let mut identity: Option<(String, i64)> = None;
             let mut sent_first = false;
+            let mut done = false;
             while let Some(result) = replies.next().await {
-                let mut reply = match result {
-                    Ok(chunk) => chunk,
-                    Err(error) => { yield Err(error); return; }
-                };
+                let mut reply = match result { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
                 reply.model.get_or_insert_with(|| model.clone());
-                let (id, created) =
-                    identity.get_or_insert_with(|| (reply.id.clone(), reply.created));
-                reply.id.clone_from(id);
-                reply.created = *created;
-                if sent_first {
-                    for choice in &mut reply.choices {
-                        choice.delta.role = None;
-                    }
-                }
-                if !sent_first && let Some(choice) = reply.choices.first_mut() {
-                    choice.delta.role = Some(String::from("assistant"));
-                    sent_first = true;
-                }
+                apply_identity(&mut reply, &mut identity, &mut sent_first);
                 done |= reply.choices.iter().any(|choice| choice.finish_reason.is_some());
-                match encode(&reply) {
-                    Ok(bytes) => yield Ok(bytes),
-                    Err(error) => { yield Err(error); return; }
-                }
+                match encode(&reply) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
             }
             if !done {
-                let mut stop = match projection::stop(model, clock) {
-                    Ok(chunk) => chunk,
-                    Err(error) => { yield Err(error); return; }
-                };
-                if let Some((id, created)) = identity {
-                    stop.id = id;
-                    stop.created = created;
-                }
-                match encode(&stop) {
-                    Ok(bytes) => yield Ok(bytes),
-                    Err(error) => { yield Err(error); return; }
-                }
+                let mut stop = match projection::stop(model, clock) { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
+                stamp_identity(&mut stop, identity.as_ref());
+                match encode(&stop) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
             }
             yield Ok(DONE.to_vec());
         }
