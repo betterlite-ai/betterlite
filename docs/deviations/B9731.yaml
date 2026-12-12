@@ -9,4 +9,7 @@ deviations:
   - what: The archived teams page omits the Enterprise notice.
     why: Deleted team auditing has no paid tier in betterlite.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx#L21-L29
-kept_bugs: []
+kept_bugs:
+  - what: A member edit failure without a proxy detail falls back to the add-member error text.
+    why: The retained networking helper exposes this message to existing callers when it cannot parse the response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L2913

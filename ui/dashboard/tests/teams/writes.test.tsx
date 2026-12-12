@@ -218,3 +218,18 @@ it("consumes schema fields and sends edited defaults and permission arrays direc
     get("/team/permissions_list?team_id=core"),
   ]);
 });
+
+it("removes a member identified by email alone without copying role or limits", async () => {
+  const identity = { user_email: "ann@example.org" };
+  await teamMemberDeleteCall(token, "core", { ...identity, role: "user", max_budget_in_team: 10 });
+  expect(calls).toEqual([post("/team/member_delete", { team_id: "core", ...identity })]);
+});
+
+it.each([
+  ["add", () => teamMemberAddCall(token, "core", member), "Failed to add team member"],
+  ["bulk", () => teamBulkMemberAddCall(token, "core", [member]), "Failed to bulk add team members"],
+  ["edit", () => teamMemberUpdateCall(token, "core", member), "Failed to add team member"],
+] as const)("uses the retained fallback for non-JSON member %s failures", async (_, send, message) => {
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+  await expect(send()).rejects.toMatchObject({ message, raw: {} });
+});
