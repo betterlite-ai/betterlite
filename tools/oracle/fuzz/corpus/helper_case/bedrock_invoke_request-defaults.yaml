@@ -1,0 +1,28 @@
+kind: helper
+name: bedrock-invoke-request-defaults
+call:
+  bedrock_invoke_request:
+    transform:
+      classic:
+        ai21: {maxTokens: 11, temperature: 0.5, stopSequences: [END]}
+        cohere: {max_tokens: 55}
+        llama: {maxTokenCount: 44, topP: 0.8}
+        mistral: {max_tokens: 22, top_p: 0.9, stop: [STOP]}
+        titan: {maxTokenCount: 33, temperature: 0.7}
+      cohere_defaults:
+        - {preamble: '', seed: 0, max_tokens: 7, return_prompt: false}
+      requests:
+        - model: ai21.j2
+          messages: [{role: user, content: hello}]
+          optional_params: {maxTokens: null, prompt: caller}
+        - model: meta.llama3-8b-instruct-v1:0
+          messages: [{role: user, content: hello}]
+          optional_params: {prompt: caller}
+        - model: cohere.command-r-plus
+          messages: [{role: user, content: hello}]
+          optional_params: {max_tokens: 3}
+        - model: amazon.titan-text-express-v1
+          messages: [{role: user, content: hello}]
+          optional_params: {inputText: caller, maxTokenCount: 5}
+env: {}
+compare: {ignore: []}

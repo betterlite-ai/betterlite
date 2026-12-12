@@ -11,6 +11,7 @@ use betterlite_config::sections::request_root_paths::Settings as RootSettings;
 use betterlite_config::sections::request_size_limit::Settings as SizeSettings;
 use betterlite_config::sections::security_headers::Settings as HeadersSettings;
 use betterlite_redis::request_batch::scope::ACTIVE_REQUEST_BATCHES;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -209,6 +210,7 @@ async fn server_application(source: &str, environment: &[(&str, &str)]) -> Route
         executor,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
     )
     .await
     .unwrap()

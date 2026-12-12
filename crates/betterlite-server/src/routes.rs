@@ -1,3 +1,9 @@
+use crate::admission_control::in_flight::InFlightRequests;
+use crate::admission_control::{AdmissionControl, AdmissionStack};
+use crate::app::inference::native_compaction;
+use crate::middleware::request_root_paths::RootPaths;
+use betterlite_config::types::Config;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
 mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
@@ -364,4 +370,21 @@ struct ReadinessBody {
 #[derive(Serialize)]
 struct NotFoundBody {
     detail: &'static str,
+}
+
+pub(crate) fn guarded(stacked: Router, config: &Config) -> Router {
+    let registry = Arc::new(CollectorRegistry::default());
+    let admission =
+        AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
+    let stack = AdmissionStack {
+        admission: Arc::new(admission),
+        in_flight: Arc::new(InFlightRequests::new(registry)),
+    };
+    let admitted = stack.wrap(stacked);
+    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
+    };
+    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
+    native_compaction::install(root_wrapped, scalar_root)
 }
