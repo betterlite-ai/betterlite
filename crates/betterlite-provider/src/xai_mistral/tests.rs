@@ -197,3 +197,90 @@ fn preserves_the_native_failure() {
         assert_eq!(response.body, b"rejected");
     }
 }
+
+use super::audio::Audio;
+use betterlite_config::{loader::ConfigLoader, proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
+use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::speech::request::{SpeechOptions, SpeechRequest};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[tokio::test]
+async fn audio_uses_prepared_uploads_and_binary_speech() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    for (model, path) in [
+        ("xai/grok-stt", "/v1/stt"),
+        ("mistral/voxtral", "/v1/audio/transcriptions"),
+        ("mistral/voice", "/v1/audio/speech"),
+    ] {
+        let speech = path.ends_with("/speech");
+        let body = if speech {
+            r#"{"audio_data":"YWJj"}"#
+        } else {
+            r#"{"text":"hello","language":"en"}"#
+        };
+        let server = serve(
+            reply("200 OK", &[("content-type", "application/json")], body),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let yaml = format!(
+            "model_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'http://{}/v1', api_key: audio-key}}",
+            server.address
+        );
+        let config = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&yaml)
+        .unwrap();
+        let deployment = ChatDeployment::resolve(
+            config.model_list.first().unwrap(),
+            &OpenAiDefaults::default(),
+        )
+        .unwrap();
+        let provider = Audio {
+            client: &client,
+            redactor: &redactor,
+            config: &config,
+            deployment: &deployment,
+        };
+        if speech {
+            let options = SpeechOptions::default();
+            let response = provider
+                .speak(SpeechRequest {
+                    input: "hello",
+                    model: "voice",
+                    voice: "alloy",
+                    options: &options,
+                })
+                .await
+                .unwrap();
+            assert_eq!(response.content(64).await.unwrap(), b"abc");
+        } else {
+            let upload = ProcessedAudioFile {
+                filename: "clip.mp3".to_owned(),
+                content_type: "audio/mpeg".to_owned(),
+                file_content: b"clip bytes".to_vec(),
+            };
+            let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+            let TranscriptionAnswer::Reply(answer) =
+                provider.transcribe(&data, &upload).await.unwrap()
+            else {
+                panic!("expected a transcription")
+            };
+            assert_eq!(answer.response.text.as_deref(), Some("hello"));
+        }
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer audio-key"));
+        assert!(sent.line.starts_with(&format!("POST {path} ")));
+        if !speech {
+            assert!(sent.body.contains("clip bytes"));
+        }
+    }
+}

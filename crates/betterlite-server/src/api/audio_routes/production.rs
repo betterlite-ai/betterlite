@@ -71,7 +71,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let response = if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let provider = Audio {
-                    executor,
+                    client: &executor.client,
+                    redactor: &executor.redactor,
                     config,
                     deployment,
                 };
@@ -104,7 +105,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
             let provider = Audio {
-                executor,
+                client: &executor.client,
+                redactor: &executor.redactor,
                 config,
                 deployment,
             };
@@ -160,11 +162,16 @@ fn openai_model<'deployment>(
     deployment: &'deployment ChatDeployment,
     providers: &[&str],
 ) -> Result<Option<&'deployment str>, AudioFailure> {
-    match &deployment.provider {
-        Provider::OpenAi { model } => Ok(Some(model)),
-        Provider::Unsupported { .. } if has_slug(&deployment.litellm_model, providers) => Ok(None),
-        Provider::Unsupported { .. } => Err(unsupported(deployment)),
+    if let Provider::OpenAi {
+        model: provider_model,
+    } = &deployment.provider
+    {
+        return Ok(Some(provider_model.as_str()));
     }
+    if !has_slug(&deployment.litellm_model, providers) {
+        return Err(unsupported(deployment));
+    }
+    Ok(None)
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
@@ -213,12 +220,16 @@ async fn run_speech(
     executor: &ChatExecutor,
 ) -> Result<SpeechResponse, AudioFailure> {
     let mut logger = SilentSpeechLogger;
-    let call = SpeechCall {
-        request,
-        connection,
-        aspeech: true,
-    };
-    let future = audio_speech(call, &mut logger, &executor.client).map_err(speech_failure)?;
+    let future = audio_speech(
+        SpeechCall {
+            request,
+            connection,
+            aspeech: true,
+        },
+        &mut logger,
+        &executor.client,
+    )
+    .map_err(speech_failure)?;
     future.await.map_err(speech_failure)
 }
 fn transcription_request<'model>(

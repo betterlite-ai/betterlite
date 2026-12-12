@@ -211,22 +211,16 @@ fn payload(
     search_model: Option<&str>,
     stream: bool,
 ) -> Result<(Url, Vec<u8>), OperationError> {
-    let output = if let Some(name) = search_model {
-        (
-            deployment.endpoint_for("responses"),
-            search::kwargs(chat, name, stream)?,
-        )
-    } else {
-        let mut data = chat_body(chat, deployment, model)?;
-        if stream {
-            data.insert("stream".to_owned(), Json::Bool(true));
-        }
-        (
-            deployment.endpoint.clone(),
-            serde_json::to_vec(&data).map_err(failed)?,
-        )
-    };
-    Ok(output)
+    if let Some(name) = search_model {
+        let body = search::kwargs(chat, name, stream)?;
+        return Ok((deployment.endpoint_for("responses"), body));
+    }
+    let mut data = chat_body(chat, deployment, model)?;
+    if stream {
+        data.insert("stream".to_owned(), Json::Bool(true));
+    }
+    let body = serde_json::to_vec(&data).map_err(failed)?;
+    Ok((deployment.endpoint.clone(), body))
 }
 
 fn chat_body(

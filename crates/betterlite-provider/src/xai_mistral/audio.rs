@@ -7,9 +7,9 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
@@ -17,7 +17,6 @@ use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::mistral_audio::{error::MistralAudioError, speech, transcription};
@@ -26,6 +25,7 @@ use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_openai::xai_stt::{self, FormText, error::XaiSttError};
+use betterlite_redact::secret::Redactor;
 use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
@@ -34,7 +34,8 @@ use url::Url;
 use uuid::Uuid;
 
 pub struct Audio<'call> {
-    pub executor: &'call ChatExecutor,
+    pub redactor: &'call Redactor,
+    pub client: &'call ProxiedClient,
     pub config: &'call Config,
     pub deployment: &'call ChatDeployment,
 }
@@ -82,8 +83,7 @@ impl Audio<'_> {
             body: None,
             exception_type: String::new(),
         };
-        let metadata =
-            dispatch(&DispatchInput::Raw(Box::new(raw)), &self.executor.redactor).metadata();
+        let metadata = dispatch(&DispatchInput::Raw(Box::new(raw)), self.redactor).metadata();
         let field = |value| match value {
             WireField::Text(text) => Some(text),
             WireField::Null => None,
@@ -117,7 +117,7 @@ impl Audio<'_> {
             query: Vec::new(),
             deadline: self.deployment.timeout,
         };
-        let reply = TranscriptionTransport::send(&self.executor.client, request)
+        let reply = TranscriptionTransport::send(self.client, request)
             .await
             .map_err(OperationError::from)?;
         Ok(success(reply)?)
@@ -133,7 +133,9 @@ impl Audio<'_> {
             self.deployment.api_key.as_ref(),
             &self.config.sections.mistral_resources,
         )?;
-        let url = speech::complete_url(Some(&self.deployment.api_base));
+        let url = speech::complete_url(
+            Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
+        );
         let body = RequestBody::Json(serde_json::to_vec(&data.dict_body)?);
         let answer = self
             .send(&url, header_map(&auth.into_iter().collect())?, body)
@@ -156,7 +158,10 @@ impl Audio<'_> {
         file: &ProcessedAudioFile,
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
         let settings = &self.config.sections.xai_identity;
-        let base = xai_stt::stt_url(Some(&self.deployment.api_base), settings);
+        let base = xai_stt::stt_url(
+            Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
+            settings,
+        );
         let auth = xai_stt::authorization_headers(
             HeaderMap::new(),
             self.deployment.api_key.as_ref(),
@@ -173,7 +178,7 @@ impl Audio<'_> {
             .into_iter()
             .map(|(name, value)| (name, value.form_text()));
         let answer = self.send(&base, auth, multipart(pairs, form.file)).await?;
-        let limit = self.executor.client.limits.body_bytes;
+        let limit = self.client.limits.body_bytes;
         let limits = WireDecodeLimits {
             max_json_bytes: limit,
             max_event_bytes: limit,
@@ -199,7 +204,9 @@ impl Audio<'_> {
                     self.deployment.api_key.as_ref(),
                     &self.config.sections.mistral_resources,
                 );
-                let url = transcription::complete_url(Some(&self.deployment.api_base));
+                let url = transcription::complete_url(
+                    Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
+                );
                 let mapped = transcription::transcription_request(model, file, &options)?;
                 let body = voxtral_body(mapped);
                 let answer = self

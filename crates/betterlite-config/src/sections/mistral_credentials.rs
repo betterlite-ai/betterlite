@@ -9,7 +9,7 @@ use crate::sections::Section;
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
-    pub(super) litellm_settings: Globals,
+    litellm_settings: Globals,
 }
 
 #[derive(Debug, Default, Deserialize)]

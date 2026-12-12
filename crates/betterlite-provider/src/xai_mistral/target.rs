@@ -8,9 +8,6 @@ use url::Url;
 
 pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
     let mut resolved = target.clone();
-    if !target.api_base.is_empty() && target.api_key.is_some() {
-        return Ok(resolved);
-    }
     let runtime = target.self_hosted.as_deref();
     let empty = BTreeMap::new();
     let environment = runtime.map_or(&empty, |state| &state.environment);
