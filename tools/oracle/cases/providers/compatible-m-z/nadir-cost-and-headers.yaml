@@ -13,10 +13,18 @@ steps:
     request:
       method: POST
       path: /v1/chat/completions
-      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "nadir", "messages": [{"role": "user", "content": "hello"}]}
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+      headers: &auth {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: &chat {"model": "nadir", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: &reply [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
     compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-tenant"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: chat-alias
+    request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body: *chat
+    upstream: *reply
+    compare: *comparison
   - name: upstream-401
     request:
       method: POST
