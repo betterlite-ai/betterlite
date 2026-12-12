@@ -10,6 +10,7 @@ use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::request::Request as FixtureRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
@@ -90,22 +91,6 @@ fn studio(listed: &ChatDeployment) -> Option<&str> {
     listed.litellm_model.strip_prefix(MODEL_PREFIX)
 }
 
-fn generation_input<'request>(
-    listed: &'request ChatDeployment,
-    optional: &'request IndexMap<String, Json>,
-    api_base: Option<&'request str>,
-) -> media::StudioImageInput<'request> {
-    media::StudioImageInput {
-        model: studio(listed).unwrap(),
-        prompt: "a lighthouse",
-        optional_params: optional,
-        api_key: listed.api_key.as_ref(),
-        api_base,
-        created: 7,
-        timeout: Duration::from_secs(9),
-    }
-}
-
 async fn image_url(settings: &VertexDispatchSettings, api_base: Option<&str>) -> String {
     let capture = Capture::new(r#"{"predictions":[]}"#);
     let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
@@ -145,6 +130,19 @@ async fn image_failure(
     media::image_answer(capture, settings, &input, input.timeout)
         .await
         .unwrap_err()
+}
+
+fn assert_pooled_imagen_request(request: &FixtureRequest) {
+    assert_eq!(
+        request.line,
+        "POST /models/imagen-4.0-generate-001:predict HTTP/1.1"
+    );
+    assert!(
+        request
+            .head
+            .to_lowercase()
+            .contains("x-goog-api-key: deployment-key")
+    );
 }
 
 // get_complete_url takes the call's base, then litellm.api_base, then GEMINI_API_BASE, then the v1beta default.
@@ -191,7 +189,16 @@ async fn the_studio_image_call_posts_the_imagen_request() {
     );
     let mut optional = IndexMap::new();
     optional.insert(String::from("n"), Json::Number(Number::from(2_u32)));
-    let input = generation_input(&listed, &optional, Some("https://deployment.example"));
+    let model = studio(&listed).unwrap();
+    let input = media::StudioImageInput {
+        model,
+        prompt: "a lighthouse",
+        optional_params: &optional,
+        api_key: listed.api_key.as_ref(),
+        api_base: Some("https://deployment.example"),
+        created: 7,
+        timeout: Duration::from_secs(9),
+    };
     media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
@@ -234,22 +241,22 @@ async fn the_pooled_client_sends_the_studio_image_request() {
     let settings = dispatch(Some(base.as_str()), None, None);
     let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
     let optional = IndexMap::new();
-    let input = generation_input(&listed, &optional, None);
+    let model = studio(&listed).unwrap();
+    let input = media::StudioImageInput {
+        model,
+        prompt: "a lighthouse",
+        optional_params: &optional,
+        api_key: listed.api_key.as_ref(),
+        api_base: None,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    };
     let (generated, _) = media::image_answer(&client, &settings, &input, input.timeout)
         .await
         .unwrap();
     assert_eq!(generated.data[0].b64_json.as_deref(), Some("aGk="));
     let request = serving.finish().expect("the fixture request");
-    assert_eq!(
-        request.line,
-        "POST /models/imagen-4.0-generate-001:predict HTTP/1.1"
-    );
-    assert!(
-        request
-            .head
-            .to_lowercase()
-            .contains("x-goog-api-key: deployment-key")
-    );
+    assert_pooled_imagen_request(&request);
 }
 
 // ImageResponse always carries created and usage, and an ImageDatum carries all four of its fields.
@@ -265,7 +272,16 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
         Some("deployment-key"),
     );
     let optional = IndexMap::new();
-    let input = generation_input(&listed, &optional, None);
+    let model = studio(&listed).unwrap();
+    let input = media::StudioImageInput {
+        model,
+        prompt: "a lighthouse",
+        optional_params: &optional,
+        api_key: listed.api_key.as_ref(),
+        api_base: None,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    };
     let (reply, body) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
@@ -288,7 +304,16 @@ async fn gemini_image_answer() -> (ImageGenerationReply, OutboundRequest) {
         Some("deployment-key"),
     );
     let optional = IndexMap::new();
-    let input = generation_input(&listed, &optional, None);
+    let model = studio(&listed).unwrap();
+    let input = media::StudioImageInput {
+        model,
+        prompt: "a lighthouse",
+        optional_params: &optional,
+        api_key: listed.api_key.as_ref(),
+        api_base: None,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    };
     let (reply, _) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
