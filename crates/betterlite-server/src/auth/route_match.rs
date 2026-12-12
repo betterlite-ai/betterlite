@@ -163,7 +163,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
-        || vector_route(route)
+        || vector_route(route, method)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || route == MAKE_PUBLIC_PATH
@@ -209,14 +209,18 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return error.into_response();
     }
     let admitted = mark_admitted(request);
-    if vector_route(&route) {
+    if vector_route(&route, &method) {
         return vector_auth(admitted, next).await;
     }
     next.run(admitted).await
 }
 
-fn vector_route(path: &str) -> bool {
-    matches!(path, INDEX_PATH | "/vector_stores" | "/v1/vector_stores") || search_id(path).is_some()
+fn vector_route(path: &str, method: &str) -> bool {
+    match (method, path) {
+        ("GET" | "POST", INDEX_PATH) | ("POST", "/vector_stores" | "/v1/vector_stores") => true,
+        ("POST", candidate) => search_id(candidate).is_some(),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
