@@ -28,29 +28,7 @@ fn loads_sso_service_snapshot() {
     env.insert("PROXY_BASE_URL".to_owned(), "https://new.test".to_owned());
     let general = SettingsStore::from(Section::GeneralSettings);
     let view = Snapshot::load(&loaded, &general, &env).unwrap();
-    let login = &view.login;
-    assert_eq!(login.microsoft.tenant.as_deref(), Some("published"));
-    assert_eq!(login.providers.google_client_id.as_deref(), Some("google"));
-    assert_eq!(
-        login.providers.generic_client_id.as_deref(),
-        Some("configured")
-    );
-    assert_eq!(
-        login
-            .mappings
-            .client_secret
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "client-value"
-    );
-    assert_eq!(login.saml.sp_entity_id.as_deref(), Some("dashboard"));
-    assert!(login.pkce.use_pkce);
-    assert!(login.login_form.hide_default_credentials_hint);
-    assert_eq!(
-        login.login_return.control_plane_url.as_deref(),
-        Some("https://control.example/")
-    );
+    check_login(&view);
     assert_eq!(view.policy.access, Access::Group(Some("staff".to_owned())));
     let sections = &view.config.sections;
     assert!(sections.sso_status_debug.default_team_disabled);
@@ -64,7 +42,7 @@ fn loads_sso_service_snapshot() {
         sections.sso_status_debug.proxy_base_url.as_deref(),
         Some("https://new.test")
     );
-    assert_eq!(login.login_form.proxy_base_url, "https://new.test");
+
     assert_eq!(
         loaded.sections.microsoft_sso.tenant.as_deref(),
         Some("boot")
@@ -98,4 +76,31 @@ fn replays_the_config_yaml_corpus() {
     env.insert("PROXY_ADMIN_ID".to_owned(), String::new());
     let empty = Snapshot::load(&config, &general, &env).unwrap();
     assert!(empty.sync.proxy_admin_id.is_none());
+}
+
+fn check_login(view: &Snapshot) {
+    let login = &view.login;
+    assert_eq!(login.microsoft.tenant.as_deref(), Some("published"));
+    assert_eq!(login.providers.google_client_id.as_deref(), Some("google"));
+    assert_eq!(
+        login.providers.generic_client_id.as_deref(),
+        Some("configured")
+    );
+    assert_eq!(
+        login
+            .mappings
+            .client_secret
+            .as_ref()
+            .unwrap()
+            .expose_secret(),
+        "client-value"
+    );
+    assert_eq!(login.saml.sp_entity_id.as_deref(), Some("dashboard"));
+    assert!(login.pkce.use_pkce);
+    assert!(login.login_form.hide_default_credentials_hint);
+    assert_eq!(
+        login.login_return.control_plane_url.as_deref(),
+        Some("https://control.example/")
+    );
+    assert_eq!(login.login_form.proxy_base_url, "https://new.test");
 }
