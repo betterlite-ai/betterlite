@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 mod redis;
-use super::cache::{Local, Store, Stores};
+use super::cache::{Local, Store, Stores, cached_json};
 use super::start::rate_key;
 use super::{Error, Flow, Login, cli_state, decode_cli_complete_form, decode_cli_flow, routes};
 use crate::cli_login_pages::SUCCESS_PAGE;
@@ -17,10 +17,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_config::cli_login_flow::Settings;
 use betterlite_models::key_digest::hashing::hash_token;
+use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_server_base::custom_url::CustomUrls;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -58,6 +60,7 @@ struct Fake {
     value: Mutex<Option<String>>,
     writes: AtomicU32,
     open: bool,
+    write_failure: bool,
 }
 
 #[async_trait]
@@ -72,7 +75,7 @@ impl Store for Fake {
     async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error> {
         assert_eq!(ttl, 600);
         assert!(key.starts_with("cli_sso_session:flow:cli-"));
-        if self.open {
+        if self.open || self.write_failure {
             return Err(Error::Unavailable);
         }
         self.writes.fetch_add(1, Ordering::Relaxed);
@@ -277,6 +280,21 @@ async fn cli_before_password_form(#[case] id: &str, #[case] detail: &str) {
     error(response, StatusCode::BAD_REQUEST, detail).await;
 }
 
+#[tokio::test]
+async fn public_completion_reaches_the_handler() {
+    let app = setup(true).await;
+    let public = public_routes(&app.services).unwrap();
+    let request = Request::post(format!("https://proxy.example{COMPLETE}"))
+        .body(Body::from(FORM))
+        .unwrap();
+    error(
+        public.oneshot(request).await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        EXPIRED,
+    )
+    .await;
+}
+
 #[rstest]
 #[case::pending(r#"{"poll_secret_hash":"x","session_data":{"user_id":"a"}}"#)]
 #[case::no_data(r#"{"poll_secret_hash":"x","sso_complete":true}"#)]
@@ -358,6 +376,7 @@ async fn no_redis_fallback() {
         count: AtomicU32::new(0),
         value: Mutex::new(None),
         writes: AtomicU32::new(0),
+        write_failure: false,
     };
     state.stores.redis = Some(Arc::new(remote));
     let response = post(&state, COMPLETE, FORM).await;
@@ -368,6 +387,41 @@ async fn no_redis_fallback() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(cache.writes.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn failed_redis_write_is_a_server_error() {
+    let remote = Arc::new(Fake {
+        write_failure: true,
+        ..Fake::default()
+    });
+    *remote.value.lock().unwrap() = Some(serde_json::to_string(&ready()).unwrap());
+    let mut state = login(&Arc::new(Fake::default()));
+    state.stores.redis = Some(Arc::<Fake>::clone(&remote));
+    let response = post(&state, COMPLETE, FORM).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!text(response).await.is_empty());
+    assert_eq!(remote.writes.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn cached_number_marker() {
+    let number = CachedValue::Object(BTreeMap::from([(
+        "$serde_json::private::Number".to_owned(),
+        CachedValue::Text("1.5".to_owned()),
+    )]));
+    assert_eq!(serde_json::to_string(&cached_json(number)).unwrap(), "1.5");
+    let sibling = CachedValue::Object(BTreeMap::from([
+        (
+            "$serde_json::private::Number".to_owned(),
+            CachedValue::Text("1.5".to_owned()),
+        ),
+        ("user".to_owned(), CachedValue::Text("a".to_owned())),
+    ]));
+    assert_eq!(
+        serde_json::to_string(&cached_json(sibling)).unwrap(),
+        r#"{"$serde_json::private::Number":"1.5","user":"a"}"#
+    );
 }
 
 #[tokio::test]

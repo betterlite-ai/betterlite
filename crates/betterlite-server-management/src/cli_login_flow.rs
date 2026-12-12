@@ -8,7 +8,7 @@ use crate::cli_login_pages::SUCCESS_PAGE;
 use crate::sso_login_entry::state::{SharedEntropy, SsoLoginEntryState};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{FromRequest as _, Path, Request, State};
+use axum::extract::{FromRequest as _, RawPathParams, Request, State};
 use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_config::cli_login_flow::Settings;
@@ -137,17 +137,22 @@ fn code_hash(value: &str) -> String {
 pub fn decode_cli_complete_form(bytes: &[u8]) -> Result<CompleteForm, Error> {
     let body = str::from_utf8(bytes)?;
     let mut code = None;
-    let mut browser = None;
+    let mut browser: Option<SecretString> = None;
     for (name, value) in parse(body.as_bytes()).filter(|(_, value)| !value.is_empty()) {
         match name.as_ref() {
             "user_code" if code.is_none() => code = Some(code_hash(&value)),
-            "browser_complete_token" if browser.is_none() => browser = Some(hash_token(&value)),
+            "browser_complete_token" if browser.is_none() => {
+                browser = Some(SecretString::from(value.into_owned()));
+            }
             _ => {}
         }
     }
     Ok(CompleteForm {
         code_hash: code.unwrap_or_else(|| hash_token("")),
-        browser_hash: browser.unwrap_or_else(|| hash_token("")),
+        browser_hash: browser.as_ref().map_or_else(
+            || hash_token(""),
+            |secret| hash_token(secret.expose_secret()),
+        ),
     })
 }
 
@@ -194,10 +199,15 @@ pub fn routes(login: Login) -> Router {
 
 async fn complete(
     State(login): State<Login>,
-    Path(id): Path<String>,
+    params: RawPathParams,
     request: Request,
 ) -> Result<Response, Error> {
-    let mut flow = login.stores.load(&id).await?;
+    // The public router dispatches through a second router, so axum keeps one login_id capture per match.
+    let id = params
+        .iter()
+        .find_map(|(name, value)| (name == "login_id").then_some(value))
+        .ok_or(Error::InvalidId)?;
+    let mut flow = login.stores.load(id).await?;
     if !flow.sso_complete || flow.session_data.as_ref().is_none_or(Extra::is_empty) {
         return Err(Error::NotReady);
     }
@@ -206,6 +216,6 @@ async fn complete(
         Err(rejection) => return Ok(rejection.into_response()),
     };
     flow.verify(&decode_cli_complete_form(&bytes)?)?;
-    login.stores.save(&id, &flow).await?;
+    login.stores.save(id, &flow).await?;
     Ok(Html(SUCCESS_PAGE).into_response())
 }

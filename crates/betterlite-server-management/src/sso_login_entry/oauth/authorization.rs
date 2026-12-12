@@ -17,14 +17,18 @@ pub(super) fn authorization_redirect(
     entropy: &dyn VerifierEntropy,
     cli_state: Option<&str>,
 ) -> Result<Response, Box<Response>> {
+    let generated;
     let state_value = match cli_state {
-        Some(cli) => cli.to_owned(),
-        None => random_state(entropy)?,
+        Some(cli) => cli,
+        None => {
+            generated = random_state(entropy)?;
+            &generated
+        }
     };
-    let url = authorization_url_for(client, endpoint, &state_value)?;
+    let url = authorization_url_for(client, endpoint, state_value)?;
     let cookie = state_cookie(
         SSO_STATE_COOKIE,
-        &state_value,
+        state_value,
         None,
         !client.allow_insecure_http,
     );

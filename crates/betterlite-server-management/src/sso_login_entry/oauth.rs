@@ -72,15 +72,34 @@ pub struct LoginParams<'query> {
     pub return_to: Option<&'query str>,
 }
 
+// The debug suite enters without CLI parameters, so this entry carries only the return target.
 pub async fn login(
     state: &SsoLoginEntryState,
     request: Request,
     provider: LoginProvider,
-    params: Option<LoginParams<'_>>,
+    return_to: Option<&str>,
+) -> Response {
+    login_with_params(
+        state,
+        request,
+        provider,
+        LoginParams {
+            cli_state: None,
+            return_to,
+        },
+    )
+    .await
+}
+
+pub async fn login_with_params(
+    state: &SsoLoginEntryState,
+    request: Request,
+    provider: LoginProvider,
+    params: LoginParams<'_>,
 ) -> Response {
     let redirect_url = callback_url(state, &request);
     let secure = is_secure_request(&request, &state.trusted_network);
-    let cli_state = params.as_ref().and_then(|query| query.cli_state.as_deref());
+    let cli_state = params.cli_state.as_deref();
     match redirect(
         state,
         provider,
@@ -92,12 +111,7 @@ pub async fn login(
     )
     .await
     {
-        Ok(response) => with_return_to(
-            response,
-            state,
-            &request,
-            params.and_then(|query| query.return_to),
-        ),
+        Ok(response) => with_return_to(response, state, &request, params.return_to),
         Err(error) => *error,
     }
 }

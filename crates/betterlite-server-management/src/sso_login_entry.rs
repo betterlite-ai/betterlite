@@ -62,7 +62,7 @@ async fn login(
             cli_state: cli_state(query.source.as_deref(), query.key.as_deref(), code),
             return_to: query.return_to.as_deref(),
         };
-        return oauth::login(&state, request, provider, Some(params)).await;
+        return oauth::login_with_params(&state, request, provider, params).await;
     }
     if state.settings.saml.is_configured() {
         return saml::login(&state, request, query.return_to.as_deref()).await;
