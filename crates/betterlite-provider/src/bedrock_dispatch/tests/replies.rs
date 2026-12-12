@@ -485,7 +485,8 @@ async fn direct_mantle_stream() {
     .unwrap();
     let mut inputs = deployment();
     inputs.model = "google.gemma-4-31b".to_owned();
-    inputs.api_base = format!("http://{}", serving.address);
+    // The path spells ai21 so the native Invoke URI heuristic cannot fake this non-native stream.
+    inputs.api_base = format!("http://{}/ai21", serving.address);
     inputs.api_key = Some(SecretString::from("trusted"));
     let prepared = with_params(&inputs, r#""temperature":0.5"#, BedrockChat::Mantle, true);
     let (_, runtime, _) = inputs.bedrock().unwrap();
