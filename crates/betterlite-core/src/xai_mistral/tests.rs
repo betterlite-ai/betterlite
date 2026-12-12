@@ -165,3 +165,175 @@ async fn native_responses_use_xai_settings() {
         r#"{"tools":[{"type":"web_search"}]}"#
     );
 }
+
+fn gateway(slug: &str) -> Dispatch {
+    let mut entry = deployment("id", Duration::from_secs(8));
+    entry.litellm_model = format!("{slug}/up");
+    Dispatch::new(
+        vec![entry],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    )
+}
+
+#[test]
+fn normalizes_one_connection_and_closes_at_the_cache_bound() {
+    let dispatch = gateway("xai");
+    let mut session = XaiRealtimeNormalizer::default();
+    let ping = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
+    assert_eq!(dispatch.xai_event("id", &mut session, ping).unwrap(), None);
+    for id in 0..=4096_usize {
+        let wire = format!(
+            r#"{{"type":"response.content_part.added","item_id":"i{id}","part":{{"type":"text"}}}}"#
+        );
+        let event = serde_json::from_str(&wire).unwrap();
+        let reply = dispatch.xai_event("id", &mut session, event);
+        if id == 4096 {
+            assert!(matches!(reply, Err(NativeError::Close(1009))));
+        } else {
+            assert!(reply.unwrap().is_some());
+        }
+    }
+    assert!(matches!(
+        gateway("mistral").xai_event("id", &mut session, Json::Null),
+        Err(NativeError::Unsupported)
+    ));
+}
+
+#[test]
+fn native_file_batch_and_model_plans() {
+    let config: Config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    for (slug, job) in [("xai", "/v1/batches/j"), ("mistral", "/v1/batch/jobs/j")] {
+        let dispatch = gateway(slug);
+        for (resource, path) in [(Read::File("f"), "/v1/files/f"), (Read::Batch("j"), job)] {
+            let request = dispatch.native_read("id", resource, &config).unwrap();
+            assert_eq!(request.url.path(), path);
+            assert_eq!(
+                request.headers.get("authorization").unwrap(),
+                "Bearer configured-key"
+            );
+            assert!(request.headers.get("authorization").unwrap().is_sensitive());
+            assert_eq!(request.deadline, Duration::from_secs(8));
+        }
+    }
+    let models = gateway("xai")
+        .native_read("id", Read::Models, &config)
+        .unwrap();
+    assert_eq!(models.url.path(), "/v1/models");
+    assert!(matches!(
+        gateway("mistral").native_read("id", Read::Models, &config),
+        Err(NativeError::Unsupported)
+    ));
+}
+
+use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_openai::codestral_call::log::{PreCall, StreamPostCall};
+use betterlite_openai::codestral_call::plan::Mode;
+use betterlite_openai::codestral_records::options::CodestralSettings;
+use betterlite_openai::codestral_records::reply::{PostCall, PostCallLogger};
+use betterlite_prompts::factory::hub::{Hub, builtin_entries};
+use std::sync::Mutex;
+
+struct History;
+impl PostCallLogger for History {
+    fn post_call(&mut self, call: PostCall<'_>) {
+        assert_eq!(call.api_key, "configured-key");
+        assert!(call.original_response.contains("cmpl-fixed"));
+    }
+}
+impl CallLogger for History {
+    fn pre_call(&mut self, call: PreCall<'_>) {
+        assert!(call.api_base.ends_with("/fill"));
+        assert!(!call.body.contains_key("api_base"));
+        assert_eq!(call.body.get("suffix").unwrap(), "after");
+    }
+    fn stream_post_call(&mut self, _call: StreamPostCall<'_>) {}
+}
+
+#[tokio::test]
+async fn fim_sends_the_resolved_target_and_suffix() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let wire = r#"{"id":"cmpl-fixed","created":42,"choices":[{"index":0,"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], wire),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/fill", server.address);
+    let params =
+        serde_json::from_str(&format!(r#"{{"api_base":"{url}","suffix":"after"}}"#)).unwrap();
+    let settings = Settings {
+        fim_key: Some(SecretString::from("configured-key")),
+        ..Settings::default()
+    };
+    let prompts = PromptFactory {
+        cache: Mutex::new(builtin_entries()),
+        hub: Hub::Unreachable,
+    };
+    let messages: Vec<_> = serde_json::from_str(r#"[{"role":"user","content":"before"}]"#).unwrap();
+    let request = CodestralRequest {
+        api_key: None,
+        headers: &Headers::new(),
+        model: "codestral-latest",
+        messages: &messages,
+        api_base: None,
+        custom_prompts: &BTreeMap::new(),
+        optional_params: &params,
+        settings: &CodestralSettings::default(),
+        mode: Mode::Async,
+        timeout: Duration::from_secs(8),
+    };
+    let completion = fim(
+        &CodestralCall { client },
+        &request,
+        &prompts,
+        &settings,
+        Box::new(History),
+    )
+    .await
+    .unwrap();
+    let Completion::Reply(result) = completion else {
+        panic!("expected a buffered reply")
+    };
+    assert_eq!(result.choices.first().unwrap().text.as_deref(), Some("hi"));
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /fill "));
+    assert!(sent.head.contains("Bearer configured-key"));
+    assert!(sent.body.contains("after"));
+}
+
+#[tokio::test]
+async fn dispatch_reads_the_requested_native_resource() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    for slug in ["mistral", "xai"] {
+        let server = serve(reply("200 OK", &[], r#"{"id":"f"}"#), Duration::ZERO).unwrap();
+        let mut entry = deployment("id", Duration::from_secs(8));
+        entry.litellm_model = format!("{slug}/up");
+        entry.api_base = format!("http://{}/v1", server.address);
+        let dispatch = Dispatch::new(
+            vec![entry],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let answer = dispatch
+            .read_resource("id", Read::File("f"), &config, &client)
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, br#"{"id":"f"}"#);
+        let sent = server.finish().unwrap();
+        assert!(sent.line.starts_with("GET /v1/files/f "));
+        assert!(sent.head.contains("Bearer configured-key"));
+    }
+}
