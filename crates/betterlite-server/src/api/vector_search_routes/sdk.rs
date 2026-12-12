@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::api::vector_store_search::Settings;
-use betterlite_config::tls::TlsPolicy;
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag as Tag;
 use betterlite_core::api::vector_search_execution::config::{
@@ -30,7 +30,7 @@ use betterlite_core::api::vector_store_search::service::{
     CreateCall, Entry, OptionalParamFilters, SdkDeps, SearchCall, VectorStoreConfigs,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::pool::ClientPool;
+use betterlite_http::proxy::pool::{ClientPool, PoolError};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -42,6 +42,9 @@ use betterlite_vertex::studio_file_search::create::create_request;
 use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
+use thiserror::Error;
+use tokio::sync::OnceCell;
+use tokio::task::JoinError;
 
 use super::registry::Stores;
 use crate::pre_call::route_type::RouteType;
@@ -59,52 +62,68 @@ pub(super) struct Arguments {
     pub(super) params: Params,
 }
 
+#[derive(Debug, Error)]
+pub(super) enum InvokeError {
+    #[error(transparent)]
+    Policy(#[from] TlsPolicyError),
+    #[error(transparent)]
+    Transport(#[from] PoolError),
+    #[error(transparent)]
+    Worker(#[from] JoinError),
+    #[error(transparent)]
+    Sdk(#[from] SdkError),
+}
+
+#[derive(Default)]
 pub(super) struct Clients {
-    default: ProxiedClient,
-    verified: ProxiedClient,
-    unverified: ProxiedClient,
+    verified: OnceCell<ProxiedClient>,
+    unverified: OnceCell<ProxiedClient>,
 }
 
 impl Clients {
-    pub(super) fn prepare(server: &ServerState) -> Result<Self, ClientError> {
+    async fn select(
+        &self,
+        server: &ServerState,
+        params: &Params,
+    ) -> Result<ProxiedClient, InvokeError> {
         let base = &server.shared.client;
-        let pool = ClientPool::new(2, base.limits);
-        let build = |verify| -> Result<ProxiedClient, ClientError> {
-            let policy =
-                TlsPolicy::resolve(&server.config, &server.shared.environment, Some(verify))?;
-            let mut client = pool.client(&policy, &base.policy)?;
+        let Some(Json::Bool(verify)) = params.get("ssl_verify") else {
+            return Ok(base.clone());
+        };
+        let slot = if *verify {
+            &self.verified
+        } else {
+            &self.unverified
+        };
+        slot.get_or_try_init(|| async {
+            let tls =
+                TlsPolicy::resolve(&server.config, &server.shared.environment, Some(*verify))?;
+            let policy = Arc::clone(&base.policy);
+            let limits = base.limits;
+            let mut client = base
+                .tracker
+                .spawn_blocking(move || ClientPool::new(1, limits).client(&tls, &policy))
+                .await??;
             client.tracker = base.tracker.clone();
             client.network_mock = base.network_mock;
-            Ok(client)
-        };
-        Ok(Self {
-            default: base.clone(),
-            verified: build(true)?,
-            unverified: build(false)?,
+            Ok::<_, InvokeError>(client)
         })
+        .await
+        .cloned()
     }
 }
 
 struct Runtime<'config> {
     config: &'config Config,
-    clients: &'config Clients,
+    transport: Transport,
     studio: FileSearch,
-    studio_create: Option<Vec<u8>>,
 }
 
 impl ClientSource for Runtime<'_> {
     type Client = Transport;
 
-    fn client(&self, ssl_verify: Option<bool>) -> Result<Transport, ClientError> {
-        let client = match ssl_verify {
-            Some(true) => &self.clients.verified,
-            Some(false) => &self.clients.unverified,
-            None => &self.clients.default,
-        };
-        Ok(Transport {
-            client: client.clone(),
-            studio_create: self.studio_create.clone(),
-        })
+    fn client(&self, _ssl_verify: Option<bool>) -> Result<Transport, ClientError> {
+        Ok(self.transport.clone())
     }
 }
 
@@ -191,15 +210,17 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 }
 
 #[rustfmt::skip]
-pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, SdkError> {
+pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
     let runtime = Runtime {
         config: &server.config,
-        clients: &stores.clients,
+        transport: Transport {
+            studio_create: data.studio_payload(route)?,
+            client: stores.clients.select(server, &data.params).await?,
+        },
         studio: FileSearch {
             settings: server.config.sections.studio_identity.clone(),
             local: LocalTimeContext { zone: TimeZone::UTC },
         },
-        studio_create: data.studio_payload(route)?,
     };
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
@@ -212,7 +233,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
         supplied: None,
         settings,
     };
-    data.run(&deps, route, log).await
+    data.run(&deps, route, log).await.map_err(InvokeError::Sdk)
 }
 
 impl Arguments {

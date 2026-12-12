@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::sdk::InvokeError;
 use super::{Routes, Stores, sdk};
 use crate::api::fine_tuning_reply::success_headers;
 use crate::api::responses_read_routes::error::pre_call_failure;
@@ -86,7 +87,11 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     let task = invoke(&state.server, stores, route_type, args, &mut processed.logging);
     match Box::pin(task).await {
         Ok(body) => success(state, key, &id, body),
-        Err(error) => sdk_failure(state, key, request, &error, &id),
+        Err(InvokeError::Sdk(error)) => sdk_failure(state, key, request, &error, &id),
+        Err(error @ (InvokeError::Policy(_) | InvokeError::Transport(_) | InvokeError::Worker(_))) => {
+            tracing::error!(%error, "vector store transport unavailable");
+            internal_error()
+        }
     }
 }
 
@@ -161,7 +166,7 @@ fn success(state: &Routes, key: &UserAPIKeyAuth, id: &str, body: Field) -> Respo
 }
 
 #[rustfmt::skip]
-async fn invoke(server: &ServerState, stores: &Stores, route: RouteType, args: sdk::Arguments, logging: &mut LoggingState) -> Result<Field, SdkError> {
+async fn invoke(server: &ServerState, stores: &Stores, route: RouteType, args: sdk::Arguments, logging: &mut LoggingState) -> Result<Field, InvokeError> {
     let env = PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),
