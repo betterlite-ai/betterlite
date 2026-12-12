@@ -127,12 +127,8 @@ async fn check_error(response: Response, status: StatusCode, param: &str) {
 #[case::no_description("error=0", "OAuth error: 0")]
 #[tokio::test]
 async fn oauth_error_first(#[case] query: &str, #[case] expected: &str) {
-    check_detail(
-        get(None, query, "").await,
-        StatusCode::UNAUTHORIZED,
-        expected,
-    )
-    .await;
+    let response = get(None, query, "").await;
+    check_detail(response, StatusCode::UNAUTHORIZED, expected).await;
 }
 
 #[rstest]
@@ -450,6 +446,15 @@ async fn only_get_can_sign_in(#[case] method: &str) {
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()[header::ALLOW], "GET");
+}
+
+#[tokio::test]
+async fn trailing_slash_is_unmatched() {
+    let router = routes(|| -> Option<Arc<TestServices>> { panic!("unexpected exchange") });
+    let request = Request::get("/sso/callback/").body(Body::empty()).unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!response.headers().contains_key(header::LOCATION));
 }
 
 #[tokio::test]

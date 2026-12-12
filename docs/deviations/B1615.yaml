@@ -1,5 +1,8 @@
 task: B1615
 deviations:
+  - what: GET /sso/callback/ returns 404. Starlette redirects it to /sso/callback with status 307.
+    why: Axum matches exact paths. OAuth clients use the registered redirect URI, which the login route builds without a trailing slash.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2020
   - what: Verified CLI callback states return 501 without issuing a dashboard session.
     why: B1614 installs CLI completion and its browser verification flow. Issuing dashboard credentials before then would bypass that step.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2116-L2130
