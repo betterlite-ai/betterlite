@@ -49,12 +49,15 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> Js
     data = call["data"]
     if call["response"] is None:
         await handler.process_input_messages(data, guard)
-        return [data, None]
+        answer: list[JsonValue] = [data, None]
+        return answer
     response = TypeAdapter(OCRResponse).validate_python(call["response"])
     result = await handler.process_output_response(
         response, guard, request_data=data, user_api_key_dict=call["user"]
     )
-    return [data, TypeAdapter(JsonValue).validate_json(result.model_dump_json(exclude_unset=True))]
+    checked = TypeAdapter(JsonValue).validate_json(result.model_dump_json(exclude_unset=True))
+    answer = [data, checked]
+    return answer
 
 
 def run(input_value: Input) -> JsonValue:
