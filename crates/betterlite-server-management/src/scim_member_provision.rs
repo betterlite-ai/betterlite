@@ -248,7 +248,14 @@ where
             org_adder: self.org_adder,
             auth: &auth,
             caller: &caller,
-            settings: CreateSettings { ..self.settings },
+            settings: CreateSettings {
+                fields: self.settings.fields,
+                defaults: self.settings.defaults,
+                teams: self.settings.teams,
+                reset: self.settings.reset,
+                clocks: self.settings.clocks,
+                zones: self.settings.zones,
+            },
         };
         Box::pin(new_user(&run, &request))
             .await
