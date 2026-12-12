@@ -395,9 +395,9 @@ async fn local_refresh_and_window() {
 
 #[test]
 fn unicode_form() {
-    let body = "user_code=&user_code=ß_२!א\u{5b0}&user_code=no&browser_complete_token=%2B&browser_complete_token=no";
+    let body = "user_code=&user_code=\u{df}_\u{968}!\u{5d0}\u{5b0}&user_code=no&browser_complete_token=%2B&browser_complete_token=no";
     let form = decode_cli_complete_form(body.as_bytes()).unwrap();
-    assert_eq!(form.code_hash, hash_token("SS२א"));
+    assert_eq!(form.code_hash, hash_token("SS\u{968}\u{5d0}"));
     assert_eq!(form.browser_hash, hash_token("+"));
     assert!(decode_cli_complete_form(&[255]).is_err());
 }
