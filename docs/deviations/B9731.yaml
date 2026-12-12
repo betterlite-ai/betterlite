@@ -15,6 +15,9 @@ deviations:
   - what: Bulk member add results carry the submitted user_email and null when the request sends only a user_id; LiteLLM fills the email from the stored user row.
     why: The B810 bulk add builds each result from the request member instead of the resolved user, so a caller that identifies a member by user_id gets no email back. The member-add-edit-delete case pins the difference until B810 fills the result from the updated user.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3343
+  - what: The /team/update response omits the litellm_organization_table and projects relation keys that LiteLLM serializes from the Prisma team row.
+    why: B806 returns betterlite's LiteLLMTeamTable, which models only the reread relation columns litellm_model_table and object_permission, so the unloaded relations stay unrepresented until B806 adds them. The create-edit-info-and-delete case ignores those two pointers until then.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2563
 kept_bugs:
   - what: A member edit failure without a proxy detail falls back to the add-member error text.
     why: The retained networking helper exposes this message to existing callers when it cannot parse the response.
