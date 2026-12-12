@@ -137,7 +137,7 @@ fn code_hash(value: &str) -> String {
 pub fn decode_cli_complete_form(bytes: &[u8]) -> Result<CompleteForm, Error> {
     let body = str::from_utf8(bytes)?;
     let mut code = None;
-    let mut browser: Option<SecretString> = None;
+    let mut browser = None;
     for (name, value) in parse(body.as_bytes()).filter(|(_, value)| !value.is_empty()) {
         match name.as_ref() {
             "user_code" if code.is_none() => code = Some(code_hash(&value)),
