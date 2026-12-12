@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use super::error::{DispatchFailure, riva_failure, soniox_failure};
 use super::http::http_failure;
-use betterlite_core::api::deepgram::transcription::request::DeepgramTranscriptionConfig;
 use betterlite_core::api::riva::call::error::RivaCallError;
 use betterlite_core::api::soniox::pipeline::error::PipelineError;
 use betterlite_core::api::soniox::records::error::SonioxException;
@@ -21,16 +20,12 @@ use betterlite_openai::api::transcription_contract::{
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::transcription_contract::{AudioFile, AudioTranscriptionConfig as _};
 use betterlite_provider::api::transcription_http::config::{
-    Headers, TranscriptionHttpConfig, UrlInput, Validation,
+    TranscriptionHttpConfig as _, UrlInput,
 };
 use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
-use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
-use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
-use betterlite_provider::provider::{Adapter as _, speech_providers::SpeechProviders};
 use http::header::CONTENT_TYPE;
 use rstest::rstest;
-use secrecy::SecretString;
 
 #[test]
 fn speech_providers_hosted_vllm_transcription_uses_http_contract() {
@@ -109,115 +104,6 @@ fn assert_hosted_response_formats(config: &HostedVllmTranscription) {
         })
         .expect("plain text response is decoded");
     assert_eq!(text_reply.text.as_deref(), Some("decoded text"));
-}
-
-#[rstest]
-#[case::elevenlabs(
-    &ElevenLabsTranscription { api_key: Some(SecretString::from("fallback")), api_base: String::from("http://eleven") },
-    &["language", "temperature"], "xi-api-key", "explicit"
-)]
-#[case::deepgram(
-    &DeepgramTranscription { settings: DeepgramTranscriptionConfig::from_environment(&BTreeMap::new()) },
-    &["language"], "Authorization", "Token explicit"
-)]
-#[case::hosted_vllm(
-    &HostedVllmTranscription { api_key: String::from("fallback") },
-    &["language", "prompt", "response_format", "temperature", "timestamp_granularities"],
-    "Authorization", "Bearer explicit"
-)]
-fn speech_providers_contract_headers_and_supported_params(
-    #[case] config: &dyn TranscriptionHttpConfig,
-    #[case] supported: &[&str],
-    #[case] header: &str,
-    #[case] expected: &str,
-) {
-    assert_eq!(config.supported_openai_params("m"), supported);
-    let headers = Headers::new();
-    let optional = Object::new();
-    let validation = Validation {
-        api_key: Some("explicit"),
-        headers: &headers,
-        model: "m",
-        messages: &[],
-        optional_params: &optional,
-        litellm_params: &optional,
-    };
-    assert_eq!(
-        config
-            .validate_environment(&validation)
-            .unwrap()
-            .get(header)
-            .map(String::as_str),
-        Some(expected),
-    );
-}
-
-#[rstest]
-#[case::elevenlabs(
-    &ElevenLabsTranscription { api_key: None, api_base: String::new() },
-    br#"{"text":"hello","language_code":"en"}"#
-)]
-#[case::deepgram(
-    &DeepgramTranscription { settings: DeepgramTranscriptionConfig::from_environment(&BTreeMap::new()) },
-    br#"{"metadata":{"duration":1},"results":{"channels":[{"alternatives":[{"transcript":"hello"}]}]}}"#
-)]
-fn speech_providers_transcription_serializes_null_usage(
-    #[case] config: &dyn TranscriptionHttpConfig,
-    #[case] body: &[u8],
-) {
-    let response = config
-        .transform_audio_response(&UpstreamResponse {
-            status: 200,
-            headers: http::HeaderMap::new(),
-            body: body.to_vec(),
-        })
-        .unwrap();
-    let encoded = serde_json::to_string(&response).unwrap();
-    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(fields.get("text"), Some(&Json::Text(String::from("hello"))));
-    assert_eq!(fields.get("usage"), Some(&Json::Null));
-}
-
-#[test]
-fn speech_providers_hosted_json_rejects_malformed_and_empty_replies() {
-    let config = HostedVllmTranscription {
-        api_key: String::from("key"),
-    };
-    let malformed = UpstreamResponse {
-        status: 200,
-        headers: http::HeaderMap::from_iter([(
-            CONTENT_TYPE,
-            http::HeaderValue::from_static("application/json"),
-        )]),
-        body: b"invalid json".to_vec(),
-    };
-    config.transform_audio_response(&malformed).unwrap_err();
-    let empty = UpstreamResponse {
-        status: 200,
-        headers: http::HeaderMap::new(),
-        body: b"{}".to_vec(),
-    };
-    config.transform_audio_response(&empty).unwrap_err();
-    let invalid_utf8 = UpstreamResponse {
-        status: 200,
-        headers: http::HeaderMap::new(),
-        body: vec![0xff_u8],
-    };
-    config.transform_audio_response(&invalid_utf8).unwrap_err();
-}
-
-#[rstest]
-#[case::elevenlabs("elevenlabs", Some(SpeechProviders))]
-#[case::deepgram("deepgram", Some(SpeechProviders))]
-#[case::aws_polly("aws_polly", Some(SpeechProviders))]
-#[case::nvidia_riva("nvidia_riva", Some(SpeechProviders))]
-#[case::soniox("soniox", Some(SpeechProviders))]
-#[case::unrecognized("unrecognized", None)]
-fn speech_providers_register_family_slugs(
-    #[case] slug: &str,
-    #[case] expected: Option<SpeechProviders>,
-) {
-    assert_eq!(SpeechProviders::from_slug(slug), expected);
 }
 
 #[test]

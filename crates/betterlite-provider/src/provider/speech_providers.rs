@@ -12,3 +12,5 @@ impl Adapter for SpeechProviders {
         }
     }
 }
+
+mod tests;

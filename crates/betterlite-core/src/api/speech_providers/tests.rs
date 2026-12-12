@@ -94,7 +94,7 @@ fn eleven_operation(config: &dyn SpeechConfigOperation) -> SpeechOperation<'_> {
             r#"{"__elevenlabs_voice_id__":"voice-id","api_key":"test-elevenlabs-key"}"#,
         ),
         timeout_seconds: 1.0,
-        extra_headers: None,
+        extra_headers: Some(object(r#"{"x-request-id":"speech-test"}"#)),
         api_base: None,
         api_key: None,
         api_version: None,
@@ -137,6 +137,15 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
 }
 
 fn assert_eleven_request(request: OutboundRequest) {
+    assert_eq!(
+        request.headers.get("xi-api-key").unwrap(),
+        "test-elevenlabs-key"
+    );
+    assert_eq!(request.headers.get("x-request-id").unwrap(), "speech-test");
+    assert_eq!(
+        request.headers.get("content-type").unwrap(),
+        "application/json"
+    );
     assert_eq!(
         request
             .url

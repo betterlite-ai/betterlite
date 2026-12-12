@@ -8,3 +8,5 @@ pub(super) const CONTRACT_FAILURE: TranscriptionContractError =
     TranscriptionContractError::MissingRequestTransform;
 pub(super) const RESPONSE_FAILURE: TranscriptionContractError =
     TranscriptionContractError::UnexpectedResponseTransform;
+
+mod tests;
