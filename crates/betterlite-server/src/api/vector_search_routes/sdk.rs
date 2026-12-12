@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_config::api::vector_store_search::Settings;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_config::types::Config;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag as Tag;
 use betterlite_core::api::vector_search_execution::config::{
     EmbeddingEntry, Params, QueryEmbeddingExecutor, SearchConfig, SearchQuery, StoreFailure,
@@ -18,7 +19,9 @@ use betterlite_core::api::vector_store_http_create_read::config::{
     CreateReadConfig, OpenAiCreateReadConfig,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientSource, WriteRequest, WriteTransport,
+};
 use betterlite_core::api::vector_store_search::error::VectorStoreSearchError as SdkError;
 use betterlite_core::api::vector_store_search::executor::{
     EmbeddingExecutorSource, SelectedExecutor,
@@ -29,8 +32,9 @@ use betterlite_core::api::vector_store_search::service::search_call::search;
 use betterlite_core::api::vector_store_search::service::{
     CreateCall, Entry, OptionalParamFilters, SdkDeps, SearchCall, VectorStoreConfigs,
 };
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::{ClientPool, PoolError};
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -43,7 +47,6 @@ use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
-use tokio::sync::OnceCell;
 use tokio::task::JoinError;
 
 use super::registry::Stores;
@@ -54,12 +57,12 @@ use crate::state::ServerState;
 pub(super) struct Arguments {
     query: Option<SearchQuery>,
     vector_store_id: Option<String>,
-    pub(super) custom_llm_provider: Option<String>,
+    custom_llm_provider: Option<String>,
     timeout: Option<f64>,
     request_timeout: Option<f64>,
     extra_headers: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
-    pub(super) params: Params,
+    params: Params,
 }
 
 #[derive(Debug, Error)]
@@ -74,56 +77,67 @@ pub(super) enum InvokeError {
     Sdk(#[from] SdkError),
 }
 
-#[derive(Default)]
-pub(super) struct Clients {
-    verified: OnceCell<ProxiedClient>,
-    unverified: OnceCell<ProxiedClient>,
-}
-
-impl Clients {
-    async fn select(
-        &self,
-        server: &ServerState,
-        params: &Params,
-    ) -> Result<ProxiedClient, InvokeError> {
-        let base = &server.shared.client;
-        let Some(Json::Bool(verify)) = params.get("ssl_verify") else {
-            return Ok(base.clone());
-        };
-        let slot = if *verify {
-            &self.verified
-        } else {
-            &self.unverified
-        };
-        slot.get_or_try_init(|| async {
-            let tls =
-                TlsPolicy::resolve(&server.config, &server.shared.environment, Some(*verify))?;
-            let policy = Arc::clone(&base.policy);
-            let limits = base.limits;
-            let mut client = base
-                .tracker
-                .spawn_blocking(move || ClientPool::new(1, limits).client(&tls, &policy))
-                .await??;
-            client.tracker = base.tracker.clone();
-            client.network_mock = base.network_mock;
-            Ok::<_, InvokeError>(client)
-        })
-        .await
-        .cloned()
-    }
-}
-
-struct Runtime<'config> {
-    config: &'config Config,
-    transport: Transport,
+struct Runtime<'server> {
+    transport: Pending<'server>,
     studio: FileSearch,
 }
 
-impl ClientSource for Runtime<'_> {
-    type Client = Transport;
+#[derive(Clone, Copy)]
+pub(super) struct Pending<'server> {
+    pub(super) server: &'server ServerState,
+    pub(super) pool: &'server Arc<ClientPool>,
+    pub(super) failure: &'server OnceCell<InvokeError>,
+    pub(super) studio_create: Option<&'server [u8]>,
+    pub(super) verify: Option<bool>,
+}
 
-    fn client(&self, _ssl_verify: Option<bool>) -> Result<Transport, ClientError> {
-        Ok(self.transport.clone())
+impl<'server> ClientSource for Runtime<'server> {
+    type Client = Pending<'server>;
+
+    fn client(&self, ssl_verify: Option<bool>) -> Result<Self::Client, ClientError> {
+        Ok(Pending {
+            verify: ssl_verify,
+            ..self.transport
+        })
+    }
+}
+
+impl Pending<'_> {
+    async fn select(&self) -> Result<ProxiedClient, InvokeError> {
+        let server = self.server;
+        let base = &server.shared.client;
+        let Some(verify) = self.verify else {
+            return Ok(base.clone());
+        };
+        let tls = TlsPolicy::resolve(&server.config, &server.shared.environment, Some(verify))?;
+        let policy = Arc::clone(&base.policy);
+        let pool = Arc::clone(self.pool);
+        let mut client = base
+            .tracker
+            .spawn_blocking(move || pool.client(&tls, &policy))
+            .await??;
+        client.tracker = base.tracker.clone();
+        client.network_mock = base.network_mock;
+        Ok(client)
+    }
+}
+
+impl WriteTransport for Pending<'_> {
+    fn default_timeout(&self) -> Duration {
+        self.server.shared.client.default_timeout()
+    }
+
+    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        let client = self.select().await.map_err(|error| {
+            // The SDK only accepts wire errors here. Return the setup failure at the route boundary.
+            drop(self.failure.set(error));
+            TransportError::Closed
+        })?;
+        let transport = Transport {
+            client,
+            studio_create: self.studio_create.map(<[u8]>::to_vec),
+        };
+        transport.send(request).await
     }
 }
 
@@ -137,7 +151,7 @@ impl Runtime<'_> {
             Tag::AzureOpenAI | Tag::Vertex | Tag::VertexSearchAPI | Tag::Bedrock | Tag::PGVector | Tag::AzureAI
             | Tag::Milvus | Tag::RAGFlow | Tag::S3Vectors | Tag::Valkey | Tag::MongoDB => return None,
         }
-        let settings = &self.config.sections.resource_sdk_settings;
+        let settings = &self.transport.server.config.sections.resource_sdk_settings;
         let globals = LiteLlmGlobals {
             api_base: settings.api_base.clone(),
             api_key: settings.api_key.clone(),
@@ -151,13 +165,13 @@ impl Runtime<'_> {
 impl VectorStoreConfigs for Runtime<'_> {
     #[rustfmt::skip]
     fn create_config(&self, tag: Tag) -> Option<Box<dyn CreateReadConfig + '_>> {
-        let credentials = &self.config.sections.openai_credentials;
+        let credentials = &self.transport.server.config.sections.openai_credentials;
         self.provider::<Box<dyn CreateReadConfig + '_>, _, _>(tag, |studio| Box::new(studio), |globals, key, base| Box::new(OpenAiCreateReadConfig::new(credentials, globals, key, base)))
     }
 
     #[rustfmt::skip]
     fn search_config(&self, tag: Tag) -> Option<Arc<dyn SearchConfig>> {
-        let credentials = self.config.sections.openai_credentials.clone();
+        let credentials = self.transport.server.config.sections.openai_credentials.clone();
         self.provider::<Arc<dyn SearchConfig>, _, _>(tag, |studio| Arc::new(studio), |globals, key, base| Arc::new(OpenAiSearchConfig::new(credentials, globals, key, base)))
     }
 }
@@ -211,12 +225,10 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 
 #[rustfmt::skip]
 pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
+    let failure = OnceCell::new();
+    let payload = data.studio_payload(route)?;
     let runtime = Runtime {
-        config: &server.config,
-        transport: Transport {
-            studio_create: data.studio_payload(route)?,
-            client: stores.clients.select(server, &data.params).await?,
-        },
+        transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
         studio: FileSearch {
             settings: server.config.sections.studio_identity.clone(),
             local: LocalTimeContext { zone: TimeZone::UTC },
@@ -224,16 +236,11 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     };
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
-        configs: &runtime,
-        filters: &runtime,
-        executors: &runtime,
-        signing: &runtime,
-        registry: Some(&stores.registry),
-        source: &runtime,
-        supplied: None,
-        settings,
+        configs: &runtime, filters: &runtime, executors: &runtime, signing: &runtime,
+        registry: Some(&stores.registry), source: &runtime, supplied: None, settings,
     };
-    data.run(&deps, route, log).await.map_err(InvokeError::Sdk)
+    let result = data.run(&deps, route, log).await.map_err(InvokeError::Sdk);
+    failure.into_inner().map_or(result, Err)
 }
 
 impl Arguments {
@@ -255,27 +262,16 @@ impl Arguments {
         let optional = Params::new();
         if route == RouteType::VectorStoreCreate {
             let call = CreateCall {
-                optional: &optional,
-                kwargs: &self.params,
-                extra_headers: self.extra_headers.as_ref(),
-                extra_body: None,
-                timeout: self.timeout.or(self.request_timeout),
-                custom_llm_provider: provider,
-                entry: Entry::Asynchronous,
+                optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: None,
+                timeout: self.timeout.or(self.request_timeout), custom_llm_provider: provider, entry: Entry::Asynchronous,
             };
             return create(deps, &call, log).await;
         }
         let call = SearchCall {
             vector_store_id: self.vector_store_id.as_deref().ok_or(SdkError::Field { field: "vector_store_id", expected: "a string" })?,
             query: self.query.as_ref().ok_or(SdkError::Field { field: "query", expected: "a string or list of strings" })?,
-            optional: &optional,
-            kwargs: &self.params,
-            extra_headers: self.extra_headers.as_ref(),
-            extra_body: None,
-            timeout: self.timeout.or(self.request_timeout),
-            custom_llm_provider: provider,
-            executor: None,
-            entry: Entry::Asynchronous,
+            optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: None,
+            timeout: self.timeout.or(self.request_timeout), custom_llm_provider: provider, executor: None, entry: Entry::Asynchronous,
         };
         search(deps, &call, log).await
     }

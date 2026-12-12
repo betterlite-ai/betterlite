@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::sdk::Clients;
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::auth_prefetch::permission::lookup::{
@@ -31,9 +30,9 @@ use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http::proxy::pool::ClientPool;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
-use chrono::{DateTime, Utc};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -58,7 +57,7 @@ pub(crate) enum RegistryError {
 }
 
 pub(crate) struct Stores {
-    pub(super) clients: Clients,
+    pub(super) clients: Arc<ClientPool>,
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
     pub(crate) credentials: Arc<ConfigCredentials>,
@@ -93,7 +92,7 @@ impl Stores {
         }
         Ok(Self {
             registry,
-            clients: Clients::default(),
+            clients: Arc::new(ClientPool::new(2, state.shared.client.limits)),
             database: db.map(PostgresVectorDatabase::new),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
@@ -144,18 +143,11 @@ impl Stores {
 #[rustfmt::skip]
 fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
     let credentials = Arc::new(ConfigCredentials(state.config.sections.credential_list.credentials.clone()));
-    let clock = state.executor.clock;
+    let clock = Arc::clone(&state.virtual_key_auth.clock);
     let stored: Arc<dyn VectorStoreCredentials> = Arc::<ConfigCredentials>::clone(&credentials);
-    let mut registry = VectorStoreRegistry { credentials: stored, stores: Vec::new(), clock: Arc::new(move || epoch_seconds(clock())) };
+    let mut registry = VectorStoreRegistry { credentials: stored, stores: Vec::new(), clock: Arc::new(move || clock.now()) };
     registry.load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)?;
     Ok((registry, credentials))
-}
-
-pub(super) fn epoch_seconds(seconds: u64) -> DateTime<Utc> {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|value| DateTime::from_timestamp(value, 0))
-        .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 #[rustfmt::skip]

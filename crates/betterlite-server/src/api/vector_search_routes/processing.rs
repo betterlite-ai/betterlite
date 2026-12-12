@@ -64,7 +64,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
     let id = processed.logging.litellm_call_id.clone();
     let reply = FailureReply { state, key, id: &id };
-    if let Err(failure) = route_model(state, key, &mut processed.data, route_type) {
+    if let Err(failure) = route_model(state, key, &mut processed.data, route_type).await {
         return error_response(&reply, request, &failure, &BTreeMap::new());
     }
     match stores.credentials.fill_missing(&mut processed.data) {
@@ -81,8 +81,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
             return detail_response(400, &format!("the {field} field has an invalid type"));
         }
     };
-    let task = invoke(&state.server, stores, route_type, args, &mut processed.logging);
-    match Box::pin(task).await {
+    match Box::pin(invoke(&state.server, stores, route_type, args, &mut processed.logging)).await {
         Ok(body) => success(state, key, &id, body),
         Err(InvokeError::Sdk(error)) => sdk_failure(state, key, request, &error, &id),
         Err(error @ (InvokeError::Policy(_) | InvokeError::Transport(_) | InvokeError::Worker(_))) => {
@@ -165,15 +164,10 @@ fn success(state: &Routes, key: &UserAPIKeyAuth, id: &str, body: Field) -> Respo
 #[rustfmt::skip]
 async fn invoke(server: &ServerState, stores: &Stores, route: RouteType, args: sdk::Arguments, logging: &mut LoggingState) -> Result<Field, InvokeError> {
     let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
+        debug: DebugSettings::default(), globals: GlobalFlags::default(),
         decision: Decision { content: false, key_info: false },
-        redactor: &server.executor.redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: super::registry::epoch_seconds((server.executor.clock)()).fixed_offset(),
+        redactor: &server.executor.redactor, log: &TracingSink, input_callbacks: &[], sentry: None, logger_fn: None,
+        now: server.virtual_key_auth.clock.now().fixed_offset(),
     };
     let mut log = LogContext { state: logging, env: &env };
     sdk::execute(server, stores, route, args, &mut log).await
@@ -241,12 +235,8 @@ fn provider_exception(failure: &ProviderFailure, headers: BTreeMap<String, Strin
     let status = if (400..=599).contains(&failure.status) { failure.status } else { 500 };
     let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(status).to_owned());
     ProxyException::new(ProxyExceptionInit {
-        message: failure.message.clone(),
-        error_type,
-        param: wire_text(&failure.param),
-        code: ExceptionCode::Status(i64::from(status)),
-        headers,
-        openai_code: wire_text(&failure.code),
+        message: failure.message.clone(), error_type, param: wire_text(&failure.param),
+        code: ExceptionCode::Status(i64::from(status)), headers, openai_code: wire_text(&failure.code),
         provider_specific_fields: BTreeMap::new(),
     })
 }
@@ -260,9 +250,8 @@ fn provider_headers(error: &SdkError) -> BTreeMap<String, String> {
         | SdkError::InvalidEmbeddingExecutor | SdkError::Field { .. } | SdkError::Logging(_) | SdkError::Timeout(_)
         | SdkError::Encode(_) | SdkError::Search { .. } | SdkError::Create { .. } => return BTreeMap::new(),
     };
-    let mut output = BTreeMap::new();
-    for (name, value) in headers {
-        if let Field::Text(text) = value { output.insert(name.clone(), text.clone()); }
-    }
-    output
+    headers.iter().filter_map(|(name, value)| {
+        let Field::Text(text) = value else { return None; };
+        Some((name.clone(), text.clone()))
+    }).collect()
 }

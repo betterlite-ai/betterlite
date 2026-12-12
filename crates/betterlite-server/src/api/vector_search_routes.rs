@@ -6,6 +6,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::api::file_content_route::catalog::ConfigCatalog;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, request::Parts};
@@ -23,8 +24,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use serde::Serialize;
-use serde_json::Number;
+use jiff::tz::TimeZoneDatabase;
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 use self::registry::{RegistryError, Stores};
@@ -51,6 +52,8 @@ const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the p
 struct Routes {
     server: Arc<ServerState>,
     catalog: Option<Arc<ProxyRouter>>,
+    zones: TimeZoneDatabase,
+    grants: Option<ConfigCatalog>,
     stores: Result<Stores, RegistryError>,
     step: Admission,
     version: Option<String>,
@@ -88,7 +91,8 @@ pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> R
     });
     let state = Routes {
         server: Arc::clone(server), catalog: deployment_catalog(server), stores: Stores::new(server, cli_writer_store(server)),
-        step: Admission(Arc::new(step)), version: options.version,
+        step: Admission(Arc::new(step)), version: options.version, zones: TimeZoneDatabase::bundled(),
+        grants: server.auth_model_grants.enforce_fallback_model_access.then(|| ConfigCatalog::from_config(&server.config)),
     };
     Router::new()
         .route("/v1/vector_stores", post(handle))
@@ -188,7 +192,7 @@ fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
     }).collect();
     for (index, entry) in parts.entries.iter_mut().enumerate() {
         // Catalog construction may omit a deployment or expand a wildcard.
-        entry.extra.insert("config_index".to_owned(), Field::Number(Number::from(index)));
+        entry.extra.insert("config_index".to_owned(), Field::Text(index.to_string()));
         if let Some(Some(windows)) = sections.access_windows.deployments.get(index) {
             entry.model_info.insert("access_windows".to_owned(), Field::List(windows.iter().map(window_fields).collect()));
         }
@@ -206,33 +210,22 @@ fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
             }
         }
     }
-    match ProxyRouter::build(parts) {
-        Ok(router) => Some(Arc::new(router)),
-        Err(error) => {
-            tracing::error!(%error, "the vector routes could not build the deployment catalog");
-            None
-        }
-    }
+    ProxyRouter::build(parts).inspect_err(|error| {
+        tracing::error!(%error, "the vector routes could not build the deployment catalog");
+    }).ok().map(Arc::new)
 }
 
 fn window_fields(window: &WindowConfig) -> Field {
-    let mut fields = JsonObject::new();
-    for (key, value) in [
-        ("start", &window.start),
-        ("end", &window.end),
-        ("timezone", &window.timezone),
-    ] {
-        if let Some(text) = value {
-            fields.insert(key.to_owned(), Field::Text(text.clone()));
-        }
-    }
-    if let Some(teams) = &window.team_ids {
-        fields.insert(
-            "team_ids".to_owned(),
-            Field::List(teams.iter().cloned().map(Field::Text).collect()),
-        );
-    }
-    Field::Object(fields)
+    let text = |value: &Option<String>| value.clone().map_or(Field::Null, Field::Text);
+    let teams = window.team_ids.as_ref().map_or(Field::Null, |ids| {
+        Field::List(ids.iter().cloned().map(Field::Text).collect())
+    });
+    Field::Object(JsonObject::from([
+        ("start".to_owned(), text(&window.start)),
+        ("end".to_owned(), text(&window.end)),
+        ("timezone".to_owned(), text(&window.timezone)),
+        ("team_ids".to_owned(), teams),
+    ]))
 }
 
 fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, TargetError> {
@@ -258,15 +251,6 @@ enum TargetError {
     InvalidType,
 }
 
-#[derive(Serialize)]
-struct SelectionError {
-    detail: Detail,
-}
-#[derive(Serialize)]
-struct Detail {
-    error: String,
-}
-
 pub(crate) fn selection_error(data: &Object, source: &str) -> Option<Response> {
     let key = [
         "embedding_model",
@@ -279,13 +263,6 @@ pub(crate) fn selection_error(data: &Object, source: &str) -> Option<Response> {
     let error = format!(
         "'{key}' cannot be set in {source}. Embedding configuration comes from the vector store's server-side registration."
     );
-    Some(
-        (
-            StatusCode::BAD_REQUEST,
-            Json(SelectionError {
-                detail: Detail { error },
-            }),
-        )
-            .into_response(),
-    )
+    let body = BTreeMap::from([("detail", BTreeMap::from([("error", error)]))]);
+    Some((StatusCode::BAD_REQUEST, Json(body)).into_response())
 }
