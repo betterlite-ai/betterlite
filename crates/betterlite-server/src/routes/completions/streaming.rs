@@ -170,6 +170,7 @@ struct ChunkFrames {
 impl FrameSource<io::Error> for ChunkFrames {
     type Item = Bytes;
 
+    // A drained body still yields the [DONE] end marker the route's pump expects.
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
         let Some(item) = self.body.next().await else {
             pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
