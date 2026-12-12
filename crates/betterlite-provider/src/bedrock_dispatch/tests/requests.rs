@@ -626,21 +626,26 @@ async fn imported_params() {
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
         panic!("missing imported request")
     };
-    {
-        let (shared, runtime, index) = inputs.bedrock().unwrap();
-        let request = Inputs {
-            runtime,
-            index,
-            chat: &inner.chat,
-            call: &inner.completion,
-            deployment: &inputs,
-        };
-        // the imported OpenAI parameter list is checked when the body is mapped for signing, not at prepare
-        let Err(rejected) = wire::request(shared, &request).await else {
-            panic!("reasoning_effort must not map")
-        };
-        assert!(matches!(rejected, OperationError::Parameters { .. }));
-    }
+    let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let mapping = Inputs {
+        runtime,
+        index,
+        chat: &inner.chat,
+        call: &inner.completion,
+        deployment: &inputs,
+    };
+    // the imported OpenAI parameter list is checked when the body is mapped for signing, not at prepare
+    let Err(rejected) = wire::request(shared, &mapping).await else {
+        panic!("reasoning_effort must not map")
+    };
+    assert!(matches!(rejected, OperationError::Parameters { .. }));
+}
+
+#[tokio::test]
+async fn imported_global_drop() {
+    let mut inputs = deployment();
+    inputs.model = "openai/test".to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,

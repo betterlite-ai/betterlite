@@ -126,7 +126,6 @@ impl RerankTransport for Buffered {
     }
 }
 #[rustfmt::skip]
-#[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;

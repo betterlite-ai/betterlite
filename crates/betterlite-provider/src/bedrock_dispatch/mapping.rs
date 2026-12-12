@@ -54,7 +54,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     let listed = listed_parameters(&fields, names, &call.model, input.deployment)?;
     options.retain(|name, _| !listed.dropped_fields.contains(name));
     // The handler pops extra_body before the provider transform: Converse nests it, the HTTP body merges it on top.
-    let mut extra_body = match options.shift_remove("extra_body") {
+    let extra_body = match options.shift_remove("extra_body") {
         None | Some(ParamValue::Null) => None,
         Some(ParamValue::Mapping(extra)) => Some(extra),
         Some(_) => {

@@ -166,54 +166,23 @@ impl Adapter for BedrockChat {
 
 #[rustfmt::skip]
     async fn execute( &self, client: &ProxiedClient, prepared: &PreparedRequest, deployment: &Deployment, ) -> Result<Upstream, OperationError> {
-        if *self == Self::Nova {
-            return OpenAi.execute(client, prepared, deployment).await;
-        }
-        let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
-            return Err(unsupported());
-        };
+        if *self == Self::Nova { return OpenAi.execute(client, prepared, deployment).await; }
+        let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else { return Err(unsupported()); };
         let (shared, runtime, index) = deployment.bedrock()?;
-        if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) {
-            return Err(unavailable());
-        }
-        let inputs = Inputs {
-            runtime,
-            index,
-            chat: &inner.chat,
-            call: &inner.completion,
-            deployment,
-        };
+        if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) { return Err(unavailable()); }
+        let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment };
         let signed = wire::request(shared, &inputs).await?;
         let request = wire::http(signed.request, deployment.timeout)?;
         let streaming = inputs.call.stream.0 && !signed.fake;
         let mut upstream = request.send(client, streaming).await?;
-        let mut state = Carried {
-            plan: signed.plan,
-            json_mode: signed.json_mode,
-            fake: None,
-        };
-        if let Upstream::Buffered(raw) = &mut upstream
-            && raw.status < 400
-        {
-            // The native Invoke wrapper fakes an Ai21 stream by converting the buffered Converse answer.
-            if signed.fake
-                && !matches!(
-                    inputs.call.tag,
-                    Tag::Converse | Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::Mantle
-                )
-            {
-                state.fake = Some(reply::fake_stream(
-                    &inputs,
-                    shared,
-                    &request.http.body,
-                    raw,
-                    state.json_mode,
-                )?);
+        let mut state = Carried { plan: signed.plan, json_mode: signed.json_mode, fake: None };
+        // The native Invoke wrapper fakes an Ai21 stream by converting the buffered Converse answer.
+        if let Upstream::Buffered(raw) = &mut upstream && raw.status < 400 {
+            if signed.fake && !matches!(inputs.call.tag, Tag::Converse | Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::Mantle) {
+                state.fake = Some(reply::fake_stream(&inputs, shared, &request.http.body, raw, state.json_mode)?);
             } else {
                 let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
-                raw.body = reply::decode(&inputs, shared, raw, data, &state)
-                    .boxed()
-                    .await?;
+                raw.body = reply::decode(&inputs, shared, raw, data, &state).boxed().await?;
             }
         }
         *inner.carried.lock().unwrap_or_else(PoisonError::into_inner) = state;
@@ -268,8 +237,9 @@ pub(super) struct ErrorBody<'message> {
 }
 
 // LiteLLM's _map_bedrock_exception: a runtime 500 answers 503, a 422 answers 400, and 429 is the throttling error.
+#[must_use]
 #[rustfmt::skip]
-pub fn mapped(status: u16) -> (u16, &'static str) {
+pub const fn mapped(status: u16) -> (u16, &'static str) {
     match status {
         422 => (400, "invalid_request_error"),
         429 => (429, "throttling_error"),
@@ -281,7 +251,7 @@ pub fn mapped(status: u16) -> (u16, &'static str) {
 // A provider status reaches the client through _map_bedrock_exception; an internal failure keeps its own 500.
 #[rustfmt::skip]
 pub(super) fn error_payload(status: u16, message: &str, trusted: bool) -> String {
-    let (status, kind) = mapped(status);
-    let error = ErrorBody { message, kind, param: (), code: status.to_string(), trusted };
+    let (mapped_status, kind) = mapped(status);
+    let error = ErrorBody { message, kind, param: (), code: mapped_status.to_string(), trusted };
     serde_json::to_string(&Envelope { error }).unwrap_or_default()
 }

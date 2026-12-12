@@ -70,13 +70,13 @@ fn failure_event(error: &Failure) -> Vec<u8> {
     } else {
         "Bedrock stream failed"
     };
-    let error = ErrorBody {
+    let body = ErrorBody {
         message,
         kind,
         param: (),
         code: status.to_string(),
         trusted: true,
     };
-    let event = serde_json::to_string(&Envelope { error }).unwrap_or_default();
+    let event = serde_json::to_string(&Envelope { error: body }).unwrap_or_default();
     format!("data: {event}\n\n").into_bytes()
 }
