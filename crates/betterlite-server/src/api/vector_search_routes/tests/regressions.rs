@@ -55,6 +55,58 @@ async fn modeled_create_keeps_the_explicit_provider_override() {
 }
 
 #[tokio::test]
+async fn empty_deployment_credentials_fall_back_to_global_values() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: ''\n      api_key: ''\nlitellm_settings:\n  api_base: http://{}/global\n  api_key: sk-global",
+        server.address
+    );
+    send(
+        &gateway(&config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
+        StatusCode::OK,
+    )
+    .await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/global/vector_stores/vs_a/search"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-global")
+    );
+}
+
+#[tokio::test]
+async fn empty_declared_provider_uses_deployment_model_prefix() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      custom_llm_provider: ''\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
+        server.address
+    );
+    send(
+        &gateway(&config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
+        StatusCode::OK,
+    )
+    .await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-deploy")
+    );
+}
+
+#[tokio::test]
 async fn malformed_registered_header_credential_is_sanitized() {
     let secret = "Bearer must-not-leak";
     let config = format!(

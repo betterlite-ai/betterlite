@@ -650,6 +650,32 @@ async fn injected_defaults_reach_sdk() {
 }
 
 #[tokio::test]
+async fn empty_model_uses_direct_sdk_dispatch() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "litellm_settings:\n  api_base: http://{}/global\n  api_key: sk-global",
+        server.address
+    );
+    send(
+        &gateway(&config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":""}"#),
+        StatusCode::OK,
+    )
+    .await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/global/vector_stores/vs_a/search"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-global")
+    );
+}
+
+#[tokio::test]
 async fn bad_input_never_reaches_sdk() {
     let app = gateway("", BTreeMap::new());
     let (_, body) = send(&app, post(SEARCH, "[]"), StatusCode::BAD_REQUEST).await;
