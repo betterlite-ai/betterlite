@@ -12,14 +12,13 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-use crate::agent_identity::error::AgentIdentityError;
 use crate::agent_policy::ManagedAgentContext;
 use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::ports::{
-    AccountEmail, AccountLookup, AccountQuery, AgentIdentity, AuthBackend, AuthenticatedKey,
-    ClaimsVerification, IdentityEvidence, JwtKeyMapping, LookupFailure, MappingOutcome, ModelFacts,
-    ModelRequest, ModelResolver, PendingAutoRegister, ProjectLookup, RegistrationIdentity,
-    RequestContext, UserBudgets,
+    AccountEmail, AccountLookup, AccountQuery, AgentIdentity, AuthBackend, AuthError,
+    AuthenticatedKey, ClaimsVerification, IdentityEvidence, JwtKeyMapping, LookupFailure,
+    MappingOutcome, ModelFacts, ModelRequest, ModelResolver, PendingAutoRegister, ProjectLookup,
+    RegistrationIdentity, RequestContext, UserBudgets,
 };
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_prefetch::rows::CachedProject;
@@ -102,15 +101,18 @@ pub(super) struct SeenRequest {
 pub(super) struct FakeBackend {
     pub(super) recorder: Recorder,
     pub(super) key: AuthenticatedKey,
+    pub(super) failure: Option<AuthError>,
     pub(super) seen: Arc<Mutex<Option<SeenRequest>>>,
 }
 
 impl FakeBackend {
     pub(super) fn new(recorder: Recorder, key: AuthenticatedKey) -> Self {
+        let seen = Arc::new(Mutex::new(None));
         Self {
             recorder,
             key,
-            seen: Arc::new(Mutex::new(None)),
+            failure: None,
+            seen,
         }
     }
 }
@@ -121,8 +123,11 @@ impl AuthBackend for FakeBackend {
         &self,
         _token: SecretString,
         request: RequestContext<'_>,
-    ) -> Result<AuthenticatedKey, AgentIdentityError> {
+    ) -> Result<AuthenticatedKey, AuthError> {
         self.recorder.record("backend");
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
         let body_model = request.body.get("model").and_then(|value| match value {
             Json::Text(model) => Some(model.clone()),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
@@ -179,18 +184,15 @@ impl FakeMapping {
             recorder,
             outcome,
             registered: None,
-            sentinel: Arc::new(Mutex::new(None)),
-            identity: Arc::new(Mutex::new(None)),
+            sentinel: Arc::default(),
+            identity: Arc::default(),
         }
     }
 }
 
 #[async_trait]
 impl JwtKeyMapping for FakeMapping {
-    async fn resolve(
-        &self,
-        _claims: &VerifiedClaims,
-    ) -> Result<MappingOutcome, AgentIdentityError> {
+    async fn resolve(&self, _claims: &VerifiedClaims) -> Result<MappingOutcome, AuthError> {
         self.recorder.record("mapping");
         Ok(self.outcome.clone())
     }
@@ -200,7 +202,7 @@ impl JwtKeyMapping for FakeMapping {
         cache_key: &str,
         value: &str,
         ttl: f64,
-    ) -> Result<(), AgentIdentityError> {
+    ) -> Result<(), AuthError> {
         self.recorder.record("sentinel");
         *self.sentinel.lock().unwrap() = Some((cache_key.to_owned(), value.to_owned(), ttl));
         Ok(())
@@ -210,7 +212,7 @@ impl JwtKeyMapping for FakeMapping {
         &self,
         _pending: &PendingAutoRegister,
         identity: RegistrationIdentity<'_>,
-    ) -> Result<Option<UserAPIKeyAuth>, AgentIdentityError> {
+    ) -> Result<Option<UserAPIKeyAuth>, AuthError> {
         self.recorder.record("register");
         *self.identity.lock().unwrap() = Some(SeenIdentity {
             team: identity.team_id.map(str::to_owned),
@@ -239,15 +241,12 @@ impl AgentIdentity for FakeAgents {
     async fn resolve(
         &self,
         _claims: &VerifiedClaims,
-    ) -> Result<Option<ManagedAgentContext>, AgentIdentityError> {
+    ) -> Result<Option<ManagedAgentContext>, AuthError> {
         self.recorder.record("agents");
         Ok(self.agent.clone())
     }
 
-    async fn record(
-        &self,
-        _agent: &ManagedAgentContext,
-    ) -> Result<IdentityEvidence, AgentIdentityError> {
+    async fn record(&self, _agent: &ManagedAgentContext) -> Result<IdentityEvidence, AuthError> {
         Ok(IdentityEvidence)
     }
 }

@@ -35,7 +35,7 @@ use crate::state::auth_key_lookup::Slot;
 
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
 
-pub(super) struct AuditStack {
+pub(crate) struct AuditStack {
     pub created: SinkCreatedUserAudit,
     pub membership: SinkMembershipAudit,
 }
@@ -58,7 +58,7 @@ impl Engine {
 }
 
 // Everything both member writes read, built once when the router mounts.
-pub(super) struct Engine {
+pub(crate) struct Engine {
     pub store: Option<Arc<PostgresStore>>,
     pub access: Option<TeamAccess>,
     pub invalidation: Option<Arc<AuthInvalidation>>,
@@ -77,7 +77,7 @@ pub(super) struct Engine {
 }
 
 #[must_use]
-pub(super) fn build(state: &Arc<ServerState>) -> Engine {
+pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
     let audit = store.as_ref().map(|writer| audit_stack(state, writer));
     Engine {

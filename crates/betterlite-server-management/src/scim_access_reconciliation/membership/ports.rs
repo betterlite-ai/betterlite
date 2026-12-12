@@ -34,33 +34,44 @@ impl<Gauge: Collector + Send + Sync> TeamMembershipWrite for TeamMemberWrites<'_
         write: &RosterWrite,
         auth: &UserAPIKeyAuth,
     ) -> Result<(), RosterWriteError> {
-        match write {
-            RosterWrite::Add { user_id, team_id } => {
-                let request = TeamMemberAddRequest {
-                    member: OneOrMany::One(Member {
-                        base: MemberBase {
-                            user_id: Some(user_id.clone()),
-                            user_email: None,
-                        },
-                        role: MemberRole::User,
-                    }),
-                    team_id: team_id.clone(),
-                    max_budget_in_team: None,
-                    budget_duration: None,
-                    allowed_models: None,
-                };
+        match MemberRequest::from(write) {
+            MemberRequest::Add(request) => {
                 self.add.add_members(&request, auth).await?;
                 Ok(())
             }
-            RosterWrite::Remove { user_id, team_id } => {
-                let input = MemberDeleteInput {
-                    team_id: Some(team_id.clone()),
-                    user_id: Some(user_id.clone()),
-                    user_email: None,
-                };
+            MemberRequest::Remove(input) => {
                 self.delete.delete_member(&input, auth).await?;
                 Ok(())
             }
+        }
+    }
+}
+
+pub enum MemberRequest {
+    Add(TeamMemberAddRequest),
+    Remove(MemberDeleteInput),
+}
+impl From<&RosterWrite> for MemberRequest {
+    fn from(write: &RosterWrite) -> Self {
+        match write {
+            RosterWrite::Add { user_id, team_id } => Self::Add(TeamMemberAddRequest {
+                member: OneOrMany::One(Member {
+                    base: MemberBase {
+                        user_id: Some(user_id.clone()),
+                        user_email: None,
+                    },
+                    role: MemberRole::User,
+                }),
+                team_id: team_id.clone(),
+                max_budget_in_team: None,
+                budget_duration: None,
+                allowed_models: None,
+            }),
+            RosterWrite::Remove { user_id, team_id } => Self::Remove(MemberDeleteInput {
+                team_id: Some(team_id.clone()),
+                user_id: Some(user_id.clone()),
+                user_email: None,
+            }),
         }
     }
 }
