@@ -156,11 +156,6 @@ fn compatible_from_slug_binds_native_and_json_descriptors(
     assert_eq!(selected.is_some(), supported);
 }
 
-// B039 can add this inherent constant from its own provider module.
-impl Compatible {
-    pub(super) const EXTENDED_SLUGS: &'static [&'static str] = &["moonshot"];
-}
-
 #[test]
 fn compatible_extension_accepts_registered_hosts() {
     let selected = Compatible::from_slug("moonshot").unwrap();

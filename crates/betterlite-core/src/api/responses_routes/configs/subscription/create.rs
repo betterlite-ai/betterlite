@@ -1,5 +1,6 @@
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::hosted_vllm_media::responses::{
     get_complete_url as hosted_vllm_complete_url, validate_environment as hosted_vllm_environment,
 };
@@ -10,9 +11,11 @@ use betterlite_prompts::arguments::json::Object;
 use crate::api::copilot_responses::stream::StreamItemIds;
 use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_create_http::config::{
-    CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, Headers, Signed,
+    CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, ExtraBodyRequest,
+    Headers, Signed,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
+use crate::compatible_providers_m_z::{sail_extra_body, without_service_tier};
 
 use super::super::{Kind, ResponsesProviderConfig};
 use super::{
@@ -61,15 +64,30 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::Chatgpt => chatgpt_request(self.subscription, request),
             Kind::GithubCopilot => copilot_request(request),
-            Kind::OpenAi | Kind::HostedVllm => transform_responses_request(
-                request.model,
-                request.input,
-                request.optional_params,
-                self.provider(),
-                None,
-            )
-            .map_err(ConfigFailure::new),
+            Kind::OpenAi | Kind::HostedVllm => {
+                let data = transform_responses_request(
+                    request.model,
+                    request.input,
+                    request.optional_params,
+                    self.provider(),
+                    None,
+                )
+                .map_err(ConfigFailure::new)?;
+                Ok(if self.json_provider == Some(ProviderId::Sail) {
+                    without_service_tier(data)
+                } else {
+                    data
+                })
+            }
         }
+    }
+
+    // SailResponsesAPIConfig.transform_extra_body merges extra_body metadata with the request's
+    fn transform_extra_body(
+        &self,
+        request: &ExtraBodyRequest<'_>,
+    ) -> Result<Object, ConfigFailure> {
+        extra_body_for(self.json_provider, request)
     }
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
@@ -113,4 +131,19 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             status_code_is_synthesized: false,
         }
     }
+}
+
+fn extra_body_for(
+    provider: Option<ProviderId>,
+    request: &ExtraBodyRequest<'_>,
+) -> Result<Object, ConfigFailure> {
+    if provider == Some(ProviderId::Sail) {
+        return sail_extra_body(
+            request.extra_body,
+            request.request,
+            request.model,
+            request.params,
+        );
+    }
+    Ok(request.extra_body.clone())
 }

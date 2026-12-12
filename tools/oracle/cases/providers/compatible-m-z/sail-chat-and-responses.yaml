@@ -1,0 +1,44 @@
+kind: http_scenario
+name: sail-chat-and-responses
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: sail-chat
+      litellm_params: {"model": "sail/sail-model", "api_base": "{{upstream}}/v1", "api_key": "oracle-sail"}
+    - model_name: sail-responses
+      litellm_params: {"model": "sail/sail-model", "api_base": "{{upstream}}/v1", "api_key": "oracle-sail"}
+env: {}
+steps:
+  - name: chat-service-tier-becomes-a-window
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sail-chat", "messages": [{"role": "user", "content": "hello"}], "service_tier": "flex"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: chat-without-a-tier
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sail-chat", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: responses-service-tier-becomes-a-window
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sail-responses", "input": "hello", "service_tier": "flex"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixture", "object": "response", "created_at": 1700000000, "status": "completed", "model": "sail-model", "output": [], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 0, "total_tokens": 2}}}]
+    compare: *comparison
+  - name: responses-without-a-tier
+    request:
+      method: POST
+      path: /responses
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sail-responses", "input": "hello"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixture", "object": "response", "created_at": 1700000000, "status": "completed", "model": "sail-model", "output": [], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 0, "total_tokens": 2}}}]
+    compare: *comparison

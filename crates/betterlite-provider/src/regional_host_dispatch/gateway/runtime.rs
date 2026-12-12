@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::sections::compatible_provider_settings;
 use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
+use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
 use betterlite_config::types::Config;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
 use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
@@ -48,6 +48,7 @@ pub struct RegionalRuntime {
     // the six hosted platforms' keys, handler flag and cost map
     pub(crate) hosted: HostedSettings,
     pub(crate) compatible: compatible_provider_settings::Settings,
+    pub(crate) compatible_m_z: compatible_providers_m_z::Settings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -90,6 +91,7 @@ impl RegionalRuntime {
             },
             hosted,
             compatible: config.sections.compatible_provider_settings.clone(),
+            compatible_m_z: config.sections.compatible_providers_m_z.clone(),
         })
     }
 
