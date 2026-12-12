@@ -1,0 +1,15 @@
+task: B1624
+deviations:
+  - what: Every dashboard session issued through SSO sets premium_user to true.
+    why: The retained dashboard has no paid feature tiers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3706
+  - what: Callback diagnostics omit identity values, hook exception details and custom user data.
+    why: Provider claims and hook results can contain credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3561-L3628
+  - what: The restricted group error omits the raw SSO response.
+    why: Echoing credentials in a denial can expose bearer tokens.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3348
+  - what: An email with no domain fails the configured allowlist with a 401.
+    why: A malformed provider address must fail authentication without raising an index error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3481
+kept_bugs: []
