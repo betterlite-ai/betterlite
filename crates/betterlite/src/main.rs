@@ -6,6 +6,7 @@ use betterlite::collector::{
 use betterlite_config::loader::startup::process_environment;
 use betterlite_server::server::component::{Startup, startup};
 use betterlite_server::server::run;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::collector::server::SpendEventHandler;
 use clap::Parser as _;
 use std::path::Path;
@@ -23,7 +24,13 @@ fn serve(config: &Path, host: &str, port: u16) -> ExitCode {
     else {
         return ExitCode::FAILURE;
     };
-    match runtime.block_on(run(server_config, chat, host, port)) {
+    match runtime.block_on(run(
+        server_config,
+        chat,
+        host,
+        port,
+        Arc::new(PythonHooks::new(Some(config.to_path_buf()))),
+    )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(error = ?error, "server stopped with an error");
