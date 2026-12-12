@@ -1,11 +1,13 @@
 use super::Completion;
-use super::converse;
 use super::gateway::{rejected, unavailable};
 use super::platform::platform;
 use super::runtime::BedrockRuntime;
+use super::wire::Signed;
+use super::{converse, mapping};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::convert;
+use crate::prepared::deployment::Deployment;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup;
@@ -20,9 +22,7 @@ use betterlite_bedrock::mantle_chat::request;
 use betterlite_bedrock::openai_invoke::{
     Surface,
     body::{TransformMode, transform_request},
-    params::with_max_completion_tokens,
 };
-use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
@@ -34,7 +34,7 @@ use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::arguments::json::Object;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -46,10 +46,10 @@ pub(crate) struct Inputs<'call> {
     pub index: usize,
     pub chat: &'call ChatOperation,
     pub call: &'call Completion,
-    pub drop: bool,
+    pub deployment: &'call Deployment,
 }
 pub(crate) enum Payload {
-    Signed(AwsSignedRequest),
+    Signed(Signed),
     Body(Body),
 }
 pub(crate) struct Body {
@@ -75,20 +75,31 @@ impl ModelInfoLookup for AnthropicRuntime {
 }
 
 pub(crate) async fn assemble<'env>(
+    input: &'env Inputs<'_>,
+    shared: &'env AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &'env CatalogSources<'env>,
+) -> Result<Payload, OperationError> {
+    let mapped = mapping::parameters(input, shared, env, catalogs)
+        .boxed()
+        .await?;
+    let effective = Inputs {
+        call: &mapped,
+        ..*input
+    };
+    assemble_mapped(&effective, shared, env, catalogs)
+        .boxed()
+        .await
+}
+
+async fn assemble_mapped<'env>(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
     env: &mut Environment<'env>,
     catalogs: &CatalogSources<'env>,
 ) -> Result<Payload, OperationError> {
     let call = input.call;
-    let settings = ConverseSettings {
-        global_drop: input.drop,
-        messages: ConverseMessageSettings {
-            modify_params: shared.request_flags.modify_params,
-            neutralize_orphans: input.runtime.converse.resolve(input.index),
-        },
-        request_metadata: None,
-    };
+    let settings = call_settings(input, shared);
     let mut headers = call.headers.clone();
     #[rustfmt::skip]
     let data = match call.tag {
@@ -99,8 +110,9 @@ pub(crate) async fn assemble<'env>(
         Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
             return Err(unavailable());
         }
+        Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(input)?,
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
-        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs | Tag::Qwen3 | Tag::Qwen2
+        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
         | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).boxed().await?,
     };
     Ok(Payload::Body(Body { data, headers }))
@@ -116,7 +128,7 @@ fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatConte
         api_base: call.api_base.as_deref(),
         global_api_base: None,
         openai_system_messages_first: false,
-        environment: &input.runtime.globals.environment,
+        environment: &input.runtime.environment,
         downloads: &RefuseDownloads,
     }
 }
@@ -125,11 +137,7 @@ async fn openai(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
 ) -> Result<IndexMap<String, Json>, OperationError> {
-    let mut optional = input.call.optional.clone();
-    if input.call.tag == Tag::RuntimeChatCompletions {
-        optional = with_max_completion_tokens(optional);
-    }
-    let options = convert(optional)?;
+    let options = convert(&input.call.optional)?;
     let parent = content(input, &options);
     let fetched = parent
         .fetch_media(&shared.fetcher)
@@ -168,7 +176,7 @@ pub(super) fn claude<'call>(
         model: &call.model,
         messages: convert(&input.chat.request.messages)?,
         optional_params: convert(&call.optional)?,
-        litellm_params: IndexMap::new(),
+        litellm_params: convert(&call.metadata)?,
         headers: AnthropicHeaders {
             values: convert(&call.headers)?,
         },
@@ -176,7 +184,7 @@ pub(super) fn claude<'call>(
         catalog: &shared.catalog,
         default_chat_max_tokens: shared.max_tokens,
         modify_params: shared.request_flags.modify_params,
-        global_drop_params: input.drop,
+        global_drop_params: input.deployment.global_drop_params,
     })
 }
 
@@ -194,7 +202,7 @@ async fn invoke<'env>(
         blocks: &RemoteFileBlocks {
             fetcher: &shared.fetcher,
         },
-        new_id: &shared.new_id,
+        new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
     };
     #[rustfmt::skip]
     let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
@@ -209,7 +217,7 @@ async fn invoke<'env>(
     let (mut call, cohere) = invoke_call(input, &template)?;
     let classic = input.runtime.legacy.resolve(input.index, shared.max_tokens);
     #[rustfmt::skip]
-    let defaults = Defaults { classic: &classic, cohere: &cohere, prompts: &shared.prompt_factory, now: Utc::now() };
+    let defaults = Defaults { classic: &classic, cohere: &cohere, prompts: &shared.prompt_factory, now: DateTime::<Utc>::from((input.runtime.sources.now)()) };
     let options = call.optional_params.clone();
     let mut families = Families {
         claude: &template,
@@ -251,4 +259,18 @@ fn invoke_call(
         );
     }
     Ok((call, cohere))
+}
+
+pub(super) fn call_settings<'a>(
+    input: &'a Inputs<'_>,
+    shared: &AnthropicRuntime,
+) -> ConverseSettings<'a> {
+    ConverseSettings {
+        global_drop: input.deployment.global_drop_params,
+        messages: ConverseMessageSettings {
+            modify_params: shared.request_flags.modify_params,
+            neutralize_orphans: input.runtime.converse.resolve(input.index),
+        },
+        request_metadata: input.runtime.policy.as_ref(),
+    }
 }

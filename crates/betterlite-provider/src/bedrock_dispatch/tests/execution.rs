@@ -1,22 +1,23 @@
 #![cfg(test)]
 use super::super::{
-    BedrockChat, BedrockChatPrepared, Globals, reply,
-    runtime::{BedrockRuntime, identity, user_urls},
+    BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals,
+    runtime::{BedrockRuntime, Sources, distinguish, identity, metadata_policy, user_urls},
     transform::Inputs,
     wire,
 };
 use super::catalog;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use crate::operation::{ChatCompletion, ChatOperation, OperationRequest, OperationResult};
+use crate::operation::{ChatOperation, OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
@@ -24,13 +25,13 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
+use uuid::Uuid;
 
 const CONFIG: &str = "
 litellm_settings:
@@ -97,6 +98,17 @@ fn install(
     let urls = user_urls(&config);
     let sections = config.sections;
     shared.bedrock = Some(BedrockRuntime {
+        environment: BTreeMap::new(),
+        catalog: catalog(),
+        sources: Sources {
+            clock: DecoderClock {
+                next_id: Uuid::nil,
+                now: || 0,
+            },
+            now: || UNIX_EPOCH,
+        },
+        policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
+        drops: sections.drop_params,
         ids: vec!["one".to_owned(), "two".to_owned()],
         settings: sections.bedrock_settings,
         endpoints: sections.bedrock_aws_endpoints,
@@ -118,7 +130,10 @@ fn install(
 pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
     let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
     let mut request = ChatRequest::parse(source).unwrap();
-    request.passthrough.insert("extra_headers".to_owned(),serde_json::json!({"x-test":"kept"}));
+    request.passthrough.insert(
+        "extra_headers".to_owned(),
+        serde_json::json!({"x-test":"kept"}),
+    );
     let chat = Box::new(ChatOperation {
         request,
         model: inputs.model.clone(),
@@ -155,9 +170,9 @@ pub(super) async fn signed_call(
         index,
         chat: &inner.chat,
         call: &inner.completion,
-        drop: false,
+        deployment: inputs,
     };
-    let signed = wire::request(shared, &request).await.unwrap();
+    let signed = wire::request(shared, &request).await.unwrap().request;
     let body = serde_json::from_slice(&signed.body).unwrap();
     let outbound = wire::http(signed, inputs.timeout).unwrap();
     let headers = outbound.http.headers;
@@ -207,43 +222,6 @@ async fn transforms(#[case] model: &str, #[case] suffix: &str, #[case] stream: O
     assert!(!body.contains_key("top_k"));
 }
 
-#[test]
-fn buffered_converse() {
-    let mut inputs = deployment();
-    inputs.model = "converse/test".to_owned();
-    let prepared = prepare(&inputs, false);
-    let data = br#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
-    let reply = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: data.to_vec(),
-    };
-    let result = BedrockChat::Runtime
-        .decode(&prepared, Upstream::Buffered(reply))
-        .unwrap();
-    let OperationResult::Chat(ChatCompletion::OpenAi(chat)) = result else {
-        panic!("missing chat")
-    };
-    assert_eq!(chat.usage.total_tokens, 5);
-    assert_eq!(
-        chat.choices.first().unwrap().message.content.as_deref(),
-        Some("answer")
-    );
-    assert_eq!(chat.model, "client");
-}
-
-#[tokio::test]
-async fn split_reasoning() {
-    let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}]}\n\nda";
-    let rest = b"ta: {\"choices\":[{\"delta\":{\"content\":\"oning>why</reasoning>answer\"}}]}\n\ndata: [DONE]";
-    let chunks = stream::iter([Ok(first.to_vec()), Ok(rest.to_vec())]).boxed();
-    let output = reply::frames(chunks).try_collect::<Vec<_>>().await.unwrap();
-    let text = String::from_utf8(output.concat()).unwrap();
-    assert!(text.contains(r#""reasoning_content":"why""#));
-    assert!(text.contains(r#""content":"answer""#));
-    assert!(text.ends_with("data: [DONE]\n\n"));
-}
-
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn http_dispatch() {
     let body = r#"{"id":"chatcmpl-answer","model":"test","created":1,"object":"chat.completion","choices":[]}"#;
@@ -272,9 +250,28 @@ pub(super) async fn http_dispatch() {
     assert!(!sent.contains_key("top_k"));
     assert!(sent.contains_key("max_completion_tokens"));
     let result = adapter.decode(&prepared, upstream).unwrap();
-    let OperationResult::Chat(ChatCompletion::OpenAi(chat)) = result else {
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) = result else {
         panic!("missing runtime response")
     };
-    assert_eq!(chat.id, "chatcmpl-answer");
-    assert_eq!(chat.model, "client");
+    let chat: ParamMap = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        chat.get("id"),
+        Some(&ParamValue::Text("chatcmpl-answer".to_owned()))
+    );
+    assert_eq!(
+        chat.get("model"),
+        Some(&ParamValue::Text("client".to_owned()))
+    );
+}
+
+#[test]
+fn same_group_deployments() {
+    let mut ids = ["same".to_owned(), "same".to_owned(), "manual".to_owned()];
+    let [one, two, manual] = &mut ids;
+    distinguish(one, 0, None);
+    distinguish(two, 1, None);
+    distinguish(manual, 2, Some("manual"));
+    assert_eq!(identity(&ids, Some("same-bedrock-0")), Some(0));
+    assert_eq!(identity(&ids, Some("same-bedrock-1")), Some(1));
+    assert_eq!(identity(&ids, Some("manual")), Some(2));
 }

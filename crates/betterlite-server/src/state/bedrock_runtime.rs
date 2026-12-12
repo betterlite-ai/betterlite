@@ -1,12 +1,16 @@
+use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
-use std::collections::BTreeMap;
+use betterlite_openai::compatible_wire::system_clock;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_provider::bedrock_dispatch::Globals;
-use betterlite_provider::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use betterlite_provider::bedrock_dispatch::runtime::{
+    BedrockRuntime, Sources, metadata_policy, user_urls,
+};
 
 use super::anthropic_runtime::Slot;
 use super::shared::Shared;
@@ -21,12 +25,28 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         let globals = Globals {
             api_base: sections.resource_sdk_settings.api_base.clone(),
             api_key: sections.resource_sdk_settings.api_key.clone(),
-            environment: shared.environment.clone(),
-            nova_key: sections.bedrock_nova_chat.amazon_nova_api_key.clone(),
-            headers: BTreeMap::new(),
+            mantle: sections.bedrock_mantle_inputs.clone(),
+            nova: sections.bedrock_nova_chat.clone(),
+            headers: sections.embedding_provider_settings.headers.clone(),
             prompts: ParamMap::new(),
         };
         chat.bedrock = Some(BedrockRuntime {
+            environment: shared
+                .environment
+                .iter()
+                .filter(|(key, _)| matches!(key.as_str(), "OPENAI_BASE_URL" | "OPENAI_API_BASE"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            catalog: executor.catalog.clone(),
+            sources: Sources {
+                clock: DecoderClock {
+                    next_id: executor.next_id,
+                    now: system_clock,
+                },
+                now: SystemTime::now,
+            },
+            policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
+            drops: sections.drop_params.clone(),
             ids: executor
                 .deployments
                 .iter()

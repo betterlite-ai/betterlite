@@ -1,11 +1,14 @@
 #![cfg(test)]
 
-use super::super::{BedrockChat, BedrockChatPrepared, Globals, compose, selection::Probe};
+use super::super::{
+    BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose, selection::Probe,
+};
 use super::execution::{deployment, prepare, signed_call};
 use super::{call, catalog};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::provider::Adapter as _;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
 use betterlite_context::chat_config_selection::facts::ModelFamilyProbe as _;
@@ -35,16 +38,14 @@ fn family_probe() {
 }
 
 #[rstest]
-#[case::mantle(BedrockChat::Mantle, "BEDROCK_MANTLE")]
-#[case::nova(BedrockChat::Nova, "AMAZON_NOVA")]
-fn key_priority(#[case] provider: BedrockChat, #[case] source: &str) {
+#[case::mantle(BedrockChat::Mantle)]
+#[case::nova(BedrockChat::Nova)]
+fn key_priority(#[case] provider: BedrockChat) {
     let mut globals = Globals::default();
-    globals
-        .environment
-        .insert(format!("{source}_API_BASE"), "env-base".to_owned());
-    globals
-        .environment
-        .insert(format!("{source}_API_KEY"), "env-key".to_owned());
+    globals.mantle.api_base = Some("env-base".to_owned());
+    globals.mantle.api_key = Some(SecretString::from("env-key"));
+    globals.nova.api_base_environment = Some("env-base".to_owned());
+    globals.nova.api_key_environment = Some(SecretString::from("env-key"));
     let mut input = call("test");
     input.provider = provider;
     input.optional.insert("top_p".to_owned(), ParamValue::Null);
@@ -91,8 +92,11 @@ fn filtered_params() {
         "headers":{"x-merge":"old"}
     }"#;
     let inputs = deployment();
-    let mut request=ChatRequest::parse(source).unwrap();
-    request.passthrough.insert("extra_headers".to_owned(),serde_json::json!({"x-merge":"new"}));
+    let mut request = ChatRequest::parse(source).unwrap();
+    request.passthrough.insert(
+        "extra_headers".to_owned(),
+        serde_json::json!({"x-merge":"new"}),
+    );
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         request,
         model: inputs.model.clone(),
@@ -130,11 +134,40 @@ async fn cross_deployment_execute() {
 }
 
 #[rstest]
-#[case::runtime("chat_completions/test", true)]
-#[case::converse("converse/test", false)]
+#[case::runtime("chat_completions/test", "")]
+#[case::converse(
+    "converse/test",
+    "AAAAlwAAAFfzC+A+CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJkZWx0YSI6eyJ0ZXh0IjoiaGVsbG8ifSwiY29udGVudEJsb2NrSW5kZXgiOjB9K2EFQw=="
+)]
+#[case::invoke(
+    "invoke/meta.llama",
+    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
+)]
+#[case::openai_sse("openai/test", "")]
+#[case::openai_binary(
+    "openai/test",
+    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
+)]
 #[tokio::test]
-async fn stream_dispatch(#[case] model: &str, #[case] converted: bool) {
-    let serving = serve(reply("200 OK", &[], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
+async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
+    let body = if encoded.is_empty() {
+        b"data: [DONE]\n\n".to_vec()
+    } else {
+        STANDARD.decode(encoded).unwrap()
+    };
+    let media = if encoded.is_empty() {
+        "text/event-stream"
+    } else {
+        "application/vnd.amazon.eventstream"
+    };
+    let mut response = reply(
+        "200 OK",
+        &[("content-type", media)],
+        " ".repeat(body.len()).as_str(),
+    );
+    response.truncate(response.len() - body.len());
+    response.extend(body);
+    let serving = serve(response, Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}", serving.address);
     inputs.model = model.to_owned();
@@ -148,14 +181,13 @@ async fn stream_dispatch(#[case] model: &str, #[case] converted: bool) {
     let request = serving.finish().unwrap();
     assert!(request.head.contains("first-access"));
     let decoded = adapter.decode(&prepared, upstream).unwrap();
-    if converted {
-        let OperationResult::BedrockChat(frames) = decoded else {
-            panic!("missing frames")
-        };
-        let bytes = frames.0.try_collect::<Vec<_>>().await.unwrap();
-        assert_eq!(bytes.concat(), b"data: [DONE]\n\n");
-    } else {
-        assert!(matches!(decoded, OperationResult::Stream(_)));
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = decoded else {
+        panic!("missing frames")
+    };
+    let text = String::from_utf8(frames.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.ends_with("data: [DONE]\n\n"));
+    if !encoded.is_empty() {
+        assert!(text.contains(r#""content":"hello""#), "{text}");
     }
 }
 
@@ -263,7 +295,7 @@ async fn invoke_prompt() {
     let source = br#"{"messages":[{"role":"user","content":"hello"}],
         "custom_prompt_dict":{"ai21.j2":{"roles":{"user":{"pre_message":"[","post_message":"]"}}}}}"#;
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        request,
+        request: ChatRequest::parse(source).unwrap(),
         model: inputs.model.clone(),
         control: ControlOptions::default(),
     }));

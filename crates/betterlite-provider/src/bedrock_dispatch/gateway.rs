@@ -1,37 +1,40 @@
 use super::runtime::BedrockRuntime;
 use super::transform::Inputs;
 use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Call, Completion, compose};
-use super::{reply, wire};
+use super::{frames, mapping, nova, reply, runtime_route, selection, wire};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
-use crate::compatible_providers::Compatible;
+use crate::openai_dispatch::OpenAi;
 use crate::operation::{
-    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
+    ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind, success,
 };
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
-use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
-use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_bedrock::{
+    agentcore_stream::transport::StreamHead, converse_response::environment::should_fake_stream,
+};
+use betterlite_models::params::ParameterError;
+use futures_util::FutureExt as _;
+use std::error::Error as Cause;
+use std::sync::Arc;
+
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::identity::provider_id::ProviderId;
+
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error;
 
-const NOVA: Compatible = Compatible {
-    provider: ProviderId::AmazonNova,
-};
-
 #[derive(Clone)]
 pub(crate) struct Prepared {
     pub(crate) completion: Completion,
     pub(crate) chat: ChatOperation,
+    pub(crate) shared: Arc<AnthropicRuntime>,
     pub(crate) index: usize,
 }
 impl fmt::Debug for Prepared {
@@ -41,9 +44,37 @@ impl fmt::Debug for Prepared {
             .finish_non_exhaustive()
     }
 }
-pub(super) fn rejected<E>(_: E) -> OperationError {
-    OperationError::Encode {
-        source: serde_json::Error::io(Error::other("Bedrock request preparation failed")),
+#[derive(thiserror::Error)]
+#[error("invalid Bedrock data")]
+struct Invalid<E>(#[source] E);
+impl<E> fmt::Debug for Invalid<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Invalid Bedrock data")
+    }
+}
+
+pub(super) fn rejected<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
+    let source = serde_json::Error::io(Error::other(Invalid(error)));
+    OperationError::Parameters {
+        source: ParameterError::Encode { source },
+    }
+}
+pub(super) fn malformed<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
+    let source = serde_json::Error::io(Error::other(Invalid(error)));
+    OperationError::Decode {
+        operation: "Bedrock chat",
+        source,
+    }
+}
+
+pub(super) fn classified<E: Cause + Send + Sync + 'static>(
+    status: Option<u16>,
+    error: E,
+) -> OperationError {
+    match status {
+        Some(401) => OperationError::MissingApiKey,
+        Some(408) => OperationError::Timeout,
+        Some(_) | None => rejected(error),
     }
 }
 pub(super) fn unavailable() -> OperationError {
@@ -73,19 +104,15 @@ impl Adapter for BedrockChat {
         let (shared, runtime, index) = deployment.bedrock()?;
         let mut input = parameters(chat, deployment, stream, *self)?;
         configure(shared, runtime, index, &mut input)?;
-        let completion =
-            compose(input, &runtime.globals, catalog).map_err(|error| OperationError::Encode {
-                source: serde_json::Error::io(Error::other(error)),
-            })?;
+        let mut completion = resolve(input, runtime, catalog)?;
         if *self == Self::Nova {
-            let mut effective = deployment.clone();
-            effective.api_key = completion.api_key;
-            effective.api_base = completion.api_base.unwrap_or_default();
-            return NOVA.prepare(request, &effective, catalog);
+            return nova::prepare(chat, deployment, &completion);
         }
+        mapping::validate(&mut completion, runtime, index)?;
         let prepared = Prepared {
             completion,
             chat: chat.clone(),
+            shared: deployment.anthropic.clone().ok_or_else(unavailable)?,
             index,
         };
         Ok(PreparedRequest::BedrockChat(BedrockChatPrepared(Box::new(
@@ -100,7 +127,7 @@ impl Adapter for BedrockChat {
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
         if *self == Self::Nova {
-            return NOVA.execute(client, prepared, deployment).await;
+            return OpenAi.execute(client, prepared, deployment).await;
         }
         let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
             return Err(unsupported());
@@ -114,11 +141,23 @@ impl Adapter for BedrockChat {
             index,
             chat: &inner.chat,
             call: &inner.completion,
-            drop: deployment.global_drop_params,
+            deployment,
         };
         let signed = wire::request(shared, &inputs).await?;
-        let request = wire::http(signed, deployment.timeout)?;
-        request.send(client, inner.completion.stream.0).await
+        let request = wire::http(signed.request, deployment.timeout)?;
+        let call = inputs.call;
+        let streaming = call.stream.0
+            && !should_fake_stream(Some(&call.model), Some(call.stream.0), signed.fake);
+        let mut upstream = request.send(client, streaming).await?;
+        if let Upstream::Buffered(raw) = &mut upstream
+            && raw.status < 400
+        {
+            let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
+            raw.body = reply::decode(&inputs, shared, raw, data, signed.plan.as_deref())
+                .boxed()
+                .await?;
+        }
+        Ok(upstream)
     }
 
     fn decode(
@@ -127,32 +166,33 @@ impl Adapter for BedrockChat {
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         if *self == Self::Nova {
-            return NOVA.decode(prepared, upstream);
+            return OpenAi.decode(prepared, upstream);
         }
         let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
             return Err(unsupported());
         };
-        match upstream {
-            Upstream::Streaming(stream)
-                if matches!(
-                    inner.completion.tag,
-                    Tag::OpenAi | Tag::RuntimeChatCompletions
-                ) =>
-            {
-                Ok(OperationResult::BedrockChat(BedrockChatResult(
-                    reply::frames(stream.body_stream()),
-                )))
+        let result = match upstream {
+            Upstream::Streaming(stream) => {
+                let status = stream.response.status().as_u16();
+                let headers = stream.response.headers().clone();
+                let head = StreamHead {
+                    status,
+                    headers,
+                    chunks: stream.body_stream(),
+                };
+                BedrockChatResult::Stream(frames::stream(inner, head)?)
             }
-            Upstream::Streaming(stream) => Ok(OperationResult::Stream(Box::new(stream))),
             Upstream::Buffered(reply) => {
-                let response = reply::buffered(inner, reply)?;
-                let result = response.for_client(inner.chat.request.model.as_deref());
-                Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-                    result,
-                ))))
+                let body = success(reply)?.body;
+                if inner.completion.stream.0 {
+                    BedrockChatResult::Stream(frames::fake(inner, &body)?)
+                } else {
+                    BedrockChatResult::Complete(body)
+                }
             }
-            Upstream::Anthropic(_) => Err(unsupported()),
-        }
+            Upstream::Anthropic(_) => return Err(unsupported()),
+        };
+        Ok(OperationResult::BedrockChat(result))
     }
 }
 
@@ -170,7 +210,7 @@ fn parameters(
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
         request_params: optional.clone(),
         additional_drop_params: policy.additional_drop_params,
-        model_id: None,
+        model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
         aws_region_name: None,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
@@ -203,37 +243,13 @@ fn parameters(
     })
 }
 
-fn catalog_entries(
-    runtime: &AnthropicRuntime,
-    plan: &mut BedrockPlanRequest,
-) -> Result<(), OperationError> {
-    let base = get_bedrock_base_model(&plan.model);
-    for model in [&base, &plan.model] {
-        for key in [
-            model.clone(),
-            format!("bedrock/{model}"),
-            format!("bedrock/converse/{model}"),
-        ] {
-            let Some(raw) = runtime.map.entries.get(&key) else {
-                continue;
-            };
-            let value: ParamValue = serde_json::from_str(raw.get()).map_err(rejected)?;
-            if let ParamValue::Mapping(fields) = &value
-                && matches!(fields.get("litellm_provider"), Some(ParamValue::Text(provider)) if provider == "bedrock_converse")
-            {
-                plan.converse_models.insert(model.clone());
-            }
-            plan.price_map.insert(key, value);
-        }
-    }
-    Ok(())
-}
 fn configure(
     shared: &AnthropicRuntime,
     runtime: &BedrockRuntime,
     index: usize,
     input: &mut Call,
 ) -> Result<(), OperationError> {
+    input.plan.request_metadata_owned = runtime.policy.is_some();
     let endpoints = &runtime.endpoints;
     input.plan.settings = BedrockAwsSettings {
         aws_region_name: endpoints.aws_region_name.clone(),
@@ -248,7 +264,7 @@ fn configure(
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }
-    catalog_entries(shared, &mut input.plan)
+    selection::catalog_entries(shared, &mut input.plan)
 }
 
 fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, OperationError> {
@@ -260,4 +276,25 @@ fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, O
         }
     }
     Ok(headers)
+}
+
+fn resolve(
+    input: Call,
+    runtime: &BedrockRuntime,
+    catalog: &CatalogCapabilities,
+) -> Result<Completion, OperationError> {
+    let mut plan = input.plan.clone();
+    let mut completion = compose(input, &runtime.globals, catalog).map_err(rejected)?;
+    if completion.route == BedrockRoute::ConverseLike {
+        plan.model.clone_from(&completion.model);
+        let (route, target) = runtime_route(&plan).map_err(rejected)?;
+        completion.tag = selection::select(&plan.model, route, catalog).map_err(rejected)?;
+        completion.target = Some(target);
+    }
+    for key in ["metadata", "litellm_metadata", "aws_bedrock_project_id"] {
+        if let Some(value) = completion.optional.shift_remove(key) {
+            completion.metadata.insert(key.to_owned(), value);
+        }
+    }
+    Ok(completion)
 }

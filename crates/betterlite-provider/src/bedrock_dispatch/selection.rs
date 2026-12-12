@@ -1,8 +1,14 @@
 use super::DispatchError;
+use super::gateway::rejected;
+use crate::{
+    anthropic_dispatch::gateway::runtime::AnthropicRuntime,
+    bedrock_dispatch_contract::BedrockPlanRequest, operation::OperationError,
+};
 use betterlite_bedrock::aws_endpoints::provider::{
     BedrockInvokeProvider as Family, invoke_provider,
 };
 use betterlite_bedrock::model_routes::BedrockRoute;
+use betterlite_bedrock::{mantle_inputs::region::split_region_prefix, model_routes::ParamValue};
 use betterlite_context::bedrock_config_selection::chat::{
     BedrockChatConfigTag as Tag, BedrockInvokeProvider as Invoke, BedrockRoute as Route,
 };
@@ -85,3 +91,31 @@ project!(route_fact, BedrockRoute => Route, Converse, Invoke, ClaudePlatform, Co
     Agent, Agentcore, AsyncInvoke, Openai, Mantle, ChatCompletions);
 project!(family_fact, Family => Invoke, Cohere, Anthropic, Mistral, Amazon, Meta, Llama,
     Ai21, Nova, DeepseekR1, Qwen3, Qwen2, Twelvelabs, Openai, Stability, Moonshot);
+
+pub(super) fn catalog_entries(
+    runtime: &AnthropicRuntime,
+    plan: &mut BedrockPlanRequest,
+) -> Result<(), OperationError> {
+    let base = get_bedrock_base_model(&plan.model);
+    let (_, mantle) = split_region_prefix(&plan.model);
+    for model in [&base, &plan.model] {
+        for key in [
+            model.clone(),
+            format!("bedrock/{model}"),
+            format!("bedrock_mantle/{mantle}"),
+            format!("bedrock/converse/{model}"),
+        ] {
+            let Some(raw) = runtime.map.entries.get(&key) else {
+                continue;
+            };
+            let value: ParamValue = serde_json::from_str(raw.get()).map_err(rejected)?;
+            if let ParamValue::Mapping(fields) = &value
+                && matches!(fields.get("litellm_provider"), Some(ParamValue::Text(provider)) if provider == "bedrock_converse")
+            {
+                plan.converse_models.insert(model.clone());
+            }
+            plan.price_map.insert(key, value);
+        }
+    }
+    Ok(())
+}

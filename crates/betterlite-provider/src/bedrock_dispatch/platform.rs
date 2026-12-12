@@ -1,11 +1,15 @@
-use super::gateway::{rejected, unavailable};
+use super::gateway::{classified, unavailable};
 use super::transform::{Environment, Inputs, claude};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
+use crate::prepared::body::convert;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::claude_invoke::request::ClaudeInvokeRequest;
 use betterlite_bedrock::claude_platform::{WorkspaceSources, chat};
+use betterlite_bedrock::claude_platform_inputs::{
+    OVERRIDE_PARAMS_KEY, body::resolve_unsupported_override,
+};
 use betterlite_models::decisions::Json;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
@@ -43,7 +47,7 @@ async fn validate<'env>(
         },
     )
     .await
-    .map_err(rejected)
+    .map_err(|error| classified(error.status_code(), error))
 }
 pub(super) async fn platform<'env>(
     input: &Inputs<'_>,
@@ -52,7 +56,20 @@ pub(super) async fn platform<'env>(
     catalogs: &CatalogSources<'env>,
     headers: &mut BTreeMap<String, String>,
 ) -> Result<IndexMap<String, Json>, OperationError> {
-    let template = claude(input, shared)?;
+    let mut template = claude(input, shared)?;
+    if !template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
+        let platform = &input.runtime.platform;
+        let configured = platform
+            .deployments
+            .get(input.index)
+            .and_then(|entry| entry.unsupported_params.as_ref())
+            .or(platform.litellm_settings.unsupported_params.as_ref());
+        if let Some(names) = resolve_unsupported_override(configured, None, true).names {
+            template
+                .litellm_params
+                .insert(OVERRIDE_PARAMS_KEY.to_owned(), convert(names)?);
+        }
+    }
     let validated = validate(input, &template, env, catalogs).await?;
     let transform = chat::ChatRequest {
         model: template.model,
@@ -71,7 +88,7 @@ pub(super) async fn platform<'env>(
         blocks: &RemoteFileBlocks {
             fetcher: &shared.fetcher,
         },
-        new_id: &shared.new_id,
+        new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
     };
     let mut sources = chat::ChatSources {
         environment: env,
@@ -80,7 +97,7 @@ pub(super) async fn platform<'env>(
     };
     let transformed = chat::transform_request(&transform, &mut sources)
         .await
-        .map_err(rejected)?;
+        .map_err(|error| classified(error.status_code(), error))?;
     headers.extend(transformed.prepared.headers.values);
     Ok(transformed.prepared.body)
 }

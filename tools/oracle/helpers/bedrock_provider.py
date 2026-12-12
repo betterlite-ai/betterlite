@@ -50,6 +50,19 @@ class Completion(Protocol):
 
 
 @runtime_checkable
+class PublicAPI(Protocol):
+    def completion(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, str]],
+        extra_headers: dict[str, str],
+        additional_drop_params: list[str],
+        **params: JsonValue | Legacy,
+    ) -> ModelResponse: ...
+
+
+@runtime_checkable
 class Handler(Protocol):
     completion: Completion
 
@@ -104,7 +117,8 @@ def run(input_value: Input) -> JsonValue:
     try:
         for handler in handlers:
             handler.completion = recorder.capture
-        litellm.completion(
+        api = TypeAdapter(PublicAPI, config=CONFIG).validate_python(litellm)
+        api.completion(
             model=f"{slug}/{model}",
             messages=[{"role": "user", "content": "hello"}],
             extra_headers={"x-merged": "value"},

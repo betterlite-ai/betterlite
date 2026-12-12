@@ -1,12 +1,19 @@
 kind: http_scenario
 name: chat-bedrock-provider-dispatch-http
 config: |
+  litellm_settings:
+    headers: {x-mantle-default: configured}
   model_list:
     - model_name: runtime-model
       litellm_params:
         model: bedrock/chat_completions/openai.gpt-oss-20b
         api_base: "{{upstream}}"
         api_key: oracle-bedrock
+    - model_name: mantle-model
+      litellm_params:
+        model: bedrock_mantle/openai.gpt-oss-20b
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-mantle
 env: {AWS_REGION_NAME: us-east-1}
 steps:
   - name: v1-chat
@@ -52,4 +59,31 @@ steps:
     compare:
       headers: [content-type]
       upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: mantle-header-fallback
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model: mantle-model
+        messages: [{role: user, content: Hello}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json, x-request-id: upstream-1}
+        body:
+          id: chatcmpl-runtime
+          object: chat.completion
+          created: 1700000000
+          model: openai.gpt-oss-20b
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello, refusal: null}
+              finish_reason: stop
+              logprobs: null
+          usage: {prompt_tokens: 4, completion_tokens: 1, total_tokens: 5}
+    compare:
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [authorization, content-type, x-mantle-default]
       ignore: []

@@ -11,7 +11,7 @@ use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as 
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn catalog() -> CatalogCapabilities {
@@ -115,20 +115,13 @@ fn native() {
 fn mantle() {
     let mut input = call("gpt");
     input.provider = BedrockChat::Mantle;
-    let mut globals = Globals {
-        api_base: Some("global".to_owned()),
-        api_key: Some(SecretString::from("global")),
-        nova_key: None,
-        headers: BTreeMap::new(),
-        prompts: ParamMap::new(),
-        environment: BTreeMap::new(),
-    };
+    let mut globals = Globals::default();
+    globals.api_base = Some("global".to_owned());
+    globals.api_key = Some(SecretString::from("global"));
     globals
         .headers
         .insert("x-test".to_owned(), "default".to_owned());
-    globals
-        .environment
-        .insert("BEDROCK_MANTLE_API_BASE".to_owned(), "env".to_owned());
+    globals.mantle.api_base = Some("env".to_owned());
     let out = compose(input.clone(), &globals, &catalog()).unwrap();
     assert_eq!(out.api_base, globals.api_base);
     assert_eq!(out.headers, globals.headers);
@@ -148,17 +141,9 @@ fn nova() {
     input
         .headers
         .insert("header".to_owned(), "caller".to_owned());
-    let mut globals = Globals {
-        api_key: Some(SecretString::from("global")),
-        api_base: None,
-        nova_key: None,
-        headers: BTreeMap::new(),
-        prompts: ParamMap::new(),
-        environment: BTreeMap::new(),
-    };
-    globals
-        .environment
-        .insert("AMAZON_NOVA_API_KEY".to_owned(), "env".to_owned());
+    let mut globals = Globals::default();
+    globals.api_key = Some(SecretString::from("global"));
+    globals.nova.api_key_environment = Some(SecretString::from("env"));
     let out = compose(input.clone(), &globals, &catalog()).unwrap();
     assert_eq!(
         out.api_base.as_deref(),
@@ -166,7 +151,7 @@ fn nova() {
     );
     assert_eq!(out.api_key.unwrap().expose_secret(), "env");
     assert!(out.headers.is_empty());
-    globals.nova_key = Some(SecretString::from("nova"));
+    globals.nova.amazon_nova_api_key = Some(SecretString::from("nova"));
     let direct = compose(input, &globals, &catalog()).unwrap();
     assert_eq!(direct.api_key.unwrap().expose_secret(), "nova");
 }
@@ -280,4 +265,5 @@ fn bedrock_provider_secret_safe_failure() {
 mod bindings;
 mod execution;
 mod families;
+mod replies;
 mod requests;

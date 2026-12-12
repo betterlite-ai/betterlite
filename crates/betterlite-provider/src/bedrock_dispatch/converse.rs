@@ -1,11 +1,23 @@
-use super::gateway::{rejected, unavailable};
-use super::transform::{Environment, Inputs};
-use super::wire::http;
+use super::gateway::{classified, malformed, unavailable};
+use super::transform::{Environment, Inputs, call_settings};
+use super::wire::{Signed, signing};
+use betterlite_bedrock::{
+    converse_call::{
+        ConverseOutput, PendingCall, buffered::BufferedTail, error::ConverseCallError, finish,
+        prepare::CallPlan,
+    },
+    converse_usage::transform::ReasoningTokenCounter,
+};
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_prompts::message_content::Message;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use std::convert::Infallible;
+
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
-use crate::prepared::{Upstream, body::convert};
+use crate::prepared::body::convert;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_bedrock::agentcore_stream::{UuidV4, adapter::header_pairs};
+use betterlite_bedrock::agentcore_stream::adapter::header_pairs;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::converse_call::{
     ConverseAssembly, ConverseCall, ConverseDeps, ConverseEnvironment, converse_call,
@@ -16,7 +28,8 @@ use betterlite_bedrock::converse_response::wire::ModelResponse;
 use betterlite_bedrock::credentials::{
     CredentialSource, chain::AwsCredentialChain, error::CredentialError,
 };
-use betterlite_bedrock::invoke_events::DecoderClock;
+use betterlite_http::{error::HttpError, proxy::transport_error::TransportError};
+
 use betterlite_bedrock::rerank::transport::{
     RerankHttpReply, RerankHttpRequest, RerankTransport, TransferError,
 };
@@ -29,14 +42,16 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_openai::compatible_wire::system_clock;
+
 use betterlite_prompts::arguments::json::Object;
 use futures_util::FutureExt as _;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
-use uuid::Uuid;
+use std::time::Duration;
 
-struct Identity<'runtime>(&'runtime AwsCredentialChain, &'runtime AwsSettings);
+pub(super) struct Identity<'runtime>(
+    pub(super) &'runtime AwsCredentialChain,
+    pub(super) &'runtime AwsSettings,
+);
 impl CredentialSource for Identity<'_> {
     async fn resolve(
         &self,
@@ -79,20 +94,27 @@ impl ConverseClientFactory for Gateway<'_> {
 struct Buffered(ProxiedClient);
 impl RerankTransport for Buffered {
     async fn post(&self, request: RerankHttpRequest) -> Result<RerankHttpReply, TransferError> {
-        let signed = AwsSignedRequest {
-            method: "POST".to_owned(),
-            url: request.url,
-            headers: request.headers,
-            body: request.body,
-        };
-        let chat = http(
-            signed,
-            request.timeout.unwrap_or(self.0.limits.read_timeout),
-        )
-        .map_err(transfer)?;
-        let Upstream::Buffered(reply) = chat.send(&self.0, false).await.map_err(transfer)? else {
-            return Err(TransferError::Timeout);
-        };
+        let mut builder = self
+            .0
+            .client
+            .post(request.url)
+            .body(request.body)
+            .timeout(request.timeout.unwrap_or(self.0.limits.read_timeout));
+        for (name, value) in request.headers {
+            builder = builder.header(name, value);
+        }
+        let outbound = builder.build().map_err(TransportError::Build)?;
+        let reply = self
+            .0
+            .execute_buffered(outbound, self.0.limits.body_bytes)
+            .await
+            .map_err(|error| {
+                if matches!(error, HttpError::Timeout) {
+                    TransferError::Timeout
+                } else {
+                    TransferError::Failed(TransportError::Rejected(error))
+                }
+            })?;
         Ok(RerankHttpReply {
             status: reply.status,
             headers: header_pairs(&reply.headers),
@@ -107,41 +129,60 @@ impl RerankTransport for Buffered {
         self.post(request).await
     }
 }
-fn transfer(error: OperationError) -> TransferError {
-    if let OperationError::Http { source } = error {
-        TransferError::Failed(source)
-    } else {
-        TransferError::Timeout
-    }
-}
-
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>(
     input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>,
     catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>,
-) -> Result<AwsSignedRequest, OperationError> {
+) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
-    let endpoints = &runtime.endpoints; let now = SystemTime::now();
+    let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
         credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
-        supplied_buffered: None, supplied_stream: None, ids: Arc::new(UuidV4),
-        clock: DecoderClock { next_id: Uuid::new_v4, now: system_clock },
+        supplied_buffered: None, supplied_stream: None, ids: Arc::new(sources),
+        clock: sources.clock,
         redactor: &shared.redactor, betas: &betas, now,
     };
     let call = input.call;
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
-    let mut params = Object::new();
+    let messages:Vec<_>=convert(&input.chat.request.messages)?;
+    let mut request=call_input(input, settings,&messages,&headers)?;
+    let assembly = ConverseAssembly {
+        environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
+        media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
+    };
+    let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;
+    let signed=gateway.signed.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or_else(unavailable)?;
+    Ok(Signed{request:signed,plan:Some(Box::new(plan)),fake:call.optional.get("fake_stream").map(convert).transpose()?})
+}
+fn failure(error: ConverseCallError) -> OperationError {
+    if let ConverseCallError::Signing(source) = error {
+        return signing(source);
+    }
+    classified(error.status(), error)
+}
+
+#[rustfmt::skip]
+fn call_input<'a>(input:&'a Inputs<'_>, settings:ConverseSettings<'a>,messages:&'a [Message],headers:&'a [(String,String)])->Result<ConverseCall<'a>,OperationError>{
+    let call=input.call;
+    let runtime=input.runtime;
+    let sources=runtime.sources;
+    let now=(sources.now)();
+    let endpoints=&runtime.endpoints;
+    let aws=runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
-    let mut request = ConverseCall {
-        model: &call.model, messages: &convert::<_, Vec<_>>(&input.chat.request.messages)?,
-        optional_params: call.optional.clone(), litellm_params: params,
-        extra_headers: Some(&headers),
+    let mut optional_params=call.optional.clone();
+    if let Some(region)=&aws.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
+    Ok(ConverseCall {
+        model: &call.model, messages,
+        optional_params, litellm_params: params,
+        extra_headers: Some(headers),
         api_base: call.api_base.as_deref(), api_key: call.api_key.as_ref(), timeout: None,
         acompletion: true, control: input.chat.control, skip_pre_call_logging: false, settings, now,
         model_response: ModelResponse {
-            id: (shared.new_id)(), created: system_clock(), model: call.model.clone(),
+            id: format!("chatcmpl-{}",(sources.clock.next_id)()), created: (sources.clock.now)(), model: call.model.clone(),
             object: "chat.completion".to_owned(), system_fingerprint: None, choices: Vec::new(),
             usage: None, service_tier: None, trace: None,
         },
@@ -150,11 +191,25 @@ pub(super) async fn prepare<'env>(
             region: endpoints.aws_region.as_deref(), session_region: endpoints.session_region.as_deref(),
             runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.as_deref(), bearer_token: aws.bearer_token.as_ref(),
         },
-    };
-    let assembly = ConverseAssembly {
-        environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
-        media: ConverseMedia { remote: &runtime.remote, new_id: &shared.new_id },
-    };
-    converse_call(&mut request, &deps, assembly).await.map_err(rejected)?;
-    gateway.signed.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or_else(unavailable)
+    })
+}
+
+struct Estimate(CollectedCounter);
+impl ReasoningTokenCounter for Estimate {
+    type Failure = Infallible;
+    fn count_reasoning_tokens(&self, text: &str) -> Result<i64, Infallible> {
+        Ok(self.0.count_reasoning_tokens(text).unwrap_or_else(|error| {
+            tracing::warn!(%error,"Bedrock reasoning token estimate unavailable");
+            0
+        }))
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn response(input:&Inputs<'_>,shared:&AnthropicRuntime,plan:&CallPlan,reply:RerankHttpReply,log:LogContext<'_, '_>)->Result<ModelResponse,OperationError>{
+    let call=call_input(input,call_settings(input,shared),&[],&[])?;
+    let counter=Estimate(CollectedCounter{engine:shared.engine.clone()});
+    let tail=BufferedTail{now:call.now,ids:&input.runtime.sources,counter:&counter,log};
+    let ConverseOutput::Reply(result)=finish(&call,plan,PendingCall::Reply(reply),tail).map_err(malformed)? else{return Err(unavailable());};
+    Ok(result.response)
 }

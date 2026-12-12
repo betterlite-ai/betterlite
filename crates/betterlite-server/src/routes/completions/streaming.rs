@@ -1,3 +1,4 @@
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
@@ -191,6 +192,10 @@ pub(super) async fn buffered(
     let (result, headers, time) = answered;
     let (completion, recovered) = if let OperationResult::OutputLimit { sent } = &result {
         recovered_completion(calls, sent, headers, request.model.as_deref()).await?
+    } else if let OperationResult::BedrockChat(BedrockChatResult::Complete(body)) = result {
+        let chat = serde_json::from_slice(&body)
+            .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+        (ChatCompletion::OpenAi(Box::new(chat)), headers)
     } else {
         let OperationResult::Chat(completion) = result else {
             return Err(chat_call_failure(CallError::Mismatched, calls));
@@ -222,20 +227,12 @@ pub(super) async fn streamed(
     control: ControlOptions,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
-    let (result, headers) = provider_stream(
-        &calls.state.executor,
-        &call.deployment,
-        chat,
-        control,
-        StreamRoute {
-            usage: StreamUsage::Text,
-            anthropic: calls.state.anthropic_runtime.runtime.as_ref().ok(),
-            regional: None,
-            self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
-            subscription: Some(&calls.state.subscription_runtime),
-            azure: &calls.state.azure_runtime.composition,
-        },
-    )
+    #[rustfmt::skip]
+    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,
+        self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),
+        azure:&calls.state.azure_runtime.composition};
+    #[rustfmt::skip]
+    let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
     .map_err(|error| chat_call_failure(error, calls))?;
     if let OperationResult::OutputLimit { sent } = &result {
@@ -243,9 +240,9 @@ pub(super) async fn streamed(
     }
     let usage = include_usage(call.request);
     let model = call.request.model.as_deref();
-    if let OperationResult::BedrockChat(frames) = result {
+    if let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = result {
         #[rustfmt::skip]
-        let chunks = ChatChunks { bytes: frames.0, parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Chat(usage) };
+        let chunks = ChatChunks { bytes: frames, parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Chat(usage) };
         return Ok(frames_answer(chunks, headers, started.elapsed()));
     }
     let OperationResult::Stream(stream) = result else {

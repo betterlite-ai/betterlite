@@ -1,3 +1,4 @@
+use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -76,6 +77,7 @@ pub struct RequestFlags {
     pub disable_add_prefix_to_prompt: bool,
 }
 pub struct AnthropicRuntime {
+    pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
@@ -113,14 +115,13 @@ impl fmt::Debug for AnthropicRuntime {
 }
 
 impl AnthropicRuntime {
-    pub(crate) async fn bedrock_payload(
-        &self,
-        inputs: &Inputs<'_>,
-    ) -> Result<Payload, OperationError> {
+    #[rustfmt::skip]
+    pub(crate) async fn bedrock_payload(&self, inputs:&Inputs<'_>)->Result<Payload,OperationError>{
         let resolution = context::resolution(self);
         let mut keys = ModelCostKeys::default();
+        let catalogs = context::catalogs(self);
         let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
-        assemble(inputs, self, &mut capabilities, &context::catalogs(self)).await
+        assemble(inputs, self, &mut capabilities, &catalogs).await
     }
 
     pub fn new(
@@ -132,6 +133,7 @@ impl AnthropicRuntime {
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
+            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
@@ -276,6 +278,8 @@ mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
+    #[error(transparent)]
+    Count(#[from] CountError),
     #[error(transparent)]
     CostMap(#[from] ModelCostMapError),
     #[error(transparent)]

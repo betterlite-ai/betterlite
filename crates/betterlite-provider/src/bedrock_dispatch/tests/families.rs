@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use super::super::mapping::{family_names, map_family};
 use super::{Globals, Tag, call, catalog, compose};
+use betterlite_anthropic::anthropic_capability_catalog::DropParams;
+use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use rstest::rstest;
 
 #[rstest]
@@ -30,4 +33,28 @@ fn unavailable_invoke(#[case] model: &str) {
         error.to_string(),
         "no Bedrock invoke config is installed for 'moonshot'"
     );
+}
+
+#[rstest]
+#[case::generic(Tag::Invoke, "max_completion_tokens", "max_tokens", false)]
+#[case::pegasus(Tag::TwelveLabs, "max_completion_tokens", "maxOutputTokens", true)]
+#[case::llama(Tag::Llama, "max_tokens", "max_gen_len", true)]
+#[case::titan(Tag::Titan, "max_tokens", "maxTokenCount", true)]
+fn token_limit(
+    #[case] tag: Tag,
+    #[case] source: &str,
+    #[case] destination: &str,
+    #[case] temperature: bool,
+) {
+    let names = family_names(tag);
+    assert!(names.contains(&source));
+    assert_eq!(names.contains(&"temperature"), temperature);
+    let value = ParamValue::Number(serde_json::Number::from(7_u32));
+    let requested = ParamMap::from([(source.to_owned(), value.clone())]);
+    let drop_flags = DropParams {
+        global: false,
+        call: false,
+    };
+    let mapped = map_family(tag, "test", requested, ParamMap::new(), drop_flags).unwrap();
+    assert_eq!(mapped, ParamMap::from([(destination.to_owned(), value)]));
 }

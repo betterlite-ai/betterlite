@@ -1,7 +1,10 @@
 mod converse;
+mod frames;
 use betterlite_bedrock::agentcore_stream::transport::Chunks;
 pub(crate) mod gateway;
 pub mod legacy;
+mod mapping;
+mod nova;
 mod platform;
 mod reply;
 pub mod runtime;
@@ -22,6 +25,7 @@ use betterlite_bedrock::mantle_settings::messages::MantleMessagesConfig;
 use betterlite_bedrock::messages::config::MessagesConfig;
 use betterlite_bedrock::model_routes::{self, BedrockRoute, ParamMap, has_route_prefix};
 use betterlite_bedrock::nova_chat::direct::DEFAULT_API_BASE;
+use betterlite_config::sections::{bedrock_mantle_inputs, bedrock_nova_chat};
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_context::bedrock_config_selection::messages::{
     BedrockMessagesConfigTag as NativeTag, ExplicitRoute, select_bedrock_messages_config,
@@ -35,7 +39,10 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BedrockChatRequest;
-pub struct BedrockChatResult(pub Chunks);
+pub enum BedrockChatResult {
+    Stream(Chunks),
+    Complete(Vec<u8>),
+}
 #[derive(Clone, Debug)]
 pub struct BedrockChatPrepared(Box<gateway::Prepared>);
 
@@ -77,10 +84,10 @@ pub struct Call {
 pub struct Globals {
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
-    pub nova_key: Option<SecretString>,
+    pub nova: bedrock_nova_chat::Settings,
+    pub mantle: bedrock_mantle_inputs::Settings,
     pub headers: BTreeMap<String, String>,
     pub prompts: ParamMap,
-    pub environment: BTreeMap<String, String>,
 }
 
 // A bool in the completion record; the newtype keeps clippy's struct_excessive_bools off the three switches
@@ -99,6 +106,7 @@ pub struct Completion {
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub optional: ParamMap,
+    pub metadata: ParamMap,
     pub stream: CompletionFlag,
     pub target: Option<BedrockPrepared>,
     pub price_map: ParamMap,
@@ -151,6 +159,7 @@ pub fn compose(
         api_base: input.plan.api_base,
         api_key: input.api_key,
         optional: input.optional,
+        metadata: ParamMap::new(),
         stream: CompletionFlag(input.stream),
     })
 }
@@ -187,18 +196,12 @@ fn mantle(input: &mut Call, globals: &Globals) -> Result<(), DispatchError> {
         .api_base
         .take()
         .or_else(|| globals.api_base.clone())
-        .or_else(|| globals.environment.get("BEDROCK_MANTLE_API_BASE").cloned());
+        .or_else(|| globals.mantle.api_base.clone());
     input.api_key = input
         .api_key
         .take()
         .or_else(|| globals.api_key.clone())
-        .or_else(|| {
-            globals
-                .environment
-                .get("BEDROCK_MANTLE_API_KEY")
-                .cloned()
-                .map(SecretString::from)
-        });
+        .or_else(|| globals.mantle.api_key.clone());
     if input.headers.is_empty() {
         input.headers.clone_from(&globals.headers);
     }
@@ -214,19 +217,12 @@ fn nova(input: &mut Call, globals: &Globals) {
         .api_base
         .take()
         .or_else(|| globals.api_base.clone())
-        .or_else(|| globals.environment.get("AMAZON_NOVA_API_BASE").cloned())
+        .or_else(|| globals.nova.api_base_environment.clone())
         .or_else(|| Some(DEFAULT_API_BASE.to_owned()));
     input.api_key = input
         .api_key
         .take()
-        .or_else(|| globals.nova_key.clone())
-        .or_else(|| {
-            globals
-                .environment
-                .get("AMAZON_NOVA_API_KEY")
-                .cloned()
-                .map(SecretString::from)
-        })
+        .or_else(|| globals.nova.api_key())
         .or_else(|| globals.api_key.clone());
     input.headers.clear();
 }

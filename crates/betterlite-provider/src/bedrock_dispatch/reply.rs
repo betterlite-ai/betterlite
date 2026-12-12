@@ -1,110 +1,136 @@
-use super::gateway::{Prepared, rejected};
-use crate::operation::{OperationError, success};
-use crate::prepared::body::{convert, parse};
-use betterlite_bedrock::agentcore_stream::{UuidV4, transport::Chunks};
-use betterlite_bedrock::converse_response::{
-    decode_converse_reply,
-    message::convert_message,
-    request::ReplyRequest,
-    wire::{Choice, ModelResponse},
+use super::{converse, gateway::malformed, transform::Inputs};
+use crate::{
+    anthropic_dispatch::gateway::{logging, reply::AnthropicReply, runtime::AnthropicRuntime},
+    operation::OperationError,
+    prepared::body::convert,
 };
-use betterlite_bedrock::converse_usage::{
-    transform::usage_from_batch_output, wire::ConverseTokenUsage,
+use betterlite_anthropic::response::{self, ResponseRequest, wire::ResponseEnvelope};
+use betterlite_bedrock::{
+    agentcore_response::transform::{RawResponse, transform_agentcore_response},
+    agentcore_stream::adapter::header_pairs,
+    converse_call::prepare::CallPlan,
+    invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
+    qwen_deepseek::{
+        QwenProjection,
+        reply::{Choice, Message, Reply, Usage},
+        transform_qwen_response,
+    },
+    reasoning_stream::buffered::{self, ReplyInput},
+    rerank::transport::RerankHttpReply,
 };
-use betterlite_bedrock::openai_invoke::stream::{ResponseStream, StreamInput};
-use betterlite_bedrock::reasoning_stream::stream::StreamingHandler;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_logging::logging_pre_post::args::RawBody;
-use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::chat_choices::stream::chunk_parser;
-use betterlite_openai::compatible_wire::system_clock;
-use betterlite_openai::stream::SseParser;
-use futures_util::{StreamExt as _, stream};
+use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
+use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
+use betterlite_openai::{
+    chat::response::ChatResponse,
+    compatible_wire::{self, LogInput, ReplyOptions},
+};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
-use std::future::ready;
-use uuid::Uuid;
+use std::time::UNIX_EPOCH;
 
-pub(super) fn buffered(
-    inner: &Prepared,
-    reply: UpstreamResponse,
-) -> Result<ChatResponse, OperationError> {
-    let call = &inner.completion;
-    if call.tag != Tag::Converse {
-        return parse(reply, "chat");
+type Fields = IndexMap<String, Json>;
+
+#[rustfmt::skip]
+pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,plan:Option<&CallPlan>)->Result<Vec<u8>,OperationError>{
+    let sources=input.runtime.sources;
+    let clock=sources.clock;
+    let id=format!("chatcmpl-{}",(clock.next_id)());
+    let now=DateTime::<Utc>::from((sources.now)()).fixed_offset();
+    let model=&input.call.model;
+    let (mut state,env)=logging::state(&logging::TracingSink,&shared.redactor,model,&id,now).map_err(malformed)?;
+    let log=LogContext{state:&mut state,env:&env};
+    let headers=header_pairs(&raw.headers);
+    let mut fields:Fields=if let Some(plan)=plan{
+        let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
+        convert(converse::response(input,shared,plan,reply,log)?)?
+    }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
+        compatible(input,raw,data,log)?
+    }else{
+        let message=Message{role:"assistant".to_owned(),content:None,tool_calls:None,provider_specific_fields:None};
+        let choice=Choice{index:0,message,finish_reason:Some("stop".to_owned()),provider_specific_fields:None};
+        let seed=Reply{id,object:"chat.completion".to_owned(),created:u64::try_from((clock.now)()).map_err(malformed)?,model:model.clone(),choices:vec![choice],usage:Some(Usage::default())};
+        let request=Native{input,shared,raw,data,headers};
+        request.decode(seed,log).await?
+    };
+    if let Some(alias)=&input.chat.request.model{
+        fields.insert("model".to_owned(),Json::Text(alias.clone()));
     }
-    let checked = success(reply)?;
-    let response = decode_converse_reply(&checked.body).map_err(rejected)?;
-    let request = ReplyRequest {
-        model: &call.model,
-        messages: &convert(&inner.chat.request.messages)?,
-        data: RawBody::default(),
-        json_mode: None,
-        optional: &convert(&call.optional)?,
-        tool_name_mappings: &IndexMap::new(),
-    };
-    let converted = convert_message(&response, &request, &UuidV4).map_err(rejected)?;
-    let usage =
-        ConverseTokenUsage::decode(response.usage().map_err(rejected)?).map_err(rejected)?;
-    let choice = Choice {
-        index: 0,
-        finish_reason: converted.finish_reason,
-        message: converted.message,
-    };
-    convert(ModelResponse {
-        id: format!("chatcmpl-{}", Uuid::new_v4()),
-        created: system_clock(),
-        model: call.model.clone(),
-        object: "chat.completion".to_owned(),
-        system_fingerprint: None,
-        choices: vec![choice],
-        usage: Some(usage_from_batch_output(&usage).map_err(rejected)?),
-        service_tier: None,
-        trace: None,
-    })
+    serde_json::to_vec(&fields).map_err(malformed)
 }
 
-pub(super) fn frames(chunks: Chunks) -> Chunks {
-    let response = ResponseStream::from(StreamInput {
-        stream: chunks,
-        sync_stream: false,
-        json_mode: None,
-    });
-    let mut handler = response.handler;
-    let mut parser = SseParser::default();
-    response
-        .input
-        .stream
-        .map(Some)
-        .chain(stream::once(ready(None)))
-        .map(move |next| {
-            let events = match next {
-                Some(bytes) => parser
-                    .push(&bytes?)
-                    .map_err(|_source| HttpError::TooLarge { limit: 0x0010_0000 })?,
-                None => parser.finish(),
-            };
-            encode(&mut handler, events)
-        })
-        .filter(|result| ready(!matches!(result,Ok(bytes) if bytes.is_empty())))
-        .boxed()
-}
-
-fn encode(handler: &mut StreamingHandler, events: Vec<Vec<u8>>) -> Result<Vec<u8>, HttpError> {
-    let mut bytes = Vec::new();
-    for event in events {
-        bytes.extend_from_slice(b"data: ");
-        if event == b"[DONE]" {
-            bytes.extend_from_slice(&event);
-        } else {
-            let raw = serde_json::from_slice(&event).map_err(|_source| HttpError::Timeout)?;
-            let mut chunk = chunk_parser(&raw, Uuid::new_v4, system_clock)
-                .map_err(|_source| HttpError::Timeout)?;
-            handler.chunk_parser(&mut chunk);
-            serde_json::to_writer(&mut bytes, &chunk).map_err(|_source| HttpError::Timeout)?;
+#[rustfmt::skip]
+fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
+    let clock=input.runtime.sources.clock;
+    let options=ReplyOptions{json_mode:false,provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
+    let args=LogInput{messages:convert(&input.chat.request.messages)?,data:RawBody::Object(data)};
+    if input.call.target.is_none(){
+        let reply=compatible_wire::transform_response(&raw.body,&options,log.state,log.env,args).map_err(malformed)?;
+        return convert(reply.response.for_client(None));
+    }
+    let request=ReplyInput{options,provider_headers:&header_pairs(&raw.headers).into_iter().collect(),existing_additional_headers:&AdditionalHeaders::default()};
+    let result=buffered::transform_response(&raw.body,log.state,log.env,args,&request).map_err(malformed)?;
+    let mut fields:Fields=convert(result.response.for_client(None))?;
+    if let Some(Json::List(choices))=fields.get_mut("choices"){
+        for (choice,source) in choices.iter_mut().zip(result.choices){
+            if let Some(text)=source.reasoning_content && let Json::Object(item)=choice && let Some(Json::Object(message))=item.get_mut("message"){
+                message.insert("reasoning_content".to_owned(),Json::Text(text));
+            }
         }
-        bytes.extend_from_slice(b"\n\n");
     }
-    Ok(bytes)
+    Ok(fields)
+}
+
+struct Native<'a> {
+    input: &'a Inputs<'a>,
+    shared: &'a AnthropicRuntime,
+    raw: &'a UpstreamResponse,
+    data: Fields,
+    headers: Vec<(String, String)>,
+}
+
+impl Native<'_> {
+    #[rustfmt::skip]
+    async fn decode(&self,seed:Reply,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
+        let call=self.input.call;
+        let sources=self.input.runtime.sources;
+        let messages=&self.input.chat.request.messages;
+        let counted:Vec<_>=convert(messages)?;
+        let model=&call.model;
+        let status=self.raw.status;
+        if call.tag==Tag::AgentCore{
+            let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
+            let mut answer:ChatResponse=convert(seed)?;
+            transform_agentcore_response(model,&raw,&counted,&mut answer,&self.shared.counter).await.map_err(malformed)?;
+            return convert(answer);
+        }
+        let counter=CollectedCounter{engine:self.shared.engine.clone()};
+        let optional_params=&convert(&call.optional)?;
+        let litellm_params=&convert(&call.metadata)?;
+        let request_data=&self.data;
+        let disable_add_prefix_to_prompt=self.shared.request_flags.disable_add_prefix_to_prompt;
+        let body=&self.raw.body;
+        if matches!(call.tag,Tag::ClaudePlatform|Tag::Mantle){
+            let mut answer=ResponseEnvelope::new(seed.id);
+            let raw=response::RawResponse{status,headers:&self.raw.headers,body};
+            let request=ResponseRequest{messages:&convert::<_,Vec<_>>(messages)?,optional_params,litellm_params,request_data,json_mode:None,now:(sources.clock.now)(),disable_add_prefix_to_prompt};
+            response::transform_response(&mut answer,&raw,&request,log,&counter).map_err(malformed)?;
+            return convert(AnthropicReply::new(&answer,None));
+        }
+        let raw=RawInvokeReply{status,headers:&self.headers,body};
+        let now=(sources.now)().duration_since(UNIX_EPOCH).map_err(malformed)?.as_secs_f64();
+        let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&counted,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:None,disable_add_prefix_to_prompt,now,ids:&sources,log};
+        if matches!(call.tag,Tag::Qwen2|Tag::Qwen3){
+            let projection=if call.tag==Tag::Qwen2{QwenProjection::Qwen2}else{QwenProjection::Qwen3};
+            return convert(transform_qwen_response(projection,args,&raw,seed).map_err(malformed)?);
+        }
+        match decode_invoke_reply(args,&raw,convert(seed)?,&counter,&counter).await.map_err(malformed)?{
+            InvokeReply::Chat(chat)=>convert(chat.for_client(None)),
+            InvokeReply::Anthropic(answer)=>convert(AnthropicReply::new(&answer,None)),
+            InvokeReply::Nova(answer)=>convert(answer),
+            InvokeReply::Pegasus(answer)=>convert(answer),
+        }
+    }
 }
