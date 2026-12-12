@@ -180,11 +180,10 @@ impl ChatCall for ChatCalls {
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
+        #[rustfmt::skip]
+        let body = if let OperationResult::BedrockChat(stream) = result { stream.0 } else { relayed_stream(result)? };
         Ok(ChatStreamAnswer {
-            body: match result {
-                OperationResult::BedrockChat(stream) => stream.0,
-                other => relayed_stream(other)?,
-            },
+            body,
             upstream_headers,
             upstream_time,
         })
