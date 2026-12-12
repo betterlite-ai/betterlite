@@ -219,33 +219,59 @@ fn normalizes_one_connection_and_closes_at_the_cache_bound() {
     ));
 }
 
-#[test]
-fn native_file_batch_and_model_plans() {
-    let config: Config = ConfigLoader {
+#[tokio::test]
+async fn native_file_batch_and_model_plans() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load("{}")
     .unwrap();
-    for (slug, job) in [("xai", "/v1/batches/j"), ("mistral", "/v1/batch/jobs/j")] {
-        let dispatch = gateway(slug);
-        for (resource, path) in [(Read::File("f"), "/v1/files/f"), (Read::Batch("j"), job)] {
-            let request = dispatch.native_read("id", resource, &config).unwrap();
-            assert_eq!(request.url.path(), path);
-            assert_eq!(request.url.host_str(), Some("127.0.0.1"));
-            assert_eq!(
-                request.headers.get("authorization").unwrap(),
-                "Bearer configured-key"
-            );
-            assert!(request.headers.get("authorization").unwrap().is_sensitive());
-            assert_eq!(request.deadline, Duration::from_secs(8));
-        }
-    }
-    let models = gateway("xai")
-        .native_read("id", Read::Models, &config)
+    for (slug, read, path) in [
+        ("xai", Read::Models, "/v1/models"),
+        ("xai", Read::File(FilesTarget::Collection), "/v1/files"),
+        ("mistral", Read::File(FilesTarget::Collection), "/v1/files"),
+        ("xai", Read::Batch("j"), "/v1/batches/j"),
+        ("mistral", Read::Batch("j"), "/v1/batch/jobs/j"),
+        (
+            "mistral",
+            Read::File(FilesTarget::Content("f")),
+            "/v1/files/f/content",
+        ),
+        (
+            "xai",
+            Read::File(FilesTarget::Content("f")),
+            "/v1/files/f/content",
+        ),
+    ] {
+        let server = serve(
+            reply("200 OK", &[("x-request-id", "fixed")], "bytes"),
+            Duration::ZERO,
+        )
         .unwrap();
-    assert_eq!(models.url.path(), "/v1/models");
+        let mut entry = deployment("id", Duration::from_secs(8));
+        entry.litellm_model = format!("{slug}/up");
+        entry.api_base = format!("http://{}/v1", server.address);
+        let dispatch = Dispatch::new(
+            vec![entry],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let response = dispatch
+            .read_resource("id", read, &config, &client)
+            .await
+            .unwrap();
+        assert_eq!(response.body, b"bytes");
+        assert_eq!(response.headers.get("x-request-id").unwrap(), "fixed");
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer configured-key"));
+        assert!(sent.line.starts_with(&format!("GET {path} ")));
+    }
     assert!(matches!(
-        gateway("mistral").native_read("id", Read::Models, &config),
+        gateway("mistral")
+            .read_resource("id", Read::Models, &config, &client)
+            .await,
         Err(NativeError::Unsupported)
     ));
 }
@@ -327,7 +353,7 @@ async fn dispatch_reads_the_requested_native_resource() {
             Arc::new(RecordingLog::new(Trace::default())),
         );
         let answer = dispatch
-            .read_resource("id", Read::File("f"), &config, &client)
+            .read_resource("id", Read::File(FilesTarget::File("f")), &config, &client)
             .await
             .unwrap();
         assert_eq!(answer.status, 200);
@@ -406,5 +432,93 @@ async fn fim_returns_native_status() {
         assert!(error.error_type.is_none());
         assert!(error.param.is_none());
         server.finish().unwrap();
+    }
+}
+
+use betterlite_openai::api::batch_records::CreateBatchRequest;
+
+#[tokio::test]
+async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let limits = WireDecodeLimits {
+        max_json_bytes: 1024,
+        max_items: 128,
+        max_event_bytes: 64,
+    };
+    assert!(matches!(
+        gateway("mistral").xai_batches("id", &config, client.clone(), limits),
+        Err(NativeError::Unsupported)
+    ));
+    let batch = r#"{"batch_id":"batch_a"}"#;
+    let page = r#"{"batches":[{"batch_id":"batch_a"}]}"#;
+    let content = r#"{"results":[{"batch_request_id":"b","batch_result":{"error":{"code":400,"message":"invalid"}}}]}"#;
+    for (path, wire) in [
+        ("POST /v1/batches ", batch),
+        ("GET /v1/batches/batch_a ", batch),
+        ("POST /v1/batches/batch_a:cancel ", batch),
+        ("GET /v1/batches?limit=2 ", page),
+        ("GET /v1/batches/batch_a/results?limit=1000 ", content),
+    ] {
+        let server = serve(
+            reply("200 OK", &[("content-type", "application/json")], wire),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut entry = deployment("id", Duration::from_secs(8));
+        entry.litellm_model = "xai/up".to_owned();
+        entry.api_base = format!("http://{}/v1", server.address);
+        let dispatch = Dispatch::new(
+            vec![entry],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let (service, context) = dispatch
+            .xai_batches("id", &config, client.clone(), limits)
+            .unwrap();
+        assert_eq!(context.timeout, Duration::from_secs(8));
+        assert_eq!(service.limits, limits);
+        match path {
+            "POST /v1/batches " => {
+                let request: CreateBatchRequest =
+                    serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
+                assert_eq!(
+                    service.create_batch(&request, context).await.unwrap().id,
+                    "batch_a"
+                );
+            }
+            "GET /v1/batches/batch_a " => assert_eq!(
+                service.retrieve_batch("batch_a", context).await.unwrap().id,
+                "batch_a"
+            ),
+            "POST /v1/batches/batch_a:cancel " => assert_eq!(
+                service.cancel_batch("batch_a", context).await.unwrap().id,
+                "batch_a"
+            ),
+            "GET /v1/batches?limit=2 " => assert_eq!(
+                service
+                    .list_batches(context, None, Some(2))
+                    .await
+                    .unwrap()
+                    .first_id
+                    .as_deref(),
+                Some("batch_a")
+            ),
+            _ => {
+                let data = service
+                    .batch_results_content("batch_a", context)
+                    .await
+                    .unwrap();
+                assert!(String::from_utf8(data.body).unwrap().contains("invalid"));
+            }
+        }
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer configured-key"));
+        assert!(sent.line.starts_with(path), "{}", sent.line);
     }
 }

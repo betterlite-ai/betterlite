@@ -1,13 +1,16 @@
 use crate::dispatch::{Dispatch, error::DispatchError};
-use betterlite_config::{sections::xai_identity, types::Config};
+use betterlite_config::{sections::codestral_credentials::Settings, types::Config};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::mistral_batches::transformation::retrieve_batch;
-use betterlite_openai::mistral_files::transformation::file_url;
+use betterlite_openai::mistral_files::transformation::{file_url, list_request};
 use betterlite_openai::mistral_identity::auth_headers;
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use betterlite_openai::xai_batches::transformation::{
     get_xai_api_base, get_xai_auth_headers, xai_batches_url,
 };
@@ -22,7 +25,6 @@ use crate::operation::text_completion::{
     ChatCallAnswer, TextCompletionCallInput, TextCompletionFailure as Failure, TextCompletionResult,
 };
 use crate::operation::text_stream::TextStreamAnswer;
-use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_openai::codestral_call::error::CodestralCallError;
 use betterlite_openai::codestral_call::execute::CodestralCall;
@@ -32,7 +34,6 @@ use betterlite_openai::codestral_records::RecordSource;
 use betterlite_openai::codestral_records::options::{CodestralSettings, map_params};
 use betterlite_openai::codestral_records::reply::{PostCall, PostCallLogger};
 use betterlite_openai::mistral_options::ReasoningEffortSelector;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::reasoning_effort_capability::declared::{
     declared_efforts_for_model, effort_from_wire, effort_wire_name,
 };
@@ -41,8 +42,7 @@ use betterlite_prompts::factory::PromptFactory;
 use chrono::Utc;
 use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
-use std::collections::BTreeMap;
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 use uuid::Uuid;
 mod tests;
 
@@ -118,10 +118,13 @@ pub async fn fim(
     let plan = prepare(&request, prompts, Utc::now(), &mut FimLog)
         .await
         .map_err(failure)?;
-    let executor = CodestralCall {
-        client: client.clone(),
-    };
-    answer(executor, plan).await
+    answer(
+        CodestralCall {
+            client: client.clone(),
+        },
+        plan,
+    )
+    .await
 }
 
 fn failure(error: CodestralCallError) -> Failure {
@@ -177,8 +180,6 @@ pub enum NativeError {
     #[error("realtime close {0}")]
     Close(u16),
     #[error(transparent)]
-    Headers(#[from] http::Error),
-    #[error(transparent)]
     Url(#[from] url::ParseError),
     #[error(transparent)]
     Request(#[from] Box<dyn std::error::Error + Send + Sync>),
@@ -186,11 +187,36 @@ pub enum NativeError {
 
 pub enum Read<'id> {
     Models,
-    File(&'id str),
+    File(FilesTarget<'id>),
     Batch(&'id str),
 }
 
 impl Dispatch {
+    pub fn xai_batches(
+        &self,
+        id: &str,
+        config: &Config,
+        transport: ProxiedClient,
+        limits: WireDecodeLimits,
+    ) -> Result<(XaiBatches<ProxiedClient>, CallContext<'_>), NativeError> {
+        let target = self.deployment(id)?;
+        if !target.litellm_model.starts_with("xai/") {
+            return Err(NativeError::Unsupported);
+        }
+        let context = CallContext {
+            api_key: target.api_key.as_ref(),
+            api_base: Some(target.api_base.as_str()).filter(|url| !url.is_empty()),
+            timeout: target.timeout,
+        };
+        let settings = config.sections.xai_identity.clone();
+        let service = XaiBatches {
+            transport,
+            settings,
+            limits,
+        };
+        Ok((service, context))
+    }
+
     pub fn xai_event(
         &self,
         id: &str,
@@ -216,68 +242,60 @@ impl Dispatch {
         config: &Config,
         client: &ProxiedClient,
     ) -> Result<UpstreamResponse, NativeError> {
-        let request = self.native_read(id, read, config)?;
-        client
-            .send_buffered(request)
-            .await
-            .map_err(|source| NativeError::Request(Box::new(source)))
-    }
-    pub fn native_read(
-        &self,
-        id: &str,
-        read: Read<'_>,
-        config: &Config,
-    ) -> Result<OutboundRequest, NativeError> {
         let target = self.deployment(id)?;
-        let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
-        let key = target.api_key.as_ref();
-        let identity = &config.sections.xai_identity;
-        let resources = &config.sections.mistral_resources;
-
-        let (slug, _) = target
-            .litellm_model
-            .split_once('/')
-            .ok_or(NativeError::Unsupported)?;
-        let (url, mut headers) = match (slug, read) {
-            ("xai", operation) => xai_read(operation, base, key, identity)?,
-            ("mistral", Read::File(file)) => {
-                let url = file_url(Some(file), "", base, resources)
-                    .map_err(|source| NativeError::Request(Box::new(source)))?;
-                let auth = auth_headers(&Headers::new(), key, resources)
-                    .map_err(|source| NativeError::Request(Box::new(source)))?;
-                (url, header_map(&auth)?)
-            }
-            ("mistral", Read::Batch(job)) => {
-                let request = retrieve_batch(job, base, key, resources)
-                    .map_err(|source| NativeError::Request(Box::new(source)))?;
-                (request.url, header_map(&request.headers)?)
-            }
-            _ => return Err(NativeError::Unsupported),
-        };
+        let (url, mut headers) = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
         if let Some(auth) = headers.get_mut("authorization") {
             auth.set_sensitive(true);
         }
-        Ok(OutboundRequest {
+        let request = OutboundRequest {
             method: Method::GET,
             url: Url::parse(&url)?,
             query: Vec::new(),
             headers,
             body: RequestBody::Empty,
             deadline: target.timeout,
-        })
+        };
+        client
+            .send_buffered(request)
+            .await
+            .map_err(|source| NativeError::Request(Box::new(source)))
     }
 }
 
-fn xai_read(
+type Address = (String, HeaderMap);
+fn resource(
+    target: &ChatDeployment,
     read: Read<'_>,
-    base: Option<&str>,
-    key: Option<&SecretString>,
-    identity: &xai_identity::Settings,
-) -> Result<(String, HeaderMap), Box<dyn std::error::Error + Send + Sync>> {
-    let url = match read {
-        Read::Models => models_request(key, Some(&get_xai_api_base(base, identity)), identity)?.url,
-        Read::File(file) => files_url(base, FilesTarget::File(file), identity)?,
-        Read::Batch(job) => xai_batches_url(base, Some(job), "", identity)?,
+    config: &Config,
+) -> Result<Option<Address>, Box<dyn std::error::Error + Send + Sync>> {
+    let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
+    let key = target.api_key.as_ref();
+    let xai = &config.sections.xai_identity;
+    let resources = &config.sections.mistral_resources;
+    let slug = target.litellm_model.split('/').next();
+    let address = match (slug, read) {
+        (Some("xai"), operation) => {
+            let url = match operation {
+                Read::Models => models_request(key, Some(&get_xai_api_base(base, xai)), xai)?.url,
+                Read::File(file) => files_url(base, file, xai)?,
+                Read::Batch(job) => xai_batches_url(base, Some(job), "", xai)?,
+            };
+            (url, get_xai_auth_headers(HeaderMap::new(), key, xai)?)
+        }
+        (Some("mistral"), Read::File(file)) => {
+            let url = match file {
+                FilesTarget::Collection => list_request(None, base, resources)?.0,
+                FilesTarget::File(id) => file_url(Some(id), "", base, resources)?,
+                FilesTarget::Content(id) => file_url(Some(id), "/content", base, resources)?,
+            };
+            let auth = auth_headers(&Headers::new(), key, resources)?;
+            (url, header_map(&auth)?)
+        }
+        (Some("mistral"), Read::Batch(job)) => {
+            let request = retrieve_batch(job, base, key, resources)?;
+            (request.url, header_map(&request.headers)?)
+        }
+        _ => return Ok(None),
     };
-    Ok((url, get_xai_auth_headers(HeaderMap::new(), key, identity)?))
+    Ok(Some(address))
 }
