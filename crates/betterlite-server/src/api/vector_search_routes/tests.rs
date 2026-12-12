@@ -18,8 +18,12 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::route_match::{admit, stage};
 use crate::routes::tests::empty_config;
 use axum::{Extension, middleware, routing::post as post_route};
+use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_auth::ui_session_identity::UiSessionTeams as _;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
+use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::schema_managed_resources::MANAGED_VECTOR_STORE_INDEX;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::reply::reply;
@@ -171,6 +175,14 @@ async fn upstream_limit_keeps_retry_after() {
     .await;
     assert_error(&body, "rate_limit_error", "429");
     assert_eq!(headers.get("retry-after").unwrap(), "17");
+    // _handle_llm_api_exception: the proxy's own headers ride along on a provider failure
+    assert_eq!(
+        headers.get("x-litellm-version").unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(headers.get("x-litellm-response-cost").unwrap(), "0");
+    assert_eq!(headers.get("x-litellm-call-id").unwrap(), "track-vector");
+    assert!(headers.contains_key("x-litellm-key-spend"));
     assert!(server.finish().unwrap().line.contains("vs_a/search"));
 }
 
@@ -658,7 +670,7 @@ async fn injected_defaults_reach_sdk() {
     )
     .unwrap();
     let options = ProcessorSettings {
-        user_model: Some("test-model".to_owned()),
+        user_model: None,
         user_temperature: Some(0.45_f64),
         user_request_timeout: Some(30.0_f64),
         user_max_tokens: Some(60),
@@ -712,4 +724,140 @@ fn registered_credential_snapshot() {
             .credentials_for_vector_store("unknown")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn configured_store_loads_its_named_credential() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "litellm_settings:\n  api_key: sk-global\n  api_base: http://{address}/global\ncredential_list:\n  - credential_name: stored\n    credential_info: {{}}\n    credential_values: {{api_key: sk-named}}\nvector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_a\n      custom_llm_provider: openai\n      api_base: http://{address}/named\n      litellm_credential_name: stored",
+        address = server.address
+    );
+    let (_, body) = send(
+        &gateway(&config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello"}"#),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/named/vector_stores/vs_a/search"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-named")
+    );
+    assert!(!wire.head.contains("sk-global"));
+}
+
+#[tokio::test]
+async fn model_alias_selects_its_deployment() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
+        server.address
+    );
+    send(
+        &gateway(&config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
+        StatusCode::OK,
+    )
+    .await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-deploy")
+    );
+}
+
+#[tokio::test]
+async fn unknown_model_answers_the_router_400() {
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"absent"}"#),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_error(&body, "invalid_request_error", "400");
+    assert!(
+        body.to_string()
+            .contains("There are no healthy deployments for this model")
+    );
+}
+
+#[tokio::test]
+async fn caller_metadata_cannot_spoof_key_fields() {
+    let (app, server) = provider("200 OK", CREATE);
+    let request = post(
+        "/v1/vector_stores",
+        r#"{"name":"notes","metadata":{"user_api_key_org_id":"spoof","team":"kept"}}"#,
+    );
+    send(&app, request, StatusCode::OK).await;
+    let wire: JsonValue = serde_json::from_str(&server.finish().unwrap().body).unwrap();
+    let metadata = wire.get("metadata").unwrap();
+    assert_eq!(metadata.get("team"), Some(&JsonValue::from("kept")));
+    assert_eq!(metadata.get("user_api_key_org_id"), None);
+}
+
+struct UnavailableAuthenticator;
+
+#[async_trait::async_trait]
+impl KeyAuthenticator for UnavailableAuthenticator {
+    async fn authenticate(&self, _presented: &str) -> Result<KeyLookupOutcome, KeyLookupError> {
+        Err(KeyLookupError::Lookup(DbLookupError::Database(DbError {
+            error_type: ErrorType::Connect,
+            message: String::from("pool closed"),
+            code: None,
+            meta_code: None,
+            traceback_modules: Vec::new(),
+            cause: None,
+        })))
+    }
+}
+
+#[tokio::test]
+async fn index_outage_uses_the_shared_database_503() {
+    // Nothing listens on port 1, so the pool's connection is refused at the transport level.
+    let app = gateway(
+        "  database_url: postgresql://user:pass@127.0.0.1:1/absent",
+        BTreeMap::new(),
+    );
+    let (_, body) = send(
+        &app,
+        index_request(Method::GET, master_caller()),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_error(&body, "no_db_connection", "503");
+}
+
+#[tokio::test]
+async fn deadline_expiry_answers_request_timeout() {
+    let response = super::timeout_response();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_error(&body, "invalid_request_error", "408");
+}
+
+#[tokio::test]
+async fn database_outage_is_not_a_credential_error() {
+    let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(UnavailableAuthenticator);
+    let app = gateway("", BTreeMap::new()).layer(Extension(authenticator));
+    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer sk-other".parse().unwrap());
+    let (_, body) = send(&app, request, StatusCode::SERVICE_UNAVAILABLE).await;
+    assert_error(&body, "no_db_connection", "503");
 }
