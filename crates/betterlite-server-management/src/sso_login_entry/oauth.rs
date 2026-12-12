@@ -1,10 +1,7 @@
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE;
 use betterlite_auth::oauth_client::OAuthClient;
-use betterlite_auth::oauth_client::authorization::{AuthorizationRequest, authorization_url};
 use betterlite_auth::oauth_client::discovery::{DiscoverySource, fetch_discovery};
 use betterlite_auth::oauth_client::google::{GOOGLE_DISCOVERY_URL, GOOGLE_SCOPES};
 use betterlite_auth::oauth_client::microsoft::microsoft_sso_client;
@@ -16,7 +13,7 @@ use url::Url;
 use crate::google_sso::GoogleSsoError;
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_pkce::{
-    GenericSsoRedirect, PKCE_VERIFIER_CACHE_PREFIX, VerifierEntropy, generic_sso_redirect_params,
+    GenericSsoRedirect, PKCE_VERIFIER_CACHE_PREFIX, generic_sso_redirect_params,
 };
 use crate::sso_return_targets::callback::get_redirect_url_for_sso;
 use crate::sso_return_targets::cookie::is_secure_request;
@@ -31,8 +28,8 @@ use super::query::with_challenge;
 use super::response;
 use super::state::SsoLoginEntryState;
 
-// generate_random_state(64) draws 48 bytes and urlsafe base64 encodes them
-const STATE_RANDOM_BYTES: usize = 48;
+mod authorization;
+use self::authorization::{authorization_redirect, authorization_url_for};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginProvider {
@@ -70,16 +67,51 @@ pub const fn select_oauth_provider(
     None
 }
 
+pub struct LoginParams<'query> {
+    pub cli_state: Option<String>,
+    pub return_to: Option<&'query str>,
+}
+
+// The debug suite enters without CLI parameters, so this entry carries only the return target.
 pub async fn login(
     state: &SsoLoginEntryState,
     request: Request,
     provider: LoginProvider,
     return_to: Option<&str>,
 ) -> Response {
+    login_with_params(
+        state,
+        request,
+        provider,
+        LoginParams {
+            cli_state: None,
+            return_to,
+        },
+    )
+    .await
+}
+
+pub async fn login_with_params(
+    state: &SsoLoginEntryState,
+    request: Request,
+    provider: LoginProvider,
+    params: LoginParams<'_>,
+) -> Response {
     let redirect_url = callback_url(state, &request);
     let secure = is_secure_request(&request, &state.trusted_network);
-    match authorize(state, provider, &redirect_url, secure).await {
-        Ok(redirect) => with_return_to(redirect, state, &request, return_to),
+    let cli_state = params.cli_state.as_deref();
+    match redirect(
+        state,
+        provider,
+        RedirectTarget {
+            url: &redirect_url,
+            secure,
+            cli_state,
+        },
+    )
+    .await
+    {
+        Ok(response) => with_return_to(response, state, &request, params.return_to),
         Err(error) => *error,
     }
 }
@@ -91,14 +123,69 @@ pub async fn authorize(
     redirect_url: &str,
     secure: bool,
 ) -> Result<Response, Box<Response>> {
-    match provider {
-        LoginProvider::Google => google(state, redirect_url).await,
-        LoginProvider::Microsoft => microsoft(state, redirect_url),
-        LoginProvider::Generic => generic(state, redirect_url, secure).await,
-    }
+    redirect(
+        state,
+        provider,
+        RedirectTarget {
+            url: redirect_url,
+            secure,
+            cli_state: None,
+        },
+    )
+    .await
 }
 
-// get_redirect_url_for_sso for always the regular callback; existing_key travels in the state, never in the URL
+struct RedirectTarget<'target> {
+    url: &'target str,
+    secure: bool,
+    cli_state: Option<&'target str>,
+}
+
+async fn redirect(
+    state: &SsoLoginEntryState,
+    provider: LoginProvider,
+    target: RedirectTarget<'_>,
+) -> Result<Response, Box<Response>> {
+    let (client, discovery) = match provider {
+        LoginProvider::Google => {
+            let client = google_client(state, target.url)?;
+            let url = state
+                .google
+                .discovery_url
+                .as_deref()
+                .unwrap_or(GOOGLE_DISCOVERY_URL);
+            let source = DiscoverySource::WellKnown(url.to_owned());
+            let discovery = fetch_discovery(&client, &state.transport, &source)
+                .await
+                .map_err(|error| {
+                    Box::new(response::oauth_shape(error.response(), &error.to_string()))
+                })?;
+            (client, discovery)
+        }
+        LoginProvider::Microsoft => {
+            let settings = &state.settings;
+            let id = settings
+                .providers
+                .microsoft_client_id
+                .as_deref()
+                .unwrap_or_default();
+            let client =
+                microsoft_sso_client(&settings.microsoft, id, target.url).map_err(|error| {
+                    Box::new(response::oauth_shape(error.response(), &error.to_string()))
+                })?;
+            (client.oauth, client.discovery)
+        }
+        LoginProvider::Generic => return generic(state, target).await,
+    };
+    authorization_redirect(
+        &client,
+        &discovery.authorization_endpoint,
+        &state.entropy,
+        target.cli_state,
+    )
+}
+
+// CLI and browser logins must use the same registered callback URL.
 fn callback_url(state: &SsoLoginEntryState, request: &Request) -> String {
     let root_path = get_request_root_path(request.extensions(), "");
     let base = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
@@ -106,7 +193,10 @@ fn callback_url(state: &SsoLoginEntryState, request: &Request) -> String {
     get_redirect_url_for_sso(proxy_base_url, &base, &root_path, SSO_CALLBACK_ROUTE, None)
 }
 
-async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Box<Response>> {
+fn google_client(
+    state: &SsoLoginEntryState,
+    redirect_url: &str,
+) -> Result<OAuthClient, Box<Response>> {
     let Some(client_secret) = state.settings.google.client_secret.clone() else {
         let error = GoogleSsoError::MissingClientSecret;
         return Err(Box::new(response::oauth_shape(
@@ -114,7 +204,7 @@ async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Respon
             &error.to_string(),
         )));
     };
-    let client = OAuthClient {
+    Ok(OAuthClient {
         client_id: state
             .settings
             .providers
@@ -126,77 +216,12 @@ async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Respon
         scopes: GOOGLE_SCOPES.iter().copied().map(str::to_owned).collect(),
         allow_insecure_http: state.google.allow_insecure_http,
         additional_headers: HeaderMap::new(),
-    };
-    let discovery_url = state
-        .google
-        .discovery_url
-        .clone()
-        .unwrap_or_else(|| GOOGLE_DISCOVERY_URL.to_owned());
-    let discovery = fetch_discovery(
-        &client,
-        &state.transport,
-        &DiscoverySource::WellKnown(discovery_url),
-    )
-    .await
-    .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
-    authorization_redirect(&client, &discovery.authorization_endpoint, &state.entropy)
-}
-
-// CustomMicrosoftSSO with the tenant microsoft_sso_client resolves to common when MICROSOFT_TENANT is absent
-fn microsoft(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Box<Response>> {
-    let client_id = state
-        .settings
-        .providers
-        .microsoft_client_id
-        .clone()
-        .unwrap_or_default();
-    let client = microsoft_sso_client(&state.settings.microsoft, &client_id, redirect_url)
-        .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
-    authorization_redirect(
-        &client.oauth,
-        &client.discovery.authorization_endpoint,
-        &state.entropy,
-    )
-}
-
-// fastapi_sso's get_login_redirect(state=None): a fresh state, its sso_state cookie, and the provider URL
-fn authorization_redirect(
-    client: &OAuthClient,
-    endpoint: &str,
-    entropy: &dyn VerifierEntropy,
-) -> Result<Response, Box<Response>> {
-    let state_value = random_state(entropy)?;
-    let url = authorization_url_for(client, endpoint, &state_value)?;
-    let cookie = state_cookie(
-        SSO_STATE_COOKIE,
-        &state_value,
-        None,
-        !client.allow_insecure_http,
-    );
-    Ok(response::redirect(url.as_str(), &[cookie]))
-}
-
-fn authorization_url_for(
-    client: &OAuthClient,
-    endpoint: &str,
-    state_value: &str,
-) -> Result<Url, Box<Response>> {
-    authorization_url(
-        client,
-        &AuthorizationRequest {
-            endpoint: endpoint.to_owned(),
-            state: Some(state_value.to_owned()),
-            redirect_uri: None,
-            extra_params: Vec::new(),
-        },
-    )
-    .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))
+    })
 }
 
 async fn generic(
     state: &SsoLoginEntryState,
-    redirect_url: &str,
-    secure: bool,
+    target: RedirectTarget<'_>,
 ) -> Result<Response, Box<Response>> {
     let settings = &state.settings;
     let generic = generic_sso_settings(&settings.mappings)
@@ -208,13 +233,13 @@ async fn generic(
             .clone()
             .unwrap_or_default(),
         client_secret: generic.client_secret,
-        redirect_uri: Some(redirect_url.to_owned()),
+        redirect_uri: Some(target.url.to_owned()),
         scopes: generic.scope,
         // SSOProvider(..., allow_insecure_http=True), so its sso_state cookie is never Secure
         allow_insecure_http: true,
         additional_headers: HeaderMap::new(),
     };
-    let redirect = generic_sso_redirect_params(None, &settings.pkce, &state.entropy)
+    let redirect = generic_sso_redirect_params(target.cli_state, &settings.pkce, &state.entropy)
         .map_err(|_error| Box::new(internal_error()))?;
     let mut cookies = vec![state_cookie(
         SSO_STATE_COOKIE,
@@ -227,7 +252,7 @@ async fn generic(
         &generic.authorization_endpoint,
         &redirect.params.state,
     )?;
-    if let Some(cookie) = bind_pkce(state, &redirect, &mut location, secure).await? {
+    if let Some(cookie) = bind_pkce(state, &redirect, &mut location, target.secure).await? {
         cookies.push(cookie);
     }
     Ok(response::redirect(location.as_str(), &cookies))
@@ -270,13 +295,4 @@ async fn store_verifier(
             tracing::error!(%error, "the PKCE verifier could not be stored");
             Box::new(internal_error())
         })
-}
-
-// fastapi_sso's get_login_redirect(state=None) uses the state __enter__ generated from the OS entropy
-fn random_state(entropy: &dyn VerifierEntropy) -> Result<String, Box<Response>> {
-    let mut bytes = [0_u8; STATE_RANDOM_BYTES];
-    entropy
-        .fill(&mut bytes)
-        .map_err(|_error| Box::new(internal_error()))?;
-    Ok(URL_SAFE.encode(bytes))
 }
