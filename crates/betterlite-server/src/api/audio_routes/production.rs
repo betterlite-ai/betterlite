@@ -71,9 +71,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             };
             let response = if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-                let provider = Audio::bind(executor, config, deployment);
-                let reply = provider.speak(request).await;
-                reply.map_err(|error| AudioFailure::Other(provider.failure(&error)))?
+                let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+                let reply = audio.speak(request).await;
+                reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
                 run_speech(request, speech_connection(deployment), executor).await?
             };
@@ -98,9 +98,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-            let provider = Audio::bind(executor, config, deployment);
-            let result = provider.transcribe(call.data, call.upload).await;
-            let reply = result.map_err(|error| AudioFailure::Other(provider.failure(&error)))?;
+            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let result = audio.transcribe(call.data, call.upload).await;
+            let reply = result.map_err(|error| AudioFailure::Other(audio.failure(&error)))?;
             return transcription::served(reply, deployment);
         }
         if let Some(tag) = audio::select(&deployment.litellm_model, &executor.bundled_catalog) {

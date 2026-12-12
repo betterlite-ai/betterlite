@@ -17,7 +17,6 @@ use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::mistral_audio::{error::MistralAudioError, speech, transcription};
@@ -35,11 +34,11 @@ use url::Url;
 use uuid::Uuid;
 
 pub struct Audio<'call> {
-    pub base: Option<&'call str>,
-    pub redactor: &'call Redactor,
-    pub client: &'call ProxiedClient,
-    pub config: &'call Config,
-    pub deployment: &'call ChatDeployment,
+    base: Option<&'call str>,
+    redactor: &'call Redactor,
+    client: &'call ProxiedClient,
+    config: &'call Config,
+    deployment: &'call ChatDeployment,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,15 +59,16 @@ pub enum AudioError {
 
 impl<'call> Audio<'call> {
     pub fn bind(
-        executor: &'call ChatExecutor,
+        client: &'call ProxiedClient,
+        redactor: &'call Redactor,
         config: &'call Config,
         deployment: &'call ChatDeployment,
     ) -> Self {
         let base = Some(deployment.api_base.as_str()).filter(|value| !value.is_empty());
         Self {
             base,
-            client: &executor.client,
-            redactor: &executor.redactor,
+            client,
+            redactor,
             config,
             deployment,
         }

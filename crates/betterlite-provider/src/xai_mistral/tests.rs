@@ -244,13 +244,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech() {
             &OpenAiDefaults::default(),
         )
         .unwrap();
-        let provider = Audio {
-            base: Some(&deployment.api_base),
-            client: &client,
-            redactor: &redactor,
-            config: &config,
-            deployment: &deployment,
-        };
+        let provider = Audio::bind(&client, &redactor, &config, &deployment);
         let error = AudioError::Operation(OperationError::Provider {
             response: Box::new(UpstreamResponse {
                 status: 429,

@@ -94,7 +94,7 @@ fn shared_adapter_keeps_the_qualified_model() {
 }
 
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
-use crate::api::responses_create_http::config::{CreateConfig as _, CreateParams, Headers};
+use crate::api::responses_create_http::config::{CreateConfig, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
 use crate::api::responses_routes::configs::ResponsesConfigs;
@@ -153,6 +153,13 @@ async fn native_responses_use_xai_settings() {
         })
         .unwrap();
     assert_eq!(other.name(), "openai");
+    let ordinary = other
+        .validate_environment(Headers::new(), "gpt", &CreateParams::default())
+        .await
+        .unwrap();
+    assert_eq!(ordinary.get("Authorization").unwrap(), "Bearer None");
+    assert_eq!(reported_cost(&other), None);
+    assert_eq!(reported_cost(&provider).as_deref(), Some("1.25"));
     assert!(
         lookup
             .responses_api_config("gpt", "openai", None)
@@ -555,4 +562,110 @@ async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
         assert!(sent.head.contains("Bearer configured-key"));
         assert!(sent.line.starts_with(path), "{}", sent.line);
     }
+}
+
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_openai::response_events::{RawResponse, ReplyBody};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use indexmap::IndexMap;
+use tempfile::NamedTempFile;
+
+fn reported_cost<C: CreateConfig>(provider: &C) -> Option<String> {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    };
+    let init=serde_json::from_str(r#"{"model":"grok","call_type":"responses","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#).unwrap();
+    let setup = CorrelationSetup {
+        context: &mut CorrelationContext::default(),
+        settings: CorrelationSettings::default(),
+    };
+    let mut state =
+        LoggingState::new(init, setup, &redactor, String::new, Duration::default).unwrap();
+    let raw = RawResponse {
+        status: 200,
+        headers: &IndexMap::new(),
+        text: r#"{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":12500000000}}"#,
+    };
+    let answer = provider.transform_response(&raw, &mut state, &env).unwrap();
+    let ReplyBody::Typed(result) = answer.response else {
+        panic!("expected typed Responses usage")
+    };
+    result
+        .usage
+        .unwrap()
+        .cost
+        .map(|cost| cost.normalize().to_string())
+}
+
+#[test]
+fn fim_logs_counts_without_the_prompt_or_key() {
+    let output = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(Arc::new(output.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut logger = FimLog;
+        logger.pre_call(PreCall {
+            input: "secret-prompt",
+            api_key: Some(&SecretString::from("secret-key")),
+            body: &Object::new(),
+            headers: &Headers::new(),
+            api_base: "https://example.test",
+            acompletion: true,
+        });
+        logger.post_call(PostCall {
+            input: &[],
+            api_key: "secret-key",
+            original_response: "secret-result",
+            request_data: &serde_json::from_str("{}").unwrap(),
+        });
+        logger.stream_post_call(StreamPostCall {
+            input: &[],
+            api_key: "secret-key",
+            original_response: "lines",
+            request_data: "secret-prompt",
+        });
+    });
+    let text = std::fs::read_to_string(output.path()).unwrap();
+    for event in [
+        "Codestral prompt",
+        "Codestral reply",
+        "Codestral stream",
+        "bytes=13",
+        "messages=0",
+    ] {
+        assert!(text.contains(event), "{text}");
+    }
+    assert!(!text.contains("secret"));
+}
+
+#[test]
+fn fim_keeps_rejecting_unknown_completion_fields() {
+    let error = CompletionRequest::parse(br#"{"prompt":"x","unexpected":true}"#).unwrap_err();
+    assert!(error.to_string().contains("unexpected"));
+    let request =
+        CompletionRequest::parse(br#"{"prompt":"x","api_version":"test","suffix":"end"}"#).unwrap();
+    assert_eq!(request.passthrough.get("suffix").unwrap(), "end");
 }
