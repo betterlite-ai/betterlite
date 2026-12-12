@@ -13,24 +13,16 @@ use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
-};
-use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
-use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
-use betterlite_server_management::key_events::audit::{KeyEventAudit, SinkScheduler};
+use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::user_delete::audit::SinkUserAudit;
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::audit_sink;
 
 mod tests;
 
@@ -62,7 +54,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
             tasks: TaskTracker::new(),
         })
     });
-    let audits = store.as_ref().map(|writer| audit_stack(writer, state));
+    let audits = store.as_ref().map(|_writer| audit_stack(state));
     let (user_audit, key_audit) = match audits {
         Some((user, key)) => (Some(user), Some(key)),
         None => (None, None),
@@ -123,60 +115,14 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     })
 }
 
-struct NoCallbacks;
-
-impl AuditCallbackRegistry for NoCallbacks {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
-    }
-}
-
 // the user and key audits write through the same sink, so one repository and one spawner serve both
-fn audit_stack(
-    store: &Arc<PostgresStore>,
-    state: &Arc<ServerState>,
-) -> (Arc<SinkUserAudit>, Arc<KeyEventAudit>) {
-    let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-        config: state.config.sections.audit_events.clone(),
-        callbacks: Vec::new(),
-    });
-    let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-        tasks: TaskTracker::new(),
-    });
-    let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-    let sink = Arc::new(AuditEventSink {
-        settings: Arc::clone(&settings),
-        callbacks: Arc::new(AuditCallbackDispatcher::new(
-            Arc::new(NoCallbacks),
-            Arc::clone(&spawner),
-        )),
-        repository: Arc::new(PostgresAuditLogRepository {
-            store: store.as_ref().clone(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::clone(&new_id),
-    });
-    let key_audit = Arc::new(KeyEventAudit {
-        settings,
-        clock: Arc::new(SystemAuditClock),
-        new_id,
-        scheduler: Arc::new(SinkScheduler {
-            sink: Arc::clone(&sink),
-            spawner: Arc::clone(&spawner),
-        }),
-        litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
-    });
+fn audit_stack(state: &Arc<ServerState>) -> (Arc<SinkUserAudit>, Arc<KeyEventAudit>) {
+    let parts = audit_sink::Slot::parts(state);
     let user_audit = Arc::new(SinkUserAudit {
-        sink,
-        spawner,
+        sink: Arc::clone(&parts.sink),
+        spawner: Arc::clone(&parts.spawner),
         litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
     });
+    let key_audit = Arc::new(parts.key_audit());
     (user_audit, key_audit)
 }

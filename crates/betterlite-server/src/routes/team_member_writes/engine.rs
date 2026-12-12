@@ -14,23 +14,15 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
-};
-use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
-use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
 use betterlite_server_base::team_access::access::TeamAccess;
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use betterlite_server_management::team_member_delete::membership::SinkMembershipAudit;
 use betterlite_server_management::team_member_writes::audit::SinkCreatedUserAudit;
 use jiff::tz::TimeZoneDatabase;
-use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
@@ -79,7 +71,7 @@ pub(super) struct Engine {
 #[must_use]
 pub(super) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
-    let audit = store.as_ref().map(|writer| audit_stack(state, writer));
+    let audit = store.as_ref().map(|_writer| audit_stack(state));
     Engine {
         access: state
             .auth_key_validation
@@ -128,47 +120,16 @@ fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonVa
     entries
 }
 
-struct NoCallbacks;
-
-impl AuditCallbackRegistry for NoCallbacks {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
-    }
-}
-
-fn audit_stack(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> AuditStack {
-    let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-        config: state.config.sections.audit_events.clone(),
-        callbacks: Vec::new(),
-    });
-    let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-        tasks: TaskTracker::new(),
-    });
-    let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-    let sink = Arc::new(AuditEventSink {
-        settings,
-        callbacks: Arc::new(AuditCallbackDispatcher::new(
-            Arc::new(NoCallbacks),
-            Arc::clone(&spawner),
-        )),
-        repository: Arc::new(PostgresAuditLogRepository {
-            store: store.as_ref().clone(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id,
-    });
+fn audit_stack(state: &Arc<ServerState>) -> AuditStack {
+    let parts = audit_sink::Slot::parts(state);
     AuditStack {
         created: SinkCreatedUserAudit {
-            sink: Arc::clone(&sink),
-            spawner: Arc::clone(&spawner),
+            sink: Arc::clone(&parts.sink),
+            spawner: Arc::clone(&parts.spawner),
         },
-        membership: SinkMembershipAudit { sink, spawner },
+        membership: SinkMembershipAudit {
+            sink: Arc::clone(&parts.sink),
+            spawner: Arc::clone(&parts.spawner),
+        },
     }
 }
