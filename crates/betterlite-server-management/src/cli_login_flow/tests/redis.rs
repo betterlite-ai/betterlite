@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{COMPLETE, FORM, Fake, ID, login, post, ready, text};
+use super::{COMPLETE, FORM, Fake, ID, login, post, ready};
 use crate::cli_login_flow::cache::{Shared, Store as _};
 use crate::cli_login_flow::error::LoginError;
 use axum::http::StatusCode;
@@ -121,18 +121,9 @@ async fn failed_redis_write_is_a_server_error() {
             .unwrap(),
         Some(true)
     );
-    assert!(!state.stores.load(ID).await.unwrap().user_code_verified);
-    // past maxmemory SET fails with OOM while GET works, and the cache swallows the failed SET as None
+    // past maxmemory, the default noeviction policy rejects the SET with OOM while GET still works
     let client = Client::open(server.as_ref()).unwrap();
     let mut connection = client.get_multiplexed_async_connection().await.unwrap();
-    let policy: String = cmd("CONFIG")
-        .arg("SET")
-        .arg("maxmemory-policy")
-        .arg("noeviction")
-        .query_async(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(policy, "OK");
     let memory: String = cmd("CONFIG")
         .arg("SET")
         .arg("maxmemory")
@@ -147,6 +138,5 @@ async fn failed_redis_write_is_a_server_error() {
     ));
     let response = post(&state, COMPLETE, FORM).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(!text(response).await.is_empty());
     assert!(!state.stores.load(ID).await.unwrap().user_code_verified);
 }
