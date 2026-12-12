@@ -141,11 +141,9 @@ fn assemble(call: &Call, prepared: Prepared) -> Result<Object, PreparationError>
     let key = if command { "message" } else { "prompt" };
     let mut body = Object::from([(key.to_owned(), Json::Text(prompt.prompt))]);
     body.extend(inference);
-    if command {
-        if let Some(history) = prompt.chat_history {
-            let encoded = serde_json::to_string(&history)?;
-            body.insert("chat_history".to_owned(), serde_json::from_str(&encoded)?);
-        }
+    if command && let Some(history) = prompt.chat_history {
+        let encoded = serde_json::to_string(&history)?;
+        body.insert("chat_history".to_owned(), serde_json::from_str(&encoded)?);
     }
     // command-r never reaches the stream key, whether or not the caller asked for it
     if !command && provider == Some(Provider::Cohere) && stream {
