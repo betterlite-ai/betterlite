@@ -1,0 +1,56 @@
+name: login-routes-exchange-cookie
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    control_plane_url: https://cp.example
+    password_policy_check_breached_passwords: false
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: master
+  PROXY_BASE_URL: http://proxy.example
+database:
+  seed:
+    users:
+    - user_id: default_user_id
+      user_email: admin@example.com
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /v3/login
+    headers:
+      content-type: application/json
+    body:
+      username: admin
+      password: master
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /code
+      why: The one-use code contains fresh OS entropy.
+  captures:
+  - name: code
+    source:
+      body:
+        pointer: /code
+    secret: true
+- request:
+    method: POST
+    path: /v3/login/exchange
+    headers:
+      content-type: application/json
+    body:
+      code: '{{capture:code:raw}}'
+  compare:
+    headers:
+    - content-type
+    headers_present:
+    - set-cookie
+    upstream_headers: []
+    ignore:
+    - pointer: /token
+      why: The signed JWT contains a freshly generated database session key and expiry.
