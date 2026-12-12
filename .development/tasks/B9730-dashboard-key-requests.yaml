@@ -82,6 +82,8 @@ scope:
     - ui/dashboard/patches/40-key-pages.json
     - ui/dashboard/tests/keys/**
     - tools/oracle/cases/ui/keys/**
+    - crates/betterlite-server-management/src/key_info/**
+    - crates/betterlite-server-management/src/key_update/record.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/api-keys/ApiKeysDashboard.tsx#L16-L91
@@ -146,5 +148,5 @@ pitfalls:
   - Eligible MIT regeneration is not evidence that an unmodified unlicensed proxy permits it.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
