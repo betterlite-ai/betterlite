@@ -229,7 +229,7 @@ pub(super) async fn streamed(
         control,
         StreamRoute {
             usage: StreamUsage::Text,
-            anthropic: None,
+            anthropic: calls.state.anthropic_runtime.runtime.as_ref().ok(),
             regional: None,
             self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
             subscription: Some(&calls.state.subscription_runtime),

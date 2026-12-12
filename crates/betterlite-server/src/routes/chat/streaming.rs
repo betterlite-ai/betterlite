@@ -181,7 +181,10 @@ impl ChatCall for ChatCalls {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
         Ok(ChatStreamAnswer {
-            body: relayed_stream(result)?,
+            body: match result {
+                OperationResult::BedrockChat(stream) => stream.0,
+                other => relayed_stream(other)?,
+            },
             upstream_headers,
             upstream_time,
         })
