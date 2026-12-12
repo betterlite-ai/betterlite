@@ -11,7 +11,6 @@ use betterlite_openai::small_chat_hosts::moonshot;
 use betterlite_prompts::arguments::json::Object;
 
 use super::Context;
-use super::maritalk;
 use super::params::sail_config;
 use crate::compatible_providers_m_z::support::rejected;
 use crate::operation::OperationError;
@@ -37,13 +36,17 @@ pub(super) fn transform(
     if provider == ProviderId::Moonshot || provider == ProviderId::Sail {
         return configured_transform(context, optional, drop_params);
     }
-    if provider == ProviderId::Maritalk {
-        return maritalk::body(
+    // Both hosts transform the messages but preserve the caller's tool schemas.
+    if matches!(provider, ProviderId::Maritalk | ProviderId::Zai) {
+        let mut body = openai_body(
             &context.chat.model,
             &context.chat.request.messages,
-            optional,
+            &Object::new(),
+            "openai",
             &context.deployment.api_base,
-        );
+        )?;
+        body.extend(optional.clone());
+        return Ok(body);
     }
     openai_transform(context, optional)
 }
@@ -95,16 +98,7 @@ fn openai_transform(context: &Context<'_>, optional: &Object) -> Result<Object, 
         &context.chat.model,
         &messages,
         optional,
-        wire_provider(context.provider),
+        <&'static str>::from(context.provider),
         &context.deployment.api_base,
     )
-}
-
-// ChatContent strips cache_control from every provider but a non-hosted openai one, and ZaiChatConfig keeps it
-fn wire_provider(provider: ProviderId) -> &'static str {
-    if provider == ProviderId::Zai {
-        "openai"
-    } else {
-        <&'static str>::from(provider)
-    }
 }

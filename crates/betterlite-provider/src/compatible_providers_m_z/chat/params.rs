@@ -1,3 +1,4 @@
+use super::Context;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::lookup::info::ModelQuery;
@@ -47,13 +48,11 @@ impl ReasoningLookup for Reasoning<'_> {
     }
 }
 
-pub(super) fn supported(
-    provider: ProviderId,
-    model: &str,
-    catalog: &CatalogCapabilities,
-    deployment: &Deployment,
-    reasoning: &Reasoning<'_>,
-) -> Vec<&'static str> {
+pub(super) fn supported(context: &Context<'_>) -> Vec<&'static str> {
+    let model = &context.chat.model;
+    let provider = context.provider;
+    let catalog = context.catalog;
+    let reasoning = &context.reasoning;
     if provider == ProviderId::Maritalk {
         return MaritalkConfig::supported_params();
     }
@@ -79,7 +78,7 @@ pub(super) fn supported(
         return ZaiChatConfig::supported_params(reasoning, model);
     }
     if provider == ProviderId::Sambanova {
-        return sambanova_chat::supported_openai_params(function_calling(deployment));
+        return sambanova_chat::supported_openai_params(function_calling(context.deployment));
     }
     if provider == ProviderId::Sail {
         return sail_chat::supported_params(model, catalog);
@@ -87,70 +86,58 @@ pub(super) fn supported(
     parent_supported(model, catalog)
 }
 
-pub(super) struct Mapping<'source, 'reasoning> {
-    pub(super) provider: ProviderId,
-    pub(super) model: &'source str,
-    pub(super) catalog: &'source CatalogCapabilities,
-    pub(super) settings: &'source Settings,
-    pub(super) reasoning: &'reasoning Reasoning<'source>,
-    pub(super) listed: &'source StandardParameters,
-    pub(super) supported: &'source [&'static str],
-}
-
-pub(super) fn map(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+pub(super) fn map(
+    context: &Context<'_>,
+    listed: &StandardParameters,
+    supported: &[&'static str],
+) -> Result<Object, OperationError> {
     if matches!(
-        request.provider,
+        context.provider,
         ProviderId::Maritalk
             | ProviderId::Morph
             | ProviderId::V0
             | ProviderId::Sambanova
             | ProviderId::Zai
     ) {
-        return copy_supported(&request.listed.standard, request.supported);
+        return copy_supported(&listed.standard, supported);
     }
     if matches!(
-        request.provider,
+        context.provider,
         ProviderId::Nebius | ProviderId::Moonshot | ProviderId::Wandb
     ) {
-        return object_mapping(request);
+        return object_mapping(context, &listed.standard);
     }
-    if request.provider == ProviderId::Sail {
-        let mut mapped = request.listed.standard.clone();
-        sail_config(request.settings)
+    if context.provider == ProviderId::Sail {
+        let mut mapped = listed.standard.clone();
+        sail_config(context.settings)
             .map_openai_params(MapRequest {
-                model: request.model,
-                non_default_params: &request.listed.standard,
+                model: &context.chat.model,
+                non_default_params: &listed.standard,
                 optional_params: &mut mapped,
-                catalog: request.catalog,
-                drop_params: request.listed.call_drop || request.settings.drop_params,
+                catalog: context.catalog,
+                drop_params: listed.call_drop || context.settings.drop_params,
             })
             .map_err(rejected)?;
         return convert(mapped);
     }
-    parent_mapping(request)
+    parent_mapping(context, &listed.standard)
 }
 
-fn object_mapping(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
-    let requested: Object = convert(&request.listed.standard)?;
+fn object_mapping(
+    context: &Context<'_>,
+    standard: &OpenAiObject,
+) -> Result<Object, OperationError> {
+    let model = &context.chat.model;
+    let reasoning = &context.reasoning;
+    let catalog = context.catalog;
+    let requested: Object = convert(standard)?;
     let mut mapped = Object::new();
-    if request.provider == ProviderId::Nebius {
-        NebiusConfig::map_openai_params(request.model, &requested, &mut mapped, request.catalog);
-    } else if request.provider == ProviderId::Moonshot {
-        moonshot::map_openai_params(
-            request.reasoning,
-            request.model,
-            &requested,
-            &mut mapped,
-            request.catalog,
-        );
+    if context.provider == ProviderId::Nebius {
+        NebiusConfig::map_openai_params(model, &requested, &mut mapped, catalog);
+    } else if context.provider == ProviderId::Moonshot {
+        moonshot::map_openai_params(reasoning, model, &requested, &mut mapped, catalog);
     } else {
-        WandbConfig::map_openai_params(
-            request.reasoning,
-            request.model,
-            &requested,
-            &mut mapped,
-            request.catalog,
-        );
+        WandbConfig::map_openai_params(reasoning, model, &requested, &mut mapped, catalog);
     }
     Ok(mapped)
 }
@@ -163,14 +150,17 @@ pub(super) const fn sail_config(settings: &Settings) -> SailChatConfig {
     }
 }
 
-fn parent_mapping(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
+fn parent_mapping(
+    context: &Context<'_>,
+    standard: &OpenAiObject,
+) -> Result<Object, OperationError> {
     let mut mapped = OpenAiObject::new();
-    if request.provider == ProviderId::Llama {
+    if context.provider == ProviderId::Llama {
         LlamaAPIConfig::map_openai_params(
-            &request.listed.standard,
+            standard,
             &mut mapped,
-            request.model,
-            request.catalog,
+            &context.chat.model,
+            context.catalog,
         );
         return convert(mapped);
     }
@@ -182,10 +172,10 @@ fn parent_mapping(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
     };
     ChatParams {
         config: &parent,
-        catalog: request.catalog,
+        catalog: context.catalog,
         replace_max_completion_tokens: false,
     }
-    .map(request.model, &request.listed.standard, &mut mapped);
+    .map(&context.chat.model, standard, &mut mapped);
     convert(mapped)
 }
 

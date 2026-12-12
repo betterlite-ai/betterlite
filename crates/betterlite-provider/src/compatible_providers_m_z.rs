@@ -12,6 +12,7 @@ use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 
+pub mod audio;
 mod chat;
 mod embedding;
 mod identity;
@@ -38,8 +39,8 @@ pub(crate) fn prepare(
             chat::prepare(provider, request, deployment, catalog, None)
                 .map(|sent| Some(sent.request))
         }
-        RequestKind::Embedding(_) if embedding::handles(provider) => {
-            embedding::prepare(provider, request, deployment, catalog).map(Some)
+        RequestKind::Embedding(embedding) if embedding::handles(provider) => {
+            embedding::prepare(provider, request, embedding, deployment, catalog).map(Some)
         }
         RequestKind::Embedding(_) | RequestKind::Other => Ok(None),
     }

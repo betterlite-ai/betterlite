@@ -72,6 +72,7 @@ fn key(settings: &Settings, field: usize) -> Option<&str> {
 #[case::nadir_base("NADIR_API_BASE")]
 #[case::ovhcloud_key("OVHCLOUD_API_KEY")]
 #[case::ovhcloud_base("OVHCLOUD_API_BASE")]
+#[case::scaleway_key("SCW_SECRET_KEY")]
 #[case::nebius_key("NEBIUS_API_KEY")]
 #[case::nebius_base("NEBIUS_API_BASE")]
 #[case::wandb_key("WANDB_API_KEY")]

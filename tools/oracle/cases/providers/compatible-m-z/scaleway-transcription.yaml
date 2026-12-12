@@ -5,7 +5,7 @@ config: |
   router_settings: {num_retries: 0}
   model_list:
     - model_name: scaleway-transcription-route
-      litellm_params: {"model": "openai/whisper-1", "api_base": "{{upstream}}/v1", "api_key": "oracle-whisper"}
+      litellm_params: {"model": "scaleway/whisper-large-v3", "api_base": "{{upstream}}/v1", "api_key": "oracle-scaleway"}
 env: {}
 steps:
   - name: transcription-route
@@ -19,8 +19,8 @@ steps:
           - {name: model, text: scaleway-transcription-route}
           - {name: response_format, text: json}
           - {name: file, filename: b.mp3, content_type: audio/mpeg, text: audio-bytes}
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"text": "Hello"}}]
-    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}, {"pointer": "/error/param", "why": "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"text": "Hello", "language": "en"}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
   - name: upstream-500
     request:
       method: POST

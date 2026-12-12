@@ -1,11 +1,6 @@
 task: B039
 deviations:
   - what: >-
-      A Zai tool parameter whose regex `pattern` Python's re cannot compile is dropped from the upstream request. LiteLLM keeps it for Zai because its tool sanitizer runs only when custom_llm_provider is "openai", while ZaiChatConfig itself preserves cache_control.
-    why: >-
-      betterlite feeds the OpenAI provider name into ChatContent so its cache_control strip is skipped, as ZaiChatConfig's override does; the same switch then runs the OpenAI tool sanitizer. The request still carries cache_control, and only schemas the tool parser could not compile lose their pattern.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L438-L465
-  - what: >-
       A Sail Responses request whose extra_body carries service_tier, or a metadata completion window, fails with status 400 and type "invalid_request_error"; LiteLLM raises UnsupportedParamsError for the same input, also with status 400.
     why: >-
       The extra_body transform runs before the SDK error classification, so its ConfigFailure is reported as a provider error. The status, the message and the rejection itself match LiteLLM; only the error type string differs.

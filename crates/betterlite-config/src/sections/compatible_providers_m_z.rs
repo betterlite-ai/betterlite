@@ -5,36 +5,6 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-const VARIABLES: &[&str] = &[
-    "MARITALK_API_KEY",
-    "MARITALK_API_BASE",
-    "NADIR_API_BASE",
-    "OVHCLOUD_API_KEY",
-    "OVHCLOUD_API_BASE",
-    "NEBIUS_API_KEY",
-    "NEBIUS_API_BASE",
-    "WANDB_API_KEY",
-    "WANDB_API_BASE",
-    "SAMBANOVA_API_KEY",
-    "SAMBANOVA_API_BASE",
-    "SAIL_API_KEY",
-    "SAIL_API_BASE",
-    "LLAMA_API_KEY",
-    "LLAMA_API_BASE",
-    "MOONSHOT_API_KEY",
-    "MOONSHOT_API_BASE",
-    "MORPH_API_KEY",
-    "MORPH_API_BASE",
-    "NOVITA_API_KEY",
-    "NOVITA_API_BASE",
-    "NSCALE_API_KEY",
-    "NSCALE_API_BASE",
-    "V0_API_KEY",
-    "V0_API_BASE",
-    "ZAI_API_KEY",
-    "ZAI_API_BASE",
-];
-
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -77,15 +47,6 @@ impl Section for Raw {
     {
         let globals = self.litellm_settings;
         let headers = resolve_headers(globals.headers, lookup)?;
-        let environment = VARIABLES
-            .iter()
-            .filter_map(|name| {
-                lookup
-                    .lookup(name)
-                    .filter(|value| !value.is_empty())
-                    .map(|value| ((*name).to_owned(), SecretString::from(value)))
-            })
-            .collect();
         Ok(Settings {
             common: resource_sdk_settings::Raw {
                 settings: resource_sdk_settings::RawSettings {
@@ -112,7 +73,7 @@ impl Section for Raw {
             )?,
             headers,
             drop_params: globals.drop_params.unwrap_or(false),
-            environment,
+            environment: environment(lookup),
         })
     }
 }
@@ -135,4 +96,34 @@ where
                 .collect()
         })
         .transpose()
+}
+
+fn environment<L: EnvironmentLookup>(lookup: &L) -> BTreeMap<String, SecretString> {
+    let prefixes = [
+        "MARITALK",
+        "OVHCLOUD",
+        "NEBIUS",
+        "WANDB",
+        "SAMBANOVA",
+        "SAIL",
+        "LLAMA",
+        "MOONSHOT",
+        "MORPH",
+        "NOVITA",
+        "NSCALE",
+        "V0",
+        "ZAI",
+    ];
+    prefixes
+        .into_iter()
+        .flat_map(|prefix| [format!("{prefix}_API_KEY"), format!("{prefix}_API_BASE")])
+        .chain([
+            String::from("NADIR_API_BASE"),
+            String::from("SCW_SECRET_KEY"),
+        ])
+        .filter_map(|name| {
+            let value = lookup.lookup(&name).filter(|value| !value.is_empty())?;
+            Some((name, SecretString::from(value)))
+        })
+        .collect()
 }

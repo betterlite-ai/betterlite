@@ -1,0 +1,152 @@
+#![cfg(test)]
+
+use super::deployment;
+use crate::compatible_providers_m_z::audio::{AudioCall, AudioError, transcribe};
+use crate::operation::OperationError;
+use betterlite_context::media_config_selection::audio_transcription::{
+    AudioTranscriptionConfigTag as Tag, select_transcription_config,
+};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
+use http::{HeaderMap, HeaderValue, Method};
+use rstest::rstest;
+use std::time::Duration;
+use uuid::Uuid;
+
+struct Recorder {
+    status: u16,
+    authorization: &'static str,
+}
+
+impl TranscriptionTransport for Recorder {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        assert_eq!(
+            request.url.as_str(),
+            "https://audio.test/v1/audio/transcriptions"
+        );
+        assert_eq!(request.method, Method::POST);
+        assert!(request.query.is_empty());
+        assert_eq!(request.headers["authorization"], self.authorization);
+        assert!(request.headers["authorization"].is_sensitive());
+        assert_eq!(request.headers["accept"], "application/json");
+        assert_eq!(request.deadline, Duration::from_secs(8));
+        let RequestBody::Multipart { boundary, parts } = request.body else {
+            panic!("expected an audio upload");
+        };
+        assert_eq!(boundary, Uuid::nil().simple().to_string());
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0].name, "model");
+        assert_eq!(parts[0].data, b"whisper");
+        assert_eq!(parts[1].name, "language");
+        assert_eq!(parts[1].data, b"en");
+        assert_eq!(parts[2].name, "timestamp_granularities");
+        assert_eq!(parts[2].data, b"word");
+        assert_eq!(parts[3].name, "timestamp_granularities");
+        assert_eq!(parts[3].data, b"segment");
+        assert_eq!(parts[4].name, "file");
+        assert_eq!(parts[4].data, b"RIFF");
+        assert_eq!(parts[4].file_name.as_deref(), Some("clip.wav"));
+        assert_eq!(parts[4].content_type.as_deref(), Some("audio/wav"));
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        Ok(UpstreamResponse {
+            status: self.status,
+            headers,
+            body: br#"{"transcript":"hello","seconds":3,"language":"en"}"#.to_vec(),
+        })
+    }
+}
+
+fn input() -> AudioCall {
+    AudioCall {
+        file: ProcessedAudioFile {
+            filename: String::from("clip.wav"),
+            content_type: String::from("audio/wav"),
+            file_content: b"RIFF".to_vec(),
+        },
+        params: serde_json::from_str(
+            r#"{"language":"en","timestamp_granularities":["word","segment"],"unrelated":true}"#,
+        )
+        .unwrap(),
+        boundary: Uuid::nil(),
+    }
+}
+
+#[rstest]
+#[case::ovh(ProviderId::Ovhcloud, "OVHCLOUD_API_KEY", "hello")]
+#[case::scaleway(ProviderId::Scaleway, "SCW_SECRET_KEY", "")]
+#[tokio::test]
+async fn selected_audio_config_sends_and_decodes_the_provider_form(
+    #[case] provider: ProviderId,
+    #[case] variable: &str,
+    #[case] expected: &str,
+) {
+    let catalog = ModelCatalog::default();
+    let tag = select_transcription_config("whisper", provider, &catalog, &catalog).unwrap();
+    let selected = deployment(
+        "",
+        &[(variable, "env-key")],
+        r#"{"model":"whisper","api_base":"https://audio.test/v1/","timeout":8}"#,
+    );
+    let transport = Recorder {
+        status: 200,
+        authorization: "Bearer env-key",
+    };
+    let (reply, hidden) = transcribe(tag, &selected, &input(), &transport)
+        .await
+        .unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some(expected));
+    assert_eq!(
+        reply.response.extra.contains_key("language"),
+        provider == ProviderId::Scaleway
+    );
+    assert_eq!(
+        hidden.contains_key("duration"),
+        provider == ProviderId::Ovhcloud
+    );
+    assert_eq!(
+        reply.provider_headers.headers["content-type"],
+        "application/json"
+    );
+}
+
+#[tokio::test]
+async fn preserves_audio_provider_errors_and_explicit_key() {
+    let selected = deployment(
+        "",
+        &[("SCW_SECRET_KEY", "env-key")],
+        r#"{"model":"whisper","api_key":"explicit","api_base":"https://audio.test/v1","timeout":8}"#,
+    );
+    let transport = Recorder {
+        status: 503,
+        authorization: "Bearer explicit",
+    };
+    let error = transcribe(Tag::Scaleway, &selected, &input(), &transport)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, AudioError::Operation(OperationError::Provider { response }) if response.status == 503)
+    );
+}
+
+#[tokio::test]
+async fn rejects_unrelated_audio_tags_and_missing_scaleway_credentials() {
+    let selected = deployment("", &[], r#"{"model":"whisper"}"#);
+    let transport = Recorder {
+        status: 200,
+        authorization: "unused",
+    };
+    let error = transcribe(Tag::Scaleway, &selected, &input(), &transport)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AudioError::Scaleway(source) if source.status_code == 401));
+    let unsupported = transcribe(Tag::OpenAIWhisper, &selected, &input(), &transport)
+        .await
+        .unwrap_err();
+    assert!(matches!(unsupported, AudioError::Unsupported));
+}

@@ -484,7 +484,7 @@ fn zai_keeps_cache_control() {
     let parameters = object(&function["parameters"]);
     let properties = object(&parameters["properties"]);
     let property = object(&properties["a"]);
-    assert!(!property.contains_key("pattern"));
+    assert_eq!(message_text(property.get("pattern")), r"\p{Cc}");
     assert_eq!(
         prepared.http.headers.get("authorization").unwrap(),
         "Bearer zai-key"
@@ -950,6 +950,7 @@ fn a_global_api_key_is_the_last_fallback_for_a_known_host() {
     );
 }
 
+mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;

@@ -7,7 +7,7 @@ config: |
     - model_name: ovhcloud-embedding
       litellm_params: {"model": "ovhcloud/embedding-model", "api_base": "{{upstream}}/v1", "api_key": "oracle-ovh"}
     - model_name: transcription-route
-      litellm_params: {"model": "openai/whisper-1", "api_base": "{{upstream}}/v1", "api_key": "oracle-whisper"}
+      litellm_params: {"model": "ovhcloud/whisper-large-v3", "api_base": "{{upstream}}/v1", "api_key": "oracle-ovhcloud"}
 env: {OVHCLOUD_API_KEY: env-ovh}
 steps:
   - name: embedding
@@ -29,5 +29,5 @@ steps:
           - {name: model, text: transcription-route}
           - {name: response_format, text: json}
           - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"text": "Hello"}}]
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"transcript": "Hello", "seconds": 3}}]
     compare: *comparison

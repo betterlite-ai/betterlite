@@ -1,5 +1,4 @@
-use std::io::Error as IoError;
-
+use super::support::parse_url;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -15,7 +14,6 @@ use betterlite_models::provider_defaults_b::{
     resolve::resolve_provider_defaults as resolve_other,
 };
 use secrecy::{ExposeSecret as _, SecretString};
-use url::Url;
 
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
@@ -61,8 +59,7 @@ pub(super) fn effective_deployment(
     settings: &Settings,
     purpose: Purpose,
 ) -> Result<Deployment, OperationError> {
-    let explicit = Some(deployment.api_base.as_str())
-        .filter(|base| !base.is_empty() && *base != OPENAI_DEFAULT_BASE);
+    let explicit = explicit_base(deployment);
     let mut effective = deployment.clone();
     let (resolved_base, resolved_key) =
         if let Some((prefix, default_base)) = custom_defaults(provider, purpose) {
@@ -85,10 +82,7 @@ pub(super) fn effective_deployment(
         };
     effective.api_key = resolved_key;
     if let Some(base) = resolved_base.filter(|value| !value.is_empty()) {
-        effective.endpoint =
-            Url::parse(&gpt_complete_url(Some(&base))).map_err(|error| OperationError::Encode {
-                source: serde_json::Error::io(IoError::other(error)),
-            })?;
+        effective.endpoint = parse_url(&gpt_complete_url(Some(&base)))?;
         effective.api_base = base;
     } else {
         effective.api_base.clear();
@@ -207,4 +201,9 @@ const fn is_other_defaults(provider: ProviderId) -> bool {
             | ProviderId::Morph
             | ProviderId::Wandb
     )
+}
+
+pub(super) fn explicit_base(deployment: &Deployment) -> Option<&str> {
+    Some(deployment.api_base.as_str())
+        .filter(|base| !base.is_empty() && *base != OPENAI_DEFAULT_BASE)
 }
