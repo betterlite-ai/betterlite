@@ -320,6 +320,7 @@ async fn insert_overlays_defaults_and_preserves_roles() {
     let effects = TestRun::default();
     let identity = openid(Some(UserRole::InternalUserViewer), &[]);
     let mut carried = values(Some("internal_user_viewer"), Some(decimal("5")));
+    carried.budget_duration = Some("7d".to_owned());
     carried.models = vec![JsonData::String("mine".to_owned())];
     let outcome = support::insert(
         &effects,
@@ -330,10 +331,10 @@ async fn insert_overlays_defaults_and_preserves_roles() {
     .await
     .expect("the created user");
     assert_eq!(outcome.user.expect("the row").user_id, "created-user");
-    assert_eq!(
-        outcome.values.expect("the merged values").max_budget,
-        Some(decimal("10"))
-    );
+    let merged = outcome.values.expect("the merged values");
+    assert_eq!(merged.max_budget, Some(decimal("10")));
+    assert_eq!(merged.budget_duration.as_deref(), Some("30d"));
+    assert_eq!(merged.models, vec![JsonData::String("gpt-4o".to_owned())]);
 
     let sent = effects.sent.lock().unwrap();
     assert_eq!(string_field(&sent, "table_name"), Some("user"));
