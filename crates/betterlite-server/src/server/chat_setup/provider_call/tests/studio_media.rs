@@ -182,6 +182,42 @@ async fn the_studio_image_edit_call_posts_generate_content() {
     assert!(sent.body.contains("\"add a hat\""));
 }
 
+// litellm.image_edit takes a mask but never hands it to the provider handler, so the Gemini request carries none
+#[tokio::test]
+async fn the_studio_image_edit_call_drops_a_mask() {
+    let serving = answering(GEMINI_IMAGE_REPLY);
+    let base = format!("http://{}", serving.address);
+    let calls = image_calls(&image_config(&base));
+    let deployment = pick_deployment(&calls.executor, "studio-image")
+        .expect("the deployment")
+        .clone();
+    let images = [ImageEditFile {
+        content: b"GIF89a".to_vec(),
+        name: None,
+    }];
+    let masks = [ImageEditFile {
+        content: b"mask-bytes".to_vec(),
+        name: None,
+    }];
+    let files = ImageEditFiles {
+        image: Some(&images),
+        mask: Some(&masks),
+    };
+    let edited = EditPort::edit(
+        &calls,
+        deployment,
+        Some("add a hat"),
+        files,
+        &IndexMap::new(),
+    )
+    .await
+    .expect("the edit");
+    assert_eq!(edited.reply.data[0].b64_json.as_deref(), Some("aGk="));
+    let sent = serving.finish().expect("the request");
+    assert!(!sent.body.contains("mask"));
+    assert!(sent.body.contains("R0lGODlh"));
+}
+
 #[tokio::test]
 async fn the_openai_transcription_call_sends_the_listed_model() {
     let serving = answering(r#"{"text":"hello"}"#);
