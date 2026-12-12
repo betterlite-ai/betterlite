@@ -575,7 +575,6 @@ async fn a_rejected_studio_edit_key_is_an_authentication_failure() {
 
 #[tokio::test]
 async fn a_non_json_studio_edit_answer_falls_back_to_500() {
-    let capture = Capture::new("not json");
     let settings = dispatch(None, None, None);
     let listed = deployment(
         "gemini/gemini-2.5-flash-image",
@@ -584,11 +583,21 @@ async fn a_non_json_studio_edit_answer_falls_back_to_500() {
     );
     let optional = IndexMap::new();
     let input = edit_input(&listed, &optional, None);
-    let failure = media::image_answer(&capture, &settings, &input, input.timeout)
-        .await
-        .unwrap_err();
-    assert_eq!(failure.status, 500);
-    assert_eq!(failure.message, "the Google image reply is not JSON");
+    // The edit decoder checks for an object before parsing its contents.
+    for (body, message) in [
+        ("{", "the Google image reply is not JSON"),
+        (
+            "not json",
+            "the Google image reply does not match the image response at the document root",
+        ),
+    ] {
+        let capture = Capture::new(body);
+        let failure = media::image_answer(&capture, &settings, &input, input.timeout)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status, 500);
+        assert_eq!(failure.message, message);
+    }
 }
 
 #[tokio::test]
