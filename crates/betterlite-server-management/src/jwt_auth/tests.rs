@@ -16,18 +16,19 @@ use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
 use betterlite_auth::jwt_role_claims::error::RoleClaimError;
+use betterlite_config::sections::jwt_settings::records::ScopeMapping;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use self::support::{
-    ADMIN_CLAIMS, FakeCache, IdentityAnswer, MAPPED_CLAIMS, MAPPER_CACHE_KEY, NoEndUsers, NoOrgs,
-    OPAQUE, PRESENTED, ROUTE, RecordingAgents, RecordingBackend, RecordingBudgets,
-    RecordingIdentity, RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS, authenticated,
-    claims_settings, context, dispatch_settings, expect_managed_denial, failing_mapping,
-    jwt_authentication, jwt_backend, jwt_dispatch, jwt_flags, key_view, managed_agent,
-    managed_backend, managed_setup, mapping, override_for, tenant_result, verification_port,
-    verified,
+    ADMIN_CLAIMS, AdminAttachment, FakeCache, IdentityAnswer, MAPPED_CLAIMS, MAPPER_CACHE_KEY,
+    NoEndUsers, NoOrgs, OPAQUE, PRESENTED, ROUTE, RecordingAgents, RecordingBackend,
+    RecordingBudgets, RecordingIdentity, RecordingModels, RecordingTeam, SeenQuery, USER_CLAIMS,
+    authenticated, claims_settings, context, dispatch_settings, expect_managed_denial,
+    failing_mapping, jwt_authentication, jwt_backend, jwt_dispatch, jwt_flags, key_view,
+    managed_agent, managed_backend, managed_setup, mapping, override_for, tenant_result,
+    verification_port, verified,
 };
 use super::identity::{ObjectReaders, resolve_claim_identity};
 use super::result::user_api_key_auth;
@@ -67,6 +68,73 @@ async fn verified_jwt_request() {
     assert_eq!(team.call_count(), 1);
     assert_eq!(team.first_user_id().as_deref(), Some("user-1"));
     assert_eq!(team.first_team_id(), None);
+}
+
+#[tokio::test]
+async fn admin_attaches_the_header_team_with_configured_upsert() {
+    let mut settings = claims_settings();
+    settings.teams.team_id_upsert = true;
+    settings.routes.admin_allowed_routes = vec!["openai_routes".to_owned()];
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let mut backend = jwt_backend(
+        &settings,
+        verified(ADMIN_CLAIMS, &settings),
+        Arc::clone(&team),
+    );
+    backend.attach = Some(Arc::new(AdminAttachment));
+    let headers = IndexMap::from([("x-litellm-team-id".to_owned(), "team-2".to_owned())]);
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let request = context(&headers, &query, &body);
+    let key = backend
+        .jwt(SecretString::from(PRESENTED), request)
+        .await
+        .unwrap();
+    let view = key_view(&key.token);
+    assert!(key.is_proxy_admin);
+    assert_eq!(view.team_id.as_deref(), Some("team-2"));
+    assert_eq!(view.team_alias.as_deref(), Some("Selected"));
+    assert_eq!(team.call_count(), 0);
+}
+
+#[tokio::test]
+async fn scope_denial_precedes_team_authorization() {
+    let mut settings = claims_settings();
+    settings.scopes.enforce_scope_based_access = true;
+    settings.scopes.scope_mappings = Some(vec![ScopeMapping {
+        scope: "read".to_owned(),
+        models: Some(vec!["allowed".to_owned()]),
+        routes: None,
+    }]);
+    let claims = verified(r#"{"scope":"read","sub":"user-1"}"#, &settings);
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let backend = jwt_backend(&settings, claims, Arc::clone(&team));
+    let body = serde_json::from_str(r#"{"model":"denied"}"#).unwrap();
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let denied_request = context(&headers, &query, &body);
+    let error = backend
+        .jwt(SecretString::from(PRESENTED), denied_request)
+        .await
+        .unwrap_err();
+    let AuthError::Failure(failure) = error else {
+        panic!("scope checks must reject this model");
+    };
+    assert!(matches!(
+        *failure,
+        AuthFailure::ModelAccessDenied {
+            status_code: 403,
+            ..
+        }
+    ));
+    assert_eq!(team.call_count(), 0);
+    let allowed = serde_json::from_str(r#"{"model":"allowed"}"#).unwrap();
+    let request = context(&headers, &query, &allowed);
+    backend
+        .jwt(SecretString::from(PRESENTED), request)
+        .await
+        .unwrap();
+    assert_eq!(team.first_model().as_deref(), Some("allowed"));
 }
 
 #[test]
@@ -401,9 +469,13 @@ fn managed_issuer_trust_requires_the_configured_issuer_and_audience() {
 async fn claim_identity_uses_the_canonical_user_id() {
     let mut settings = claims_settings();
     settings.claims.user_id_upsert = true;
+    settings.rbac.object_id_jwt_field = Some("oid".to_owned());
     let claim_settings = ClaimSettings::from_config(&settings);
     let claims = JwtClaims {
-        claims: serde_json::from_str(USER_CLAIMS).unwrap(),
+        claims: serde_json::from_str(
+            r#"{"sub":"user-1","oid":"object-1","email":"user@example.com"}"#,
+        )
+        .unwrap(),
         settings: &claim_settings.auth,
         trusted_issuers: &claim_settings.trusted_issuers,
     };
@@ -424,11 +496,33 @@ async fn claim_identity_uses_the_canonical_user_id() {
     assert_eq!(
         identity_reader.seen(),
         Some(SeenQuery {
-            user_id: Some("user-1".to_owned()),
+            user_id: Some("object-1".to_owned()),
             user_email: Some("user@example.com".to_owned()),
             upsert: false,
         })
     );
+}
+
+#[tokio::test]
+async fn team_role_applies_object_id_only_to_the_team() {
+    let mut settings = claims_settings();
+    settings.rbac.object_id_jwt_field = Some("oid".to_owned());
+    let claims = verified(
+        r#"{"sub":"user-1","team_id":"from-claim","oid":"from-object"}"#,
+        &settings,
+    );
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let backend = jwt_backend(&settings, claims, Arc::clone(&team));
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let request = context(&headers, &query, &body);
+    backend
+        .jwt(SecretString::from(PRESENTED), request)
+        .await
+        .unwrap();
+    assert_eq!(team.first_team_id().as_deref(), Some("from-object"));
+    assert_eq!(team.first_user_id().as_deref(), Some("user-1"));
 }
 
 // _resolve_claim_identity denies a token whose email is outside the enforced domain before any write.
@@ -646,6 +740,37 @@ async fn managed_agent_requires_a_trusted_issuer() {
     );
     assert_eq!(team.call_count(), 0);
     assert_eq!(agents.recorded(), 0);
+}
+
+#[tokio::test]
+async fn failed_agent_evidence_stops_delegation_before_the_team_stage() {
+    let settings = claims_settings();
+    let team = Arc::new(RecordingTeam::new(Ok(tenant_result())));
+    let mut agents = RecordingAgents::new(Some(managed_agent(ManagedAgentMode::Delegated)));
+    let failure = AuthError::Failure(Box::new(AuthFailure::Http {
+        detail: "Agent authentication requires a binding revision".to_owned(),
+        param: None,
+        status_code: 403,
+        invalid_virtual_key: false,
+    }));
+    agents.record_failure = Some(failure.clone());
+    let backend = managed_backend(
+        &settings,
+        verified(USER_CLAIMS, &settings),
+        true,
+        Arc::new(agents),
+        Arc::clone(&team),
+    );
+    let headers = IndexMap::new();
+    let query = JsonObject::new();
+    let body = JsonObject::new();
+    let request = context(&headers, &query, &body);
+    let error = backend
+        .jwt(SecretString::from(PRESENTED), request)
+        .await
+        .unwrap_err();
+    assert_eq!(error, failure);
+    assert_eq!(team.call_count(), 0);
 }
 
 // A managed agent may call an inference route, and its evidence is recorded before the team stage.

@@ -22,6 +22,7 @@ use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::roles::RolePermissions;
 use betterlite_auth::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
 use betterlite_auth::identity_grants::records::{IdentityLoadError, ResolvedIdentity, UserQuery};
+use betterlite_auth::jwt_db_teams::admin::AttachedTeam;
 use betterlite_auth::jwt_key_resolution::ports::{
     KeyCreator, MappingCache, MappingWrite, MappingWriteError, NewKey, NewMapping,
 };
@@ -49,6 +50,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use super::super::admin::AdminTeamAttach;
 use super::super::backend::Backend;
 use super::super::mapping::Mapping;
 use super::super::result::BuilderResult;
@@ -234,6 +236,7 @@ struct TeamSeen {
     team_id: Option<String>,
     agent_id: Option<String>,
     managed: bool,
+    model: Option<String>,
 }
 
 pub(super) struct RecordingTeam {
@@ -251,6 +254,14 @@ impl RecordingTeam {
 
     pub(super) fn call_count(&self) -> usize {
         self.seen.lock().unwrap().len()
+    }
+
+    pub(super) fn first_model(&self) -> Option<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .first()
+            .and_then(|seen| seen.model.clone())
     }
 
     pub(super) fn first_team_id(&self) -> Option<String> {
@@ -291,13 +302,14 @@ impl TeamStage for RecordingTeam {
     async fn authorize(
         &self,
         input: TeamRequest,
-        _request: &RequestFacts,
+        request: &RequestFacts,
     ) -> Result<BuilderResult, Box<AuthFailure>> {
         self.seen.lock().unwrap().push(TeamSeen {
             user_id: input.identity.user_id.clone(),
             team_id: input.team.team_id.clone(),
             agent_id: input.agent_id.clone(),
             managed: input.managed.is_some(),
+            model: request.requested_model.clone(),
         });
         let mut result = self.answer.clone().map_err(Box::new)?;
         result.agent_id = input.agent_id;
@@ -306,6 +318,26 @@ impl TeamStage for RecordingTeam {
         result.user_email = input.identity.user_email;
         result.claims = input.claims;
         Ok(result)
+    }
+}
+
+pub(super) struct AdminAttachment;
+
+#[async_trait]
+impl AdminTeamAttach for AdminAttachment {
+    async fn attach(
+        &self,
+        route: &str,
+        headers: &BTreeMap<String, String>,
+        team_id_upsert: Option<bool>,
+    ) -> Option<AttachedTeam> {
+        assert_eq!(route, ROUTE);
+        assert_eq!(team_id_upsert, Some(true));
+        let team_id = headers.get("x-litellm-team-id")?.clone();
+        Some(AttachedTeam {
+            team_id,
+            team: serde_json::from_str(r#"{"team_id":"team-2","team_alias":"Selected"}"#).unwrap(),
+        })
     }
 }
 
@@ -704,6 +736,7 @@ impl EndUserRead for NoEndUsers {
 pub(super) struct RecordingAgents {
     answer: Option<ManagedAgentContext>,
     recorded: AtomicUsize,
+    pub(super) record_failure: Option<AuthError>,
 }
 
 impl RecordingAgents {
@@ -711,6 +744,7 @@ impl RecordingAgents {
         Self {
             answer,
             recorded: AtomicUsize::new(0),
+            record_failure: None,
         }
     }
 
@@ -729,6 +763,9 @@ impl AgentIdentity for RecordingAgents {
     }
 
     async fn record(&self, _agent: &ManagedAgentContext) -> Result<IdentityEvidence, AuthError> {
+        if let Some(error) = &self.record_failure {
+            return Err(error.clone());
+        }
         self.recorded.fetch_add(1, Ordering::SeqCst);
         Ok(IdentityEvidence)
     }
