@@ -55,6 +55,16 @@ INSERT INTO "LiteLLM_AccessGroupTable"
     ('ag-unused', 'Group Unused', ARRAY['gpt-5']::text[], ARRAY[]::text[], ARRAY[]::text[]);
 "#;
 
+// the JSONB columns team creation and member writes store as serialized text
+const ENCODED_JSON_SEED: &str = r#"
+INSERT INTO "LiteLLM_TeamTable"
+    (team_id, metadata, model_spend, model_max_budget, router_settings, budget_limits, members_with_roles) VALUES
+    ('t1', to_jsonb('{"cost_center":"Ops"}'::text), to_jsonb('{"gpt-4":1.5}'::text),
+     to_jsonb('{"gpt-4":{"budget_limit":2.5,"time_period":"7d"}}'::text),
+     to_jsonb('{"num_retries":2}'::text), to_jsonb('[{"budget_duration":"7d","max_budget":10}]'::text),
+     to_jsonb('[{"user_id":"u1","role":"admin"}]'::text));
+"#;
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -340,6 +350,62 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
     tokens.sort_unstable();
     assert_eq!(tokens, ["tok-aa", "tok-expired", "tok-zz"]);
     assert!(all.iter().all(|key| key.team_id.as_deref() == Some("t1")));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn encoded_json_columns_decode_after_team_writes() {
+    let fixture = Fixture::start(ENCODED_JSON_SEED).await;
+    let store = PostgresTeamInfoStore {
+        store: &fixture.store,
+        availability: &fixture.availability,
+    };
+    let caller = auth(super::ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(Some(&store), Some("t1"), None, call, None::<&NoSpendCache>)
+        .await
+        .expect("a team row written with JSON text reads");
+    assert_eq!(
+        response
+            .team_info
+            .base
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("cost_center")),
+        Some(&JsonData::String(String::from("Ops")))
+    );
+    assert!(
+        response
+            .team_info
+            .extra
+            .model_spend
+            .0
+            .as_ref()
+            .is_some_and(|spend| spend.contains_key("gpt-4"))
+    );
+    assert!(
+        response
+            .team_info
+            .extra
+            .model_max_budget
+            .0
+            .as_ref()
+            .is_some_and(|budget| budget.contains_key("gpt-4"))
+    );
+    assert_eq!(response.team_info.base.members_with_roles.len(), 1);
+    assert_eq!(
+        response.team_info.base.members_with_roles[0]
+            .user_id
+            .as_deref(),
+        Some("u1")
+    );
     fixture.close().await;
 }
 
