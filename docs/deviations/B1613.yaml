@@ -3,4 +3,10 @@ deviations:
   - what: An invalid UTF-8 completion body returns HTTP 400.
     why: LiteLLM lets the decoding exception escape as a server error for malformed client input.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L762
+  - what: Saving a flow to the local in-memory store restarts its 600-second TTL, so a confirmation at second 599 leaves the flow readable for another 600 seconds.
+    why: LiteLLM's InMemoryCache.set_cache keeps an existing unexpired key's expiry, so its local flow expires at the deadline the start set while betterlite refreshes the window on every write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L174
+  - what: A failed Redis write answers HTTP 500 instead of a successful start or confirmation for a flow that was never saved.
+    why: LiteLLM's RedisCache.set_cache logs and swallows exceptions from the SET, so the CLI gets a poll secret for a session no replica can read; betterlite reports the failed write instead of handing out credentials for a flow that does not exist.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L830-L849
 kept_bugs: []
