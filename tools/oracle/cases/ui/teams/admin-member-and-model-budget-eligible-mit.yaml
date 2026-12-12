@@ -22,7 +22,6 @@ steps:
   - request: {method: POST, path: /team/member_update, headers: *admin, body: {team_id: "{{capture:team:raw}}", user_id: ann, role: admin}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
-    captures: [{name: role, source: {body: {pointer: /team_info/members_with_roles/0/role}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock}],
       expected_difference: [

@@ -42,10 +42,6 @@ steps:
       expected_difference: [{pointer: /spend, reference: 0.0, rust: 0, why: &zero Exact zero from float and decimal serializers,
         link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"}]}
   - request: &info {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
-    captures:
-      - {name: store, source: {body: {pointer: /team_info/object_permission/vector_stores/0}}}
-      - {name: inherited, source: {body: {pointer: /team_info/access_group_models/0}}}
-      - {name: window, source: {body: {pointer: /team_info/team_member_budget_table/budget_duration}}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /team_id, why: *id}, {pointer: /team_info/team_id, why: *id},
       {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock},
@@ -54,7 +50,11 @@ steps:
       {pointer: /team_info/metadata/team_member_budget_id, why: *id},
       {pointer: /team_info/team_member_budget_table/budget_id, why: *id},
       {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
-      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}]}
+      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}],
+      expected_difference: [
+        {pointer: /team_info/object_permission/vector_stores, reference: [vs-1], rust: [vs-1], why: The selected store is granted, link: &info_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4973"},
+        {pointer: /team_info/access_group_models, reference: [gpt-4o], rust: [gpt-4o], why: The Readers group grants one inherited model, link: *info_source},
+        {pointer: /team_info/team_member_budget_table/budget_duration, reference: 7d, rust: 7d, why: The member window differs from the team window, link: *info_source}]}
   - request: {method: POST, path: /team/update, headers: {authorization: Bearer sk-other, content-type: application/json},
       body: {team_id: "{{capture:team:raw}}", models: [all-proxy-models], access_group_ids: []}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
@@ -77,19 +77,15 @@ steps:
           logging: [{callback_name: langfuse, callback_type: success, callback_vars: {}}]
           guardrails: [redact]
           policies: [audit]
-    captures: [{name: edited, source: {body: {pointer: /data/team_alias}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /team_id, why: *id}, {pointer: /data/team_id, why: *id},
       {pointer: /data/created_at, why: *clock}, {pointer: /data/updated_at, why: *clock},
       {pointer: /data/metadata/team_member_budget_id, why: *id},
       {pointer: /data/object_permission_id, why: *id}, {pointer: /data/object_permission/object_permission_id, why: *id},
       {pointer: /data/litellm_model_table/created_at, why: *clock}, {pointer: /data/litellm_model_table/updated_at, why: *clock}],
-      expected_difference: [{pointer: /data/spend, reference: 0.0, rust: 0, why: *zero, link: *source}]}
+      expected_difference: [{pointer: /data/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
+        {pointer: /data/team_alias, reference: Edited, rust: Edited, why: The update acknowledges the new alias, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2563"}]}
   - request: *info
-    captures:
-      - {name: callback, source: {body: {pointer: /team_info/metadata/logging/0/callback_name}}}
-      - {name: grant, source: {body: {pointer: /team_info/default_team_member_models/0}}}
-      - {name: preserved, source: {body: {pointer: /team_info/access_group_ids/0}}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /team_id, why: *id}, {pointer: /team_info/team_id, why: *id},
       {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock},
@@ -97,7 +93,11 @@ steps:
       {pointer: /team_info/metadata/team_member_budget_id, why: *id},
       {pointer: /team_info/team_member_budget_table/budget_id, why: *id},
       {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
-      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}]}
+      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}],
+      expected_difference: [
+        {pointer: /team_info/metadata/logging/0/callback_name, reference: langfuse, rust: langfuse, why: Logging persists in metadata, link: *info_source},
+        {pointer: /team_info/default_team_member_models, reference: [gpt-4o], rust: [gpt-4o], why: The new default applies to members, link: *info_source},
+        {pointer: /team_info/access_group_ids, reference: [readers], rust: [readers], why: The denied update cannot clear access groups, link: *info_source}]}
   - request: {method: POST, path: /team/delete, headers: *admin, body: {team_ids: ["{{capture:team:raw}}"]}}
     captures: [{name: deleted, source: {body: {pointer: /deleted_teams/0}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /deleted_teams/0, why: *id}]}

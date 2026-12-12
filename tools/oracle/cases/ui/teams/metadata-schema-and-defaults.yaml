@@ -70,6 +70,31 @@ steps:
           rust: 7d
           why: The create form leaves the duration unset to use the configured default.
           link: &defaults https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1530
+        - pointer: /max_budget
+          reference: 12.5
+          rust: 12.5
+          why: A null maximum inherits the configured amount.
+          link: *defaults
+        - pointer: /tpm_limit
+          reference: 500
+          rust: 500
+          why: The omitted token limit inherits the configured default.
+          link: *defaults
+        - pointer: /rpm_limit
+          reference: 10
+          rust: 10
+          why: The omitted request limit inherits the configured default.
+          link: *defaults
+        - pointer: /models
+          reference: []
+          rust: []
+          why: Default models only apply to automatic SSO group creation.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L206
+        - pointer: /team_member_permissions
+          reference: [/key/generate]
+          rust: [/key/generate]
+          why: The form omits permissions and inherits the configured grant.
+          link: *defaults
   - request: {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
     compare:
       headers: [content-type]
@@ -82,28 +107,18 @@ steps:
         - {pointer: /team_info/updated_at, why: *clock}
         - {pointer: /team_info/budget_reset_at, why: *clock}
       expected_difference:
-        - pointer: /team_info/max_budget
-          reference: 12.5
-          rust: 12.5
-          why: A null maximum inherits the configured amount.
-          link: *defaults
-        - pointer: /team_info/tpm_limit
-          reference: 500
-          rust: 500
-          why: The omitted token limit inherits the configured default.
-          link: *defaults
-        - pointer: /team_info/rpm_limit
-          reference: 10
-          rust: 10
-          why: The omitted request limit inherits the configured default.
-          link: *defaults
         - pointer: /team_info/metadata/cost_center
           reference: Ops
           rust: Ops
           why: Team detail retains the value under the declared key.
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5239
-        - pointer: /team_info/models
-          reference: []
-          rust: []
-          why: Default models only apply to automatic SSO group creation.
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L206
+        - pointer: /team_info/budget_duration
+          reference: 7d
+          rust: 7d
+          why: The team detail view reads the persisted reset interval.
+          link: *defaults
+        - pointer: /team_info/team_member_permissions
+          reference: [/key/generate]
+          rust: [/key/generate]
+          why: Only the inherited grant should survive the reload.
+          link: *defaults
