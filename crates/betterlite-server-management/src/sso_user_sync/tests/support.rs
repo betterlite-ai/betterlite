@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
+use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::sso_types::identity::OpenIdIdentity;
 use betterlite_auth::user_roles::UserRole;
@@ -14,14 +17,16 @@ use betterlite_config::sections::default_user_teams;
 use betterlite_config::sections::user_fields;
 use betterlite_config::sso_user_sync::Settings;
 use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::OptionalPayload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::KeyUserWriteError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use tokio::sync::Barrier;
+use tokio_util::task::TaskTracker;
 
 use crate::key_create_caller::CreateCaller;
 use crate::proxy_request_contracts::user::NewUserRequest;
@@ -201,6 +206,7 @@ impl SsoUserWrites for FakeWrites {
 
 #[derive(Default)]
 pub(super) struct FakeCache {
+    pub cached: Option<LiteLLMUserTable>,
     pub writes: Mutex<Vec<(String, f64)>>,
     pub order: Arc<Mutex<Vec<String>>>,
 }
@@ -208,7 +214,7 @@ pub(super) struct FakeCache {
 #[async_trait]
 impl UserCache for FakeCache {
     async fn read(&self, _key: &str) -> Result<Option<LiteLLMUserTable>, UserCacheError> {
-        Ok(None)
+        Ok(self.cached.clone())
     }
 
     async fn write(
@@ -224,6 +230,33 @@ impl UserCache for FakeCache {
 
     fn management_ttl(&self) -> f64 {
         60.0
+    }
+}
+
+pub(super) struct NoReset;
+
+impl BudgetResetCalculator for NoReset {
+    fn reset_time(&self, _budget_duration: &str) -> Result<Timestamp, PortError> {
+        Err(PortError::new("a cached user needs no reset"))
+    }
+}
+
+#[must_use]
+pub(super) fn user_lookup(cached: Option<LiteLLMUserTable>) -> UserLookup {
+    UserLookup {
+        cache: Arc::new(FakeCache {
+            cached,
+            writes: Mutex::new(Vec::new()),
+            order: Arc::new(Mutex::new(Vec::new())),
+        }),
+        store: None,
+        cadence: Arc::new(Cadence::new(8, Arc::new(WallClock))),
+        db_cache_expiry: 60,
+        budget_reset: Arc::new(NoReset),
+        enrollment: Arc::new(NoDefaultTeams),
+        tasks: TaskTracker::new(),
+        defaults: None,
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("a redactor")),
     }
 }
 

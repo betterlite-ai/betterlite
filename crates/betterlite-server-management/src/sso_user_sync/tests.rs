@@ -27,7 +27,7 @@ use super::identity::{
 };
 use super::insert::SsoInsertError;
 use super::membership::add_missing_team_member;
-use super::service::SsoSync;
+use super::service::{SsoSync, SsoUserLookup};
 use super::values::{SsoValuesError, apply_user_info_values, insert_values};
 use support::{
     FakeAdder, FakeCache, FakeLookup, FakeWrites, TestRun, decimal, number_field, openid, params,
@@ -77,6 +77,21 @@ fn absent_identity_projection() {
     assert_eq!(data.user_email, Some(None));
     assert_eq!(data.user_alias, None);
     assert_eq!(data.user_role, None);
+}
+
+#[test]
+fn role_update_writes_only_the_role() {
+    let data = role_update("proxy_admin");
+    assert_eq!(data.user_email, None);
+    assert_eq!(data.user_alias, None);
+    assert_eq!(data.user_role, Some(Some("proxy_admin".to_owned())));
+}
+
+#[tokio::test]
+async fn lookup_impl_reads_the_cached_user() {
+    let lookup = support::user_lookup(Some(row("sso-1")));
+    let found = SsoUserLookup::find_user(&lookup, Some("sso-1"), None).await;
+    assert_eq!(found.expect("the cached user").user_id, "sso-1");
 }
 
 #[tokio::test]
@@ -289,6 +304,41 @@ async fn insert_internal_user_inherits_budget_and_viewer_fallback() {
     assert_eq!(
         string_field(&fallback.sent.lock().unwrap(), "user_role"),
         Some("internal_user_viewer")
+    );
+}
+
+#[tokio::test]
+async fn insert_overlays_identity_defaults() {
+    let settings = Settings {
+        default_internal_user_params: Some(params(vec![
+            ("user_id", JsonData::String("default-user".to_owned())),
+            (
+                "user_email",
+                JsonData::String("Default@Example.COM".to_owned()),
+            ),
+        ])),
+        max_internal_user_budget: None,
+        internal_user_budget_duration: None,
+        proxy_admin_id: None,
+    };
+    let effects = TestRun::default();
+    let identity = openid(None, &[]);
+    let outcome = support::insert(
+        &effects,
+        SsoUserIdentity::Plain(&identity),
+        Some(&values(None, None)),
+        &settings,
+    )
+    .await
+    .expect("the defaulted identity");
+    let merged = outcome.values.expect("the merged values");
+    assert_eq!(merged.user_id, "default-user");
+    assert_eq!(merged.user_email.as_deref(), Some("Default@Example.COM"));
+    let sent = effects.sent.lock().unwrap();
+    assert_eq!(string_field(&sent, "sso_user_id"), Some("default-user"));
+    assert_eq!(
+        string_field(&sent, "user_email"),
+        Some("default@example.com")
     );
 }
 
