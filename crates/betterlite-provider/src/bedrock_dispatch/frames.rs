@@ -213,7 +213,7 @@ fn project(chunk:InvokeChunk,model:&str,id:&str,clock:DecoderClock)->Result<Vec<
     }
 }
 
-fn encode(chunk: &impl Serialize) -> Result<Vec<u8>, Failure> {
+fn encode<T: Serialize>(chunk: &T) -> Result<Vec<u8>, Failure> {
     let mut bytes = b"data: ".to_vec();
     serde_json::to_writer(&mut bytes, chunk).map_err(Failure::Encode)?;
     bytes.extend_from_slice(b"\n\n");

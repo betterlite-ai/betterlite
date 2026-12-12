@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 from typing import Final, Protocol, TypedDict, Unpack, runtime_checkable
 
 import litellm
-from litellm import ModelResponse, main
+from litellm import main
 from litellm.llms.bedrock.common_utils import BedrockModelInfo
-from litellm.types.utils import LlmProviders
+from litellm.types.utils import LlmProviders, ModelResponse
 from litellm.utils import ProviderConfigManager
 from pydantic import ConfigDict, JsonValue, TypeAdapter
 
