@@ -1,7 +1,8 @@
 #![cfg(test)]
 
-use super::Settings;
+use super::{Raw, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::Section as _;
 use betterlite_env::EnvError;
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -78,30 +79,28 @@ fn bedrock_invoke_request_config_cases(
         &environment,
     );
     assert_eq!(null.resolve(0).cohere, global);
-    // The shared loader also decodes this key as a list, so test this section's env conversion below.
-    if key != "stop_sequences" {
-        // An environment reference is parsed into the field's type.
-        let variables =
-            BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
-        assert_eq!(
-            load(&environment_reference(key), "", &variables)
-                .resolve(0)
-                .cohere,
-            global
-        );
-        // An empty environment string counts as unset.
-        let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
-        let unset = load(
-            &environment_reference(key),
-            &format!("{key}: {fallback}"),
-            &empty,
-        );
-        assert_eq!(unset.resolve(0).cohere, global);
-    }
+    let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
+    assert_eq!(
+        from_environment(key, "", &variables).resolve(0).cohere,
+        global
+    );
+    let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
+    let unset = from_environment(key, &format!("{key}: {fallback}"), &empty);
+    assert_eq!(unset.resolve(0).cohere, global);
 }
 
-fn environment_reference(key: &str) -> String {
-    format!("{key}: os.environ/VALUE")
+fn from_environment(key: &str, global: &str, environment: &BTreeMap<String, String>) -> Settings {
+    let reference = format!("{key}: os.environ/VALUE");
+    // The other sections sharing stop_sequences require a YAML list before any section converts.
+    if key == "stop_sequences" {
+        let (raw, _) = Raw::parse(&format!(
+            "model_list:\n- litellm_params: {{{reference}}}\nlitellm_settings: {{{global}}}\n"
+        ))
+        .unwrap();
+        raw.convert(environment).unwrap()
+    } else {
+        load(&reference, global, environment)
+    }
 }
 
 fn prompts(key: &str, value: &str) {
@@ -111,6 +110,10 @@ fn prompts(key: &str, value: &str) {
     let configured = load(&format!("{key}: {value}"), "", &BTreeMap::new()).resolve(0);
     let expected = serde_json::from_str(&format!("{{\"{key}\":{value}}}")).unwrap();
     assert_eq!(configured, expected);
+    let variables = BTreeMap::from([("VALUE".to_owned(), value.trim_matches('"').to_owned())]);
+    assert_eq!(from_environment(key, "", &variables).resolve(0), expected);
+    let unset = BTreeMap::from([("VALUE".to_owned(), String::new())]);
+    assert_eq!(from_environment(key, "", &unset).resolve(0), empty);
     // custom_prompt_dict and hf_model_name are deployment inputs, so a global key is unsupported.
     let error = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -133,15 +136,17 @@ fn resolves_an_environment_reference() {
 
 #[test]
 fn resolves_stop_sequences_environment_reference() {
-    let environment = BTreeMap::from([("VALUE".to_owned(), "[\"END\"]".to_owned())]);
-    let value = super::values::resolve(
-        Some(super::values::Input::Text("os.environ/VALUE".to_owned())),
-        "model_list.0.litellm_params.stop_sequences",
-        &environment,
-        |text, origin| super::values::json::<Vec<String>>(text, origin).map(Some),
+    let (raw, _) = Raw::parse(
+        "litellm_settings: {stop_sequences: os.environ/STOPS}\nmodel_list:\n- litellm_params: {stop_sequences: []}\n",
     )
     .unwrap();
-    assert_eq!(value, Some(vec!["END".to_owned()]));
+    let environment = BTreeMap::from([("STOPS".to_owned(), "[\"END\"]".to_owned())]);
+    let settings = raw.convert(&environment).unwrap();
+    assert_eq!(settings.resolve(0).cohere.stop_sequences, Some(Vec::new()));
+    assert_eq!(
+        settings.litellm_settings.stop_sequences,
+        Some(vec!["END".to_owned()])
+    );
 }
 
 #[test]

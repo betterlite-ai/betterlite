@@ -32,7 +32,7 @@ pub struct Values {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum Input<T> {
+enum Input<T> {
     Text(String),
     Value(T),
 }
@@ -87,7 +87,7 @@ fields! {
     raw_prompting: bool => |text, origin| betterlite_env::flag(origin, text).map_err(ConfigError::from),
 }
 
-pub(super) fn resolve<T, L, Parse>(
+fn resolve<T, L, Parse>(
     input: Option<Input<T>>,
     path: &str,
     lookup: &L,
@@ -118,7 +118,7 @@ where
     }
 }
 
-pub(super) fn json<T>(text: &str, origin: &str) -> Result<T, ConfigError>
+fn json<T>(text: &str, origin: &str) -> Result<T, ConfigError>
 where
     T: DeserializeOwned,
 {
