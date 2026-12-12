@@ -289,6 +289,8 @@ async fn key_fallback_control(#[case] flag: &str, #[case] body: &str, #[case] st
 
 #[rstest]
 #[case::zero(DEFAULT_CHAIN, r#""max_fallbacks":0"#, StatusCode::BAD_REQUEST)]
+#[case::unresolved(DEFAULT_CHAIN, r#""fallbacks":["missing"]"#, StatusCode::BAD_REQUEST)]
+#[case::parameters("", r#""fallbacks":[{"model":"paid","timeout":5}]"#, StatusCode::OK)]
 #[case::empty(DEFAULT_CHAIN, r#""fallbacks":[]"#, StatusCode::BAD_REQUEST)]
 #[case::replacement("", r#""fallbacks":["missing","paid"]"#, StatusCode::OK)]
 #[case::group("", r#""fallbacks":[{"reserved":["paid"]}]"#, StatusCode::OK)]
@@ -424,4 +426,22 @@ async fn tls_initialization_deadline() {
         Err(InvokeError::Deadline(_))
     ));
     drop(held);
+}
+
+#[tokio::test]
+async fn fallback_destination_rejected() {
+    let source = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(RESERVED)
+    .unwrap();
+    let app = routes(&state_for(&source), ProcessorSettings::default());
+    let payload = r#"{"model":"reserved","query":"hello","fallbacks":[{"model":"paid","api_base":"https://example.invalid"}]}"#;
+    let mut request = post(SEARCH, payload);
+    request.extensions_mut().insert(context("{}"));
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(
+        body.to_string()
+            .contains("api_base cannot be set in a search fallback")
+    );
 }
