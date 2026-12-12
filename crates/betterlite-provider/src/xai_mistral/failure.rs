@@ -38,7 +38,11 @@ impl Failure {
             input: convert(&chat.request.messages)?,
             args: AdditionalArgs {
                 headers: convert(supplied)?,
-                ..AdditionalArgs::default()
+                api_base: None,
+                complete_input_dict: None,
+                request_str: None,
+                openai_sdk: None,
+                passthrough: IndexMap::new(),
             },
             recorded: OnceLock::new(),
         })

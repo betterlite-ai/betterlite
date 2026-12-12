@@ -15,20 +15,20 @@ pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, Ope
         "xai" => {
             let settings = xai_identity::Raw::default()
                 .convert(environment)
-                .map_err(failed)?;
+                .map_err(|error| failed(error.to_string()))?;
             let info = xai_chat::provider_info(None, None, &settings);
             (info.api_base, info.api_key)
         }
         "codestral" => {
             let settings = codestral_credentials::Raw::default()
                 .convert(environment)
-                .map_err(failed)?;
+                .map_err(|error| failed(error.to_string()))?;
             (settings.chat_base, settings.chat_key)
         }
         _ => {
             let settings = mistral_credentials::Raw::default()
                 .convert(environment)
-                .map_err(failed)?;
+                .map_err(|error| failed(error.to_string()))?;
             let (base, key) = settings.resolve(
                 runtime.and_then(|state| state.settings.api_base.as_deref()),
                 runtime.and_then(|state| state.settings.api_key.as_ref()),
@@ -38,7 +38,7 @@ pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, Ope
     };
     if target.api_base.is_empty() {
         let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-        resolved.endpoint = Url::parse(&url).map_err(failed)?;
+        resolved.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
         resolved.api_base = base;
     }
     resolved.api_key = resolved.api_key.or(key);
@@ -58,9 +58,10 @@ use secrecy::ExposeSecret as _;
 pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationError> {
     let settings = xai_identity::Raw::default()
         .convert(&BTreeMap::new())
-        .map_err(failed)?;
+        .map_err(|error| failed(error.to_string()))?;
     let base = get_xai_api_base(Some(&target.api_base), &settings);
-    let plan = models_request(target.api_key.as_ref(), Some(&base), &settings).map_err(failed)?;
+    let plan = models_request(target.api_key.as_ref(), Some(&base), &settings)
+        .map_err(|error| failed(error.to_string()))?;
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
@@ -68,7 +69,7 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
     );
     let http = PreparedHttp {
         method: Method::GET,
-        url: Url::parse(&plan.url).map_err(failed)?,
+        url: Url::parse(&plan.url).map_err(|error| failed(error.to_string()))?,
         headers,
         body: Vec::new(),
         deadline: target.timeout,
@@ -104,7 +105,8 @@ pub(super) fn headers(
         .get("headers")
         .or_else(|| passthrough.get("extra_headers"));
     let options: Option<Headers> = convert(supplied)?;
-    let mut headers = header_map(&options.unwrap_or_default()).map_err(failed)?;
+    let mut headers =
+        header_map(&options.unwrap_or_default()).map_err(|error| failed(error.to_string()))?;
     if let Some(key) = deployment.credential() {
         headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
     } else if let Some(value) = headers.get_mut(AUTHORIZATION) {
@@ -136,7 +138,7 @@ pub(super) async fn sign<'call>(
         .self_hosted
         .as_deref()
         .map_or(&empty, |state| &state.environment);
-    let account = Account::from_env(env).map_err(failed)?;
+    let account = Account::from_env(env).map_err(|error| failed(error.to_string()))?;
     let mut tokens = account.tokens(client, deployment.timeout);
     let headers = xai_chat::validate_environment(xai_chat::Environment {
         headers: Headers::new(),
@@ -147,7 +149,7 @@ pub(super) async fn sign<'call>(
         oauth: &mut tokens,
     })
     .await
-    .map_err(failed)?;
+    .map_err(|error| failed(error.to_string()))?;
     let credential = headers
         .get("Authorization")
         .ok_or(OperationError::MissingApiKey)?;
@@ -159,9 +161,13 @@ pub(super) async fn sign<'call>(
         oauth: &tokens,
     });
     let mut outgoing = chat.clone();
-    outgoing.http.url = Url::parse(&base).map_err(failed)?;
+    outgoing.http.url = Url::parse(&base).map_err(|error| failed(error.to_string()))?;
     if plan.search.is_some() {
-        outgoing.http.url = outgoing.http.url.join("../responses").map_err(failed)?;
+        outgoing.http.url = outgoing
+            .http
+            .url
+            .join("../responses")
+            .map_err(|error| failed(error.to_string()))?;
     }
     outgoing
         .http

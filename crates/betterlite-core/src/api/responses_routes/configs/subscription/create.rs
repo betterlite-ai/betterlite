@@ -50,10 +50,10 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     }
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+        if self.provider() == ProviderId::Xai {
+            return Ok(Account::from_env(self.environment)?.responses_url(params));
+        }
         match self.kind {
-            Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
-                Ok(Account::from_env(self.environment)?.responses_url(params))
-            }
             Kind::OpenAi => Ok(self.openai_base(params)),
             Kind::HostedVllm => {
                 hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)

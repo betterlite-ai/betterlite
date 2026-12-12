@@ -40,7 +40,7 @@ pub(super) fn kwargs(
     for field in ["litellm_params", "headers", "model_response", "logging_obj"] {
         args.insert(field, Json::Object(IndexMap::new()));
     }
-    serde_json::to_vec(&args).map_err(failed)
+    serde_json::to_vec(&args).map_err(|source| OperationError::Encode { source })
 }
 
 struct Search<'call> {
@@ -62,16 +62,22 @@ impl ResponsesExecution<ProxiedClient> for Search<'_> {
         let model = call.params.model.trim_start_matches("xai/");
         body.insert("model".to_owned(), convert(model)?);
         xai_responses::map_openai_params(&mut body);
-        outgoing.http.body = serde_json::to_vec(&body).map_err(failed)?;
+        outgoing.http.body =
+            serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
         let client = call.client.unwrap_or(self.client);
         let streaming = call.params.stream == Some(Some(true));
         let raw = match outgoing.send(client, streaming).await? {
             Upstream::Buffered(raw) => raw,
-            Upstream::Streaming(stream) => return events::receive(stream, &self.connection),
+            Upstream::Streaming(stream) => {
+                let (events, connection) = events::receive(stream);
+                self.connection.set(connection).map_err(|_| unavailable())?;
+                return Ok(Answer::Events(events));
+            }
             Upstream::Anthropic(_) => return Err(unavailable()),
         };
         let mut response = success(raw)?;
-        let mut reply = serde_json::from_slice(&response.body).map_err(failed)?;
+        let mut reply = serde_json::from_slice(&response.body)
+            .map_err(|source| OperationError::Encode { source })?;
         xai_responses::restate_response_usage(&mut reply);
         response.body.clear();
         self.response.set(response).map_err(|_| unavailable())?;
@@ -106,10 +112,11 @@ pub(super) async fn execute(
         connection: OnceLock::new(),
     };
     let runtime = deployment.anthropic.as_deref().ok_or_else(unavailable)?;
-    let args = serde_json::from_slice(&chat.http.body).map_err(failed)?;
+    let args = serde_json::from_slice(&chat.http.body)
+        .map_err(|source| OperationError::Encode { source })?;
     let id = Uuid::new_v4().to_string();
-    let logging =
-        logging_state(&runtime.redactor, "acompletion", model, &id, &args).map_err(failed)?;
+    let logging = logging_state(&runtime.redactor, "acompletion", model, &id, &args)
+        .map_err(|error| failed(error.to_string()))?;
     let model_response = ModelResponse {
         id,
         created: Utc::now().timestamp(),
@@ -142,14 +149,18 @@ async fn deliver(
         .await
         .map_err(|error| match error {
             DispatchError::Provider(original) => original,
-            other => failed(other),
+            other => failed(other.to_string()),
         })?;
     let reply = match output {
-        BridgeOutput::Stream(stream) => return events::deliver(stream, search.connection),
+        BridgeOutput::Stream(stream) => {
+            let connection = search.connection.into_inner().ok_or_else(unavailable)?;
+            return Ok(connection.deliver(stream));
+        }
         BridgeOutput::Response(reply) => reply,
         BridgeOutput::Chat(_) => return Err(unavailable()),
     };
     let mut upstream = search.response.into_inner().ok_or_else(unavailable)?;
-    upstream.body = serde_json::to_vec(&reply).map_err(failed)?;
+    upstream.body =
+        serde_json::to_vec(&reply).map_err(|source| OperationError::Encode { source })?;
     Ok(Upstream::Buffered(upstream))
 }

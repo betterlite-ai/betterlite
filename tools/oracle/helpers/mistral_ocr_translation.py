@@ -45,13 +45,7 @@ async def replace(
     return {"texts": self.replacements}
 
 
-async def translate(call: Input, handler: Handler) -> JsonValue:
-    members = {
-        "apply_guardrail": replace,
-        "replacements": call["texts"],
-        "records_own_guardrail_information": True,
-    }
-    guard = GUARD.validate_python(type("Fixture", (BASE,), members))(guardrail_name="ocr")
+async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> JsonValue:
     data = call["data"]
     if call["response"] is None:
         await handler.process_input_messages(data, guard)
@@ -64,4 +58,10 @@ async def translate(call: Input, handler: Handler) -> JsonValue:
 
 
 def run(input_value: Input) -> JsonValue:
-    return asyncio.run(translate(input_value, OCRHandler()))
+    members = {
+        "apply_guardrail": replace,
+        "replacements": input_value["texts"],
+        "records_own_guardrail_information": True,
+    }
+    guard = GUARD.validate_python(type("Fixture", (BASE,), members))(guardrail_name="ocr")
+    return asyncio.run(translate(input_value, OCRHandler(), guard))

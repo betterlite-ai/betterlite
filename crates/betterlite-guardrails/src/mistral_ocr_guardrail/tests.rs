@@ -137,8 +137,11 @@ use betterlite_core::xai_mistral::NativeError;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use std::collections::BTreeMap;
 
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
 #[tokio::test]
-async fn dispatch_selects_both_ocr_translations() {
+async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -158,20 +161,18 @@ async fn dispatch_selects_both_ocr_translations() {
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     );
-    for kind in [CallType::Ocr, CallType::Aocr] {
-        let handler = dispatch.ocr::<OcrHandler>(&id, kind).unwrap();
-        let mut data: Data =
-            serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
-        handler
-            .process_input_messages(&mut data, &hook(), Some(&mut GuardrailLogTarget::default()))
-            .await
-            .unwrap();
-        assert!(data.contains_key("seen"));
-        assert!(matches!(
-            dispatch.ocr::<OcrHandler>("other", kind),
-            Err(NativeError::Unsupported)
-        ));
-    }
+    let handler = dispatch.ocr::<OcrHandler>(&id, kind).unwrap();
+    let mut data: Data =
+        serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
+    handler
+        .process_input_messages(&mut data, &hook(), Some(&mut GuardrailLogTarget::default()))
+        .await
+        .unwrap();
+    assert!(data.contains_key("seen"));
+    assert!(matches!(
+        dispatch.ocr::<OcrHandler>("other", kind),
+        Err(NativeError::Unsupported)
+    ));
     assert!(matches!(
         dispatch.ocr::<OcrHandler>(&id, CallType::Completion),
         Err(NativeError::Unsupported)

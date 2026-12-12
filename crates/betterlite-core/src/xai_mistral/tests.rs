@@ -1,4 +1,5 @@
 #![cfg(test)]
+use rstest::rstest;
 mod edges;
 use super::fim::fim_target;
 use super::*;
@@ -10,7 +11,8 @@ fn fim_consumes_only_aliases_it_checks() {
     let settings = Settings {
         global_base: Some("global".to_owned()),
         fim_key: Some(SecretString::from("global-key")),
-        ..Settings::default()
+        chat_base: String::new(),
+        chat_key: None,
     };
     let mut options: Object =
         serde_json::from_str(r#"{"api_base":"first","base_url":"second"}"#).unwrap();
@@ -19,12 +21,14 @@ fn fim_consumes_only_aliases_it_checks() {
     assert_eq!(base, "explicit");
     assert_eq!(key.unwrap().expose_secret(), "explicit-key");
     assert_eq!(options.len(), 2);
-    for (expected, count) in [("first", 1_usize), ("second", 0), ("global", 0)] {
+    let mut next = || {
         let (url, token) = fim_target(None, None, &mut options, &settings);
-        assert_eq!(url, expected);
         assert_eq!(token.unwrap().expose_secret(), "global-key");
-        assert_eq!(options.len(), count);
-    }
+        (url, options.len())
+    };
+    assert_eq!(next(), ("first".to_owned(), 1));
+    assert_eq!(next(), ("second".to_owned(), 0));
+    assert_eq!(next(), ("global".to_owned(), 0));
     let (url, key_default) = fim_target(None, None, &mut options, &Settings::default());
     assert_eq!(url, "https://codestral.mistral.ai/v1/fim/completions");
     assert!(key_default.is_none());
@@ -71,28 +75,29 @@ use betterlite_openai::chat::deployment::Provider;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-#[test]
-fn shared_adapter_keeps_the_qualified_model() {
-    for slug in ["mistral", "codestral", "xai"] {
-        let mut target = deployment("id", Duration::from_secs(8));
-        target.litellm_model = format!("{slug}/org/m");
-        target.provider = Provider::Unsupported {
-            model: target.litellm_model.clone(),
-        };
-        let dispatch = Dispatch::new(
-            vec![target],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let call = dispatch
-            .bounded_deployment("id", "call", &context(None, UNIX_EPOCH))
-            .unwrap();
-        let Provider::Unsupported { model } = call.provider else {
-            panic!("expected a custom deployment")
-        };
-        assert_eq!(model, format!("{slug}/{slug}/org/m"));
-        assert_eq!(call.litellm_model, format!("{slug}/org/m"));
-    }
+#[rstest]
+#[case::mistral("mistral")]
+#[case::codestral("codestral")]
+#[case::xai("xai")]
+fn shared_adapter_keeps_the_qualified_model(#[case] slug: &str) {
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = format!("{slug}/org/m");
+    target.provider = Provider::Unsupported {
+        model: target.litellm_model.clone(),
+    };
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let call = dispatch
+        .bounded_deployment("id", "call", &context(None, UNIX_EPOCH))
+        .unwrap();
+    let Provider::Unsupported { model } = call.provider else {
+        panic!("expected a custom deployment")
+    };
+    assert_eq!(model, format!("{slug}/{slug}/org/m"));
+    assert_eq!(call.litellm_model, format!("{slug}/org/m"));
 }
 
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
@@ -185,7 +190,9 @@ async fn native_responses_use_xai_settings() {
     assert_eq!(headers.get("Authorization").unwrap(), "Bearer key");
     let explicit = CreateParams {
         api_key: Some(SecretString::from("direct")),
-        ..CreateParams::default()
+        api_base: None,
+        ssl_verify: None,
+        extra: IndexMap::new(),
     };
     let selected = provider
         .validate_environment(Headers::new(), "grok", &explicit)
@@ -237,26 +244,40 @@ fn normalizes_one_connection_and_closes_at_the_cache_bound() {
     let mut session = XaiRealtimeNormalizer::default();
     let ping = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
     assert_eq!(dispatch.xai_event("id", &mut session, ping).unwrap(), None);
-    for id in 0..=4096_usize {
+    let mut insert = |id: usize| {
         let wire = format!(
             r#"{{"type":"response.content_part.added","item_id":"i{id}","part":{{"type":"text"}}}}"#
         );
-        let event = serde_json::from_str(&wire).unwrap();
-        let reply = dispatch.xai_event("id", &mut session, event);
-        if id == 4096 {
-            assert!(matches!(reply, Err(NativeError::Close(1009))));
-        } else {
-            assert!(reply.unwrap().is_some());
-        }
-    }
+        dispatch.xai_event("id", &mut session, serde_json::from_str(&wire).unwrap())
+    };
+    assert!((0..4096_usize).all(|id| insert(id).unwrap().is_some()));
+    assert!(matches!(insert(4096), Err(NativeError::Close(1009))));
     assert!(matches!(
         gateway("mistral").xai_event("id", &mut session, Json::Null),
         Err(NativeError::Unsupported)
     ));
 }
 
+#[rstest]
+#[case::models("xai", Read::Models, "/v1/models")]
+#[case::xai_file("xai", Read::File(FilesTarget::File("f")), "/v1/files/f")]
+#[case::mistral_file("mistral", Read::File(FilesTarget::File("f")), "/v1/files/f")]
+#[case::xai_files("xai", Read::File(FilesTarget::Collection), "/v1/files")]
+#[case::mistral_files("mistral", Read::File(FilesTarget::Collection), "/v1/files")]
+#[case::xai_batch("xai", Read::Batch("j"), "/v1/batches/j")]
+#[case::mistral_batch("mistral", Read::Batch("j"), "/v1/batch/jobs/j")]
+#[case::mistral_content(
+    "mistral",
+    Read::File(FilesTarget::Content("f")),
+    "/v1/files/f/content"
+)]
+#[case::xai_content("xai", Read::File(FilesTarget::Content("f")), "/v1/files/f/content")]
 #[tokio::test]
-async fn native_file_batch_and_model_plans() {
+async fn native_file_batch_and_model_plans(
+    #[case] slug: &str,
+    #[case] read: Read<'static>,
+    #[case] path: &str,
+) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let config = ConfigLoader {
@@ -264,46 +285,29 @@ async fn native_file_batch_and_model_plans() {
     }
     .load("{}")
     .unwrap();
-    for (slug, read, path) in [
-        ("xai", Read::Models, "/v1/models"),
-        ("xai", Read::File(FilesTarget::Collection), "/v1/files"),
-        ("mistral", Read::File(FilesTarget::Collection), "/v1/files"),
-        ("xai", Read::Batch("j"), "/v1/batches/j"),
-        ("mistral", Read::Batch("j"), "/v1/batch/jobs/j"),
-        (
-            "mistral",
-            Read::File(FilesTarget::Content("f")),
-            "/v1/files/f/content",
-        ),
-        (
-            "xai",
-            Read::File(FilesTarget::Content("f")),
-            "/v1/files/f/content",
-        ),
-    ] {
-        let server = serve(
-            reply("200 OK", &[("x-request-id", "fixed")], "bytes"),
-            Duration::ZERO,
-        )
+    let server = serve(
+        reply("200 OK", &[("x-request-id", "fixed")], "bytes"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut entry = deployment("id", Duration::from_secs(8));
+    entry.litellm_model = format!("{slug}/up");
+    entry.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![entry],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let response = dispatch
+        .read_resource("id", read, &config, &client)
+        .await
         .unwrap();
-        let mut entry = deployment("id", Duration::from_secs(8));
-        entry.litellm_model = format!("{slug}/up");
-        entry.api_base = format!("http://{}/v1", server.address);
-        let dispatch = Dispatch::new(
-            vec![entry],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let response = dispatch
-            .read_resource("id", read, &config, &client)
-            .await
-            .unwrap();
-        assert_eq!(response.body, b"bytes");
-        assert_eq!(response.headers.get("x-request-id").unwrap(), "fixed");
-        let sent = server.finish().unwrap();
-        assert!(sent.head.contains("Bearer configured-key"));
-        assert!(sent.line.starts_with(&format!("GET {path} ")));
-    }
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"bytes");
+    assert_eq!(response.headers.get("x-request-id").unwrap(), "fixed");
+    let sent = server.finish().unwrap();
+    assert!(sent.head.contains("Bearer configured-key"));
+    assert!(sent.line.starts_with(&format!("GET {path} ")));
     assert!(matches!(
         gateway("mistral")
             .read_resource("id", Read::Models, &config, &client)
@@ -370,37 +374,6 @@ async fn fim_sends_the_resolved_target_and_suffix() {
 }
 
 #[tokio::test]
-async fn dispatch_reads_the_requested_native_resource() {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    for slug in ["mistral", "xai"] {
-        let server = serve(reply("200 OK", &[], r#"{"id":"f"}"#), Duration::ZERO).unwrap();
-        let mut entry = deployment("id", Duration::from_secs(8));
-        entry.litellm_model = format!("{slug}/up");
-        entry.api_base = format!("http://{}/v1", server.address);
-        let dispatch = Dispatch::new(
-            vec![entry],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let answer = dispatch
-            .read_resource("id", Read::File(FilesTarget::File("f")), &config, &client)
-            .await
-            .unwrap();
-        assert_eq!(answer.status, 200);
-        assert_eq!(answer.body, br#"{"id":"f"}"#);
-        let sent = server.finish().unwrap();
-        assert!(sent.line.starts_with("GET /v1/files/f "));
-        assert!(sent.head.contains("Bearer configured-key"));
-    }
-}
-
-#[tokio::test]
 async fn fim_stream_skips_non_records_and_keeps_delta() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
@@ -423,12 +396,12 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
         cache: Mutex::new(builtin_entries()),
         hub: Hub::Unreachable,
     };
-    let reply = fim(&call, "codestral", client, &prompts, &Settings::default())
+    let stream = fim(&call, "codestral", client, &prompts, &Settings::default())
         .await
         .unwrap()
         .streamed()
         .unwrap();
-    let chunks: Vec<_> = reply.body.try_collect().await.unwrap();
+    let chunks: Vec<_> = stream.body.try_collect().await.unwrap();
     assert_eq!(chunks.len(), 1);
     let text = serde_json::to_string(&chunks).unwrap();
     assert!(text.contains(r#""content":"hi""#));
@@ -439,8 +412,12 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
     assert_eq!(body.get("suffix").unwrap(), "after");
 }
 
+#[rstest]
+#[case::bad_request(400_u16, "400 Bad Request")]
+#[case::unauthorized(401, "401 Unauthorized")]
+#[case::rate_limit(429, "429 Too Many Requests")]
 #[tokio::test]
-async fn fim_returns_native_status() {
+async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let input = CompletionRequest::parse(br#"{"prompt":"before"}"#).unwrap();
@@ -448,34 +425,20 @@ async fn fim_returns_native_status() {
         cache: Mutex::new(builtin_entries()),
         hub: Hub::Unreachable,
     };
-    for (status, line) in [
-        (400_u16, "400 Bad Request"),
-        (401, "401 Unauthorized"),
-        (429, "429 Too Many Requests"),
-    ] {
-        let server = serve(reply(line, &[], "provider failure"), Duration::ZERO).unwrap();
-        let mut target = deployment("id", Duration::from_secs(8));
-        target.api_base = format!("http://{}/fill", server.address);
-        let call = TextCompletionCallInput {
-            deployment: target,
-            request: &input,
-        };
-        let Err(error) = fim(
-            &call,
-            "codestral",
-            client.clone(),
-            &prompts,
-            &Settings::default(),
-        )
-        .await
-        else {
-            panic!("expected a rejection")
-        };
-        assert_eq!(error.status, status);
-        assert!(error.error_type.is_none());
-        assert!(error.param.is_none());
-        server.finish().unwrap();
-    }
+    let server = serve(reply(line, &[], "provider failure"), Duration::ZERO).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.api_base = format!("http://{}/fill", server.address);
+    let call = TextCompletionCallInput {
+        deployment: target,
+        request: &input,
+    };
+    let Err(error) = fim(&call, "codestral", client, &prompts, &Settings::default()).await else {
+        panic!("expected a rejection")
+    };
+    assert_eq!(error.status, status);
+    assert!(error.error_type.is_none());
+    assert!(error.param.is_none());
+    server.finish().unwrap();
 }
 
 #[tokio::test]
@@ -588,15 +551,18 @@ fn fim_logs_counts_without_the_prompt_or_key() {
         });
     });
     let text = std::fs::read_to_string(output.path()).unwrap();
-    for event in [
-        "Codestral prompt",
-        "Codestral reply",
-        "Codestral stream",
-        "bytes=13",
-        "messages=0",
-    ] {
-        assert!(text.contains(event), "{text}");
-    }
+    assert!(
+        [
+            "Codestral prompt",
+            "Codestral reply",
+            "Codestral stream",
+            "bytes=13",
+            "messages=0",
+        ]
+        .iter()
+        .all(|event| text.contains(*event)),
+        "{text}"
+    );
     assert!(!text.contains("secret"));
 }
 
@@ -613,8 +579,68 @@ use super::native::{Action, Reply, Runtime};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 
+enum Fixture {
+    Upload,
+    Create,
+    Other(Action<'static>),
+}
+const JOB: &str =
+    r#"{"id":"j","created_at":1,"endpoint":"/v1/chat/completions","status":"QUEUED"}"#;
+const ITEM: &str = r#"{"id":"f"}"#;
+const LIST: &str = r#"{"data":[{"id":"f"}]}"#;
+#[rstest]
+#[case::xai_upload("xai", Fixture::Upload, "POST /v1/files ", ITEM)]
+#[case::mistral_upload("mistral", Fixture::Upload, "POST /v1/files ", ITEM)]
+#[case::create("mistral", Fixture::Create, "POST /v1/batch/jobs ", JOB)]
+#[case::retrieve(
+    "mistral",
+    Fixture::Other(Action::Retrieve("j")),
+    "GET /v1/batch/jobs/j ",
+    JOB
+)]
+#[case::xai_delete(
+    "xai",
+    Fixture::Other(Action::Delete("f")),
+    "DELETE /v1/files/f ",
+    ITEM
+)]
+#[case::mistral_delete(
+    "mistral",
+    Fixture::Other(Action::Delete("f")),
+    "DELETE /v1/files/f ",
+    ITEM
+)]
+#[case::mistral_list(
+    "mistral",
+    Fixture::Other(Action::Read(FilesTarget::Collection)),
+    "GET /v1/files ",
+    LIST
+)]
+#[case::xai_list(
+    "xai",
+    Fixture::Other(Action::Read(FilesTarget::Collection)),
+    "GET /v1/files ",
+    LIST
+)]
+#[case::content(
+    "xai",
+    Fixture::Other(Action::Read(FilesTarget::Content("f"))),
+    "GET /v1/files/f/content ",
+    "binary"
+)]
+#[case::file(
+    "mistral",
+    Fixture::Other(Action::Read(FilesTarget::File("f"))),
+    "GET /v1/files/f ",
+    ITEM
+)]
 #[tokio::test]
-async fn native_writes_and_typed_replies() {
+async fn native_writes_and_typed_replies(
+    #[case] provider: &str,
+    #[case] fixture: Fixture,
+    #[case] path: &str,
+    #[case] wire: &str,
+) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let config = ConfigLoader {
@@ -637,103 +663,62 @@ async fn native_writes_and_typed_replies() {
     };
     let create =
         serde_json::from_str(r#"{"input_file_id":"f","endpoint":"/v1/chat/completions"}"#).unwrap();
-    let job = r#"{"id":"j","created_at":1,"endpoint":"/v1/chat/completions","status":"QUEUED"}"#;
-    let item = r#"{"id":"f"}"#;
-    let list = r#"{"data":[{"id":"f"}]}"#;
-    for (provider, action, path, wire) in [
-        ("xai", Action::Upload(&file), "POST /v1/files ", item),
-        ("mistral", Action::Upload(&file), "POST /v1/files ", item),
-        (
-            "mistral",
-            Action::Create(&create),
-            "POST /v1/batch/jobs ",
-            job,
-        ),
-        (
-            "mistral",
-            Action::Retrieve("j"),
-            "GET /v1/batch/jobs/j ",
-            job,
-        ),
-        ("xai", Action::Delete("f"), "DELETE /v1/files/f ", item),
-        ("mistral", Action::Delete("f"), "DELETE /v1/files/f ", item),
-        (
-            "mistral",
-            Action::Read(FilesTarget::Collection),
-            "GET /v1/files ",
-            list,
-        ),
-        (
-            "xai",
-            Action::Read(FilesTarget::Collection),
-            "GET /v1/files ",
-            list,
-        ),
-        (
-            "xai",
-            Action::Read(FilesTarget::Content("f")),
-            "GET /v1/files/f/content ",
-            "binary",
-        ),
-        (
-            "mistral",
-            Action::Read(FilesTarget::File("f")),
-            "GET /v1/files/f ",
-            item,
-        ),
-    ] {
-        let server = serve(reply("200 OK", &[("x-id", "fixed")], wire), Duration::ZERO).unwrap();
-        let mut target = deployment("id", Duration::from_secs(8));
-        target.litellm_model = format!("{provider}/up");
-        target.api_base = format!("http://{}/v1", server.address);
-        let dispatch = Dispatch::new(
-            vec![target],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
+    let action = match fixture {
+        Fixture::Upload => Action::Upload(&file),
+        Fixture::Create => Action::Create(&create),
+        Fixture::Other(other) => other,
+    };
+    let server = serve(reply("200 OK", &[("x-id", "fixed")], wire), Duration::ZERO).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = format!("{provider}/up");
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let answer = dispatch.native("id", action, &runtime).await.unwrap();
+    assert_eq!(answer.headers.get("x-id").unwrap(), "fixed");
+    assert_eq!(answer.status, 200);
+    match (action, answer.body) {
+        (Action::Create(_) | Action::Retrieve(_), Reply::Batch(batch)) => {
+            assert_eq!(batch.id, "j")
+        }
+        (Action::Upload(_) | Action::Read(FilesTarget::File(_)), Reply::File(record)) => {
+            assert_eq!(record.id, "f")
+        }
+        (Action::Delete(_), Reply::Deleted(deleted)) => assert!(deleted.deleted),
+        (Action::Read(FilesTarget::Collection), Reply::List(records)) => {
+            assert_eq!(records.first().unwrap().id, "f")
+        }
+        (Action::Read(FilesTarget::Content(_)), Reply::Bytes(bytes)) => {
+            assert_eq!(bytes, b"binary")
+        }
+        _ => panic!("wrong reply"),
+    }
+    let sent = server.finish().unwrap();
+    assert!(sent.head.contains("Bearer configured-key"));
+    assert!(sent.line.starts_with(path), "{}", sent.line);
+    if matches!(action, Action::Upload(_)) {
+        assert!(sent.head.contains("multipart/form-data"));
+        assert!(sent.body.contains("content"));
+        assert!(sent.body.contains(if provider == "xai" {
+            "user_data"
+        } else {
+            "ocr"
+        }));
+    } else if matches!(action, Action::Create(_)) {
+        let body: Object = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body.get("model").unwrap(), "up");
+        assert_eq!(
+            body.get("input_files")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .first()
+                .unwrap(),
+            "f"
         );
-        let answer = dispatch.native("id", action, &runtime).await.unwrap();
-        assert_eq!(answer.headers.get("x-id").unwrap(), "fixed");
-        assert_eq!(answer.status, 200);
-        match (action, answer.body) {
-            (Action::Create(_) | Action::Retrieve(_), Reply::Batch(batch)) => {
-                assert_eq!(batch.id, "j")
-            }
-            (Action::Upload(_) | Action::Read(FilesTarget::File(_)), Reply::File(record)) => {
-                assert_eq!(record.id, "f")
-            }
-            (Action::Delete(_), Reply::Deleted(deleted)) => assert!(deleted.deleted),
-            (Action::Read(FilesTarget::Collection), Reply::List(records)) => {
-                assert_eq!(records.first().unwrap().id, "f")
-            }
-            (Action::Read(FilesTarget::Content(_)), Reply::Bytes(bytes)) => {
-                assert_eq!(bytes, b"binary")
-            }
-            _ => panic!("wrong reply"),
-        }
-        let sent = server.finish().unwrap();
-        assert!(sent.head.contains("Bearer configured-key"));
-        assert!(sent.line.starts_with(path), "{}", sent.line);
-        if matches!(action, Action::Upload(_)) {
-            assert!(sent.head.contains("multipart/form-data"));
-            assert!(sent.body.contains("content"));
-            assert!(sent.body.contains(if provider == "xai" {
-                "user_data"
-            } else {
-                "ocr"
-            }));
-        } else if matches!(action, Action::Create(_)) {
-            let body: Object = serde_json::from_str(&sent.body).unwrap();
-            assert_eq!(body.get("model").unwrap(), "up");
-            assert_eq!(
-                body.get("input_files")
-                    .unwrap()
-                    .as_array()
-                    .unwrap()
-                    .first()
-                    .unwrap(),
-                "f"
-            );
-        }
     }
     assert!(matches!(
         gateway("codestral")
@@ -743,8 +728,11 @@ async fn native_writes_and_typed_replies() {
     ));
 }
 
+#[rstest]
+#[case::cached("cached", "oauth.example")]
+#[case::direct("direct", "explicit.test")]
 #[tokio::test]
-async fn oauth_selects_cached_tokens_only_without_a_key() {
+async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[case] base: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
     std::fs::write(
@@ -800,28 +788,28 @@ async fn oauth_selects_cached_tokens_only_without_a_key() {
         .unwrap();
     let mut params = CreateParams {
         api_base: Some("https://explicit.test/v1".to_owned()),
-        ..CreateParams::default()
+        api_key: None,
+        ssl_verify: None,
+        extra: IndexMap::new(),
     };
     params
         .extra
         .insert("use_xai_oauth".to_owned(), Json::Bool(true));
-    for (key, base) in [("cached", "oauth.example"), ("direct", "explicit.test")] {
-        if key == "direct" {
-            params.api_key = Some(SecretString::from("direct"));
-        }
-        assert_eq!(
-            provider.complete_url(&params).await.unwrap(),
-            format!("https://{base}/v1/responses")
-        );
-        let headers = provider
-            .validate_environment(Headers::new(), "up", &params)
-            .await
-            .unwrap();
-        assert_eq!(
-            headers.get("Authorization").unwrap(),
-            &format!("Bearer {key}")
-        );
+    if key == "direct" {
+        params.api_key = Some(SecretString::from("direct"));
     }
+    assert_eq!(
+        provider.complete_url(&params).await.unwrap(),
+        format!("https://{base}/v1/responses")
+    );
+    let headers = provider
+        .validate_environment(Headers::new(), "up", &params)
+        .await
+        .unwrap();
+    assert_eq!(
+        headers.get("Authorization").unwrap(),
+        &format!("Bearer {key}")
+    );
 }
 
 use betterlite_config::tls::Verification;
@@ -898,19 +886,23 @@ fn fim_preserves_unused_request_aliases() {
 fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     let settings = Settings {
         global_base: Some("https://codestral.test/fim".to_owned()),
-        ..Settings::default()
+        chat_base: String::new(),
+        chat_key: None,
+        fim_key: None,
     };
     let request =
         CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();
     let mut params = options(&request).unwrap();
+    let (url, _) = fim_target(None, None, &mut params, &settings);
     assert_eq!(
-        fim::proxy_target(None, None, &mut params, &settings)
+        fim::validate_origin(&url, None, &settings)
             .unwrap_err()
             .status,
         400
     );
     let mut same: Object =
         serde_json::from_str(r#"{"api_base":"https://codestral.test/custom"}"#).unwrap();
-    let (url, _) = fim::proxy_target(None, None, &mut same, &settings).unwrap();
-    assert_eq!(url, "https://codestral.test/custom");
+    let (custom, _) = fim_target(None, None, &mut same, &settings);
+    fim::validate_origin(&custom, None, &settings).unwrap();
+    assert_eq!(custom, "https://codestral.test/custom");
 }

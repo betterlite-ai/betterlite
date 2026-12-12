@@ -1,4 +1,4 @@
-use super::{Answer, Object, OnceLock, OperationError, Upstream, unavailable};
+use super::{Object, Upstream};
 use async_trait::async_trait;
 use betterlite_core::api::{
     messages_stream_split::errors::StreamFailure,
@@ -7,11 +7,14 @@ use betterlite_core::api::{
 use betterlite_http::proxy::{StreamResponse, stream::Lease};
 use betterlite_openai::stream::SseParser;
 use futures_util::stream;
-use http::{HeaderMap, StatusCode, header::CONTENT_LENGTH};
+use http::header::CONTENT_LENGTH;
 use reqwest::{Body, Response};
 use std::{collections::VecDeque, io};
 
-pub(super) type Connection = (StatusCode, HeaderMap, Lease);
+pub(super) struct Connection {
+    head: http::Response<()>,
+    lease: Lease,
+}
 
 struct Events {
     response: Response,
@@ -20,22 +23,20 @@ struct Events {
     hidden: Object,
 }
 
-pub(super) fn receive(
-    stream: StreamResponse,
-    connection: &OnceLock<Connection>,
-) -> Result<Answer, OperationError> {
+pub(super) fn receive(stream: StreamResponse) -> (Box<dyn ResponsesEventStream>, Connection) {
     let StreamResponse { response, lease } = stream;
-    let mut headers = response.headers().clone();
-    headers.remove(CONTENT_LENGTH);
-    connection
-        .set((response.status(), headers, lease))
-        .map_err(|_| unavailable())?;
-    Ok(Answer::Events(Box::new(Events {
+    let mut head = http::Response::new(());
+    *head.status_mut() = response.status();
+    *head.headers_mut() = response.headers().clone();
+    head.headers_mut().remove(CONTENT_LENGTH);
+    let connection = Connection { head, lease };
+    let events = Events {
         response,
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: Object::new(),
-    })))
+    };
+    (Box::new(events), connection)
 }
 
 #[async_trait]
@@ -74,31 +75,27 @@ impl ResponsesEventStream for Events {
     }
 }
 
-pub(super) fn deliver(
-    stream: BridgeStream,
-    connection: OnceLock<Connection>,
-) -> Result<Upstream, OperationError> {
-    let (status, headers, lease) = connection.into_inner().ok_or_else(unavailable)?;
-    let frames = stream::try_unfold(Some(stream), |state| async move {
-        let Some(mut events) = state else {
-            return Ok::<_, io::Error>(None);
-        };
-        let Some(chunk) = events.next().await.map_err(io::Error::other)? else {
-            return Ok(Some((b"data: [DONE]\n\n".to_vec(), None)));
-        };
-        let text = serde_json::to_string(&chunk)?;
-        Ok(Some((
-            format!("data: {text}\n\n").into_bytes(),
-            Some(events),
-        )))
-    });
-    let mut outgoing = http::Response::new(Body::wrap_stream(frames));
-    *outgoing.status_mut() = status;
-    *outgoing.headers_mut() = headers;
-    Ok(Upstream::Streaming(StreamResponse {
-        response: Response::from(outgoing),
-        lease,
-    }))
+impl Connection {
+    pub(super) fn deliver(self, stream: BridgeStream) -> Upstream {
+        let frames = stream::try_unfold(Some(stream), |state| async move {
+            let Some(mut events) = state else {
+                return Ok::<_, io::Error>(None);
+            };
+            let Some(chunk) = events.next().await.map_err(io::Error::other)? else {
+                return Ok(Some((b"data: [DONE]\n\n".to_vec(), None)));
+            };
+            let text = serde_json::to_string(&chunk)?;
+            Ok(Some((
+                format!("data: {text}\n\n").into_bytes(),
+                Some(events),
+            )))
+        });
+        let outgoing = self.head.map(|()| Body::wrap_stream(frames));
+        Upstream::Streaming(StreamResponse {
+            response: Response::from(outgoing),
+            lease: self.lease,
+        })
+    }
 }
 
 use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
@@ -132,15 +129,9 @@ impl AsyncChunkStream for ChatEvents {
     }
 }
 
-pub(in crate::xai_mistral) fn native(
-    stream: StreamResponse,
-    xai: bool,
-) -> Result<Upstream, OperationError> {
-    let connection = OnceLock::new();
-    let Answer::Events(events) = receive(stream, &connection)? else {
-        return Err(unavailable());
-    };
+pub(in crate::xai_mistral) fn native(stream: StreamResponse, xai: bool) -> Upstream {
+    let (events, connection) = receive(stream);
     let wire = ChatEvents { events, xai };
-    deliver(BridgeStream::Wire(Box::new(wire)), connection)
+    connection.deliver(BridgeStream::Wire(Box::new(wire)))
 }
 mod tests;

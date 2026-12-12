@@ -34,17 +34,15 @@ pub fn fim_target(
 
 use betterlite_http::url_policy::origin::assert_same_origin;
 
-pub fn proxy_target(
+pub fn validate_origin(
+    url: &str,
     explicit: Option<&str>,
-    key: Option<&SecretString>,
-    params: &mut Object,
     settings: &Settings,
-) -> Result<(String, Option<SecretString>), Failure> {
-    let (url, credential) = fim_target(explicit, key, params, settings);
+) -> Result<(), Failure> {
     let trusted = explicit
         .or(settings.global_base.as_deref())
         .unwrap_or(DEFAULT_ENDPOINT);
-    assert_same_origin(&url, trusted)
-        .map_err(|error| Failure::new(400, None, error.to_string()))?;
-    Ok((url, credential))
+    assert_same_origin(url, trusted)
+        .map(|_| ())
+        .map_err(|error| Failure::new(400, None, error.to_string()))
 }

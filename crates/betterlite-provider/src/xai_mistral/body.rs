@@ -21,7 +21,7 @@ pub(super) fn chat_body(
             .is_some_and(|runtime| runtime.supports_reasoning(model, "xai"));
         let mut mapped = Body::new();
         params::map_openai_params(model, supports, &convert(fields)?, &mut mapped)
-            .map_err(failed)?;
+            .map_err(|error| failed(error.to_string()))?;
         return grok::transform_request(&ChatContent {
             model,
             messages,
@@ -33,7 +33,7 @@ pub(super) fn chat_body(
             environment: &BTreeMap::new(),
             downloads: &RefuseDownloads,
         })
-        .map_err(failed);
+        .map_err(|error| failed(error.to_string()));
     }
     mistral_body(chat, deployment, model, convert(fields)?)
 }
@@ -60,5 +60,5 @@ fn mistral_body(
         optional_params: &convert(output)?,
         downloads: &RefuseDownloads,
     })
-    .map_err(failed)
+    .map_err(|error| failed(error.to_string()))
 }

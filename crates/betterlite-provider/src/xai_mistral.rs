@@ -14,6 +14,7 @@ use crate::prepared::body::{authorization_value, chat_request_fields, convert};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::provider::subscription::failure as failed;
 use crate::transform_retry::TransformRetry;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::mistral_chat::reply;
@@ -29,15 +30,12 @@ use betterlite_openai::xai_login::{
 use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_prompts::arguments::json::{Json, Object as Body};
 use http::Method;
-use std::fmt::Display;
-use std::io;
 use std::sync::Arc;
 use url::Url;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-/// Discover the configured xAI account's models.
 pub struct XaiMistralRequest;
 pub enum XaiMistralResult {
     Models(Vec<String>),
@@ -80,10 +78,6 @@ fn unavailable() -> OperationError {
     OperationError::UnavailableAdapter {
         provider: XaiMistral::NAME.to_owned(),
     }
-}
-fn failed<E: Display>(error: E) -> OperationError {
-    let source = serde_json::Error::io(io::Error::other(error.to_string()));
-    OperationError::Encode { source }
 }
 
 impl Adapter for XaiMistral {
@@ -148,7 +142,7 @@ impl Adapter for XaiMistral {
             .await
             .inspect_err(|error| plan.post_failure(error))?;
         if let Upstream::Streaming(stream) = upstream {
-            return search::events::native(stream, plan.xai);
+            return Ok(search::events::native(stream, plan.xai));
         }
         Ok(upstream)
     }
@@ -172,18 +166,19 @@ impl Adapter for XaiMistral {
             Upstream::Anthropic(_) => return Err(unavailable()),
         };
         if plan.chat.http.method == Method::GET {
-            let names = decode_xai_models(answer.status, &answer.body).map_err(failed)?;
+            let names = decode_xai_models(answer.status, &answer.body)
+                .map_err(|error| failed(error.to_string()))?;
             return Ok(OperationResult::XaiMistral(XaiMistralResult::Models(names)));
         }
         let reply = if plan.xai {
             response::transform_response(&response::ReplyInput { body: &answer.body })
-                .map_err(failed)
+                .map_err(|error| failed(error.to_string()))
                 .inspect_err(|error| plan.post_failure(error))?
                 .response
         } else {
             convert(
                 reply::decode_mistral_chat(&answer.body)
-                    .map_err(failed)?
+                    .map_err(|error| failed(error.to_string()))?
                     .value,
             )?
         };
@@ -248,7 +243,7 @@ fn payload(
     if stream {
         data.insert("stream".to_owned(), Json::Bool(true));
     }
-    let body = serde_json::to_vec(&data).map_err(failed)?;
+    let body = serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?;
     Ok((deployment.endpoint.clone(), body))
 }
 

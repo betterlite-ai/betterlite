@@ -87,7 +87,8 @@ pub async fn fim(
     let input = call.request;
     let mut params = options(input)?;
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
-    let (url, key) = fim::proxy_target(base, target.api_key.as_ref(), &mut params, settings)?;
+    let (url, key) = fim::fim_target(base, target.api_key.as_ref(), &mut params, settings);
+    fim::validate_origin(&url, base, settings)?;
     let messages: Vec<_> = transcode(&input.prompt.messages())
         .map_err(|error| Failure::new(400, None, error.to_string()))?;
     let request = CodestralRequest {

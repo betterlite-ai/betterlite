@@ -26,8 +26,18 @@ fn oauth_resolves_account_home_and_time() {
 
 use crate::api::subscription_dispatch::SystemClock as SubscriptionClock;
 
+#[rstest]
+#[case::disabled(false, "alias", "xai/up", "id")]
+#[case::id(true, "alias", "xai/up", "other")]
+#[case::model(true, "alias", "xai/other", "id")]
+#[case::group(true, "other", "xai/up", "id")]
 #[tokio::test]
-async fn oauth_is_scoped_to_the_configured_deployment() {
+async fn oauth_is_scoped_to_the_configured_deployment(
+    #[case] enabled: bool,
+    #[case] name: &str,
+    #[case] model: &str,
+    #[case] id: &str,
+) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -35,39 +45,32 @@ async fn oauth_is_scoped_to_the_configured_deployment() {
         "XAI_OAUTH_TOKEN_DIR".to_owned(),
         dir.path().display().to_string(),
     )]);
-    for (enabled, name, model, id) in [
-        (false, "alias", "xai/up", "id"),
-        (true, "alias", "xai/up", "other"),
-        (true, "alias", "xai/other", "id"),
-        (true, "other", "xai/up", "id"),
-    ] {
-        let yaml = format!(
-            "model_list:\n  - model_name: {name}\n    litellm_params: {{model: {model}, use_xai_oauth: {enabled}}}\n    model_info: {{id: {id}}}"
-        );
-        let config = ConfigLoader {
-            lookup: env.clone(),
-        }
-        .load(&yaml)
-        .unwrap();
-        let mut target = deployment("id", Duration::from_secs(8));
-        target.litellm_model = "xai/up".to_owned();
-        target.model_group = "alias".to_owned();
-        target.api_key = None;
-        let dispatch = Dispatch::new(
-            vec![target],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let answer = dispatch
-            .xai_chat_target("id", &config, &client)
-            .await
-            .unwrap();
-        assert_eq!(
-            answer.endpoint.as_str(),
-            "http://127.0.0.1:9/v1/chat/completions"
-        );
-        assert!(answer.api_key.is_none());
+    let yaml = format!(
+        "model_list:\n  - model_name: {name}\n    litellm_params: {{model: {model}, use_xai_oauth: {enabled}}}\n    model_info: {{id: {id}}}"
+    );
+    let config = ConfigLoader {
+        lookup: env.clone(),
     }
+    .load(&yaml)
+    .unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.model_group = "alias".to_owned();
+    target.api_key = None;
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let answer = dispatch
+        .xai_chat_target("id", &config, &client)
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.endpoint.as_str(),
+        "http://127.0.0.1:9/v1/chat/completions"
+    );
+    assert!(answer.api_key.is_none());
 }
 
 #[tokio::test]
@@ -113,8 +116,29 @@ async fn openai_responses_keep_the_openai_key_and_base() {
     );
 }
 
+const BATCH: &str = r#"{"batch_id":"batch_a"}"#;
+const PAGE: &str = r#"{"batches":[{"batch_id":"batch_a"}]}"#;
+const CONTENT: &str = r#"{"results":[{"batch_request_id":"b","batch_result":{"error":{"code":400,"message":"invalid"}}}]}"#;
+#[rstest]
+#[case::create(None, "POST /v1/batches ", BATCH)]
+#[case::retrieve(Some(Action::Retrieve("batch_a")), "GET /v1/batches/batch_a ", BATCH)]
+#[case::cancel(
+    Some(Action::Cancel("batch_a")),
+    "POST /v1/batches/batch_a:cancel ",
+    BATCH
+)]
+#[case::list(Some(Action::Batches(None, Some(2))), "GET /v1/batches?limit=2 ", PAGE)]
+#[case::results(
+    Some(Action::Results("batch_a")),
+    "GET /v1/batches/batch_a/results?limit=1000 ",
+    CONTENT
+)]
 #[tokio::test]
-async fn typed_xai_batch_actions() {
+async fn typed_xai_batch_actions(
+    #[case] choice: Option<Action<'static>>,
+    #[case] path: &str,
+    #[case] wire: &str,
+) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -132,52 +156,29 @@ async fn typed_xai_batch_actions() {
         },
     };
     let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
-    let batch = r#"{"batch_id":"batch_a"}"#;
-    let page = r#"{"batches":[{"batch_id":"batch_a"}]}"#;
-    let content = r#"{"results":[{"batch_request_id":"b","batch_result":{"error":{"code":400,"message":"invalid"}}}]}"#;
-    for (action, path, wire) in [
-        (Action::Create(&create), "POST /v1/batches ", batch),
-        (
-            Action::Retrieve("batch_a"),
-            "GET /v1/batches/batch_a ",
-            batch,
-        ),
-        (
-            Action::Cancel("batch_a"),
-            "POST /v1/batches/batch_a:cancel ",
-            batch,
-        ),
-        (
-            Action::Batches(None, Some(2)),
-            "GET /v1/batches?limit=2 ",
-            page,
-        ),
-        (
-            Action::Results("batch_a"),
-            "GET /v1/batches/batch_a/results?limit=1000 ",
-            content,
-        ),
-    ] {
-        let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
-        let mut target = deployment("id", Duration::from_secs(8));
-        target.litellm_model = "xai/up".to_owned();
-        target.api_base = format!("http://{}/v1", server.address);
-        let dispatch = Dispatch::new(
-            vec![target],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let answer = dispatch.native("id", action, &runtime).await.unwrap();
-        match answer.body {
-            Reply::Batch(job) => assert_eq!(job.id, "batch_a"),
-            Reply::Batches(jobs) => assert_eq!(jobs.first_id.as_deref(), Some("batch_a")),
-            Reply::Bytes(bytes) => assert!(String::from_utf8(bytes).unwrap().contains("invalid")),
-            _ => panic!("wrong operation"),
-        }
-        let sent = server.finish().unwrap();
-        assert!(sent.head.contains("Bearer configured-key"));
-        assert!(sent.line.starts_with(path), "{}", sent.line);
+    let action = match choice {
+        Some(other) => other,
+        None => Action::Create(&create),
+    };
+    let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let answer = dispatch.native("id", action, &runtime).await.unwrap();
+    match answer.body {
+        Reply::Batch(job) => assert_eq!(job.id, "batch_a"),
+        Reply::Batches(jobs) => assert_eq!(jobs.first_id.as_deref(), Some("batch_a")),
+        Reply::Bytes(bytes) => assert!(String::from_utf8(bytes).unwrap().contains("invalid")),
+        _ => panic!("wrong operation"),
     }
+    let sent = server.finish().unwrap();
+    assert!(sent.head.contains("Bearer configured-key"));
+    assert!(sent.line.starts_with(path), "{}", sent.line);
     assert!(matches!(
         gateway("mistral")
             .native("id", Action::Cancel("batch_a"), &runtime)
