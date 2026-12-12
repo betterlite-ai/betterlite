@@ -113,7 +113,8 @@ impl OrgRoles for DenyAllOrgRoles {
 
 pub(crate) fn team_callback_audit(state: &Arc<ServerState>) -> TeamCallbackAudit {
     let parts = audit_sink::Slot::parts(state);
-    let writer: Arc<dyn TeamAuditWriter> = Arc::clone(&parts.sink);
+    let sink = Arc::clone(&parts.sink);
+    let writer: Arc<dyn TeamAuditWriter> = sink;
     TeamCallbackAudit {
         settings: Arc::clone(&parts.settings),
         clock: Arc::clone(&parts.clock),
