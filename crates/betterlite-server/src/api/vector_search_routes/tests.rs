@@ -887,7 +887,7 @@ async fn model_alias_selects_its_deployment() {
     )
     .unwrap();
     let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
+        "model_list:\n  - model_name: deployed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy\nrouter_settings:\n  model_group_alias:\n    alias: deployed",
         server.address
     );
     send(
