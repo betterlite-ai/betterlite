@@ -7,8 +7,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use super::super::info::info;
 use super::super::v2::{dump_or_row, info_v2, malformed_request_exception};
 use super::support::{
-    FakeSource, FakeSpend, Hours, caller, context, info_fields, json, no_teams, now, row, sha256,
-    text, v2_fields,
+    FakeSource, FakeSpend, Hours, PERMISSION_DUMP, caller, context, info_fields, json, no_teams,
+    now, row, sha256, text, v2_fields,
 };
 use crate::proxy_request_contracts::key::KeyRequest;
 
@@ -217,7 +217,7 @@ async fn v2_projection_difference() {
     assert_eq!(fields.get("status"), Some(&text("active")));
     assert_eq!(
         fields.get("object_permission"),
-        Some(&json(r#"{"id":"perm-1"}"#))
+        Some(&json(PERMISSION_DUMP))
     );
     assert_eq!(source.attach_count.load(Ordering::SeqCst), 1);
 }

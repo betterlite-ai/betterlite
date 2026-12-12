@@ -1,0 +1,18 @@
+task: B9730
+deviations:
+  - what: The archived key table omits the Enterprise advertisement.
+    why: The dashboard has no paid tier.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx#L18-L26
+  - what: Key creation and editing expose logging, policies, prompts and pass-through routes without a subscription. Guardrails still require write access.
+    why: The dashboard keeps role, capability and team checks and leaves enforcement to the management endpoints.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx#L1275-L1698
+  - what: The shared model budget editor allows adding, editing and removing limits without an upgrade hint.
+    why: Key, team and user editors share the same MIT controls and retain their parent access checks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx#L112-L215
+  - what: Operators with permission to modify a key can open regeneration without a subscription.
+    why: B779 supports virtual key rotation without a license while preserving server authorization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/templates/key_info_view.tsx#L572-L575
+  - what: The expanded user object in /key/list omits the stored password hash.
+    why: LiteLLM puts the raw Prisma user dump into the response, which hands the password column to any caller allowed to list a key; betterlite never serializes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7194-L7196
+kept_bugs: []

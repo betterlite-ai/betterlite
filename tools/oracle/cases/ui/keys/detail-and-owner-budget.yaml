@@ -1,0 +1,24 @@
+name: ui-keys-detail-and-owner-budget
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test, litellm_key_header_name: X-Session}
+env: {ORACLE_CASE_GROUP: ui-keys-detail-and-owner-budget}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+    keys: [{token: sk-target, user_id: owner, models: [gpt-4o]}]
+steps:
+  - request: {method: GET, path: "/key/info?key=3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566",
+      headers: &session {X-Session: Bearer sk-test, content-type: application/json}, body: null}
+    captures: [{name: owner, source: {body: {pointer: /info/user_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /info/created_at, why: independent database clocks},
+      {pointer: /info/updated_at, why: independent database clocks}]}
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:owner:query}}",
+      headers: *session, body: null}
+    captures: [{name: email, source: {body: {pointer: /user_email}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks}]}
