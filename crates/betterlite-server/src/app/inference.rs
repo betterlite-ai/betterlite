@@ -41,7 +41,11 @@ use crate::state::ServerState;
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let options = ProcessorSettings {
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        ..ProcessorSettings::default()
+        user_model: None,
+        user_temperature: None,
+        user_request_timeout: None,
+        user_max_tokens: None,
+        user_api_base: None,
     };
     router.merge(vector_search_routes::routes(state, options))
 }

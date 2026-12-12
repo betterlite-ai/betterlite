@@ -32,6 +32,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
+use chrono::Utc;
 use thiserror::Error;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -145,7 +146,8 @@ fn load_registry(state: &ServerState) -> Result<VectorStoreRegistry, VectorStore
     }
     let mut registry = VectorStoreRegistry {
         credentials: Arc::new(CredentialSnapshot::new(entries)),
-        ..VectorStoreRegistry::default()
+        stores: Vec::new(),
+        clock: Arc::new(Utc::now),
     };
     registry.load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)?;
     Ok(registry)

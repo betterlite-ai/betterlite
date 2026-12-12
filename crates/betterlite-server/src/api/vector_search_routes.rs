@@ -4,6 +4,8 @@ pub(crate) mod registry;
 mod sdk;
 mod tests;
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, request::Parts};
@@ -16,7 +18,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_openai::openai_base_config::Object;
 use serde::Serialize;
-use std::sync::Arc;
+use thiserror::Error;
 
 use self::registry::{RegistryError, Stores};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -36,8 +38,6 @@ use crate::state::ServerState;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
 const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the proxy is initialized with database support.";
-const BAD_TARGET: &str =
-    "target_model_names must be a comma-separated string or list of model names";
 
 struct Routes {
     server: Arc<ServerState>,
@@ -166,14 +166,14 @@ async fn prepare(
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     let names = target_models(data.remove("target_model_names"))
-        .map_err(|message| detail_response(400, message))?;
+        .map_err(|error| detail_response(400, &error.to_string()))?;
     if !names.is_empty() {
         return Err(detail_response(500, NO_HOOK));
     }
     Ok(RouteType::VectorStoreCreate)
 }
 
-fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, &'static str> {
+fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, TargetError> {
     match value {
         None | Some(JsonValue::Null | JsonValue::Bool(false)) => Ok(Vec::new()),
         Some(JsonValue::String(text)) if text.is_empty() => Ok(Vec::new()),
@@ -185,9 +185,15 @@ fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, &'static st
         Some(JsonValue::Number(number)) if number.as_f64() == Some(0.0_f64) => Ok(Vec::new()),
         Some(JsonValue::Object(fields)) if fields.is_empty() => Ok(Vec::new()),
         Some(JsonValue::Bool(true) | JsonValue::Number(_) | JsonValue::Object(_)) => {
-            Err(BAD_TARGET)
+            Err(TargetError::InvalidType)
         }
     }
+}
+
+#[derive(Debug, Error)]
+enum TargetError {
+    #[error("target_model_names must be a comma-separated string or list of model names")]
+    InvalidType,
 }
 
 #[derive(Serialize)]
