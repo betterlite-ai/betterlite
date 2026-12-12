@@ -27,7 +27,8 @@ use betterlite_models::{
     decisions::Json,
     params::{ParameterError, ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES},
 };
-use betterlite_openai::{compatible_wire::ChatParams, openai_base_config::ConfigFamily};
+use betterlite_openai::compatible_wire::ChatParams;
+use betterlite_openai::openai_base_config::{ConfigFamily, OpenAiConfig};
 use indexmap::IndexMap;
 
 struct Requested {
@@ -47,8 +48,10 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     }
     let fields = chat_request_fields(&input.chat.request)?.params;
     let (policy, local) = parameter_policy(&fields, input.deployment)?;
-    #[rustfmt::skip]
-    let drop_flags=DropParams{global:input.deployment.global_drop_params,call:local};
+    let drop_flags = DropParams {
+        global: input.deployment.global_drop_params,
+        call: local,
+    };
     let listed = listed_parameters(&fields, names, &call.model, input.deployment)?;
     options.retain(|name, _| !listed.dropped_fields.contains(name));
     // The handler pops extra_body before the provider transform and merges it over the body just before signing.
@@ -86,10 +89,7 @@ pub(super) async fn parameters<'env>(
 ) -> Result<Completion, OperationError> {
     // OpenAILikeChatConfig replaces max_completion_tokens with max_tokens; only the direct Mantle route is OpenAI-like.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
-    let mut config = MantleChatConfig::new(None).openai;
-    if input.call.mapping_tag == Tag::OpenAi {
-        config.family = ConfigFamily::OpenAi;
-    }
+    let config = base_config(input.call.mapping_tag);
     #[rustfmt::skip]
     let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:direct_mantle};
     let names = supported(input, &parent, env, catalogs).await;
@@ -268,4 +268,12 @@ pub(super) fn qwen(input: &Inputs<'_>) -> Result<IndexMap<String, Json>, Operati
     let messages: Vec<_> = convert(&input.chat.request.messages)?;
     let params = options::map_openai_params(&convert(&input.call.optional)?, Params::new());
     convert(options::transform_request(&messages, &params).map_err(rejected)?)
+}
+
+fn base_config(tag: Tag) -> OpenAiConfig {
+    let mut config = MantleChatConfig::new(None).openai;
+    if tag == Tag::OpenAi {
+        config.family = ConfigFamily::OpenAi;
+    }
+    config
 }

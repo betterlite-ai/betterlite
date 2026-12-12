@@ -122,23 +122,19 @@ pub(crate) async fn assemble<'env>(
     let data = match mapped.tag {
         Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
         Tag::Mantle if mapped.target.is_none() => openai(&effective, shared).boxed().await?,
-        Tag::ClaudePlatform => {
-            platform(&effective, shared, env, catalogs, &mut headers)
-                .boxed().await?
-        }
+        Tag::ClaudePlatform => platform(&effective, shared, env, catalogs, &mut headers)
+            .boxed().await?,
         Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(&effective)?,
-        Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
-        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
-        | Tag::Nova | Tag::Invoke => {
+        Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude
+        | Tag::Llama | Tag::Ai21 | Tag::Cohere | Tag::Mistral
+        | Tag::TwelveLabs | Tag::Nova | Tag::Invoke => {
             invoke(&effective, shared, env, catalogs, settings)
                 .boxed().await?
         }
-        Tag::Converse => {
-            return converse::prepare(&effective, shared, env, catalogs, settings)
-                .boxed()
-                .await
-                .map(Payload::Signed);
-        }
+        Tag::Converse => return converse::prepare(&effective, shared, env, catalogs, settings)
+            .boxed()
+            .await
+            .map(Payload::Signed),
         Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
             return Err(unavailable());
         }
@@ -151,11 +147,13 @@ pub(crate) async fn assemble<'env>(
     http_body(body, mapped.extra_body)
 }
 
+// Direct Mantle uses OpenAI chat content while the Bedrock mantle route uses Claude Invoke.
 async fn openai(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
 ) -> Result<IndexMap<String, Json>, OperationError> {
-    let options = convert(&input.call.optional)?;
+    let call = input.call;
+    let options = convert(&call.optional)?;
     let parent = content(input, &options);
 
     // Both OpenAI transforms need policy-checked media before they read the message blocks.
@@ -167,7 +165,8 @@ async fn openai(
         downloads: &fetched,
         ..parent
     };
-    if input.call.tag == Tag::Mantle {
+
+    if call.tag == Tag::Mantle {
         return convert(
             ready
                 .transform(Mode::AsyncSubclass)
@@ -176,7 +175,8 @@ async fn openai(
                 .map_err(rejected)?,
         );
     }
-    let surface = if input.call.tag == Tag::OpenAi {
+
+    let surface = if call.tag == Tag::OpenAi {
         Surface::Invoke
     } else {
         Surface::Runtime

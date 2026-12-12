@@ -1,9 +1,9 @@
+use crate::bedrock_dispatch::gateway::error_payload;
 use betterlite_anthropic::stream_decode::error::DecodeError;
 use betterlite_bedrock::{
     agentcore_stream::{AgentCoreStreamError, transport::Chunks},
     bedrock_http_stream::stream::StreamFailure,
 };
-use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat_choices::stream::StreamError;
 use betterlite_openai::stream::SseError;
@@ -73,8 +73,6 @@ fn failure_event(error: &Failure) -> Vec<u8> {
     } else {
         "Bedrock stream failed"
     };
-    let kind = openai_error_type_for(status);
-    let event =
-        serde_json::json!({"error":{"message":message,"type":kind,"param":null,"code":status}});
+    let event = error_payload(status, message);
     format!("data: {event}\n\n").into_bytes()
 }

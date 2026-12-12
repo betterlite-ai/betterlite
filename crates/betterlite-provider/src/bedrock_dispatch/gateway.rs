@@ -77,7 +77,7 @@ pub(super) fn classified<E>(status: Option<u16>, error: E) -> OperationError whe
 #[derive(thiserror::Error)]
 #[error("Bedrock service failure ({status})")]
 pub struct ServiceFailure {
-    pub status: u16,
+    pub(super) status: u16,
     #[source]
     pub(super) cause: Error,
 }
@@ -92,11 +92,11 @@ impl ServiceFailure {
     #[must_use]
     pub fn response(&self) -> UpstreamResponse {
         let status = self.status;
-        let payload = serde_json::json!({"error":{"message":self.to_string(),"type":openai_error_type_for(status),"param":null,"code":status}});
+        let payload = error_payload(status, &self.to_string());
         UpstreamResponse {
             status,
             headers: HeaderMap::new(),
-            body: payload.to_string().into_bytes(),
+            body: payload.into_bytes(),
         }
     }
 }
@@ -245,4 +245,29 @@ impl Adapter for BedrockChat {
         };
         Ok(OperationResult::BedrockChat(result))
     }
+}
+
+#[derive(serde::Serialize)]
+struct Envelope<'message> {
+    error: ErrorBody<'message>,
+}
+
+#[derive(serde::Serialize)]
+struct ErrorBody<'message> {
+    message: &'message str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    param: (),
+    code: u16,
+}
+
+// Both buffered errors and SSE errors carry a numeric status code.
+pub(super) fn error_payload(status: u16, message: &str) -> String {
+    let error = ErrorBody {
+        message,
+        kind: openai_error_type_for(status),
+        param: (),
+        code: status,
+    };
+    serde_json::to_string(&Envelope { error }).unwrap_or_default()
 }

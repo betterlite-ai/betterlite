@@ -104,7 +104,7 @@ pub struct Completion {
     pub route: BedrockRoute,
     pub tag: Tag,
     // ConverseLike keeps the first selection for parameters when the stripped model selects another HTTP adapter.
-    mapping_tag: Tag,
+    pub mapping_tag: Tag,
     pub shared_session: CompletionFlag,
     pub explicit_config: CompletionFlag,
     pub headers: BTreeMap<String, String>,

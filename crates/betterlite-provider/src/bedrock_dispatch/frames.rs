@@ -1,7 +1,6 @@
 use super::gateway::{Prepared, rejected, unavailable};
 use super::runtime::Sources;
 use crate::operation::OperationError;
-use async_stream::try_stream;
 use betterlite_anthropic::stream_decode::{DecodedChunk, TransportChunk, error::ReceiveError};
 use betterlite_bedrock::{
     agentcore_stream::transport::{Chunks, StreamHead},
@@ -16,9 +15,9 @@ use betterlite_bedrock::{
     reasoning_stream::stream::StreamingHandler,
 };
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_openai::{
-    chat_choices::stream::chunk_parser, chat_choices::wire::StreamReply, stream::SseParser,
-};
+use betterlite_http::error::HttpError;
+use betterlite_openai::chat_choices::{stream::chunk_parser, wire::StreamReply};
+use betterlite_openai::stream::SseParser;
 use betterlite_prompts::bedrock_tools::name::ToolNameMap;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream::BoxStream};
@@ -28,26 +27,27 @@ use std::sync::{Arc, PoisonError};
 
 mod agent;
 mod failure;
+mod projection;
 use failure::{Failure, InputError, relay};
+use projection::Frame;
 
 const DONE: &[u8] = b"data: [DONE]\n\n";
 
-type Replies = BoxStream<'static, Result<StreamReply, Failure>>;
-
 fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>> {
-    try_stream! {
+    async_stream::stream! {
         let mut parser = SseParser::default();
         loop {
-            let item = chunks.try_next().await?;
-            let batch = match &item {
-                Some(bytes) => parser.push(bytes)?,
-                None => parser.finish(),
+            let item = chunks.next().await;
+            let eof = item.is_none();
+            let events = match sse_batch(&mut parser, item) {
+                Ok(batch) => batch,
+                Err(error) => { yield Err(error); return; }
             };
-            for event in batch {
+            for event in events {
                 if event == b"[DONE]" { return; }
-                yield event;
+                yield Ok(event);
             }
-            if item.is_none() { break; }
+            if eof { break; }
         }
     }
     .boxed()
@@ -151,7 +151,7 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Chunks, OperationError> {
     };
     let client = runtime.remote.client.clone();
     let requested = model.clone();
-    let replies: Replies = try_stream! {
+    let replies: Replies = async_stream::stream! {
         let request = FramedCall { model: &requested, json_mode: input.json_mode, provider, sync: false };
         let deps = StreamDeps {
             supplied: None,
@@ -163,8 +163,8 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Chunks, OperationError> {
             now: (sources.now)(),
         };
         let mut chunks = framed(&request, &deps, input.head).with_mappings(input.mappings).chunks;
-        while let Some(chunk) = chunks.try_next().await? {
-            yield project(chunk, sources.clock)?;
+        while let Some(chunk) = chunks.next().await {
+            yield chunk.map_err(Failure::Event).and_then(|item| project(item, sources.clock));
         }
     }.boxed();
     Ok(finish(replies, model, sources.clock))
@@ -194,38 +194,46 @@ pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationErr
 
 fn project(chunk: InvokeChunk, clock: DecoderClock) -> Result<StreamReply, Failure> {
     let raw = match chunk {
-        InvokeChunk::Anthropic(event) => serde_json::to_value(event).map_err(Failure::Decode)?,
+        InvokeChunk::Anthropic(event) => serde_json::to_value(event),
         InvokeChunk::DeepSeek(reply) | InvokeChunk::OpenAiCompatible(reply) => return Ok(*reply),
         InvokeChunk::Base(projection) => match *projection {
-            ChunkProjection::Converse(answer) => serde_json::json!({
-                "id":answer.id,"model":answer.model,"choices":[{"delta":answer.delta,
-                "index":answer.index,"finish_reason":answer.finish_reason}],"usage":answer.usage
-            }),
-            ChunkProjection::Generic(answer) => serde_json::json!({
-                "choices":[{"delta":{"content":answer.text,"tool_calls":answer.tool_use.map(|tool|[tool])},
-                "index":answer.index.unwrap_or_default(),"finish_reason":answer.is_finished.then_some(answer.finish_reason)}],
-                "usage":answer.usage
-            }),
+            ChunkProjection::Converse(answer) => serde_json::to_value(Frame::from(answer)),
+            ChunkProjection::Generic(answer) => serde_json::to_value(Frame::from(answer)),
         },
-    };
+    }
+    .map_err(Failure::Decode)?;
     Ok(chunk_parser(&raw, clock.next_id, clock.now)?)
 }
 
+type Replies = BoxStream<'static, Result<StreamReply, Failure>>;
+
 // A provider may close the stream without sending a finish reason.
 fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
-    relay(try_stream! {
-        let mut done = false;
-        while let Some(mut reply) = replies.try_next().await? {
-            reply.model.get_or_insert_with(|| model.clone());
-            done |= reply.choices.iter().any(|choice| choice.finish_reason.is_some());
-            yield encode(&reply)?;
+    relay(
+        async_stream::stream! {
+            let mut done = false;
+            while let Some(result) = replies.next().await {
+                let mut reply = match result {
+                    Ok(chunk) => chunk,
+                    Err(error) => { yield Err(error); return; }
+                };
+                reply.model.get_or_insert_with(|| model.clone());
+                done |= reply.choices.iter().any(|choice| choice.finish_reason.is_some());
+                match encode(&reply) {
+                    Ok(bytes) => yield Ok(bytes),
+                    Err(error) => { yield Err(error); return; }
+                }
+            }
+            if !done {
+                match projection::stop(model, clock).and_then(|chunk| encode(&chunk)) {
+                    Ok(bytes) => yield Ok(bytes),
+                    Err(error) => { yield Err(error); return; }
+                }
+            }
+            yield Ok(DONE.to_vec());
         }
-        if !done {
-            let raw = serde_json::json!({"model":model,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
-            yield encode(&chunk_parser(&raw, clock.next_id, clock.now)?)?;
-        }
-        yield DONE.to_vec();
-    }.boxed())
+        .boxed(),
+    )
 }
 
 fn encode<T>(chunk: &T) -> Result<Vec<u8>, Failure>
@@ -236,4 +244,14 @@ where
     serde_json::to_writer(&mut bytes, chunk).map_err(Failure::Encode)?;
     bytes.extend_from_slice(b"\n\n");
     Ok(bytes)
+}
+
+fn sse_batch(
+    parser: &mut SseParser,
+    item: Option<Result<Vec<u8>, HttpError>>,
+) -> Result<Vec<Vec<u8>>, InputError> {
+    match item.transpose()? {
+        Some(bytes) => parser.push(&bytes).map_err(InputError::Sse),
+        None => Ok(parser.finish()),
+    }
 }

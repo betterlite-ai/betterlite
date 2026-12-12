@@ -291,6 +291,8 @@ fn signing_failures() {
     let body = String::from_utf8(response.body).unwrap();
     assert!(body.contains("authentication_error"));
     assert!(body.contains(r#""code":401"#));
+    assert!(body.contains(r#""param":null"#));
+    assert!(body.contains("Bedrock service failure (401)"));
     assert!(!body.contains("Unable to locate credentials"));
     assert!(matches!(
         failure

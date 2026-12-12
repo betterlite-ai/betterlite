@@ -9,6 +9,7 @@ use crate::{
     provider::Adapter as _,
 };
 use betterlite_bedrock::invoke_events::DecoderClock;
+use betterlite_http::error::HttpError;
 use betterlite_http_fixture::{reply::reply as answer, server::serve};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
@@ -90,7 +91,24 @@ async fn split_reasoning() {
     assert!(text.contains(r#""content":"answer""#));
     // the provider omitted the model, so the request's resolved model fills it
     assert!(text.contains(r#""model":"test""#), "{text}");
+    assert_eq!(text.matches(r#""finish_reason":"stop""#).count(), 1);
     assert!(text.ends_with("data: [DONE]\n\n"));
+}
+
+#[tokio::test]
+async fn stream_read_failure_is_terminal() {
+    let chunks = stream::iter([Err(HttpError::Timeout), Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
+    let mut output = frames::reasoning(
+        chunks,
+        "test".to_owned(),
+        DecoderClock {
+            next_id: Uuid::nil,
+            now: || 0,
+        },
+        false,
+    );
+    assert!(matches!(output.next().await, Some(Err(HttpError::Timeout))));
+    assert!(output.next().await.is_none());
 }
 
 #[tokio::test]
@@ -164,6 +182,8 @@ async fn fake_stream() {
     };
     let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
     assert!(text.contains("answer"));
+    assert_eq!(text.matches(r#""finish_reason":"stop""#).count(), 1);
+    assert!(text.contains(r#""total_tokens":5"#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
 
@@ -188,7 +208,8 @@ async fn stream_failure(
     #[case] kind: &str,
     #[case] message: &str,
 ) {
-    let chunks = stream::iter([Ok(format!("data: {data}\n\n").into_bytes())]).boxed();
+    let chunks =
+        stream::iter([Ok(format!("data: {data}\n\ndata: [DONE]\n\n").into_bytes())]).boxed();
     let mut output = frames::reasoning(
         chunks,
         "test".to_owned(),
