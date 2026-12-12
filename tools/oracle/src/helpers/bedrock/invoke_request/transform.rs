@@ -103,6 +103,18 @@ fn request_case(
     Ok(json!({"body": body, "call": state, "delegated": delegated_state}))
 }
 
+macro_rules! transform_sources {
+    ($fixture:expr, $environment:expr, $catalogs:expr, $deps:expr) => {
+        TransformSources {
+            environment: $environment,
+            catalogs: $catalogs,
+            prompts: $deps,
+            matrix: &$fixture.matrix,
+            lookup: &$fixture.lookup,
+            packaged: $fixture.packaged.as_ref(),
+        }
+    };
+}
 async fn assemble(
     fixture: &Fixture,
     media: &RemoteImage<Refusing>,
@@ -144,18 +156,6 @@ async fn assemble(
 
 type FixtureDeps<'deps> = PromptDeps<'deps, RefusingFetcher, NoFileBlocks, fn() -> String>;
 
-macro_rules! transform_sources {
-    ($fixture:expr, $environment:expr, $catalogs:expr, $deps:expr) => {
-        TransformSources {
-            environment: $environment,
-            catalogs: $catalogs,
-            prompts: $deps,
-            matrix: &$fixture.matrix,
-            lookup: &$fixture.lookup,
-            packaged: $fixture.packaged.as_ref(),
-        }
-    };
-}
 fn claude_request<'request>(
     fixture: &'request Fixture,
     defaults: &'request OptionDefaults,
