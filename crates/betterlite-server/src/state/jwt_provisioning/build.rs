@@ -16,6 +16,7 @@ use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::end_user_registry::EndUserRegistry;
+use betterlite_auth::jwt_provisioning::objects::OrgReader;
 use betterlite_auth::membership_load::MembershipLookup;
 use betterlite_auth::membership_load::index::SharedMembershipIndex;
 use betterlite_auth::membership_load::load::MembershipLoad;
@@ -104,8 +105,9 @@ fn services(
 ) -> Arc<Services> {
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
+    let orgs: Arc<dyn OrgReader> = Arc::clone(&central.org);
     let composed = Arc::new(Services {
-        orgs: Arc::clone(&central.org),
+        orgs,
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
             rows: store
