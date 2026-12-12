@@ -92,7 +92,7 @@ fn request_case(
     };
     let assembled = runtime
         .block_on(assemble(fixture, media, defaults, &deps, &mut call))
-        .map_err(invoke_failure)?;
+        .map_err(|error| invoke_failure(&error))?;
     let delegated = matches!(
         invoke_provider(&call.model),
         Some(Provider::Anthropic | Provider::Nova | Provider::Twelvelabs | Provider::Openai)
