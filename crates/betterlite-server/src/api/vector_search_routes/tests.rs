@@ -786,6 +786,24 @@ async fn unsupported_registered_credential_field_is_named_and_rejected() {
     );
 }
 
+#[test]
+fn registered_ssl_verify_overrides_the_global_setting() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "litellm_settings:\n  ssl_verify: true\ncredential_list:\n  - credential_name: stored\n    credential_info: {}\n    credential_values: {ssl_verify: false}",
+    )
+    .unwrap();
+    let stores = Stores::new(&state_for(&config), None).unwrap();
+    let mut data = Object::from([(
+        "litellm_credential_name".to_owned(),
+        JsonValue::from("stored"),
+    )]);
+    stores.credentials.fill_missing(&mut data).unwrap();
+    assert_eq!(data.get("ssl_verify"), Some(&JsonValue::from(false)));
+}
+
 #[tokio::test]
 async fn credential_name_must_be_text() {
     let (_, body) = send(
