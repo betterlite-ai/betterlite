@@ -200,7 +200,14 @@ fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderF
         headers.insert("retry-after".to_owned(), value.clone());
     }
     headers.extend(error_headers(reply.state, reply.key, reply.id));
-    let exception = provider_exception(failure, headers);
+    // A provider status outside 400-599 would answer success, so use the proxy's 500.
+    let status = if (400..=599).contains(&failure.status) { failure.status } else { 500 };
+    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(status).to_owned());
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: failure.message.clone(), error_type, param: wire_text(&failure.param),
+        code: ExceptionCode::Status(i64::from(status)), headers, openai_code: wire_text(&failure.code),
+        provider_specific_fields: BTreeMap::new(),
+    });
     proxy_exception_response(reply.state.error_request(request), ProxyFailure::Exception(&exception))
 }
 
@@ -227,18 +234,6 @@ fn wire_text(value: &WireField) -> Option<String> {
         WireField::Text(text) if text != "None" => Some(text.clone()),
         WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,
     }
-}
-
-#[rustfmt::skip]
-fn provider_exception(failure: &ProviderFailure, headers: BTreeMap<String, String>) -> ProxyException {
-    // _handle_llm_api_exception: a status outside 400-599 would answer success, so it becomes the proxy's 500
-    let status = if (400..=599).contains(&failure.status) { failure.status } else { 500 };
-    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(status).to_owned());
-    ProxyException::new(ProxyExceptionInit {
-        message: failure.message.clone(), error_type, param: wire_text(&failure.param),
-        code: ExceptionCode::Status(i64::from(status)), headers, openai_code: wire_text(&failure.code),
-        provider_specific_fields: BTreeMap::new(),
-    })
 }
 
 #[rustfmt::skip]
