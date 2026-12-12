@@ -1,0 +1,211 @@
+mod error;
+mod http;
+mod riva;
+mod soniox;
+
+#[path = "transcription/speech_providers/tests.rs"]
+mod speech_providers;
+
+use std::collections::BTreeMap;
+
+use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
+use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
+use betterlite_core::api::transcription_call::call::TranscriptionCall;
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionDispatch,
+};
+use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
+use betterlite_core::api::transcription_call::target::TranscriptionTarget;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
+use uuid::Uuid;
+
+use self::error::{DispatchFailure, failure};
+use super::super::calls::{
+    AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
+};
+use super::super::upload::NoFiles;
+use super::support::{Routing, call_logging};
+use crate::state::ServerState;
+
+pub(super) async fn transcription(
+    state: &ServerState,
+    call: TranscriptionCallInput<'_>,
+    deployment: &ChatDeployment,
+) -> Result<ServedTranscription, AudioFailure> {
+    let routing = Routing::new(state);
+    let providers = SpeechProviderSettings::load(&routing.environment);
+    let mappers = SpeechProviderMappers::default();
+    let dispatch = ServerTranscription {
+        state,
+        providers: &providers,
+        mappers: &mappers,
+        environment: &routing.environment,
+        model: &deployment.litellm_model,
+    };
+    let request = request(&call, deployment)?;
+    let files = NoFiles;
+    let service = Transcriptions {
+        dispatch: &dispatch,
+        settings: &state.config.sections.transcription_call,
+        resolution: routing.context(state),
+        bundled: state.shared.bundled_catalog.as_ref(),
+        files: &files,
+        decoder: DurationDecoder::Unavailable,
+        redactor: &state.executor.redactor,
+        logging: None,
+        identify: Uuid::new_v4,
+    };
+    let audio = InputAudio::Tuple(AudioTuple {
+        filename: &call.upload.filename,
+        content: Some(TupleContent::Bytes(&call.upload.file_content)),
+    });
+    let answer = service
+        .transcription(&request, audio)
+        .await
+        .map_err(|source| failure(&source))?;
+    served(answer, deployment)
+}
+
+pub(super) fn served(
+    answer: TranscriptionAnswer,
+    deployment: &ChatDeployment,
+) -> Result<ServedTranscription, AudioFailure> {
+    let TranscriptionAnswer::Reply(reply) = answer else {
+        return Err(AudioFailure::Other(generic_failure(
+            String::from("the transcription provider returned no typed reply"),
+            None,
+            None,
+            Some(500),
+            None,
+        )));
+    };
+    Ok(ServedTranscription {
+        response: reply.response,
+        additional_headers: reply.provider_headers.additional_headers,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
+}
+
+fn request(
+    call: &TranscriptionCallInput<'_>,
+    deployment: &ChatDeployment,
+) -> Result<TranscriptionCall, AudioFailure> {
+    let encoded = serde_json::to_value(call.data).map_err(|source| encode_failure(&source))?;
+    let mut fields: Params =
+        serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
+    fields.remove("model");
+    fields.remove("user");
+    Ok(TranscriptionCall {
+        model: deployment.litellm_model.clone(),
+        language: text_field(call.data, "language").map(str::to_owned),
+        prompt: text_field(call.data, "prompt").map(str::to_owned),
+        response_format: text_field(call.data, "response_format").map(str::to_owned),
+        timestamp_granularities: granularities(call.data),
+        temperature: temperature(call.data),
+        user: text_field(call.data, "user").map(str::to_owned),
+        timeout: Some(deployment.timeout_seconds),
+        api_key: deployment.api_key.clone(),
+        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
+        api_version: None,
+        max_retries: None,
+        custom_llm_provider: None,
+        base_url: None,
+        atranscription: Some(Json::Bool(true)),
+        client: None,
+        extra_headers: None,
+        shared_session: None,
+        azure_ad_token: None,
+        params: fields,
+    })
+}
+
+struct ServerTranscription<'deps> {
+    state: &'deps ServerState,
+    providers: &'deps SpeechProviderSettings,
+    mappers: &'deps SpeechProviderMappers,
+    environment: &'deps BTreeMap<String, String>,
+    model: &'deps str,
+}
+
+impl TranscriptionDispatch for ServerTranscription<'_> {
+    type Error = DispatchFailure;
+
+    fn mapper(
+        &self,
+        provider: &str,
+        config: Option<AudioTranscriptionConfigTag>,
+    ) -> Option<&dyn OptionalParamsMapper> {
+        self.mappers.select(provider, config)
+    }
+
+    async fn transcribe(
+        &self,
+        target: TranscriptionTarget<'_>,
+    ) -> Result<TranscriptionAnswer, Self::Error> {
+        match target {
+            TranscriptionTarget::OpenAi(operation) => http::openai(self, operation).await,
+            TranscriptionTarget::Native(operation) => http::native(self, operation).await,
+            TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
+            TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,
+            TranscriptionTarget::Azure(_)
+            | TranscriptionTarget::Bedrock(_)
+            | TranscriptionTarget::Watsonx(_) => Err(DispatchFailure::Unsupported),
+        }
+    }
+}
+
+impl ClientSource for ServerTranscription<'_> {
+    type Client = ProxiedClient;
+    fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
+        Ok(self.state.shared.client.clone())
+    }
+}
+
+fn logging(server: &ServerTranscription<'_>, model: &str) -> Result<LoggingState, DispatchFailure> {
+    call_logging(server.state, "atranscription", model).map_err(|error| DispatchFailure::Provider {
+        status: None,
+        message: error.to_string(),
+    })
+}
+
+fn encode_failure(error: &serde_json::Error) -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        error.to_string(),
+        None,
+        None,
+        Some(500),
+        None,
+    ))
+}
+
+fn granularities(data: &JsonObject) -> Option<Vec<String>> {
+    let Some(Json::List(items)) = data.get("timestamp_granularities") else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Json::Text(text) => Some(text.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        })
+        .collect()
+}
+
+fn temperature(data: &JsonObject) -> Option<i64> {
+    match data.get("temperature") {
+        Some(Json::Number(number)) => number.as_i64(),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}

@@ -1,0 +1,142 @@
+use std::future::{Future, ready};
+
+use betterlite_core::api::speech_call::call::SpeechCall;
+use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
+use betterlite_core::api::speech_call::service::SpeechDispatch;
+use betterlite_core::api::speech_chat_bridge::{
+    SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
+};
+use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
+use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
+use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
+use betterlite_http::error::HttpError;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::files::records::BinaryContent;
+use betterlite_openai::openai_base_config::Object;
+use futures_util::StreamExt as _;
+use futures_util::stream;
+use indexmap::IndexMap;
+
+use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
+use super::support::{Routing, call_logging};
+use crate::state::ServerState;
+
+pub(super) async fn speech(
+    state: &ServerState,
+    call: SpeechCallInput<'_>,
+    deployment: &ChatDeployment,
+) -> Result<ServedSpeech, AudioFailure> {
+    let routing = Routing::new(state);
+    let context = routing.context(state);
+    let providers = SpeechProviderSettings::load(&routing.environment);
+    let settings = &state.config.sections.speech_call;
+    let configs = SpeechProviderConfigs::default();
+    let operations = ProviderSpeechOperations {
+        transport: &state.shared.client,
+        settings,
+        providers: &providers,
+        environment: &routing.environment,
+        credentials: Some(&state.shared.aws_credentials),
+    };
+    let dispatch = SpeechDispatch {
+        settings,
+        resolution: &context,
+        transport: &state.shared.client,
+        completions: &NoCompletions,
+        configs: &configs,
+        operations: &operations,
+    };
+    let request = request(&call, deployment)?;
+    let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
+    let audio = dispatch
+        .speech(&request, &mut logging, &state.executor.redactor)
+        .await
+        .map_err(failure)?;
+    Ok(served(audio, deployment))
+}
+
+fn request(
+    call: &SpeechCallInput<'_>,
+    deployment: &ChatDeployment,
+) -> Result<SpeechCall, AudioFailure> {
+    let options = call.options;
+    let mut kwargs = Object::new();
+    if !options.extra_headers.is_empty() {
+        let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
+            AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
+        })?;
+        kwargs.insert(String::from("extra_headers"), headers);
+    }
+    Ok(SpeechCall {
+        model: deployment.litellm_model.clone(),
+        input: call.input.to_owned(),
+        voice: Some(SpeechVoice::Name(call.voice.to_owned())),
+        api_key: deployment.api_key.clone(),
+        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
+        api_version: None,
+        organization: deployment.organization.clone(),
+        project: None,
+        custom_llm_provider: None,
+        base_url: None,
+        max_retries: None,
+        timeout_seconds: Some(deployment.timeout_seconds),
+        metadata: None,
+        response_format: options
+            .response_format
+            .map(|format| format.wire_name().to_owned()),
+        speed: options.speed,
+        instructions: options.instructions.clone(),
+        headers: None,
+        client: None,
+        shared_session: None,
+        aspeech: true,
+        kwargs,
+    })
+}
+
+pub(super) fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
+    ServedSpeech {
+        content_type: content_type(&content.headers),
+        body: stream::once(ready(Ok::<Vec<u8>, HttpError>(content.body))).boxed(),
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    }
+}
+
+fn content_type(headers: &IndexMap<String, String>) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone())
+}
+
+fn failure(exception: SpeechException) -> AudioFailure {
+    let status = match &exception.failure {
+        SpeechFailure::Mapped(class) => class.metadata().status_code,
+        SpeechFailure::Class { .. } => 500,
+    };
+    AudioFailure::Other(generic_failure(
+        exception.message,
+        None,
+        None,
+        Some(status),
+        None,
+    ))
+}
+
+struct NoCompletions;
+
+impl SpeechCompletions for NoCompletions {
+    type Error = SpeechCallError;
+    fn speech_completion(
+        &self,
+        _call: SpeechCompletionCall<'_>,
+    ) -> impl Future<Output = Result<SpeechCompletionOutput, SpeechCallError>> + Send {
+        ready(Err(SpeechCallError::Internal {
+            message: String::from("the speech bridge is not composed on the audio route"),
+        }))
+    }
+}

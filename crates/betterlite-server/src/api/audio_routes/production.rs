@@ -1,9 +1,19 @@
+pub(crate) mod provider_error;
+mod speech;
+mod studio;
+mod support;
+mod transcription;
+
+use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::routing::simple_shuffle::pick_deployment;
 use async_trait::async_trait;
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
+};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -26,101 +36,102 @@ use betterlite_openai::transcription::logging::{
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
-use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-pub(crate) struct ProductionCalls {
-    pub(crate) executor: Arc<ChatExecutor>,
+const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly"];
+const TRANSCRIPTION_PROVIDERS: &[&str] = &[
+    "elevenlabs",
+    "deepgram",
+    "hosted_vllm",
+    "nvidia_riva",
+    "soniox",
+];
+pub(crate) struct ProductionCalls<Context> {
+    pub(crate) executor: Arc<Context>,
 }
 #[async_trait]
-impl AudioCalls for ProductionCalls {
+impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
-        let model = openai_model(deployment)?;
-        let request = SpeechRequest {
-            model,
-            input: call.input,
-            voice: call.voice,
-            options: call.options,
-        };
-        let response = run_speech(request, speech_connection(deployment), &self.executor).await?;
-        Ok(ServedSpeech {
-            content_type: response.content_type,
-            body: response.body,
-            model_id: deployment.model_id.clone(),
-            api_base: deployment.api_base.clone(),
-        })
+        let (executor, state) = self.executor.resources();
+        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
+        if let Some(model) = openai_model(deployment, SPEECH_PROVIDERS)? {
+            let request = SpeechRequest {
+                model,
+                input: call.input,
+                voice: call.voice,
+                options: call.options,
+            };
+            let response = run_speech(request, speech_connection(deployment), executor).await?;
+            return Ok(ServedSpeech {
+                content_type: response.content_type,
+                body: response.body,
+                model_id: deployment.model_id.clone(),
+                api_base: deployment.api_base.clone(),
+            });
+        }
+        let server = state.ok_or_else(|| unsupported(deployment))?;
+        speech::speech(server, call, deployment).await
     }
     async fn transcription(
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        let (executor, state) = self.executor.resources();
+        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
-            return studio_transcription(self, deployment, model, &call).await;
+            return studio::transcription(executor, deployment, model, &call).await;
         }
-        let request = transcription_request(openai_model(deployment)?, &call);
-        let exchange = TranscriptionCall {
+        if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
+            return openai_transcription(executor, deployment, model, call).await;
+        }
+        let server = state.ok_or_else(|| unsupported(deployment))?;
+        transcription::transcription(server, call, deployment).await
+    }
+}
+async fn openai_transcription(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: TranscriptionCallInput<'_>,
+) -> Result<ServedTranscription, AudioFailure> {
+    let request = transcription_request(model, &call);
+    let reply = run_transcription(
+        executor,
+        &TranscriptionCall {
             input: call.upload.filename.clone(),
             file: call.upload,
             connection: transcription_connection(deployment),
             boundary: Uuid::new_v4(),
-        };
-        let reply = run_transcription(&self.executor, &exchange, &request).await?;
-        Ok(ServedTranscription {
+        },
+        &request,
+    )
+    .await?;
+    transcription::served(
+        TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
             response: reply.response,
-            additional_headers: reply.provider_headers.additional_headers,
-            model_id: deployment.model_id.clone(),
-            api_base: deployment.api_base.clone(),
-        })
-    }
+            provider_headers: reply.provider_headers,
+        })),
+        deployment,
+    )
 }
-fn openai_model(deployment: &ChatDeployment) -> Result<&str, AudioFailure> {
-    let Provider::OpenAi {
+fn openai_model<'deployment>(
+    deployment: &'deployment ChatDeployment,
+    providers: &[&str],
+) -> Result<Option<&'deployment str>, AudioFailure> {
+    if let Provider::OpenAi {
         model: provider_model,
     } = &deployment.provider
-    else {
+    {
+        return Ok(Some(provider_model.as_str()));
+    }
+    if !has_slug(&deployment.litellm_model, providers) {
         return Err(unsupported(deployment));
-    };
-    Ok(provider_model.as_str())
-}
-async fn studio_transcription(
-    calls: &ProductionCalls,
-    deployment: &ChatDeployment,
-    model: &str,
-    call: &TranscriptionCallInput<'_>,
-) -> Result<ServedTranscription, AudioFailure> {
-    let input = media::StudioTranscriptionInput {
-        model,
-        audio: call.upload,
-        data: call.data,
-        api_key: deployment.api_key.as_ref(),
-        api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
-        timeout: deployment.timeout,
-    };
-    let reply = media::transcribe(
-        &calls.executor.client,
-        &calls.executor.vertex_dispatch_settings,
-        &input,
-    )
-    .await
-    .map_err(studio_failure)?;
-    Ok(ServedTranscription {
-        response: reply.response,
-        additional_headers: reply.additional_headers,
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
-    })
-}
-fn studio_failure(error: media::StudioFailure) -> AudioFailure {
-    let mut exception = generic_failure(error.message, None, None, Some(error.status), None);
-    // Gemini's mapped exception has an explicit null param, bypassing the missing-field fallback.
-    exception.param = None;
-    AudioFailure::Other(exception)
+    }
+    Ok(None)
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
