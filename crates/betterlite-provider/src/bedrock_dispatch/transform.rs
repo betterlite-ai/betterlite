@@ -21,6 +21,7 @@ use betterlite_bedrock::invoke_request::{
     families::{Defaults, Families},
 };
 use betterlite_bedrock::mantle_chat::request;
+use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::openai_invoke::{
     Surface,
     body::{TransformMode, transform_request},
@@ -78,66 +79,6 @@ impl ModelInfoLookup for AnthropicRuntime {
     }
 }
 
-pub(crate) async fn assemble<'env>(
-    input: &'env Inputs<'_>,
-    shared: &'env AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &'env CatalogSources<'env>,
-) -> Result<Payload, OperationError> {
-    let mapped = mapping::parameters(input, shared, env, catalogs)
-        .boxed()
-        .await?;
-    let effective = Inputs {
-        call: &mapped,
-        ..*input
-    };
-    let mut payload = effective.transform(shared, env, catalogs).boxed().await?;
-
-    // Converse merges extra_body inside its own signing path.
-    if let Payload::Body(body) = &mut payload
-        && let Some(extra) = mapped.extra_body
-    {
-        let fields: IndexMap<String, Json> = convert(extra)?;
-        body.data.extend(fields);
-    }
-    Ok(payload)
-}
-
-impl Inputs<'_> {
-    async fn transform<'env>(
-        &self,
-        shared: &AnthropicRuntime,
-        env: &mut Environment<'env>,
-        catalogs: &CatalogSources<'env>,
-    ) -> Result<Payload, OperationError> {
-        let call = self.call;
-        let settings = call_settings(self, shared);
-        let mut headers = call.headers.clone();
-        #[rustfmt::skip]
-        let data = match call.tag {
-            Tag::OpenAi | Tag::RuntimeChatCompletions => openai(self, shared).boxed().await?,
-            Tag::Mantle if call.target.is_none() => openai(self, shared).boxed().await?,
-            Tag::ClaudePlatform => platform(self, shared, env, catalogs, &mut headers).boxed().await?,
-            Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(self)?,
-            Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
-            | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
-            | Tag::Nova | Tag::Invoke => invoke(self, shared, env, catalogs, settings).boxed().await?,
-            Tag::Converse => {
-                return converse::prepare(self, shared, env, catalogs, settings)
-                    .boxed().await.map(Payload::Signed);
-            }
-            Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
-                return Err(unavailable());
-            }
-        };
-        Ok(Payload::Body(Body {
-            data,
-            headers,
-            json_mode: call.json_mode,
-        }))
-    }
-}
-
 fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatContent<'call> {
     let call = input.call;
     ChatContent {
@@ -153,12 +94,71 @@ fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatConte
     }
 }
 
+// Converse merges extra_body inside its own signing path.
+fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, OperationError> {
+    if let Some(extra) = extra_body {
+        let fields: IndexMap<String, Json> = convert(extra)?;
+        body.data.extend(fields);
+    }
+    Ok(Payload::Body(body))
+}
+
+pub(crate) async fn assemble<'env>(
+    input: &'env Inputs<'_>,
+    shared: &'env AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &'env CatalogSources<'env>,
+) -> Result<Payload, OperationError> {
+    let mapped = mapping::parameters(input, shared, env, catalogs)
+        .boxed()
+        .await?;
+    let effective = Inputs {
+        call: &mapped,
+        ..*input
+    };
+    let settings = call_settings(&effective, shared);
+    let mut headers = mapped.headers.clone();
+    #[rustfmt::skip]
+    let data = match mapped.tag {
+        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
+        Tag::Mantle if mapped.target.is_none() => openai(&effective, shared).boxed().await?,
+        Tag::ClaudePlatform => {
+            platform(&effective, shared, env, catalogs, &mut headers)
+                .boxed().await?
+        }
+        Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(&effective)?,
+        Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
+        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
+        | Tag::Nova | Tag::Invoke => {
+            invoke(&effective, shared, env, catalogs, settings)
+                .boxed().await?
+        }
+        Tag::Converse => {
+            return converse::prepare(&effective, shared, env, catalogs, settings)
+                .boxed()
+                .await
+                .map(Payload::Signed);
+        }
+        Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
+            return Err(unavailable());
+        }
+    };
+    let body = Body {
+        data,
+        headers,
+        json_mode: mapped.json_mode,
+    };
+    http_body(body, mapped.extra_body)
+}
+
 async fn openai(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
 ) -> Result<IndexMap<String, Json>, OperationError> {
     let options = convert(&input.call.optional)?;
     let parent = content(input, &options);
+    // Resolve media before either OpenAI transform reads the message blocks.
+    // Both paths reuse the same policy-checked downloads.
     let fetched = parent
         .fetch_media(&shared.fetcher)
         .await
