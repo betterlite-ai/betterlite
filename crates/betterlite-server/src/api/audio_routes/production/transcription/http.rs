@@ -121,7 +121,7 @@ where
     };
     audio_transcriptions(&deps, &call, &mut log)
         .await
-        .map_err(|source| http_failure(&source))
+        .map_err(http_failure)
         .map(reply_answer)
 }
 
@@ -137,14 +137,12 @@ fn params(input: &TranscriptionInput<'_>) -> Result<(Object, Object), DispatchFa
     Ok((optional, litellm))
 }
 
-fn http_failure(error: &TranscriptionHttpError) -> DispatchFailure {
-    let status = if let TranscriptionHttpError::Provider(source) = error {
-        Some(source.status_code)
-    } else {
-        None
-    };
+pub(super) fn http_failure(error: TranscriptionHttpError) -> DispatchFailure {
+    if let TranscriptionHttpError::Provider(source) = error {
+        return DispatchFailure::Http(source);
+    }
     DispatchFailure::Provider {
-        status,
+        status: None,
         message: error.to_string(),
     }
 }

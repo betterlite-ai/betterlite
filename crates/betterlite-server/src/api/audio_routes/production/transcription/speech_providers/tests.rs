@@ -5,7 +5,13 @@ mod dispatch_tests;
 
 use std::collections::BTreeMap;
 
+use super::error::{DispatchFailure, riva_failure, soniox_failure};
+use super::http::http_failure;
 use betterlite_core::api::deepgram::transcription::request::DeepgramTranscriptionConfig;
+use betterlite_core::api::riva::call::error::RivaCallError;
+use betterlite_core::api::soniox::pipeline::error::PipelineError;
+use betterlite_core::api::soniox::records::error::SonioxException;
+use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -17,6 +23,7 @@ use betterlite_provider::api::transcription_contract::{AudioFile, AudioTranscrip
 use betterlite_provider::api::transcription_http::config::{
     Headers, TranscriptionHttpConfig, UrlInput, Validation,
 };
+use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
@@ -232,7 +239,6 @@ fn speech_providers_transcription_numeric_and_timestamp_fields() {
 #[test]
 fn speech_providers_status_and_slug_selection() {
     use super::super::support::has_slug;
-    use super::error::DispatchFailure;
     use betterlite_core::api::transcription_call::error::TranscriptionDispatchError as _;
     assert!(has_slug("soniox/model", &["soniox", "nvidia_riva"]));
     assert!(!has_slug("other/model", &["soniox", "nvidia_riva"]));
@@ -246,7 +252,7 @@ fn speech_providers_status_and_slug_selection() {
 
 #[test]
 fn speech_providers_transcription_error_envelope() {
-    use super::error::{DispatchFailure, failure};
+    use super::error::failure;
     use crate::api::audio_routes::calls::AudioFailure;
     use betterlite_context::media_optional_params::error::MediaParamsError;
     use betterlite_core::api::transcription_call::error::TranscriptionError;
@@ -272,39 +278,68 @@ fn speech_providers_transcription_error_envelope() {
     assert_eq!(unready.param.as_deref(), Some("None"));
 }
 
+fn http_error(status: u16, synthesized: bool) -> DispatchFailure {
+    let provider = BaseLlmException {
+        status_code: status,
+        message: String::from("provider failed"),
+        headers: BTreeMap::new(),
+        status_code_is_synthesized: synthesized,
+    };
+    http_failure(TranscriptionHttpError::Provider(provider))
+}
+
 #[rstest]
-#[case::unauthorized(Some(401), 401, Json::Null, Json::Null)]
+#[case::unauthorized(http_error(401, false), 401, Json::Null, Json::Null)]
 #[case::rate_limited(
-    Some(429),
+    http_error(429, false),
     429,
     Json::Text(String::from("throttling_error")),
     Json::Null
 )]
-#[case::bad_request(Some(400), 400, Json::Null, Json::Null)]
+#[case::bad_request(http_error(400, false), 400, Json::Null, Json::Null)]
 #[case::no_status(
-    None,
+    DispatchFailure::Provider { status: None, message: String::from("provider failed") },
     500,
     Json::Text(String::from("None")),
     Json::Text(String::from("None"))
 )]
+#[case::server_error(
+    DispatchFailure::Provider { status: Some(500), message: String::from("provider failed") },
+    500, Json::Text(String::from("internal_server_error")), Json::Null
+)]
+#[case::upstream_500(
+    http_error(500, false),
+    500,
+    Json::Text(String::from("internal_server_error")),
+    Json::Null
+)]
+#[case::synthesized_500(http_error(500, true), 500, Json::Null, Json::Null)]
+#[case::bad_gateway(http_error(502, false), 502, Json::Null, Json::Null)]
+#[case::riva_install(
+    riva_failure(&RivaCallError::Install { message: String::from("provider failed") }),
+    500, Json::Text(String::from("internal_server_error")), Json::Null
+)]
+#[case::soniox(
+    soniox_failure(&PipelineError::Provider(SonioxException {
+        status_code: 500, message: String::from("provider failed"), headers: None,
+    })),
+    500, Json::Text(String::from("internal_server_error")), Json::Null
+)]
 #[tokio::test]
 async fn transcription_provider_errors(
-    #[case] status: Option<u16>,
+    #[case] dispatch: DispatchFailure,
     #[case] expected: u16,
     #[case] error_type: Json,
     #[case] param: Json,
 ) {
-    use super::error::{DispatchFailure, failure};
+    use super::error::failure;
     use crate::api::audio_routes::calls::AudioCallType;
     use crate::api::audio_routes::production::provider_error::nullable_type;
     use crate::api::audio_routes::render;
     use axum::body::to_bytes;
     use betterlite_core::api::transcription_call::error::TranscriptionError;
 
-    let source = TranscriptionError::Dispatch(DispatchFailure::Provider {
-        status,
-        message: String::from("provider failed"),
-    });
+    let source = TranscriptionError::Dispatch(dispatch);
     let rendered = render::failure(AudioCallType::Transcription, failure(&source), "call", true);
     let response = nullable_type(rendered).await;
     assert_eq!(response.status().as_u16(), expected);

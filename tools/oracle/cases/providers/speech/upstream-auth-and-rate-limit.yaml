@@ -16,3 +16,7 @@ steps:
     request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
     upstream: [{status: 429, headers: {content-type: application/json}, body: {detail: rate limited}}]
     compare: {headers: [], headers_present: [], upstream_headers: [xi-api-key], ignore: []}
+  - name: internal-server-error
+    request: {method: POST, path: /audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    upstream: [{status: 500, headers: {content-type: application/json}, body: {detail: provider failed}}]
+    compare: {headers: [], headers_present: [], upstream_headers: [xi-api-key], ignore: []}

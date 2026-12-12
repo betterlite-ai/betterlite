@@ -3,6 +3,7 @@ use betterlite_core::api::soniox::pipeline::error::PipelineError;
 use betterlite_core::api::transcription_call::error::{
     TranscriptionDispatchError, TranscriptionError,
 };
+use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_pyhost::host::HostError;
 use std::collections::BTreeMap;
@@ -12,6 +13,8 @@ use super::super::super::calls::{AudioFailure, generic_failure};
 
 #[derive(Debug, Error)]
 pub(super) enum DispatchFailure {
+    #[error(transparent)]
+    Http(BaseLlmException),
     #[error("{message}")]
     Provider {
         status: Option<u16>,
@@ -24,6 +27,7 @@ pub(super) enum DispatchFailure {
 impl TranscriptionDispatchError for DispatchFailure {
     fn status_code(&self) -> Option<u16> {
         match self {
+            Self::Http(source) => Some(source.status_code),
             Self::Provider { status, .. } => *status,
             Self::Unsupported => None,
         }
@@ -62,20 +66,26 @@ pub(super) fn dispatch_encode(error: &serde_json::Error) -> DispatchFailure {
 }
 
 pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailure {
+    let message = error.to_string();
     let exception = if let TranscriptionError::Params(source) = error {
         Some((source.status_code(), "None"))
     } else if let TranscriptionError::Dispatch(source) = error {
-        source.status_code().map(|status| match status {
-            429 => (status, "throttling_error"),
-            _ => (status, ""),
-        })
+        let synthesized =
+            matches!(source, DispatchFailure::Http(http) if http.status_code_is_synthesized);
+        source
+            .status_code()
+            .map(|status| match (status, synthesized) {
+                (429, false) => (status, "throttling_error"),
+                (500, false) => (status, "internal_server_error"),
+                _ => (status, ""),
+            })
     } else {
         None
     };
     // These exceptions carry a null param, distinct from the fallback for a missing attribute.
     if let Some((status, error_type)) = exception {
         return AudioFailure::Other(Box::new(ProxyException::new(ProxyExceptionInit {
-            message: error.to_string(),
+            message,
             error_type: String::from(error_type),
             param: None,
             code: ExceptionCode::Status(i64::from(status)),
@@ -92,11 +102,5 @@ pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailu
     } else {
         500
     };
-    AudioFailure::Other(generic_failure(
-        error.to_string(),
-        None,
-        None,
-        Some(status),
-        None,
-    ))
+    AudioFailure::Other(generic_failure(message, None, None, Some(status), None))
 }
