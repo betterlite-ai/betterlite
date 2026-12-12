@@ -1,0 +1,132 @@
+#![cfg(test)]
+
+use super::{
+    BaseTranslation as _, Data, GuardrailApiInputs, GuardrailContract, GuardrailFailure,
+    GuardrailInputType, GuardrailLogTarget, GuardrailToApply, GuardrailValue, OcrHandler,
+    TRANSLATIONS, TranslationCall,
+};
+use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
+use betterlite_core::routes::CallType;
+use rstest::rstest;
+use std::sync::Arc;
+
+struct Record;
+impl GuardrailContract for Record {
+    async fn apply_guardrail(
+        &self,
+        mut inputs: GuardrailApiInputs,
+        data: &mut Data,
+        kind: GuardrailInputType,
+        log: Option<&mut GuardrailLogTarget>,
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        assert!(log.is_some());
+        data.insert(
+            "seen".to_owned(),
+            serde_json::from_value(serde_json::json!([kind, inputs])).unwrap(),
+        );
+        inputs.texts = Some(vec!["changed".to_owned()]);
+        Ok(inputs)
+    }
+}
+fn hook() -> GuardrailToApply<Record> {
+    GuardrailToApply {
+        guardrail: Arc::new(Record),
+        guardrail_name: None,
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
+}
+
+#[rstest]
+#[case::document(r#"{"type":"document_url","document_url":"doc"}"#, Some("doc"))]
+#[case::image(r#"{"type":"image_url","image_url":"img"}"#, Some("img"))]
+#[case::empty(r#"{"type":"image_url","image_url":""}"#, None)]
+#[case::wrong(r#"{"type":"file","file":"url"}"#, None)]
+#[case::absent("null", None)]
+#[tokio::test]
+async fn scans_only_references(#[case] source: &str, #[case] expected: Option<&str>) {
+    let mut data: Data =
+        serde_json::from_str(&format!(r#"{{"document":{source},"model":""}}"#)).unwrap();
+    let before = data.clone();
+    OcrHandler
+        .process_input_messages(&mut data, &hook(), Some(&mut GuardrailLogTarget::default()))
+        .await
+        .unwrap();
+    let seen = data.remove("seen");
+    assert_eq!(data, before);
+    assert_eq!(
+        serde_json::to_value(seen).unwrap(),
+        expected.map_or_else(
+            || serde_json::json!(null),
+            |url| serde_json::json!(["request",{"texts":[url]}])
+        )
+    );
+}
+
+#[rstest]
+#[case::absent("{}", r#"{"user_api_key_id":"test"}"#)]
+#[case::null(r#"{"litellm_metadata":null}"#, "null")]
+#[case::present(r#"{"litellm_metadata":{"id":"original"}}"#, r#"{"id":"original"}"#)]
+#[tokio::test]
+async fn replaces_only_scanned_pages(#[case] initial: &str, #[case] expected: &str) {
+    assert_eq!(
+        TRANSLATIONS.map(|(kind, _)| kind),
+        [CallType::Ocr, CallType::Aocr]
+    );
+    let user = serde_json::from_str(r#"{"id":"test"}"#).unwrap();
+    let mut data: Data = serde_json::from_str(initial).unwrap();
+    let response: GuardrailValue = serde_json::from_str(
+        r#"{"model":"scan","pages":[{"markdown":""},{"markdown":"a"},{"markdown":"b"}]}"#,
+    )
+    .unwrap();
+    let mut log = GuardrailLogTarget::default();
+    let call = TranslationCall {
+        request_data: Some(&mut data),
+        user_api_key_dict: Some(&user),
+        logging_obj: Some(&mut log),
+        stream_transform_sink: None,
+        deliver_ended_stream_rewrites: false,
+    };
+    let answer = OcrHandler
+        .process_output_response(response, &hook(), call)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(answer).unwrap(),
+        serde_json::json!({"model":"scan","pages":[{"markdown":""},{"markdown":"changed"},{"markdown":"b"}]})
+    );
+    assert_eq!(
+        data.remove("litellm_metadata").unwrap(),
+        serde_json::from_str::<GuardrailValue>(expected).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(data).unwrap(),
+        serde_json::json!({"seen":["response",{"model":"scan","texts":["a","b"]}]})
+    );
+}
+
+#[tokio::test]
+async fn skips_blank_pages_and_user() {
+    let mut data = Data::new();
+    let mut log = GuardrailLogTarget::default();
+    let call = TranslationCall {
+        request_data: Some(&mut data),
+        user_api_key_dict: None,
+        logging_obj: Some(&mut log),
+        stream_transform_sink: None,
+        deliver_ended_stream_rewrites: false,
+    };
+    let blank: GuardrailValue = serde_json::from_str(r#"{"pages":[{"markdown":""}]}"#).unwrap();
+    assert_eq!(
+        OcrHandler
+            .process_output_response(blank.clone(), &hook(), call)
+            .await
+            .unwrap(),
+        blank
+    );
+    assert!(data.is_empty());
+}
