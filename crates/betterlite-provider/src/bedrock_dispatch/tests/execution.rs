@@ -273,11 +273,17 @@ fn claude_platform_workspace_identity() {
     let aws = runtime.settings.deployments.first().unwrap();
     let one = PlatformInputs {
         workspace_id: Some(String::from("first")),
-        ..PlatformInputs::default()
+        aws_workspace_id: None,
+        anthropic_hyphen_workspace_id: None,
+        anthropic_workspace_id: None,
+        unsupported_params: None,
     };
     let two = PlatformInputs {
         workspace_id: Some(String::from("second")),
-        ..PlatformInputs::default()
+        aws_workspace_id: None,
+        anthropic_hyphen_workspace_id: None,
+        anthropic_workspace_id: None,
+        unsupported_params: None,
     };
     let first = deployment_id("claude", Some(aws), Some(&one));
     let second = deployment_id("claude", Some(aws), Some(&two));
