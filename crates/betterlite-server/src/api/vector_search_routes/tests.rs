@@ -2,6 +2,7 @@
 
 mod database;
 mod regressions;
+mod selection;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

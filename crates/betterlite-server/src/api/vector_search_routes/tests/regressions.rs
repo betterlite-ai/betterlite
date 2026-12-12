@@ -18,8 +18,8 @@ use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use rstest::rstest;
+use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
 use super::{
@@ -743,13 +743,15 @@ model_list:
 }
 
 #[rstest]
-#[case::owner("owner", "reserved", StatusCode::OK)]
-#[case::other("other", "reserved", StatusCode::BAD_REQUEST)]
-#[case::available_sibling("other", "pool", StatusCode::OK)]
+#[case::owner("owner", "reserved", true, StatusCode::OK)]
+#[case::disabled("other", "reserved", true, StatusCode::BAD_REQUEST)]
+#[case::enabled("other", "reserved", false, StatusCode::OK)]
+#[case::available_sibling("other", "pool", true, StatusCode::OK)]
 #[tokio::test]
 async fn active_reservations_screen_vector_candidates(
     #[case] team: &str,
     #[case] model: &str,
+    #[case] disabled: bool,
     #[case] status: StatusCode,
 ) {
     let windows = "[{start: '00:00', end: '12:00', timezone: UTC, team_ids: [owner]}, {start: '12:00', end: '00:00', timezone: UTC, team_ids: [owner]}]";
@@ -758,13 +760,19 @@ async fn active_reservations_screen_vector_candidates(
   - model_name: reserved
     model_info: {{access_windows: {windows}}}
     litellm_params: {{model: openai/embedding, mock_response: sample}}
+  - model_name: unavailable
+    model_info: {{access_windows: {windows}}}
+    litellm_params: {{model: openai/unavailable, api_base: 'http://127.0.0.1:1'}}
+  - model_name: foreign
+    model_info: {{team_id: owner}}
+    litellm_params: {{model: openai/foreign, api_base: 'http://127.0.0.1:1'}}
   - model_name: pool
     model_info: {{access_windows: {windows}}}
     litellm_params: {{model: openai/blocked, weight: 1, api_base: 'http://127.0.0.1:1'}}
   - model_name: pool
     litellm_params: {{model: openai/available, mock_response: sample}}
 router_settings:
-  default_fallbacks: [pool]"
+  default_fallbacks: [unavailable, foreign, pool]"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -772,7 +780,9 @@ router_settings:
     .load(&source)
     .unwrap();
     let app = routes(&state_for(&config), ProcessorSettings::default());
-    let mut request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    let payload =
+        format!(r#"{{"model":"{model}","query":"hello","disable_fallbacks":{disabled}}}"#);
+    let mut request = post(SEARCH, &payload);
     request.extensions_mut().insert(context(&format!(
         r#"{{"team_id":"{team}","user_role":"internal_user"}}"#
     )));
@@ -835,19 +845,7 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
         Duration::ZERO,
     )
     .unwrap();
-    let source = format!(
-        "litellm_settings:
-  ssl_verify: false
-  api_key: sk-default
-  api_base: http://{}/default",
-        server.address
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .unwrap();
-    let state = missing_ca_state(&config);
+    let state = missing_ca_state(server.address);
     let app = routes(&state, ProcessorSettings::default());
     let caller = r#"{"user_role":"internal_user"}"#;
     send(
@@ -856,6 +854,16 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
         StatusCode::FORBIDDEN,
     )
     .await;
+    let mut mocked = post(
+        SEARCH,
+        r#"{"query":"hello","model":"offline","ssl_verify":true}"#,
+    );
+    mocked.extensions_mut().insert(context(caller));
+    let (_, sample) = send(&app, mocked, StatusCode::OK).await;
+    assert_eq!(
+        sample.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
     let mut verified = post(SEARCH, r#"{"query":"hello","ssl_verify":true}"#);
     verified.extensions_mut().insert(context(caller));
     send(&app, verified, StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -866,8 +874,22 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
     assert!(wire.line.contains("/default/vector_stores/"));
 }
 
-fn missing_ca_state(config: &Config) -> Arc<ServerState> {
-    let state = state_for(config);
+fn missing_ca_state(address: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "litellm_settings:
+  ssl_verify: false
+  api_key: sk-default
+  api_base: http://{address}/default
+model_list:
+  - model_name: offline
+    litellm_params: {{model: openai/mock, mock_response: sample}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
     let env = BTreeMap::from([(
         "SSL_CERT_FILE".to_owned(),
         "/missing/vector-ca.pem".to_owned(),
@@ -879,7 +901,7 @@ fn missing_ca_state(config: &Config) -> Arc<ServerState> {
     )
     .unwrap();
     Arc::new(ServerState::new(
-        config,
+        &config,
         Arc::clone(&state.executor),
         Arc::new(injected),
     ))
