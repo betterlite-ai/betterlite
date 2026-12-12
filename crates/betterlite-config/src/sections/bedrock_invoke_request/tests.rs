@@ -78,6 +78,7 @@ fn bedrock_invoke_request_config_cases(
         &environment,
     );
     assert_eq!(null.resolve(0).cohere, global);
+    // The shared loader also decodes this key as a list, so test this section's env conversion below.
     if key != "stop_sequences" {
         // An environment reference is parsed into the field's type.
         let variables =
