@@ -171,7 +171,7 @@ fn exact_content_type_survives_authentication_headers() {
             .map(secrecy::ExposeSecret::expose_secret),
         Some("application/vnd.custom+json")
     );
-    assert_eq!(headers.get("content-type"), None);
+    assert!(headers.get("content-type").is_none());
     assert_eq!(
         headers
             .get("x-goog-api-key")
