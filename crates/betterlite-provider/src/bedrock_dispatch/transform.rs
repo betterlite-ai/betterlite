@@ -157,8 +157,8 @@ async fn openai(
 ) -> Result<IndexMap<String, Json>, OperationError> {
     let options = convert(&input.call.optional)?;
     let parent = content(input, &options);
-    // Resolve media before either OpenAI transform reads the message blocks.
-    // Both paths reuse the same policy-checked downloads.
+
+    // Both OpenAI transforms need policy-checked media before they read the message blocks.
     let fetched = parent
         .fetch_media(&shared.fetcher)
         .await
