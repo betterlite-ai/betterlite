@@ -31,7 +31,10 @@ impl Settings {
 
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let global = self.0.convert(lookup)?;
         let env = resources::resolve(lookup)?;
         Ok(Settings {

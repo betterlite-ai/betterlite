@@ -18,7 +18,10 @@ pub struct Settings {
 
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let global = self.0.convert(lookup)?;
         let read = |name: &str| lookup.lookup(name).filter(|text| !text.is_empty());
         let chat_key = read("CODESTRAL_API_KEY").map(SecretString::from);
