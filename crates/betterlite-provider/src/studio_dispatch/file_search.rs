@@ -67,23 +67,31 @@ fn options(fields: &Params) -> Result<Options, SearchError> {
     Ok(values)
 }
 
-impl SearchConfig for FileSearch {
-    fn validate_environment(
+impl FileSearch {
+    fn headers(
         &self,
         mut headers: Headers,
-        params: &Params,
-    ) -> Result<Headers, SearchError> {
-        let fields = options(params)?;
-        let credentials = RequestParams {
-            api_key: fields.api_key,
-            model: fields.model,
-        };
+        api_key: Option<SecretString>,
+        model: Option<String>,
+    ) -> Headers {
+        let credentials = RequestParams { api_key, model };
         headers.extend(validate_environment(
             &BTreeMap::new(),
             Some(&credentials),
             &self.settings,
         ));
-        Ok(headers)
+        headers
+    }
+}
+
+impl SearchConfig for FileSearch {
+    fn validate_environment(
+        &self,
+        headers: Headers,
+        params: &Params,
+    ) -> Result<Headers, SearchError> {
+        let fields = options(params)?;
+        Ok(self.headers(headers, fields.api_key, fields.model))
     }
 
     fn complete_url(&self, params: &Params) -> Result<String, SearchError> {
@@ -179,17 +187,8 @@ impl CreateReadConfig for FileSearch {
 }
 
 impl WriteConfig for FileSearch {
-    fn validate_environment(&self, mut headers: Headers, params: &WriteParams) -> Headers {
-        let credentials = RequestParams {
-            api_key: params.api_key.clone(),
-            model: None,
-        };
-        headers.extend(validate_environment(
-            &BTreeMap::new(),
-            Some(&credentials),
-            &self.settings,
-        ));
-        headers
+    fn validate_environment(&self, headers: Headers, params: &WriteParams) -> Headers {
+        self.headers(headers, params.api_key.clone(), None)
     }
     fn complete_url(&self, params: &WriteParams) -> Result<String, UrlFailure> {
         let base = params.api_base.as_ref().unwrap_or(&self.settings.api_base);

@@ -36,6 +36,7 @@ use betterlite_provider::studio_dispatch::file_search::{FileSearch, Transport};
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_file_search::create::create_request;
 use jiff::tz::TimeZone;
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use super::registry::Stores;
@@ -68,9 +69,20 @@ impl ClientSource for Runtime<'_> {
 }
 
 impl Runtime<'_> {
-    fn globals(&self) -> LiteLlmGlobals {
+    fn provider<T>(
+        &self,
+        tag: Tag,
+        studio: impl FnOnce(FileSearch) -> T,
+        openai: impl FnOnce(LiteLlmGlobals, Option<SecretString>, Option<String>) -> T,
+    ) -> Option<T> {
+        if matches!(tag, Tag::Gemini) {
+            return Some(studio(self.studio.clone()));
+        }
+        if !matches!(tag, Tag::OpenAI) {
+            return None;
+        }
         let settings = &self.config.sections.resource_sdk_settings;
-        LiteLlmGlobals {
+        let globals = LiteLlmGlobals {
             api_base: settings.api_base.clone(),
             api_key: settings.api_key.clone(),
             openai_key: settings.openai_key.clone(),
@@ -78,38 +90,36 @@ impl Runtime<'_> {
                 .organization
                 .clone()
                 .or_else(|| settings.openai_organization.clone()),
-        }
+        };
+        Some(openai(
+            globals,
+            settings.openai_api_key.clone(),
+            settings.api_base.clone(),
+        ))
     }
 }
 
 impl VectorStoreConfigs for Runtime<'_> {
     fn create_config(&self, tag: Tag) -> Option<Box<dyn CreateReadConfig + '_>> {
-        let sections = &self.config.sections;
-        if matches!(tag, Tag::Gemini) {
-            return Some(Box::new(self.studio.clone()));
-        }
-        matches!(tag, Tag::OpenAI).then(|| -> Box<dyn CreateReadConfig + '_> {
-            Box::new(OpenAiCreateReadConfig::new(
-                &sections.openai_credentials,
-                self.globals(),
-                sections.resource_sdk_settings.openai_api_key.clone(),
-                sections.resource_sdk_settings.api_base.clone(),
-            ))
-        })
+        let credentials = &self.config.sections.openai_credentials;
+        self.provider::<Box<dyn CreateReadConfig + '_>>(
+            tag,
+            |studio| Box::new(studio),
+            |globals, key, base| {
+                Box::new(OpenAiCreateReadConfig::new(credentials, globals, key, base))
+            },
+        )
     }
+
     fn search_config(&self, tag: Tag) -> Option<Arc<dyn SearchConfig>> {
-        let sections = &self.config.sections;
-        if matches!(tag, Tag::Gemini) {
-            return Some(Arc::new(self.studio.clone()));
-        }
-        matches!(tag, Tag::OpenAI).then(|| -> Arc<dyn SearchConfig> {
-            Arc::new(OpenAiSearchConfig::new(
-                sections.openai_credentials.clone(),
-                self.globals(),
-                sections.resource_sdk_settings.openai_api_key.clone(),
-                sections.resource_sdk_settings.api_base.clone(),
-            ))
-        })
+        self.provider::<Arc<dyn SearchConfig>>(
+            tag,
+            |studio| Arc::new(studio),
+            |globals, key, base| {
+                let credentials = self.config.sections.openai_credentials.clone();
+                Arc::new(OpenAiSearchConfig::new(credentials, globals, key, base))
+            },
+        )
     }
 }
 
