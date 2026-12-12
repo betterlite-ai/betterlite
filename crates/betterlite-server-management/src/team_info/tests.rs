@@ -2,6 +2,8 @@
 
 mod errors;
 mod postgres;
+mod serialization;
+mod stored_rows;
 mod support;
 
 use std::collections::BTreeMap;
