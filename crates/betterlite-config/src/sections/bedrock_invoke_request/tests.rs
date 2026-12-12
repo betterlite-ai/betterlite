@@ -79,28 +79,16 @@ fn bedrock_invoke_request_config_cases(
         &environment,
     );
     assert_eq!(null.resolve(0).cohere, global);
-    let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
-    assert_eq!(
-        from_environment(key, "", &variables).resolve(0).cohere,
-        global
-    );
-    let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
-    let unset = from_environment(key, &format!("{key}: {fallback}"), &empty);
-    assert_eq!(unset.resolve(0).cohere, global);
-}
-
-fn from_environment(key: &str, global: &str, environment: &BTreeMap<String, String>) -> Settings {
-    let reference = format!("{key}: os.environ/VALUE");
-    // The other sections sharing stop_sequences require a YAML list before any section converts.
+    // Other sections require a list here, so the scalar reference has a separate section test.
     if key == "stop_sequences" {
-        let (raw, _) = Raw::parse(&format!(
-            "model_list:\n- litellm_params: {{{reference}}}\nlitellm_settings: {{{global}}}\n"
-        ))
-        .unwrap();
-        raw.convert(environment).unwrap()
-    } else {
-        load(&reference, global, environment)
+        return;
     }
+    let reference = format!("{key}: os.environ/VALUE");
+    let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
+    assert_eq!(load(&reference, "", &variables).resolve(0).cohere, global);
+    let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
+    let unset = load(&reference, &format!("{key}: {fallback}"), &empty);
+    assert_eq!(unset.resolve(0).cohere, global);
 }
 
 fn prompts(key: &str, value: &str) {
@@ -110,10 +98,11 @@ fn prompts(key: &str, value: &str) {
     let configured = load(&format!("{key}: {value}"), "", &BTreeMap::new()).resolve(0);
     let expected = serde_json::from_str(&format!("{{\"{key}\":{value}}}")).unwrap();
     assert_eq!(configured, expected);
+    let reference = format!("{key}: os.environ/VALUE");
     let variables = BTreeMap::from([("VALUE".to_owned(), value.trim_matches('"').to_owned())]);
-    assert_eq!(from_environment(key, "", &variables).resolve(0), expected);
+    assert_eq!(load(&reference, "", &variables).resolve(0), expected);
     let unset = BTreeMap::from([("VALUE".to_owned(), String::new())]);
-    assert_eq!(from_environment(key, "", &unset).resolve(0), empty);
+    assert_eq!(load(&reference, "", &unset).resolve(0), empty);
     // custom_prompt_dict and hf_model_name are deployment inputs, so a global key is unsupported.
     let error = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -137,14 +126,27 @@ fn resolves_an_environment_reference() {
 #[test]
 fn resolves_stop_sequences_environment_reference() {
     let (raw, _) = Raw::parse(
-        "litellm_settings: {stop_sequences: os.environ/STOPS}\nmodel_list:\n- litellm_params: {stop_sequences: []}\n",
+        "litellm_settings: {stop_sequences: os.environ/STOPS}
+model_list:
+- litellm_params: {stop_sequences: []}
+- litellm_params: {stop_sequences: os.environ/LOCAL}
+- litellm_params: {stop_sequences: os.environ/EMPTY}
+",
     )
     .unwrap();
-    let environment = BTreeMap::from([("STOPS".to_owned(), "[\"END\"]".to_owned())]);
+    let environment = BTreeMap::from([
+        ("STOPS".to_owned(), "[\"END\"]".to_owned()),
+        ("LOCAL".to_owned(), "[\"STOP\"]".to_owned()),
+        ("EMPTY".to_owned(), String::new()),
+    ]);
     let settings = raw.convert(&environment).unwrap();
     assert_eq!(settings.resolve(0).cohere.stop_sequences, Some(Vec::new()));
     assert_eq!(
-        settings.litellm_settings.stop_sequences,
+        settings.resolve(1).cohere.stop_sequences,
+        Some(vec!["STOP".to_owned()])
+    );
+    assert_eq!(
+        settings.resolve(2).cohere.stop_sequences,
         Some(vec!["END".to_owned()])
     );
 }
