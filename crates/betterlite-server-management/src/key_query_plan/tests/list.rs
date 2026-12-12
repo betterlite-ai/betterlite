@@ -3,11 +3,13 @@ use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use tracing::subscriber::set_default;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::OptionalPayload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -211,6 +213,62 @@ fn dump_fallback() {
 }
 
 #[test]
+fn live_entry_datetimes_take_pydantic_text() {
+    let live = row(
+        r#"{"token":"k1","expires":"2020-01-01T00:00:00","created_at":"2024-01-02T03:04:05.12","updated_at":"2024-01-02T03:04:05.120000","budget_reset_at":"2024-01-02T03:04:05.123456","settings_updated_at":"2024-01-02T03:04:05","metadata":{"created_at":"2024-01-02T03:04:05.12"},"litellm_budget_table":{"budget_id":"b1","created_at":"2024-01-02T03:04:05.5","updated_at":"2024-01-02T03:04:05"}}"#,
+    );
+    let entry = entry_for_row(live, KeyTable::Live, true).unwrap();
+    let fields = entry_fields(&entry);
+    assert_eq!(
+        fields.get("expires"),
+        Some(&JsonData::String(String::from("2020-01-01T00:00:00Z")))
+    );
+    assert_eq!(
+        fields.get("created_at"),
+        Some(&JsonData::String(String::from(
+            "2024-01-02T03:04:05.120000Z"
+        )))
+    );
+    assert_eq!(
+        fields.get("updated_at"),
+        Some(&JsonData::String(String::from(
+            "2024-01-02T03:04:05.120000Z"
+        )))
+    );
+    assert_eq!(
+        fields.get("budget_reset_at"),
+        Some(&JsonData::String(String::from(
+            "2024-01-02T03:04:05.123456Z"
+        )))
+    );
+    assert_eq!(
+        fields.get("settings_updated_at"),
+        Some(&JsonData::String(String::from("2024-01-02T03:04:05Z")))
+    );
+    let Some(JsonData::Object(budget)) = fields.get("litellm_budget_table") else {
+        panic!("the budget table passes through as an object");
+    };
+    assert_eq!(
+        budget.get("created_at"),
+        Some(&JsonData::String(String::from(
+            "2024-01-02T03:04:05.500000Z"
+        )))
+    );
+    assert_eq!(
+        budget.get("updated_at"),
+        Some(&JsonData::String(String::from("2024-01-02T03:04:05Z")))
+    );
+    // a caller's metadata is opaque, so a key named like a column keeps its own text
+    let Some(JsonData::Object(metadata)) = fields.get("metadata") else {
+        panic!("the key metadata passes through as an object");
+    };
+    assert_eq!(
+        metadata.get("created_at"),
+        Some(&JsonData::String(String::from("2024-01-02T03:04:05.12")))
+    );
+}
+
+#[test]
 fn full_object_null_fields_take_defaults() {
     // the flattened auth view rejects a null at its custom decimal visitors, and LiteLLM reads a null as the field's default
     let live = row(
@@ -257,6 +315,16 @@ fn archived_row() -> KeyRow {
     row(
         r#"{"id":"d1","token":"del-1","deleted_at":"2025-01-01T00:00:00","deleted_by":"admin","deleted_by_api_key":"op-hash","litellm_changed_by":null}"#,
     )
+}
+
+#[test]
+fn archived_deleted_at_takes_pydantic_text() {
+    let entry = entry_for_row(archived_row(), KeyTable::Deleted, true).unwrap();
+    let fields = entry_fields(&entry);
+    assert_eq!(
+        fields.get("deleted_at"),
+        Some(&JsonData::String(String::from("2025-01-01T00:00:00Z")))
+    );
 }
 
 #[derive(Clone)]
@@ -355,6 +423,72 @@ async fn expand_owner_and_creator() {
     assert_eq!(creator.get("user_alias"), Some(&JsonData::Null));
     // expand=user alone returns full objects
     assert!(matches!(response.keys[0], KeyListEntry::Auth(_)));
+}
+
+#[tokio::test]
+async fn expanded_user_dumps_prisma_shape() {
+    let mut owner = user_table("alice", Some("alice@example.com"), None);
+    owner.password = Some(SecretString::from("$2b$12$stored-hash"));
+    let source = FakeSource {
+        page: vec![row(r#"{"token":"k1","user_id":"alice"}"#)],
+        total: 1,
+        users: vec![owner],
+        failure: None,
+        calls: Mutex::new(Vec::new()),
+        attach_calls: Mutex::new(0),
+    };
+    let mut request = query(1, 10);
+    request.expand = vec![String::from("user")];
+    let response = list_keys_with(&source, &request).await.unwrap();
+    let fields = entry_fields(&response.keys[0]);
+    let Some(JsonData::Object(user)) = fields.get("user") else {
+        panic!("the owner expansion is an object");
+    };
+    assert_eq!(
+        user.get("invitations_created"),
+        Some(&JsonData::Null),
+        "a relation prisma never loads here dumps as null"
+    );
+    assert_eq!(user.get("invitations_updated"), Some(&JsonData::Null));
+    assert_eq!(user.get("invitations_user"), Some(&JsonData::Null));
+    assert_eq!(
+        user.get("litellm_organization_table"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(user.get("verified_subjects"), Some(&JsonData::Null));
+    assert!(
+        !user.contains_key("password"),
+        "the stored password hash never leaves the server"
+    );
+}
+
+#[tokio::test]
+async fn expanded_user_datetimes_take_pydantic_text() {
+    let mut owner = user_table("alice", None, None);
+    owner.created_at = Some(Timestamp::Naive(
+        "2024-01-02T03:04:05.12".parse::<NaiveDateTime>().unwrap(),
+    ));
+    let source = FakeSource {
+        page: vec![row(r#"{"token":"k1","user_id":"alice"}"#)],
+        total: 1,
+        users: vec![owner],
+        failure: None,
+        calls: Mutex::new(Vec::new()),
+        attach_calls: Mutex::new(0),
+    };
+    let mut request = query(1, 10);
+    request.expand = vec![String::from("user")];
+    let response = list_keys_with(&source, &request).await.unwrap();
+    let fields = entry_fields(&response.keys[0]);
+    let Some(JsonData::Object(user)) = fields.get("user") else {
+        panic!("the owner expansion is an object");
+    };
+    assert_eq!(
+        user.get("created_at"),
+        Some(&JsonData::String(String::from(
+            "2024-01-02T03:04:05.120000Z"
+        )))
+    );
 }
 
 #[tokio::test]

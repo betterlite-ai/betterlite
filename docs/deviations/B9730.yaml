@@ -12,4 +12,7 @@ deviations:
   - what: Operators with permission to modify a key can open regeneration without a subscription.
     why: B779 supports virtual key rotation without a license while preserving server authorization.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/templates/key_info_view.tsx#L572-L575
+  - what: The expanded user object in /key/list omits the stored password hash.
+    why: LiteLLM puts the raw Prisma user dump into the response, which hands the password column to any caller allowed to list a key; betterlite never serializes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7194-L7196
 kept_bugs: []
