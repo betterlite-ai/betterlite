@@ -173,13 +173,11 @@ fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderF
 fn error_headers(state: &Routes, key: &UserAPIKeyAuth, id: &str) -> BTreeMap<String, String> {
     let view = KeyHeaderView::from_key(key).unwrap_or_default();
     let input = CustomHeadersInput {
-        model_region: view.allowed_model_region.clone(),
-        key: view,
-        call_id: Some(id.to_owned()),
-        version: state.version.clone(),
-        response_cost: Some(JsonValue::from(0_i64)),
-        read_timing_from_logging: false,
-        ..Default::default()
+        model_region: view.allowed_model_region.clone(), key: view, call_id: Some(id.to_owned()),
+        version: state.version.clone(), response_cost: Some(JsonValue::from(0_i64)),
+        model_id: None, cache_key: None, api_base: None, hidden_params: Object::new(),
+        fastest_batch: None, request_data: Object::new(), timeout: None, logging: None,
+        read_timing_from_logging: false, extra: Vec::new(),
     };
     custom_headers(&input, state.server.config.sections.detailed_timing)
         .into_iter()
@@ -188,26 +186,23 @@ fn error_headers(state: &Routes, key: &UserAPIKeyAuth, id: &str) -> BTreeMap<Str
 }
 
 #[rustfmt::skip]
+fn wire_text(value: &WireField) -> Option<String> {
+    match value {
+        WireField::Text(text) if text != "None" => Some(text.clone()),
+        WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,
+    }
+}
+
+#[rustfmt::skip]
 fn provider_exception(failure: &ProviderFailure, headers: BTreeMap<String, String>) -> ProxyException {
-    let error_type = match &failure.error_type {
-        WireField::Text(text) if text != "None" => text.clone(),
-        WireField::Text(_) | WireField::Missing(_) | WireField::Null => openai_error_type_for(failure.status).to_owned(),
-    };
-    let param = match &failure.param {
-        WireField::Text(text) if text != "None" => Some(text.clone()),
-        WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,
-    };
-    let openai_code = match &failure.code {
-        WireField::Text(text) if text != "None" => Some(text.clone()),
-        WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,
-    };
+    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(failure.status).to_owned());
     ProxyException::new(ProxyExceptionInit {
         message: failure.message.clone(),
         error_type,
-        param,
+        param: wire_text(&failure.param),
         code: ExceptionCode::Status(i64::from(failure.status)),
         headers,
-        openai_code,
+        openai_code: wire_text(&failure.code),
         provider_specific_fields: BTreeMap::new(),
     })
 }
@@ -221,11 +216,9 @@ fn provider_headers(error: &SdkError) -> BTreeMap<String, String> {
         | SdkError::InvalidEmbeddingExecutor | SdkError::Field { .. } | SdkError::Logging(_) | SdkError::Timeout(_)
         | SdkError::Encode(_) | SdkError::Search { .. } | SdkError::Create { .. } => return BTreeMap::new(),
     };
-    headers
-        .iter()
-        .filter_map(|(name, value)| match value {
-            Field::Text(text) => Some((name.clone(), text.clone())),
-            Field::Null | Field::Bool(_) | Field::Number(_) | Field::List(_) | Field::Object(_) => None,
-        })
-        .collect()
+    let mut output = BTreeMap::new();
+    for (name, value) in headers {
+        if let Field::Text(text) = value { output.insert(name.clone(), text.clone()); }
+    }
+    output
 }
