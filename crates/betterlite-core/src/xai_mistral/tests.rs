@@ -145,6 +145,26 @@ async fn native_responses_use_xai_settings() {
         })
         .unwrap();
     assert_eq!(provider.name(), "xai");
+    let other = lookup
+        .create_config(&ConfigRequest {
+            model: "gpt",
+            provider: "openai",
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap();
+    assert_eq!(other.name(), "openai");
+    assert!(
+        lookup
+            .responses_api_config("gpt", "openai", None)
+            .unwrap()
+            .encrypted_agent_messages
+    );
+    assert!(
+        lookup
+            .responses_api_config("none", "unknown", None)
+            .is_none()
+    );
     let params = CreateParams::default();
     assert_eq!(
         provider.complete_url(&params).await.unwrap(),
@@ -212,6 +232,7 @@ fn native_file_batch_and_model_plans() {
         for (resource, path) in [(Read::File("f"), "/v1/files/f"), (Read::Batch("j"), job)] {
             let request = dispatch.native_read("id", resource, &config).unwrap();
             assert_eq!(request.url.path(), path);
+            assert_eq!(request.url.host_str(), Some("127.0.0.1"));
             assert_eq!(
                 request.headers.get("authorization").unwrap(),
                 "Bearer configured-key"

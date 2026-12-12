@@ -198,7 +198,7 @@ fn preserves_the_native_failure() {
     }
 }
 
-use super::audio::Audio;
+use super::audio::{Audio, AudioError};
 use betterlite_config::{loader::ConfigLoader, proxy::ProxyPolicy, types::ProxyTrust};
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_http_fixture::{reply::reply, server::serve};
@@ -250,6 +250,14 @@ async fn audio_uses_prepared_uploads_and_binary_speech() {
             config: &config,
             deployment: &deployment,
         };
+        let error = AudioError::Operation(OperationError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 429,
+                headers: HeaderMap::new(),
+                body: b"too many requests".to_vec(),
+            }),
+        });
+        assert_eq!(provider.failure(&error).code, "429");
         if speech {
             let options = SpeechOptions::default();
             let response = provider
@@ -362,4 +370,26 @@ async fn executes_the_search_bridge() {
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(fields.get("model").unwrap(), "grok");
     assert!(fields.contains_key("input"));
+}
+
+#[test]
+fn rejects_an_invalid_dispatched_name() {
+    let mut target = listed("unregistered/m");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: target.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[]}"#).unwrap(),
+    }));
+    assert!(matches!(
+        XaiMistral.prepare(&operation, &target, &catalog()),
+        Err(OperationError::UnavailableAdapter { .. })
+    ));
+    target.model = "mistral/m".to_owned();
+    target.api_key = None;
+    assert!(matches!(
+        XaiMistral.prepare(&operation, &target, &catalog()),
+        Err(OperationError::MissingApiKey)
+    ));
+    let error = failed("provider rejected the input");
+    assert!(error.to_string().contains("provider rejected the input"));
 }
