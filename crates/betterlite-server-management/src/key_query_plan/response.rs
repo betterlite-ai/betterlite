@@ -116,7 +116,7 @@ fn pydantic_timestamp(text: &str) -> Option<String> {
     let utc = DateTime::parse_from_rfc3339(text)
         .map(|value| value.with_timezone(&Utc))
         .or_else(|_error| {
-            NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").map(NaiveDateTime::and_utc)
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").map(|value| value.and_utc())
         })
         .ok()?;
     Some(timestamp_text(utc.fixed_offset(), "Z"))
