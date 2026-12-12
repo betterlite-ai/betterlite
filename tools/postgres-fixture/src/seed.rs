@@ -24,39 +24,23 @@ pub struct DatabaseFixture {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct FixtureSeed {
-    #[serde(default)]
     pub users: Vec<UserRow>,
-    #[serde(default)]
     pub keys: Vec<KeyRow>,
-    #[serde(default)]
     pub teams: Vec<TeamRow>,
-    #[serde(default)]
     pub memberships: Vec<Membership>,
-    #[serde(default)]
     pub organization_memberships: Vec<OrganizationMembershipRow>,
-    #[serde(default)]
     pub budgets: Vec<BudgetRow>,
-    #[serde(default)]
     pub projects: Vec<ProjectRow>,
-    #[serde(default)]
     pub access_groups: Vec<AccessGroupRow>,
-    #[serde(default)]
-    pub jwt_mappings: Vec<JwtMapping>,
-    #[serde(default)]
+    pub jwt_mappings: Vec<JwtMappingRow>,
     pub daily_usage: Option<Vec<DailyUsageRow>>,
-    #[serde(default)]
     pub finops: Option<FinOpsSeed>,
-    #[serde(default)]
     pub scim: Option<ScimSeed>,
-    #[serde(default)]
     pub discovery_skills: Option<DiscoverySeed>,
-    #[serde(default)]
     pub search_tools: Option<SearchSeed>,
-    #[serde(default)]
     pub dashboard: Option<DashboardSeed>,
-    #[serde(default)]
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
 }
 
@@ -184,6 +168,17 @@ pub struct JwtMapping {
     pub user_id: String,
 }
 
+// subject is LiteLLM's jwt_claim_value; the owner's first key in the seed is the token the row maps to
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtMappingRow {
+    pub subject: String,
+    pub user_id: String,
+    pub jwt_claim_name: String,
+    pub jwt_issuer: String,
+    pub is_active: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallerRole {
@@ -213,9 +208,6 @@ impl CallerRole {
 
 impl FixtureSeed {
     pub fn validate(&self) -> Result<(), FixtureError> {
-        if !self.jwt_mappings.is_empty() {
-            return Err(FixtureError::UnsupportedJwtMappings);
-        }
         self.validate_identities()?;
         let mut roles = BTreeMap::new();
         for key in &self.keys {
@@ -264,7 +256,13 @@ impl FixtureSeed {
             "access group name",
         )?;
         unique(
-            self.jwt_mappings.iter().map(|row| row.subject.as_str()),
+            self.jwt_mappings.iter().map(|row| {
+                (
+                    row.jwt_issuer.as_str(),
+                    row.jwt_claim_name.as_str(),
+                    row.subject.as_str(),
+                )
+            }),
             "JWT mapping",
         )?;
         Ok(())

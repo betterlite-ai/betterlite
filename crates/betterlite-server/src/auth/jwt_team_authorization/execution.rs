@@ -12,7 +12,7 @@ use betterlite_auth::jwt_team_authorization::error::AuthorizationError;
 use betterlite_auth::jwt_team_authorization::{Authorization, Dependencies, authorize};
 use betterlite_auth::jwt_team_selection::candidates::CandidateContext;
 
-pub(super) async fn authorize_work(work: &Work) -> Result<Authorization, AuthorizationError> {
+pub(crate) async fn authorize_work(work: &Work) -> Result<Authorization, AuthorizationError> {
     let services = &work.services;
     let rules = &services.models;
     let models = ModelAccessContext {
