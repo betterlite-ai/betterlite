@@ -13,7 +13,7 @@ use betterlite_http_fixture::{reply::reply as answer, server::serve};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::{sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 #[rstest]
@@ -269,4 +269,9 @@ async fn malformed_reply() {
         panic!("missing decoder error")
     };
     assert!(!format!("{source} {source:?}").contains("private-value"));
+    let wrapped = io::Error::from(source);
+    assert_eq!(
+        format!("{:?}", wrapped.get_ref().unwrap()),
+        "Invalid Bedrock data"
+    );
 }

@@ -139,7 +139,7 @@ fn stream_response(encoded: &str) -> Vec<u8> {
 #[rstest]
 #[case::runtime("chat_completions/test", "")]
 #[case::converse(
-    "converse/test",
+    "converse/anthropic.claude-3-sonnet-20240229-v1:0",
     "AAAAlwAAAFfzC+A+CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJkZWx0YSI6eyJ0ZXh0IjoiaGVsbG8ifSwiY29udGVudEJsb2NrSW5kZXgiOjB9K2EFQw=="
 )]
 #[case::invoke(

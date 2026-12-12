@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::super::BedrockChat;
 use super::super::runtime;
+use super::super::{BedrockChat, BedrockChatPrepared};
 use super::catalog;
 use super::execution::{deployment, prepare, signed_call};
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
@@ -206,6 +206,10 @@ async fn nova_body() {
     let PreparedRequest::Chat(chat) = prepared else {
         panic!("missing Nova request")
     };
+    assert_eq!(
+        chat.http.url.as_str(),
+        "https://upstream.example/chat/completions"
+    );
     let body: ParamMap = serde_json::from_slice(&chat.http.body).unwrap();
     assert_eq!(body.get("stream"), Some(&ParamValue::Bool(false)));
     assert!(body.contains_key("max_tokens"));
@@ -276,4 +280,17 @@ fn injected_ids() {
     sources.clock.next_id = Uuid::max;
     assert_eq!(agentcore_stream::IdSource::next_id(&sources), Uuid::max());
     assert_eq!(state::IdSource::next_id(&sources), Uuid::max());
+}
+
+#[test]
+fn runtime_auth() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
+        panic!("missing runtime")
+    };
+    assert_eq!(
+        inner.completion.headers.get("Authorization").unwrap(),
+        "Bearer trusted"
+    );
 }
