@@ -11,6 +11,7 @@ use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
+use crate::routing::routing_timeouts;
 use crate::state::ServerState;
 use axum::Json;
 use axum::http::header::HeaderValue;
@@ -35,12 +36,15 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Field;
-use betterlite_models::passthrough_policies::generic_timeout::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::passthrough_policies::sdk_timeout::{
     DeploymentTimeouts as SdkDeploymentTimeouts, RequestTimeouts,
     RouterTimeouts as SdkRouterTimeouts, TimeoutValue, resolve_sdk_timeout, timeout_value,
 };
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::routing_timeouts::plan::{
+    RequestTimeouts as RouterRequest, select_timeouts,
+};
+use betterlite_router::routing_timeouts::seconds::Seconds;
 
 mod model;
 use self::model::{route_model, validate_argument_fields};
@@ -58,7 +62,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
     let id = processed.logging.litellm_call_id.clone();
     let reply = FailureReply { state, key, id: &id };
-    let routed = match route_model(&state.server, state.catalog.as_deref(), key, &mut processed.data) {
+    let routed = match route_model(state, key, &mut processed.data, route_type) {
         Ok(index) => index,
         Err(failure) => return error_response(&reply, request, &failure, &BTreeMap::new()),
     };
@@ -72,7 +76,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
         Ok(None) => {}
         Err(error) => return detail_response(400, &error.to_string()),
     }
-    if let Some((field, _value)) = validate_argument_fields(&processed.data) {
+    if let Some(field) = validate_argument_fields(&processed.data) {
         return detail_response(400, &format!("the {field} field has an invalid type"));
     }
     let args = match serde_json::from_value(JsonValue::Object(processed.data)) {
@@ -98,30 +102,53 @@ fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
 #[rustfmt::skip]
 fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize, route: RouteType) -> Result<(), ProviderFailure> {
     let section = &server.config.sections.routing_timeouts;
-    let configured = section.global.explicitly_set.then_some(section.global.seconds);
-    let request = RequestTimeouts {
-        stream: false, stream_timeout: None,
-        timeout: timeout_value(data.get("timeout")), request_timeout: timeout_value(data.get("request_timeout")),
-    };
-    let selected = section.deployments.get(index).copied().unwrap_or_default();
-    let deployment = SdkDeploymentTimeouts {
-        stream_timeout: selected.stream_timeout.map(TimeoutValue::Number), timeout: selected.timeout.map(TimeoutValue::Number),
-        request_timeout: selected.request_timeout.map(TimeoutValue::Number),
-    };
-    let router = SdkRouterTimeouts { stream_timeout: None, timeout: configured.or(section.router.timeout).map(TimeoutValue::Number) };
-    let settings_timeout = if route == RouteType::VectorStoreCreate {
-        section
-            .router
-            .default_timeout
-            .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+    let seconds = if route == RouteType::VectorStoreCreate {
+        let settings = routing_timeouts::resolve(section).map_err(|error| ProviderFailure::status(400, error.to_string()))?;
+        let params = settings.deployments.get(index).ok_or_else(|| ProviderFailure::deployment(None))?;
+        let request = RouterRequest {
+            stream: false, stream_timeout: None,
+            timeout: data.get("timeout").and_then(JsonValue::as_f64).map(Seconds),
+            request_timeout: data.get("request_timeout").and_then(JsonValue::as_f64).map(Seconds),
+        };
+        select_timeouts(&request, params, &settings.router).attempt.0
     } else {
-        server.config.sections.passthrough_request_policies.request_timeout
+        search_timeout(server, data, index)?
     };
-    let seconds = resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
-        .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
     data.insert("timeout".to_owned(), JsonValue::from(seconds));
     data.remove("request_timeout");
     Ok(())
+}
+
+fn search_timeout(
+    server: &ServerState,
+    data: &Object,
+    index: usize,
+) -> Result<f64, ProviderFailure> {
+    let sections = &server.config.sections;
+    let section = &sections.routing_timeouts;
+    let global = section.global;
+    let configured = global.explicitly_set.then_some(global.seconds);
+    let request = RequestTimeouts {
+        stream: false,
+        stream_timeout: None,
+        timeout: timeout_value(data.get("timeout")),
+        request_timeout: timeout_value(data.get("request_timeout")),
+    };
+    let selected = section.deployments.get(index).copied().unwrap_or_default();
+    let deployment = SdkDeploymentTimeouts {
+        stream_timeout: selected.stream_timeout.map(TimeoutValue::Number),
+        timeout: selected.timeout.map(TimeoutValue::Number),
+        request_timeout: selected.request_timeout.map(TimeoutValue::Number),
+    };
+    let router = SdkRouterTimeouts {
+        stream_timeout: None,
+        timeout: configured
+            .or(section.router.timeout)
+            .map(TimeoutValue::Number),
+    };
+    let settings_timeout = sections.passthrough_request_policies.request_timeout;
+    resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
+        .map_err(|error| ProviderFailure::status(400, error.to_string()))
 }
 
 #[rustfmt::skip]

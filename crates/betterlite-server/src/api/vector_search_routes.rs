@@ -21,6 +21,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use serde::Serialize;
+use serde_json::Number;
 use thiserror::Error;
 
 use self::registry::{RegistryError, Stores};
@@ -175,28 +176,35 @@ async fn prepare(data: &mut Object, stores: &Stores, auth: &UserAPIKeyAuth, path
 
 fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
     let mut parts = RouterParts::from_config(&server.config, false);
+    let sections = &server.config.sections;
+    let providers = &sections.provider_resolution.deployments;
     for (index, entry) in parts.entries.iter_mut().enumerate() {
-        let Some(info) = server.config.sections.model_info_v1.deployments.get(index) else {
+        // The catalog can omit invalid entries and expand wildcards, so its offsets are not executor offsets.
+        let source = Field::Number(Number::from(index));
+        entry.extra.insert("config_index".to_owned(), source);
+        let Some(info) = sections.model_info_v1.deployments.get(index) else {
             continue;
         };
-        for (name, value) in [
-            ("team_id", info.team_id.as_ref()),
-            (
-                "team_public_model_name",
-                info.team_public_model_name.as_ref(),
-            ),
-        ] {
-            if let Some(model_info_value) = value {
-                entry
-                    .model_info
-                    .insert(name.to_owned(), Field::Text(model_info_value.clone()));
-            }
+        let params = &mut entry.litellm_params;
+        let provider = providers.get(index).and_then(Option::as_ref);
+        if let Some(name) = provider.filter(|name| !name.is_empty()) {
+            params.insert("custom_llm_provider".to_owned(), Field::Text(name.clone()));
         }
         if let Some(name) = &info.litellm_credential_name {
-            entry.litellm_params.insert(
+            params.insert(
                 "litellm_credential_name".to_owned(),
                 Field::Text(name.clone()),
             );
+        }
+        for (name, value) in [
+            ("team_id", &info.team_id),
+            ("team_public_model_name", &info.team_public_model_name),
+        ] {
+            if let Some(text) = value {
+                entry
+                    .model_info
+                    .insert(name.to_owned(), Field::Text(text.clone()));
+            }
         }
     }
     match ProxyRouter::build(parts) {

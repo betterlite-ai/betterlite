@@ -1,120 +1,175 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ptr;
 
-use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
-use betterlite_auth::source_auth::source_identity;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::access_windows::team::filter_team_based_models;
+use betterlite_router::catalog_queries::CatalogQueries;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
+use betterlite_router::deployment_catalog::scope::all_deployments;
+use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_group_usage::access_filter::{
+    AccessFilterRequest, KeyGrants, filter_by_access_groups,
+};
+use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_management::model_listing::access::{KeyModelFields, model_names};
 
 use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::api::vector_search_routes::Routes;
+use crate::pre_call::route_type::RouteType;
 use crate::routing::simple_shuffle::pick_matching;
 use crate::state::ServerState;
 
 use super::deployment::merge_deployment;
 
-#[rustfmt::skip]
-pub(in crate::api::vector_search_routes::processing) fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, key: &UserAPIKeyAuth, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
-    let model = match data.get("model") {
-        Some(JsonValue::String(model)) if !model.is_empty() => model.clone(),
-        None | Some(JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) | JsonValue::String(_)) => return Ok(None),
+struct View<'catalog>(CatalogQueries<'catalog>);
+
+impl CandidateView for View<'_> {
+    fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
+        let lookup = &self.0.lookup;
+        let group = lookup.routing_groups.callable_group(model)?;
+        Some(
+            group
+                .models
+                .iter()
+                .flat_map(|name| all_deployments(lookup.catalog, name, team_id))
+                .map(|row| prioritized(group, &row))
+                .collect(),
+        )
+    }
+
+    // Screen every result together below, including wildcard and deployment ID matches.
+    fn filter_access_groups(
+        &self,
+        _model: &str,
+        rows: Vec<DeploymentSpec>,
+        _team: Option<&str>,
+    ) -> Vec<DeploymentSpec> {
+        rows
+    }
+
+    fn filter_reserved(
+        &self,
+        rows: Vec<DeploymentSpec>,
+        _team: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
+        Ok(rows)
+    }
+
+    fn default_fallback(&self) -> Option<String> {
+        None
+    }
+
+    fn inferred_provider(&self, model: &str) -> Option<String> {
+        (self.0.lookup.inferred_provider)(model)
+    }
+}
+
+fn candidates(
+    router: &ProxyRouter,
+    key: &UserAPIKeyAuth,
+    model: &str,
+) -> Result<Vec<DeploymentSpec>, ProviderFailure> {
+    let snapshot = router.catalog_snapshot();
+    let view = View(router.catalog_queries(&snapshot));
+    let caller =
+        KeyModelFields::from_key(key).map_err(|_error| ProviderFailure::deployment(Some(model)))?;
+    let team_id = caller.team_id.as_deref().filter(|team| !team.is_empty());
+    let authority = Authority {
+        team_id,
+        proxy_admin: team_id.is_none() && auth_is_proxy_admin(key),
     };
-    let unknown = || ProviderFailure::deployment(Some(&model));
-    let catalog_router = catalog.ok_or_else(unknown)?;
-    let index = select_deployment_index(server, catalog_router, key, &model)?;
-    merge_deployment(server, index, data)?;
+    let resolver = CatalogResolver {
+        catalog: &snapshot,
+        model_group_alias: &router.model_group_aliases().into_iter().collect(),
+        model_alias_map: &BTreeMap::new(),
+        view: &view,
+    };
+    let invalid = |error: CatalogLookupError| ProviderFailure::status(400, error.to_string());
+    let found = resolver
+        .resolve(&LookupRequest {
+            model,
+            specific_deployment: false,
+            authority,
+        })
+        .map_err(invalid)?;
+    let grants = KeyGrants {
+        models: model_names(&caller.models),
+        team_models: model_names(&caller.team_models),
+    };
+    let request = AccessFilterRequest {
+        model: &found.group,
+        deployments: found.candidates.deployments(),
+        metadata: Some(&grants),
+        litellm_metadata: None,
+        team_id,
+    };
+    let rows = filter_by_access_groups(&request, view.0.access_groups, &view.0.lookup)
+        .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
+    filter_team_based_models(rows, authority, model).map_err(invalid)
+}
+
+pub(in crate::api::vector_search_routes::processing) fn route_model(
+    state: &Routes,
+    key: &UserAPIKeyAuth,
+    data: &mut Object,
+    route: RouteType,
+) -> Result<Option<usize>, ProviderFailure> {
+    let Some(model) = data
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .filter(|name| !name.is_empty())
+    else {
+        return Ok(None);
+    };
+    let router = state
+        .catalog
+        .as_deref()
+        .ok_or_else(|| ProviderFailure::deployment(Some(model)))?;
+    let rows = candidates(router, key, model)?;
+    let (index, row) = choose(&state.server, model, rows)?;
+    merge_deployment(router, &row, route, data);
+    let mocks = &state.server.config.sections.mock_response.deployments;
+    if let Some(Some(mock)) = mocks.get(index) {
+        let value = serde_json::to_value(mock)
+            .map_err(|_error| ProviderFailure::status(500, "invalid deployment mock".to_owned()))?;
+        data.insert("mock_response".to_owned(), value);
+    }
     Ok(Some(index))
 }
 
-fn select_deployment_index(
+fn choose(
     server: &ServerState,
-    catalog_router: &ProxyRouter,
-    key: &UserAPIKeyAuth,
     model: &str,
-) -> Result<usize, ProviderFailure> {
+    rows: Vec<DeploymentSpec>,
+) -> Result<(usize, DeploymentSpec), ProviderFailure> {
+    let executor = &server.executor;
     let unknown = || ProviderFailure::deployment(Some(model));
-    let snapshot = catalog_router.catalog_snapshot();
-    let rows = candidate_rows(server, catalog_router, &snapshot, key, model)?;
-    let matching = matching_deployments(server, &snapshot, &rows);
-    let deployment = pick_matching(
-        &server.executor,
-        model,
-        &matching,
-        "a model group or deployment model",
-    )
-    .map_err(|_error| unknown())?;
-    server
-        .executor
-        .deployments
-        .iter()
-        .position(|candidate| ptr::addr_eq(candidate, deployment))
-        .ok_or_else(unknown)
-}
-
-#[rustfmt::skip]
-fn candidate_rows(server: &ServerState, catalog_router: &ProxyRouter, snapshot: &DeploymentCatalog, key: &UserAPIKeyAuth, model: &str) -> Result<Vec<DeploymentSpec>, ProviderFailure> {
-    let unknown = || ProviderFailure::deployment(Some(model));
-    let queries = catalog_router.catalog_queries(snapshot);
-    let admin = user_api_key_has_admin_view(key);
-    let team_id = if admin { None } else { source_identity(key).team_id.filter(|team| !team.is_empty()) };
-    let mapped = server.config.sections.pre_call.model_alias_map.get(model).map_or(model, String::as_str);
-    let mut rows = if let Some(row) = queries.lookup.get_deployment(mapped).map_err(|_error| unknown())? {
-        if !admin && model_info_text(&row.model_info, "team_id").is_some_and(|owner| team_id != Some(owner)) {
+    let mut matching = Vec::new();
+    let mut sources = Vec::new();
+    for row in rows {
+        let Some(Json::Number(position)) = row.extra.get("config_index") else {
             return Err(unknown());
-        }
-        vec![row.clone()]
-    } else {
-        queries.lookup.get_model_list(Some(mapped), team_id).map_err(|_error| unknown())?
-    };
-    append_fallback_rows(&mut rows, snapshot, mapped, team_id, admin);
-    Ok(rows)
-}
-
-#[rustfmt::skip]
-fn append_fallback_rows(rows: &mut Vec<DeploymentSpec>, snapshot: &DeploymentCatalog, mapped: &str, team_id: Option<&str>, admin: bool) {
-    if rows.is_empty() {
-        rows.extend(snapshot.models.iter().filter(|row| {
-            litellm_model(row) == mapped && (admin || model_info_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
-        }).cloned());
+        };
+        let index = position
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(unknown)?;
+        let deployment = executor.deployments.get(index).ok_or_else(unknown)?;
+        matching.push(deployment);
+        sources.push((deployment, index, row));
     }
-    rows.extend(snapshot.models.iter().filter(|row| {
-        model_info_text(&row.model_info, "team_public_model_name") == Some(mapped) && (admin || model_info_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
-    }).cloned());
-}
-
-fn matching_deployments<'deployment>(
-    server: &'deployment ServerState,
-    snapshot: &DeploymentCatalog,
-    rows: &[DeploymentSpec],
-) -> Vec<&'deployment ChatDeployment> {
-    let mut seen = BTreeSet::new();
-    rows.iter()
-        .filter_map(|row| {
-            let id = row.id()?;
-            if !seen.insert(id.to_owned()) {
-                return None;
-            }
-            let position = snapshot
-                .models
-                .iter()
-                .position(|entry| entry.id() == Some(id))?;
-            server.executor.deployments.get(position)
-        })
-        .collect()
-}
-
-fn model_info_text<'info>(model_info: &'info JsonObject, field: &str) -> Option<&'info str> {
-    match model_info.get(field) {
-        Some(Json::Text(value)) => Some(value),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
+    let chosen =
+        pick_matching(executor, model, &matching, "a vector model").map_err(|_error| unknown())?;
+    let (_, index, row) = sources
+        .into_iter()
+        .find(|(entry, _, _)| ptr::addr_eq(*entry, chosen))
+        .ok_or_else(unknown)?;
+    Ok((index, row))
 }

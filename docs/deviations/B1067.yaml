@@ -21,4 +21,7 @@ deviations:
   - what: Index create and list database calls are bounded by PROXY_DB_LOOKUP_DEADLINE_SECONDS and answer 408 when the deadline expires.
     why: A hung pool or statement must not hold these routes open; LiteLLM awaits the repository without a bound there.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L586-L641
+  - what: Vector routes check team ownership even when a caller selects a deployment by ID.
+    why: LiteLLM skips the team filter for a single deployment, exposing another team's credentials to a caller who knows its ID.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L192-L194
 kept_bugs: []

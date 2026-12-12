@@ -7,38 +7,26 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object;
 
 type FieldValidator = (&'static str, fn(&JsonValue) -> bool);
-type InvalidArgumentField<'data> = (&'static str, &'data JsonValue);
 
-pub(super) fn validate_argument_fields(data: &Object) -> Option<InvalidArgumentField<'_>> {
+pub(super) fn validate_argument_fields(data: &Object) -> Option<&'static str> {
     let fields: [FieldValidator; 5] = [
-        ("query", |value: &JsonValue| {
-            matches!(
-                value,
-                JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Null
-            )
-        }),
-        ("vector_store_id", |value: &JsonValue| {
-            matches!(value, JsonValue::String(_) | JsonValue::Null)
-        }),
-        ("custom_llm_provider", |value: &JsonValue| {
-            matches!(value, JsonValue::String(_) | JsonValue::Null)
-        }),
-        ("timeout", |value: &JsonValue| {
-            value.as_f64().is_some() || value.is_null()
-        }),
-        ("request_timeout", |value: &JsonValue| {
-            value.as_f64().is_some() || value.is_null()
-        }),
+        ("query", |value| value.is_string() || value.is_array()),
+        ("vector_store_id", JsonValue::is_string),
+        ("custom_llm_provider", JsonValue::is_string),
+        ("timeout", |value| value.as_f64().is_some()),
+        ("request_timeout", |value| value.as_f64().is_some()),
     ];
     for (field, valid) in fields {
-        if let Some(value) = data.get(field).filter(|value| !valid(value)) {
-            return Some((field, value));
+        if data
+            .get(field)
+            .is_some_and(|value| !value.is_null() && !valid(value))
+        {
+            return Some(field);
         }
     }
     match data.get("extra_headers") {
-        None | Some(JsonValue::Null) => {}
-        Some(JsonValue::Object(headers)) if headers.values().all(JsonValue::is_string) => {}
-        Some(value) => return Some(("extra_headers", value)),
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Object(headers)) if headers.values().all(JsonValue::is_string) => None,
+        Some(_) => Some("extra_headers"),
     }
-    None
 }
