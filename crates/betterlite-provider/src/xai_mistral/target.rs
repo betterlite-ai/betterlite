@@ -109,9 +109,13 @@ pub(super) fn headers(
         header_map(&options.unwrap_or_default()).map_err(|error| failed(error.to_string()))?;
     if let Some(key) = deployment.credential() {
         headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
-    } else if let Some(value) = headers.get_mut(AUTHORIZATION) {
+        return Ok(headers);
+    }
+    if let Some(value) = headers.get_mut(AUTHORIZATION) {
         value.set_sensitive(true);
-    } else if !xai
+        return Ok(headers);
+    }
+    if !xai
         || !chat
             .request
             .passthrough

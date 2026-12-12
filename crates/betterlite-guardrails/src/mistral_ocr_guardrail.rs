@@ -93,7 +93,10 @@ impl BaseTranslation for OcrHandler {
         if targets.is_empty() {
             return Ok(response);
         }
-        let texts = targets.iter().map(|value| value.to_string()).collect();
+        let texts = targets
+            .iter()
+            .map(|value| value.as_str().to_owned())
+            .collect();
         let inputs = GuardrailApiInputs {
             texts: Some(texts),
             model,
