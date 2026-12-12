@@ -38,6 +38,8 @@ pub(crate) struct UiSessionState {
 impl UiSessionState {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
+        let audit_parts = audit_sink::Slot::parts(state);
+        let audit: Arc<dyn UiSessionAudit> = audit_parts.sink.clone();
         let passwords = store.as_ref().map(|writer| -> Arc<dyn UserPasswords> {
             Arc::new(PostgresUiSessions {
                 store: Arc::clone(writer),
@@ -65,7 +67,7 @@ impl UiSessionState {
             hasher: Arc::new(PasswordHasher::new(OsSalts, PASSWORD_HASH_WORKERS)),
             policy,
             breach,
-            audit: Arc::clone(&audit_sink::Slot::parts(state).sink),
+            audit,
         }
     }
 
