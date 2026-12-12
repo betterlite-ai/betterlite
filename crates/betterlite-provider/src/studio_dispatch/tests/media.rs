@@ -240,10 +240,10 @@ async fn the_pooled_client_sends_the_studio_image_request() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::image_answer(&client, &settings, &input, input.timeout)
+    let (generated, _) = media::image_answer(&client, &settings, &input, input.timeout)
         .await
         .unwrap();
-    assert_eq!(generated.reply.data[0].b64_json.as_deref(), Some("aGk="));
+    assert_eq!(generated.data[0].b64_json.as_deref(), Some("aGk="));
     let request = serving.finish().expect("the fixture request");
     assert_eq!(
         request.line,
@@ -280,18 +280,15 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::image_answer(&capture, &settings, &input, input.timeout)
+    let (reply, body) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
-    assert_eq!(generated.reply.created, 7);
-    assert_eq!(generated.reply.data[0].b64_json.as_deref(), Some("aGk="));
-    assert_eq!(generated.reply.usage.input_tokens, 0);
-    assert_eq!(generated.reply.usage.total_tokens, 0);
-    assert!(generated.reply.usage.extra.is_empty());
-    assert_eq!(
-        serde_json::to_string(&generated.body).unwrap(),
-        IMAGEN_REPLY_BODY
-    );
+    assert_eq!(reply.created, 7);
+    assert_eq!(reply.data[0].b64_json.as_deref(), Some("aGk="));
+    assert_eq!(reply.usage.input_tokens, 0);
+    assert_eq!(reply.usage.total_tokens, 0);
+    assert!(reply.usage.extra.is_empty());
+    assert_eq!(serde_json::to_string(&body).unwrap(), IMAGEN_REPLY_BODY);
 }
 
 const GEMINI_IMAGE_REPLY: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1},{"modality":"IMAGE","tokenCount":2}],"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":2}]}}"#;
@@ -316,7 +313,7 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::image_answer(&capture, &settings, &input, input.timeout)
+    let (reply, _) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
@@ -336,7 +333,7 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
     assert_eq!(part.get("text").unwrap().as_str(), Some("a lighthouse"));
     assert!(body.get("generationConfig").is_some());
 
-    let image = &generated.reply.data[0];
+    let image = &reply.data[0];
     assert_eq!(
         image
             .provider_specific_fields
@@ -345,7 +342,7 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
             .get("thought_signature"),
         Some(&Json::Text(String::from("c2ln")))
     );
-    let usage = &generated.reply.usage;
+    let usage = &reply.usage;
     assert_eq!(usage.input_tokens, 3);
     assert_eq!(usage.input_tokens_details.image_tokens, 2);
     assert_eq!(usage.input_tokens_details.text_tokens, 1);
@@ -523,25 +520,25 @@ async fn a_gemini_edit_answer_is_projected_without_its_signature() {
     );
     let optional = IndexMap::new();
     let input = edit_input(&listed, &optional, None);
-    let edited = media::image_answer(&capture, &settings, &input, input.timeout)
+    let (edited, body) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
-    assert_eq!(edited.reply.created, 7);
-    assert_eq!(edited.reply.data[0].b64_json.as_deref(), Some("aGk="));
-    assert!(edited.reply.data[0].provider_specific_fields.is_none());
+    assert_eq!(edited.created, 7);
+    assert_eq!(edited.data[0].b64_json.as_deref(), Some("aGk="));
+    assert!(edited.data[0].provider_specific_fields.is_none());
     assert_eq!(
         capture.take().url.as_str(),
         "https://gemini.example/models/gemini-2.5-flash-image:generateContent"
     );
-    let usage = &edited.reply.usage;
+    let usage = &edited.usage;
     assert_eq!(usage.input_tokens, 3);
     assert_eq!(usage.output_tokens, 2);
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.prompt_tokens, Some(3));
     assert_eq!(usage.completion_tokens, Some(2));
     assert_eq!(
-        serde_json::to_string(&edited.body).unwrap(),
+        serde_json::to_string(&body).unwrap(),
         GEMINI_EDIT_REPLY_BODY
     );
 }

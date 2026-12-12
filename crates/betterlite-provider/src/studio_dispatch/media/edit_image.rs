@@ -10,7 +10,7 @@ use super::super::native::image::GeminiImages;
 use super::image::{image_api_base, image_settings, reply_body};
 use super::{StudioFailure, StudioImageEditInput, StudioImageOperation, to_wire};
 
-impl<'request> StudioImageOperation for StudioImageEditInput<'request> {
+impl StudioImageOperation for StudioImageEditInput<'_> {
     fn image_call(
         &self,
         settings: &VertexDispatchSettings,

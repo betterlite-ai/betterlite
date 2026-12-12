@@ -23,7 +23,7 @@ use serde_json::Number;
 use super::super::native::image::GeminiImages;
 use super::{StudioFailure, StudioImageInput, StudioImageOperation, bounded, to_wire};
 
-impl<'request> StudioImageOperation for StudioImageInput<'request> {
+impl StudioImageOperation for StudioImageInput<'_> {
     fn image_call(
         &self,
         settings: &VertexDispatchSettings,
