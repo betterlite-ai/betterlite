@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{ChatFailure, ChatResult, TextCallMode};
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
@@ -643,4 +645,79 @@ struct ProviderFields {
     message: String,
     #[serde(rename = "type")]
     error_type: String,
+}
+
+async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let config = format!(
+        "model_list:\n  - model_name: gateway-model\n    litellm_params:\n      model: {model}\n      api_key: trusted\n      api_base: 'http://{}'\n      aws_region_name: us-east-1\n",
+        serving.address
+    );
+    let (status, body) = mock_call(
+        &config,
+        r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    )
+    .await;
+    let text = String::from_utf8(body).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serving.finish().unwrap();
+    text
+}
+
+#[rstest]
+#[case::runtime("bedrock/chat_completions/test", concat!(
+    "data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"oning>why</reasoning>hello\"}}]}\n\n"
+), r#""reasoning_content":"why""#)]
+#[case::mantle(
+    "bedrock_mantle/google.gemma-4-31b",
+    "data: {\"choices\":[{\"delta\":{\"reasoning\":\"why\"}}]}\n\n",
+    r#""reasoning_content":"why""#
+)]
+#[case::claude("bedrock/mantle/claude-sonnet-4-5", concat!(
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stream\",\"role\":\"assistant\",\"model\":\"claude-3-haiku\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+), r#""content":"hello""#)]
+#[tokio::test]
+async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expected: &str) {
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let text = bedrock_stream(model, response).await;
+    assert!(text.contains(expected), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
+#[tokio::test]
+async fn bedrock_relay_failure() {
+    let events = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n"
+    );
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let text = bedrock_stream("bedrock/chat_completions/test", response).await;
+    assert!(text.contains(r#""content":"hello""#), "{text}");
+    assert!(text.contains(r#""type":"rate_limit_error""#), "{text}");
+    assert!(text.contains(r#""code":429"#), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+}
+
+#[tokio::test]
+async fn invoke_relay() {
+    let frame = STANDARD.decode("AAAA2wAAAEt6CQk5CzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUpvWld4c2J5SjlmUT09In1kBaGf").unwrap();
+    let mut response = upstream_reply(
+        "200 OK",
+        &[("content-type", "application/vnd.amazon.eventstream")],
+        &" ".repeat(frame.len()),
+    );
+    response.truncate(response.len().saturating_sub(frame.len()));
+    response.extend(frame);
+    let text = bedrock_stream(
+        "bedrock/invoke/anthropic.claude-3-sonnet-20240229-v1:0",
+        response,
+    )
+    .await;
+    assert!(text.contains(r#""content":"hello""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }

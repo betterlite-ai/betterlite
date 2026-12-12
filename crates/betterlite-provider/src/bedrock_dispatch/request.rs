@@ -36,7 +36,7 @@ pub(super) fn parameters(
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
-    let headers = merged_headers(&mut optional)?;
+    let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
         .shift_remove("custom_prompt_dict")
         .map(convert)
@@ -98,14 +98,18 @@ pub(super) fn configure(
     selection::catalog_entries(shared, &mut input.plan)
 }
 
-fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, OperationError> {
+fn merged_headers(
+    optional: &mut ParamMap,
+    model: &str,
+) -> Result<BTreeMap<String, String>, OperationError> {
     if !matches!(
         optional.get("aws_bedrock_runtime_endpoint"),
         None | Some(ParamValue::Null)
     ) {
         return Err(OperationError::Parameters {
-            source: ParameterError::ReservedParameter {
-                name: "aws_bedrock_runtime_endpoint".to_owned(),
+            source: ParameterError::Unsupported {
+                model: model.to_owned(),
+                names: vec!["aws_bedrock_runtime_endpoint".to_owned()],
             },
         });
     }

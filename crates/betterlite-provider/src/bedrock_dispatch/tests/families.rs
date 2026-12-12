@@ -63,6 +63,7 @@ fn token_limit(
 
 #[test]
 fn family_probe() {
+    assert!(family_names(Tag::AgentCore).is_empty());
     let mut models = catalog();
     models.chat_models.insert("o3".to_owned());
     let probe = Probe { catalog: &models };

@@ -134,7 +134,7 @@ async fn mantle_host() {
     // the direct Mantle route is OpenAI-like: its mapper replaces max_completion_tokens with max_tokens
     let prepared = with_params(
         &inputs,
-        r#""max_completion_tokens":5"#,
+        r#""max_completion_tokens":5,"frequency_penalty":0.5"#,
         BedrockChat::Mantle,
         false,
     );
@@ -146,6 +146,7 @@ async fn mantle_host() {
         Some(&ParamValue::Number(serde_json::Number::from(5_u32)))
     );
     assert!(!body.contains_key("max_completion_tokens"));
+    assert!(body.contains_key("frequency_penalty"));
 }
 #[tokio::test]
 async fn mantle_catalog() {
@@ -402,7 +403,7 @@ async fn nova_params() {
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,
-        r#""max_completion_tokens":4,"frequency_penalty":0.5"#,
+        r#""max_completion_tokens":4,"frequency_penalty":0.5,"extra_body":{"custom":true,"removed":1},"additional_drop_params":["removed"]"#,
         BedrockChat::Nova,
         false,
     );
@@ -416,6 +417,8 @@ async fn nova_params() {
     );
     assert!(!body.contains_key("max_completion_tokens"));
     assert!(!body.contains_key("frequency_penalty"));
+    assert_eq!(body.get("custom"), Some(&ParamValue::Bool(true)));
+    assert!(!body.contains_key("removed"));
 }
 
 #[tokio::test]
@@ -436,9 +439,14 @@ async fn agentcore_params() {
         BedrockChat::Runtime.prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog());
     assert!(matches!(rejected, Err(OperationError::Parameters { .. })));
     inputs.global_drop_params = true;
-    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Runtime, false);
+    let prepared = with_params(
+        &inputs,
+        r#""max_tokens":4,"qualifier":"release""#,
+        BedrockChat::Runtime,
+        false,
+    );
     let (url, _, body) = signed_call(&inputs, prepared).await;
-    assert!(url.ends_with("/invocations"));
+    assert!(url.ends_with("/invocations?qualifier=release"));
     assert!(!body.contains_key("max_tokens"));
 }
 
@@ -501,4 +509,41 @@ async fn stripped_runtime_route() {
         body.get("model"),
         Some(&ParamValue::Text("openai.gpt-oss-20b".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn nested_mantle_params() {
+    let mut inputs = deployment();
+    inputs.model = "mantle/claude-sonnet-4-5".to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.global_drop_params = true;
+    let prepared = with_params(
+        &inputs,
+        r#""frequency_penalty":0.5,"stop":"END""#,
+        BedrockChat::Runtime,
+        false,
+    );
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert!(!body.contains_key("frequency_penalty"));
+    assert!(body.contains_key("stop_sequences"));
+}
+
+#[tokio::test]
+async fn imported_params() {
+    let mut inputs = deployment();
+    inputs.model = "openai/test".to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(
+        &inputs,
+        r#""reasoning_effort":"high","model_id":"override","fake_stream":false"#,
+        BedrockChat::Runtime,
+        false,
+    );
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&ParamValue::Text("high".to_owned()))
+    );
+    assert!(!body.contains_key("model_id"));
+    assert!(!body.contains_key("fake_stream"));
 }
