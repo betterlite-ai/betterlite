@@ -43,8 +43,15 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct Globals {
-    #[serde(flatten)]
-    common: resource_sdk_settings::RawSettings,
+    // Flattening the shared settings hides unknown siblings from serde_ignored.
+    api_base: Option<String>,
+    api_version: Option<String>,
+    api_key: Option<SecretString>,
+    openai_key: Option<SecretString>,
+    azure_key: Option<SecretString>,
+    organization: Option<String>,
+    vertex_project: Option<String>,
+    vertex_location: Option<String>,
     maritalk_key: Option<SecretString>,
     ovhcloud_key: Option<SecretString>,
     headers: Option<BTreeMap<String, String>>,
@@ -81,7 +88,16 @@ impl Section for Raw {
             .collect();
         Ok(Settings {
             common: resource_sdk_settings::Raw {
-                settings: globals.common,
+                settings: resource_sdk_settings::RawSettings {
+                    api_base: globals.api_base,
+                    api_version: globals.api_version,
+                    api_key: globals.api_key,
+                    openai_key: globals.openai_key,
+                    azure_key: globals.azure_key,
+                    organization: globals.organization,
+                    vertex_project: globals.vertex_project,
+                    vertex_location: globals.vertex_location,
+                },
             }
             .convert(lookup)?,
             maritalk_key: resolve_secret(

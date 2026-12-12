@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -18,10 +18,25 @@ fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
         .compatible_providers_m_z
 }
 
+#[test]
+fn rejects_unknown_siblings_of_provider_and_shared_settings() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let result = loader.load(
+        "litellm_settings:\n  maritalk_key: fixture\n  api_base: https://example.test\n  maritalk_typo: true\n",
+    );
+    assert!(matches!(
+        result,
+        Err(ConfigError::Unsupported { paths }) if paths == ["litellm_settings.maritalk_typo"]
+    ));
+}
+
 #[rstest]
 #[case::maritalk("maritalk_key", 0)]
 #[case::ovhcloud("ovhcloud_key", 1)]
 #[case::shared("api_key", 2)]
+#[case::openai("openai_key", 3)]
 fn loads_secret_globals(#[case] name: &str, #[case] field: usize) {
     let absent = settings("", &[]);
     assert!(key(&absent, field).is_none());
@@ -42,6 +57,7 @@ fn key(settings: &Settings, field: usize) -> Option<&str> {
         settings.maritalk_key.as_ref(),
         settings.ovhcloud_key.as_ref(),
         settings.common.api_key.as_ref(),
+        settings.common.openai_key.as_ref(),
     ];
     values
         .get(field)
