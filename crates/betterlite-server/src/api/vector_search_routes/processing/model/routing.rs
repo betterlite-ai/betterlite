@@ -167,14 +167,14 @@ async fn select<'request>(state: &'request Routes, key: &UserAPIKeyAuth, mut vie
         view.default = None;
         for target in chain.into_iter().flat_map(|group| group.targets) {
             view.model = target_model_group(target);
-            if authorized(state, key, view.model).await
-                && let Ok(found) = lookup(&view, authority)
-                && let Ok(rows) = candidates(&view, authority, found)
-                && !rows.is_empty()
-            {
-                if let FallbackTarget::Parameters(options) = target { params.extend(options.parameters.clone()); }
-                return Ok(rows);
+            if !authorized(state, key, view.model).await { continue; }
+            let Ok(found) = lookup(&view, authority) else { continue; };
+            let Ok(rows) = candidates(&view, authority, found) else { continue; };
+            if rows.is_empty() { continue; }
+            if let FallbackTarget::Parameters(options) = target {
+                params.extend(options.parameters.clone());
             }
+            return Ok(rows);
         }
     }
     Err(ProviderFailure::status(400, error.to_string()))
