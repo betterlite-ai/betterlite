@@ -619,3 +619,34 @@ async fn argument_types_are_checked_before_sdk_dispatch(
         );
     }
 }
+
+#[tokio::test]
+async fn wildcard_can_match_the_inferred_provider() {
+    let source = "model_list:
+  - model_name: 'openai/*'
+    litellm_params: {model: 'openai/*', mock_response: sample}";
+    let (_, body) = send(
+        &gateway(source, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"gpt-4o"}"#),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        body.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
+}
+
+#[tokio::test]
+async fn unresolved_model_keeps_the_requested_name() {
+    let source = "model_list:
+  - model_name: other
+    litellm_params: {model: openai/embedding, mock_response: sample}";
+    let (_, body) = send(
+        &gateway(source, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello","model":"absent"}"#),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(body.to_string().contains("You passed in model=absent."));
+}
