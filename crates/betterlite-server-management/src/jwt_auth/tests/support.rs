@@ -299,7 +299,13 @@ impl TeamStage for RecordingTeam {
             agent_id: input.agent_id.clone(),
             managed: input.managed.is_some(),
         });
-        self.answer.clone().map_err(Box::new)
+        let mut result = self.answer.clone().map_err(Box::new)?;
+        result.agent_id = input.agent_id;
+        result.managed = input.managed;
+        result.user_id = input.identity.user_id;
+        result.user_email = input.identity.user_email;
+        result.claims = input.claims;
+        Ok(result)
     }
 }
 

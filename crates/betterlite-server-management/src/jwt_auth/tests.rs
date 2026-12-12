@@ -15,6 +15,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_keys::agent::NoRegisteredAgents;
+use betterlite_auth::jwt_role_claims::error::RoleClaimError;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -177,7 +178,7 @@ async fn jwt_mapped_key_revoked() {
     let ports = Ports {
         backend: Some(Arc::<RecordingBackend>::clone(&recorder)),
         mapping: Some(Arc::new(key_mapping)),
-        agents: None,
+        agents: Some(Arc::new(RecordingAgents::new(None))),
         verification: Some(verification_port(verified(MAPPED_CLAIMS, &settings))),
         users: None,
         projects: None,
@@ -523,18 +524,13 @@ async fn claim_identity_keeps_its_typed_role_failure() {
     let failure = resolve_claim_identity(&claims, &settings, &readers, &NoRegisteredAgents)
         .await
         .unwrap_err();
-    match *failure {
-        AuthFailure::Other { message, .. } => {
-            assert!(message.contains("scope claim holds number"), "{message}");
+    assert_eq!(
+        *failure,
+        AuthFailure::Other {
+            message: RoleClaimError::ScopeType { found: "a number" }.to_string(),
+            param: None,
         }
-        other @ (AuthFailure::BudgetExceeded { .. }
-        | AuthFailure::ModelAccessDenied { .. }
-        | AuthFailure::Http { .. }
-        | AuthFailure::Proxy { .. }
-        | AuthFailure::Database(_)) => {
-            panic!("a scope type failure stays an auth failure, got {other:?}")
-        }
-    }
+    );
 }
 
 // An unregistered agent claim is the 403 the agent selection raised.
@@ -660,7 +656,7 @@ async fn managed_agent_route_is_admitted() {
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
-    let key = backend
+    let mut key = backend
         .jwt(
             SecretString::from(PRESENTED.to_owned()),
             context(&headers, &query, &body),
@@ -669,6 +665,11 @@ async fn managed_agent_route_is_admitted() {
         .unwrap();
     let view = key_view(&key.token);
     assert_eq!(view.agent_id.as_deref(), Some("agent-1"));
+    assert_eq!(view.user_id.as_deref(), Some("agent-owner"));
+    assert_eq!(view.user_email, None);
+    assert_eq!(view.user_role, "internal_user");
+    assert!(key.token.take_delegation_verified());
+    assert!(!key.token.take_delegation_verified());
     assert_eq!(team.first_user_id().as_deref(), Some("agent-owner"));
     assert_eq!(agents.recorded(), 1);
 }
@@ -745,7 +746,7 @@ async fn autonomous_managed_agent_skips_the_team_stage() {
     let headers = IndexMap::new();
     let query = JsonObject::new();
     let body = JsonObject::new();
-    let key = backend
+    let mut key = backend
         .jwt(
             SecretString::from(PRESENTED.to_owned()),
             context(&headers, &query, &body),
@@ -755,6 +756,7 @@ async fn autonomous_managed_agent_skips_the_team_stage() {
     let view = key_view(&key.token);
     assert_eq!(view.agent_id.as_deref(), Some("agent-1"));
     assert_eq!(view.user_id, None);
+    assert!(!key.token.take_delegation_verified());
     assert_eq!(team.call_count(), 0);
     assert_eq!(agents.recorded(), 1);
 }
