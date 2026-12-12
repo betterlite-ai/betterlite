@@ -229,8 +229,7 @@ fn stamp_identity(stop: &mut StreamReply, shaper: &ChunkShaper) {
     if let Some(created) = shaper.created { stop.created = created; }
 }
 
-// The shared shaper decides what the client sees: a delta the reasoning splitter held back sends nothing, the first
-// visible chunk carries the assistant role, and a provider may close the stream without a finish reason.
+// The shared shaper drops held-back deltas, sets the role on the first visible chunk, and tolerates a missing finish reason.
 #[rustfmt::skip]
 fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
     relay(

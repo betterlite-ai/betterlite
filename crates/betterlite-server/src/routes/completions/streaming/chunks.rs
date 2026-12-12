@@ -65,8 +65,7 @@ pub(crate) fn chat_stream_answer(
     frames_answer(chunks, headers, time)
 }
 
-// A gateway failure is ours to relay; a raw provider event becomes its mapped status, type and code with a generic
-// message, since a provider's own fields can carry credentials or diagnostics.
+// A gateway failure is ours to relay; a raw provider event keeps only its mapped status, type, code and a generic message.
 #[rustfmt::skip]
 pub(crate) fn error_event(event: &[u8]) -> Option<(Option<u16>, Json)> {
     let Json::Object(mut fields) = serde_json::from_slice(event).ok()? else { return None };
