@@ -44,34 +44,29 @@ impl EditPort for ImageCalls {
                 "aimage_edit() missing 1 required positional argument: 'image'",
             ));
         };
-        match deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
-            Some(model) => {
-                let input = media::StudioImageEditInput {
-                    model,
-                    prompt,
-                    images: image.iter().map(|file| file.content.clone()).collect(),
-                    optional_params: options,
-                    api_key: deployment.api_key.as_ref(),
-                    api_base: (!deployment.api_base.is_empty())
-                        .then(|| deployment.api_base.as_str()),
-                    created: now_seconds(),
-                    timeout: deployment.timeout,
-                };
-                let (reply, body) = media::image_answer(
-                    &self.executor.client,
-                    &self.executor.vertex_dispatch_settings,
-                    &input,
-                    input.timeout,
-                )
-                .await
-                .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
-                Ok(ImageEditResult { reply, body })
-            }
-            None => {
-                let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;
-                self.send_edit(outbound).await
-            }
-        }
+        let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
+            let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;
+            return self.send_edit(outbound).await;
+        };
+        let input = media::StudioImageEditInput {
+            model,
+            prompt,
+            images: image.iter().map(|file| file.content.clone()).collect(),
+            optional_params: options,
+            api_key: deployment.api_key.as_ref(),
+            api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
+            created: now_seconds(),
+            timeout: deployment.timeout,
+        };
+        let (reply, body) = media::image_answer(
+            &self.executor.client,
+            &self.executor.vertex_dispatch_settings,
+            &input,
+            input.timeout,
+        )
+        .await
+        .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+        Ok(ImageEditResult { reply, body })
     }
 }
 

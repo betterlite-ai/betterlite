@@ -231,7 +231,7 @@ impl GenerationPort for ImageCalls {
                     optional_params,
                     api_key: deployment.api_key.as_ref(),
                     api_base: (!deployment.api_base.is_empty())
-                        .then(|| deployment.api_base.as_str()),
+                        .then_some(deployment.api_base.as_str()),
                     created: now_seconds(),
                     timeout: deployment.timeout,
                 };

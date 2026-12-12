@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use super::Op;
 
 // Every expected answer below is LiteLLM's own, captured from the pinned commit's config classes.
-fn answer(call: Value) -> Value {
-    Op::decode_and_run(&call).unwrap()
+fn answer(call: &Value) -> Value {
+    Op::decode_and_run(call).unwrap()
 }
 
-fn failure(call: Value) -> HelperError {
-    *Op::decode_and_run(&call).unwrap_err()
+fn failure(call: &Value) -> HelperError {
+    *Op::decode_and_run(call).unwrap_err()
 }
 
 #[test]
@@ -22,16 +22,16 @@ fn an_image_generation_answers_litellms_predict_request() {
         "environment": {"gemini_api_key": "studio-key"},
         "model": "imagen-4.0-generate-001",
         "prompt": "a lighthouse",
-        "options": {"n": 2, "size": "1024x1024"},
+        "options": {"n": 2_i32, "size": "1024x1024"},
     });
     assert_eq!(
-        answer(call),
+        answer(&call),
         json!({
             "url": "https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict",
             "headers": {"x-goog-api-key": "studio-key", "Content-Type": "application/json"},
             "body": {
                 "instances": [{"prompt": "a lighthouse"}],
-                "parameters": {"sampleCount": 2, "aspectRatio": "1:1", "imageSize": "1K"},
+                "parameters": {"sampleCount": 2_i32, "aspectRatio": "1:1", "imageSize": "1K"},
             },
         })
     );
@@ -46,7 +46,7 @@ fn an_image_generation_takes_the_call_key_before_the_environment_key() {
         "model": "imagen-4.0-generate-001",
         "prompt": "a lighthouse",
     });
-    let answered = answer(call);
+    let answered = answer(&call);
     assert_eq!(
         answered
             .pointer("/headers/x-goog-api-key")
@@ -63,7 +63,7 @@ fn an_image_generation_without_a_gemini_key_answers_litellms_value_error() {
         "model": "imagen-4.0-generate-001",
         "prompt": "a lighthouse",
     });
-    let error = failure(call);
+    let error = failure(&call);
     assert_eq!(error.class, "ValueError");
     assert_eq!(error.message, "GEMINI_API_KEY is not set");
 }
@@ -78,7 +78,7 @@ fn an_image_edit_posts_litellms_inline_data_parts() {
         "image": "89504e470d0a1a0a",
     });
     assert_eq!(
-        answer(call),
+        answer(&call),
         json!({
             "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent",
             "headers": {"x-goog-api-key": "studio-key", "Content-Type": "application/json"},
@@ -105,7 +105,7 @@ fn a_transcription_posts_litellms_interaction_request() {
         "options": {"language": "en", "response_format": "json"},
     });
     assert_eq!(
-        answer(call),
+        answer(&call),
         json!({
             "url": "https://studio.example/v1beta/interactions",
             "headers": {
@@ -132,7 +132,7 @@ fn a_transcription_prefers_the_gemini_environment_key_without_a_google_key() {
         "content_type": "audio/wav",
         "audio": "617564696f",
     });
-    let answered = answer(call);
+    let answered = answer(&call);
     assert_eq!(
         answered
             .pointer("/headers/x-goog-api-key")

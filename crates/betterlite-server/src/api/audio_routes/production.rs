@@ -100,7 +100,7 @@ async fn studio_transcription(
         audio: call.upload,
         data: call.data,
         api_key: deployment.api_key.as_ref(),
-        api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.as_str()),
+        api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
         timeout: deployment.timeout,
     };
     let reply = media::transcribe(

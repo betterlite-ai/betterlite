@@ -41,7 +41,7 @@ use betterlite_vertex::studio_interactions::credentials::RequestHeaders;
 use betterlite_vertex::studio_veo_request::SUPPORTED_OPENAI_PARAMS;
 use http::HeaderMap;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde_json::Number;
 
 use super::embedding;

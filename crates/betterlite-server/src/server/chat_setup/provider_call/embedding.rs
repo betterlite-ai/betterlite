@@ -126,7 +126,7 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
             .as_deref()
             .or(settings.gemini_api_base.as_deref())
     {
-        inputs.api_base = base.to_owned();
+        base.clone_into(&mut inputs.api_base);
     }
 }
 

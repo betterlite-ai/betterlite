@@ -188,9 +188,8 @@ where
         .collect()
 }
 
-fn secret_of(value: &Option<String>) -> Option<SecretString> {
+fn secret_of(value: Option<&str>) -> Option<SecretString> {
     value
-        .as_deref()
         .filter(|text| !text.is_empty())
         .map(SecretString::from)
 }
@@ -205,7 +204,7 @@ fn environment_base(environment: &Environment, default_base: &str) -> String {
 
 fn image_settings(environment: &Environment) -> ImageSettings {
     ImageSettings {
-        gemini_api_key: secret_of(&environment.gemini_api_key),
+        gemini_api_key: secret_of(environment.gemini_api_key.as_deref()),
         api_base: environment_base(environment, DEFAULT_API_BASE),
     }
 }
@@ -213,8 +212,8 @@ fn image_settings(environment: &Environment) -> ImageSettings {
 // Studio transcription reads GOOGLE_API_KEY first, then GEMINI_API_KEY, and GEMINI_API_BASE before the default
 fn studio_settings(environment: &Environment) -> StudioSettings {
     StudioSettings {
-        environment_key: secret_of(&environment.google_api_key)
-            .or_else(|| secret_of(&environment.gemini_api_key)),
+        environment_key: secret_of(environment.google_api_key.as_deref())
+            .or_else(|| secret_of(environment.gemini_api_key.as_deref())),
         generic_api_key: None,
         api_base: environment_base(environment, STUDIO_API_BASE),
     }
