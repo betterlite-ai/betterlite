@@ -114,7 +114,7 @@ async fn post(state: &Login, path: &str, body: &'static str) -> Response {
 }
 
 async fn text(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
