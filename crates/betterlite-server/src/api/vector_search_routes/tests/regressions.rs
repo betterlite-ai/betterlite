@@ -233,10 +233,8 @@ async fn configured_deployment_mock_answers_search_without_provider_io() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(
-        body.get("search_query"),
-        Some(&JsonValue::from("sample query"))
-    );
+    let sample = r#"{"object":"vector_store.search_results.page","search_query":"sample query","data":[{"score":0.95,"content":[{"text":"This is a sample search result from the vector store.","type":"text"}]}]}"#;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(sample).unwrap());
 }
 
 #[tokio::test]
@@ -315,6 +313,34 @@ router_settings:
 }
 
 #[rstest]
+#[case::public("public", r#"{"user_role":"proxy_admin"}"#)]
+#[case::group("group", r#"{"team_id":"owner","user_role":"internal_user"}"#)]
+#[case::owned_id("owned-id", r#"{"team_id":"owner","user_role":"internal_user"}"#)]
+#[tokio::test]
+async fn authorized_team_candidates_are_callable(#[case] model: &str, #[case] caller: &str) {
+    let source = "model_list:
+  - model_name: private
+    litellm_params: {model: openai/embedding, mock_response: allowed}
+    model_info: {team_id: owner, team_public_model_name: public, id: owned-id}
+router_settings:
+  routing_groups:
+    - {group_name: group, models: [private], routing_strategy: simple-shuffle}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    request.extensions_mut().insert(context(caller));
+    let (_, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(
+        body.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
+}
+
+#[rstest]
 #[case::ambiguous(r#"{"user_role":"proxy_admin"}"#, StatusCode::BAD_REQUEST)]
 #[case::own_team(r#"{"user_role":"proxy_admin","team_id":"a"}"#, StatusCode::OK)]
 #[tokio::test]
@@ -356,13 +382,18 @@ async fn shared_model_only_uses_granted_credentials(#[case] principal: &str) {
         Duration::ZERO,
     )
     .unwrap();
-    let config = ConfigLoader {lookup:BTreeMap::new()}.load(&format!("model_list:
+    let source = format!("model_list:
   - model_name: shared
     litellm_params: {{model: openai/first, api_key: sk-silver, api_base: 'http://{address}/silver', weight: 1}}
     model_info: {{access_groups: [silver]}}
   - model_name: shared
     litellm_params: {{model: openai/second, api_key: sk-gold, api_base: 'http://{address}/gold'}}
-    model_info: {{access_groups: [gold]}}",address=server.address)).unwrap();
+    model_info: {{access_groups: [gold]}}", address = server.address);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
     let app = routes(&state_for(&config), ProcessorSettings::default());
     let mut request = post(SEARCH, r#"{"model":"shared","query":"hello"}"#);
     request.extensions_mut().insert(context(principal));
@@ -400,7 +431,7 @@ async fn selection_keeps_the_original_configuration_row(
     model_info: {{id: {id}}}
   - model_name: wanted
     litellm_params: {{model: private-embedding-model, custom_llm_provider: openai, api_base: 'http://{}/wanted', api_key: sk-right}}
-{settings}",server.address);
+{settings}", server.address);
     let request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
     send(&gateway(&config, BTreeMap::new()), request, StatusCode::OK).await;
     let wire = server.finish().unwrap();
@@ -554,4 +585,37 @@ async fn serve_self_signed(listener: TcpListener) -> bool {
     reader.get_mut().write_all(body.as_bytes()).await.unwrap();
     reader.get_mut().shutdown().await.unwrap();
     true
+}
+
+#[rstest]
+#[case::bad_query(r#"{"query":7,"model":"alias"}"#, StatusCode::BAD_REQUEST)]
+#[case::nullable(
+    r#"{"query":"hello","model":"alias","timeout":null,"request_timeout":null}"#,
+    StatusCode::OK
+)]
+#[tokio::test]
+async fn argument_types_are_checked_before_sdk_dispatch(
+    #[case] payload: &str,
+    #[case] status: StatusCode,
+) {
+    let config = "model_list:
+  - model_name: alias
+    litellm_params: {model: openai/embedding, mock_response: sample}";
+    let (_, body) = send(
+        &gateway(config, BTreeMap::new()),
+        post(SEARCH, payload),
+        status,
+    )
+    .await;
+    if status == StatusCode::BAD_REQUEST {
+        assert_eq!(
+            body.get("detail"),
+            Some(&JsonValue::from("the query field has an invalid type"))
+        );
+    } else {
+        assert_eq!(
+            body.get("search_query"),
+            Some(&JsonValue::from("sample query"))
+        );
+    }
 }
