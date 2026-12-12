@@ -14,6 +14,7 @@ use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Arc;
 use tokio::runtime::Builder;
 
@@ -32,19 +33,21 @@ pub(crate) struct Input {
 struct Replace(Vec<String>);
 
 impl GuardrailContract for Replace {
-    async fn apply_guardrail(
+    fn apply_guardrail(
         &self,
         mut inputs: GuardrailApiInputs,
         data: &mut Fields,
         kind: GuardrailInputType,
         _log: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        let seen = serde_json::to_value((kind, &inputs))
-            .and_then(serde_json::from_value)
-            .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
-        data.insert("seen".to_owned(), seen);
-        inputs.texts = Some(self.0.clone());
-        Ok(inputs)
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        match serde_json::to_value((kind, &inputs)).and_then(serde_json::from_value) {
+            Ok(seen) => {
+                data.insert("seen".to_owned(), seen);
+                inputs.texts = Some(self.0.clone());
+                ready(Ok(inputs))
+            }
+            Err(error) => ready(Err(GuardrailFailure::Other(error.to_string()))),
+        }
     }
 }
 

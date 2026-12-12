@@ -74,13 +74,12 @@ async fn oauth_is_scoped_to_the_configured_deployment(
 
 #[tokio::test]
 async fn openai_responses_keep_the_openai_key_and_base() {
-    let env = BTreeMap::from([
-        ("OPENAI_API_KEY".to_owned(), "own".to_owned()),
-        (
-            "OPENAI_API_BASE".to_owned(),
-            "https://openai.example/v1".to_owned(),
-        ),
-    ]);
+    let mut env = BTreeMap::new();
+    env.insert("OPENAI_API_KEY".to_owned(), "own".to_owned());
+    env.insert(
+        "OPENAI_API_BASE".to_owned(),
+        "https://openai.example/v1".to_owned(),
+    );
     let config = ConfigLoader {
         lookup: env.clone(),
     }
@@ -158,7 +157,7 @@ async fn typed_xai_batch_actions(
         },
     };
     let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
-    let action = choice.map_or(Action::Create(&create), |other| other);
+    let action = choice.unwrap_or(Action::Create(&create));
     let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
     let mut target = deployment("id", Duration::from_secs(8));
     target.litellm_model = "xai/up".to_owned();

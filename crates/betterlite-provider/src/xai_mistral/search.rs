@@ -70,7 +70,9 @@ impl ResponsesExecution<ProxiedClient> for Search<'_> {
             Upstream::Buffered(raw) => raw,
             Upstream::Streaming(stream) => {
                 let (events, connection) = events::receive(stream);
-                self.connection.set(connection).map_err(|_| unavailable())?;
+                self.connection
+                    .set(connection)
+                    .map_err(|_established| unavailable())?;
                 return Ok(Answer::Events(events));
             }
             Upstream::Anthropic(_) => return Err(unavailable()),
@@ -80,7 +82,9 @@ impl ResponsesExecution<ProxiedClient> for Search<'_> {
             .map_err(|source| OperationError::Encode { source })?;
         xai_responses::restate_response_usage(&mut reply);
         response.body.clear();
-        self.response.set(response).map_err(|_| unavailable())?;
+        self.response
+            .set(response)
+            .map_err(|_buffered| unavailable())?;
         Ok(Answer::Response(Box::new(BridgeResponse {
             payload: ResponsePayload::Typed(Box::new(reply)),
             existing_hidden: Object::new(),

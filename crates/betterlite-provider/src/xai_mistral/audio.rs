@@ -68,8 +68,8 @@ impl<'call> Audio<'call> {
         let base = Some(deployment.api_base.as_str()).filter(|value| !value.is_empty());
         Self {
             base,
-            client,
             redactor,
+            client,
             config,
             deployment,
         }
@@ -197,6 +197,36 @@ impl<'call> Audio<'call> {
         let reply = xai_stt::decode_xai_stt_reply(&answer, &limits)?;
         Ok((answer, convert(reply)?))
     }
+    async fn voxtral(
+        &self,
+        model: &str,
+        options: &Object,
+        file: &ProcessedAudioFile,
+    ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
+        let auth = transcription::validate_environment(
+            &IndexMap::new(),
+            self.deployment.api_key.as_ref(),
+            &self.config.sections.mistral_resources,
+        );
+        let url = transcription::complete_url(self.base);
+        let mapped = transcription::transcription_request(model, file, options)?;
+        let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
+        let body = multipart(
+            fields,
+            MultipartPart {
+                name: "file".to_owned(),
+                file_name: Some(mapped.file.filename),
+                content_type: Some(mapped.file.content_type),
+                data: mapped.file.file_content,
+            },
+        );
+        let answer = self
+            .send(&url, header_map(&auth.into_iter().collect())?, body)
+            .await?;
+        let reply = transcription::decode_voxtral_transcript(&answer)?;
+        Ok((answer, reply.response))
+    }
+
     pub async fn transcribe(
         &self,
         data: &JsonObject,
@@ -209,28 +239,7 @@ impl<'call> Audio<'call> {
                 self.grok(model, options, file).await?
             } else {
                 let model = self.deployment.litellm_model.trim_start_matches("mistral/");
-                let auth = transcription::validate_environment(
-                    &IndexMap::new(),
-                    self.deployment.api_key.as_ref(),
-                    &self.config.sections.mistral_resources,
-                );
-                let url = transcription::complete_url(self.base);
-                let mapped = transcription::transcription_request(model, file, &options)?;
-                let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
-                let body = multipart(
-                    fields,
-                    MultipartPart {
-                        name: "file".to_owned(),
-                        file_name: Some(mapped.file.filename),
-                        content_type: Some(mapped.file.content_type),
-                        data: mapped.file.file_content,
-                    },
-                );
-                let answer = self
-                    .send(&url, header_map(&auth.into_iter().collect())?, body)
-                    .await?;
-                let reply = transcription::decode_voxtral_transcript(&answer)?;
-                (answer, reply.response)
+                self.voxtral(model, &options, file).await?
             };
         let provider_headers = set_provider_response_headers(
             &AdditionalHeaders::new(),

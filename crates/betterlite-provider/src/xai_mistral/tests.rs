@@ -10,6 +10,8 @@ use http::HeaderMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::str::from_utf8;
 
 fn listed(model: &str) -> Deployment {
     let fields = [
@@ -291,8 +293,51 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
+
+fn search_setup(address: &str) -> (Arc<ProxiedClient>, Deployment) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
+    let runtime =
+        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let mut deployment = listed("xai/responses/grok");
+    deployment.anthropic = Some(Arc::new(runtime));
+    deployment.api_base = format!("http://{address}/v1");
+    deployment.endpoint = Url::parse(&format!("{}/chat/completions", deployment.api_base)).unwrap();
+    (client, deployment)
+}
+
+fn oauth_setup(address: &str, token_dir: &Path) -> (Arc<ProxiedClient>, Deployment) {
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            format!("http://{address}/v1"),
+        ),
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            token_dir.display().to_string(),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
+    let runtime =
+        SelfHostedRuntime::new(&config, env, &client, &Arc::new(ModelCatalog::default())).unwrap();
+    let mut deployment = listed("xai/grok");
+    deployment.api_key = None;
+    deployment.self_hosted = Some(Arc::new(runtime));
+    (client, deployment)
+}
 
 #[test]
 fn login_keeps_the_injected_ports() {
@@ -319,25 +364,13 @@ fn login_keeps_the_injected_ports() {
 
 #[tokio::test]
 async fn executes_the_search_bridge() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
     let wire = r#"{"id":"resp-fixed","object":"response","created_at":42,"status":"completed","model":"grok","output":[{"type":"message","id":"msg-fixed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"#;
     let server = serve(
         reply("200 OK", &[("content-type", "application/json")], wire),
         Duration::ZERO,
     )
     .unwrap();
-    let mut deployment = listed("xai/responses/grok");
-    deployment.anthropic = Some(Arc::new(runtime));
-    deployment.api_base = format!("http://{}/v1", server.address);
-    deployment.endpoint = Url::parse(&format!("{}/chat/completions", deployment.api_base)).unwrap();
+    let (client, deployment) = search_setup(&server.address);
     let operation=OperationRequest::Chat(Box::new(ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
@@ -465,15 +498,6 @@ fn xai_model_discovery() {
 
 #[tokio::test]
 async fn streams_the_search_bridge() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
     let wire = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\",\"output_index\":0,\"content_index\":0,\"item_id\":\"i\"}\n\ndata: [DONE]\n\n";
     let server = serve(
         reply(
@@ -484,10 +508,7 @@ async fn streams_the_search_bridge() {
         Duration::ZERO,
     )
     .unwrap();
-    let mut deployment = listed("xai/responses/grok");
-    deployment.anthropic = Some(Arc::new(runtime));
-    deployment.api_base = format!("http://{}/v1", server.address);
-    deployment.endpoint = Url::parse(&format!("{}/chat/completions", deployment.api_base)).unwrap();
+    let (client, deployment) = search_setup(&server.address);
     let operation=OperationRequest::Stream(Box::new(ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","stream":true,"messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
@@ -517,34 +538,13 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 #[tokio::test]
 async fn chat_oauth_uses_the_configured_origin() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
+    fs::write(
         dir.path().join("auth.json"),
         br#"{"access_token":"stored","expires_at":4102444800}"#,
     )
     .unwrap();
     let server = serve(reply("401 Unauthorized", &[], "denied"), Duration::ZERO).unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            format!("http://{}/v1", server.address),
-        ),
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-    ]);
-    let config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
-    let runtime =
-        SelfHostedRuntime::new(&config, env, &client, &Arc::new(ModelCatalog::default())).unwrap();
-    let mut deployment = listed("xai/grok");
-    deployment.api_key = None;
-    deployment.self_hosted = Some(Arc::new(runtime));
+    let (client, deployment) = oauth_setup(&server.address, dir.path());
     let chat=ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#).unwrap(),
@@ -604,7 +604,7 @@ async fn native_chat_streams_repair_provider_chunks(
         panic!("missing stream")
     };
     let first = stream.response.chunk().await.unwrap().unwrap();
-    let text = std::str::from_utf8(&first).unwrap();
+    let text = from_utf8(&first).unwrap();
     assert!(text.contains(expected), "{text}");
     let last = stream.response.chunk().await.unwrap().unwrap();
     assert_eq!(last.as_ref(), b"data: [DONE]\n\n");

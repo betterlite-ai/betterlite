@@ -1,6 +1,6 @@
 use super::{Deployment, OperationError, failed};
 use betterlite_config::sections::{
-    Section as _, codestral_credentials, mistral_credentials, xai_identity,
+    Section as _, codestral_credentials, mistral_credentials, settings::JsonValue, xai_identity,
 };
 use betterlite_openai::xai_chat;
 use std::collections::BTreeMap;
@@ -120,7 +120,7 @@ pub(super) fn headers(
             .request
             .passthrough
             .get("use_xai_oauth")
-            .and_then(|value| value.as_bool())
+            .and_then(JsonValue::as_bool)
             .unwrap_or(false)
     {
         return Err(OperationError::MissingApiKey);

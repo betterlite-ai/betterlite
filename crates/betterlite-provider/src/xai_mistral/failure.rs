@@ -20,9 +20,8 @@ pub(super) struct Failure {
 }
 
 impl fmt::Debug for Failure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Failure")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failure")
             .field("model", &self.model)
             .finish_non_exhaustive()
     }

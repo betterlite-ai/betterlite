@@ -8,24 +8,26 @@ use super::{
 use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
 use betterlite_core::routes::CallType;
 use rstest::rstest;
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 struct Record;
 impl GuardrailContract for Record {
-    async fn apply_guardrail(
+    fn apply_guardrail(
         &self,
         mut inputs: GuardrailApiInputs,
         data: &mut Data,
         kind: GuardrailInputType,
         log: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
         assert!(log.is_some());
         data.insert(
             "seen".to_owned(),
             serde_json::from_value(serde_json::json!([kind, inputs])).unwrap(),
         );
         inputs.texts = Some(vec!["changed".to_owned()]);
-        Ok(inputs)
+        ready(Ok(inputs))
     }
 }
 fn hook() -> GuardrailToApply<Record> {
@@ -58,13 +60,16 @@ async fn scans_only_references(#[case] source: &str, #[case] expected: Option<&s
         .unwrap();
     let seen = data.remove("seen");
     assert_eq!(data, before);
-    assert_eq!(
-        serde_json::to_value(seen).unwrap(),
-        expected.map_or_else(
-            || serde_json::json!(null),
-            |url| serde_json::json!(["request",{"texts":[url]}])
-        )
-    );
+    let recorded = expected.map(|url| {
+        GuardrailValue::Array(vec![
+            GuardrailValue::Text("request".to_owned()),
+            GuardrailValue::Object(BTreeMap::from([(
+                "texts".to_owned(),
+                GuardrailValue::Array(vec![GuardrailValue::Text(url.to_owned())]),
+            )])),
+        ])
+    });
+    assert_eq!(seen, recorded);
 }
 
 #[rstest]
@@ -96,16 +101,20 @@ async fn replaces_only_scanned_pages(#[case] initial: &str, #[case] expected: &s
         .await
         .unwrap();
     assert_eq!(
-        serde_json::to_value(answer).unwrap(),
-        serde_json::json!({"model":"scan","pages":[{"markdown":""},{"markdown":"changed"},{"markdown":"b"}]})
+        answer,
+        serde_json::from_str(
+            r#"{"model":"scan","pages":[{"markdown":""},{"markdown":"changed"},{"markdown":"b"}]}"#
+        )
+        .unwrap()
     );
     assert_eq!(
         data.remove("litellm_metadata").unwrap(),
         serde_json::from_str::<GuardrailValue>(expected).unwrap()
     );
     assert_eq!(
-        serde_json::to_value(data).unwrap(),
-        serde_json::json!({"seen":["response",{"model":"scan","texts":["a","b"]}]})
+        data,
+        serde_json::from_str(r#"{"seen":["response",{"model":"scan","texts":["a","b"]}]}"#)
+            .unwrap()
     );
 }
 
@@ -136,7 +145,6 @@ use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_core::xai_mistral::native::hooks::ocr;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
-use std::collections::BTreeMap;
 
 #[rstest]
 #[case::ocr(CallType::Ocr)]
