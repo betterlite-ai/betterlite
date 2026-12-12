@@ -80,6 +80,7 @@ description: >-
   110 patch lines and 180 retained-component assertions.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/team_info/**"
     - ui/dashboard/patches/41-team-pages.patch
     - ui/dashboard/patches/41-team-pages.json
     - ui/dashboard/tests/teams/**
