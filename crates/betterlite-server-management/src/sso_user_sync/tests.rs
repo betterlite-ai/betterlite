@@ -816,6 +816,41 @@ fn insert_values_preserves_only_valid_sso_roles() {
     );
 }
 
+#[test]
+fn insert_values_preserves_explicit_internal_user_budget() {
+    let settings = Settings {
+        default_internal_user_params: None,
+        max_internal_user_budget: Some(Number::from_f64(12.5).unwrap()),
+        internal_user_budget_duration: Some("1d".to_owned()),
+        proxy_admin_id: None,
+    };
+    let mut carried = values(Some("internal_user"), Some(decimal("5")));
+    carried.budget_duration = Some("7d".to_owned());
+
+    let merged = insert_values(&carried, &settings).expect("the explicit budget");
+
+    assert_eq!(merged.max_budget, Some(decimal("5")));
+    assert_eq!(merged.budget_duration.as_deref(), Some("7d"));
+}
+
+#[test]
+fn insert_values_rejects_non_string_model_entries() {
+    let settings = Settings {
+        default_internal_user_params: Some(params(vec![(
+            "models",
+            JsonData::Array(vec![JsonData::Number(Number::from(1_u32))]),
+        )])),
+        max_internal_user_budget: None,
+        internal_user_budget_duration: None,
+        proxy_admin_id: None,
+    };
+
+    assert!(matches!(
+        insert_values(&values(Some("internal_user_viewer"), None), &settings),
+        Err(SsoValuesError::NotModels { .. })
+    ));
+}
+
 #[tokio::test]
 async fn postgres_update_writes_email_without_replacing_alias() {
     let harness = postgres_support::Harness::open().await;
