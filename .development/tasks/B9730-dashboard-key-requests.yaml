@@ -78,6 +78,7 @@ description: >-
   and 470 case/fixture lines is one task; none of the retained React tree is ported.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/key_query_plan/**"
     - ui/dashboard/patches/40-key-pages.patch
     - ui/dashboard/patches/40-key-pages.json
     - ui/dashboard/tests/keys/**
