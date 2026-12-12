@@ -1,0 +1,59 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.test.tsx",
+      "preimage": "4d0c59d13b99648f63ed395efd3d654038e771b93a5392cc79a7d29000b07e25",
+      "postimage": "4c305d1438c11da28ac1ddd88963240535386c4c5017a2afb4bd3c3d82328fff"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx",
+      "preimage": "47049411d18af8a4afd89d6507e87fa1e1f761cfadfc49db94ff0fda85e2db4b",
+      "postimage": "23cfbdb3dc19c2145851925a68e3f686990c8254b3fe9de69e64b31ea65dc4d7"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/Teams.test.tsx",
+      "preimage": "3843d41235731353e1777ef9ee66e800aec2fe37d13a5be0da8ddaf008e5bf62",
+      "postimage": "f227205595155e5aa056473f8c4b6ea5a3cd4eae17c4b6d42cf7fad0b7b5af07"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/guardrails/GuardrailSelector.tsx",
+      "preimage": "93fdaea06f53eda94b236d54909091dbd7046bc96315b59d224962d4a95299da",
+      "postimage": "a02ac33165787ad669c62c3dc9c0f5835f3adfd2e97ea306d6d303e03db63f21"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx",
+      "preimage": "1a91b7d838f633711b64538b4a4fdfa77eb8ffc9e1a5cad23d66a43cc9d1bbf5",
+      "postimage": "48f17d4b390296f7b52c8c4479e4623dba90f85e3c984981ee76b7a5ce737ef7"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx",
+      "preimage": "949ae69afd1b6ea0b213d35dd71ed5cd9e5d4fb1a8120031c8a7e270b360e38e",
+      "postimage": "2f5d3c7823fc67743e49d7bd461b915d33cc7d8c8ff0c1f9370b15b87ab50870"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/organisms/create_key_button.tsx",
+      "preimage": "3a35ac6f20548d1c07d1b9c065c7c6bb70e9820ee68a9057c801c82b890ec1c0",
+      "postimage": "77a1dded50ffd6b540e47362f733a0f1dbb5e66acf50d32f28e2c5a799c87dd0"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/templates/keyEditFieldNormalizers.ts",
+      "preimage": "cfd63e7e624e2edf12ec45931e3e305a0cabc445766bd0a5c82f652ce1fc8962",
+      "postimage": "6746dcd0472dec60cd10bc7f53699987e786514cd5baa9584550b15c26d994d9"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/templates/key_edit_view.integration.test.tsx",
+      "preimage": "328282a424c622da33395495f9026e8f7df4966c94a05b76478afc43343f2baf",
+      "postimage": "7a7297be6b07dfcfb81c3ade4b1c98fbb0faa4e378e539c1462d18b3751ffc67"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/templates/key_edit_view.tsx",
+      "preimage": "940d6b8652f0f6ad2430dc5813d4268a0f58f2ae18496c2c7afb167b37c6b5c1",
+      "postimage": "67322b7d82338ce2dc0de480ef23a3656ad574c347e3b3d645e6b19eacd49b3d"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/templates/key_info_view.tsx",
+      "preimage": "361ba2f38d8438d27ba75926a01804ffb9a1e180596ac4d8f436a59d6b5f1074",
+      "postimage": "198c75e424cf1b4318d9d0d0346361c8022435ec670c9257784c53a81f157fcf"
+    }
+  ]
+}

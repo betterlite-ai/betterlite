@@ -1,0 +1,23 @@
+[
+  "src/app/(dashboard)/api-keys/ApiKeysDashboard.test.tsx",
+  "src/app/(dashboard)/hooks/keys/useKeys.test.ts",
+  "src/app/(dashboard)/hooks/keys/useKeyInfo.test.ts",
+  "src/app/(dashboard)/hooks/keys/useSetKeyBlockedState.test.ts",
+  "src/components/DeletedKeysPage/DeletedKeysPage.test.tsx",
+  "src/components/Teams.test.tsx",
+  "src/components/VirtualKeysPage/VirtualKeysTable.test.tsx",
+  "src/components/guardrails/GuardrailSelector.test.tsx",
+  "src/components/key_team_helpers/ModelMaxBudgetEditor.test.ts",
+  "src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx",
+  "src/components/key_team_helpers/modelMaxBudgetPayload.test.ts",
+  "src/components/organisms/createKeyPayload.test.ts",
+  "src/components/organisms/create_key_button.test.tsx",
+  "src/components/organisms/create_key_button.integration.test.tsx",
+  "src/components/organisms/RegenerateKeyModal.test.tsx",
+  "src/components/organisms/RegenerateKeyModal.integration.test.tsx",
+  "src/components/templates/keyEditFieldNormalizers.test.ts",
+  "src/components/templates/key_edit_view.integration.test.tsx",
+  "src/components/templates/key_info_view.test.tsx",
+  "src/components/templates/key_info_view.budget_display.test.tsx",
+  "src/components/team/TeamVirtualKeysTable.test.tsx"
+]

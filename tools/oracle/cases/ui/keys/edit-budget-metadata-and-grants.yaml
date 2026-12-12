@@ -1,0 +1,47 @@
+name: ui-keys-edit-budget-metadata-and-grants
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-edit-budget-metadata-and-grants}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+    keys: [{token: sk-target, user_id: owner, models: [gpt-4o]}]
+    access_groups: [{access_group_id: readers, access_group_name: Readers, access_model_names: [gpt-4o]}]
+steps:
+  - request:
+      method: POST
+      path: /key/update
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        key: 3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566
+        max_budget: 0
+        metadata: {description: changed}
+        access_group_ids: [readers]
+        object_permission: {vector_stores: [vs-1]}
+    compare: &update {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /settings_updated_at, why: independent database clocks},
+      {pointer: /object_permission_id, why: independently generated row id},
+      {pointer: /object_permission/object_permission_id, why: independently generated row id}]}
+  - request: {method: GET, path: "/key/info?key=3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566",
+      headers: *session, body: null}
+    captures:
+      - {name: grant, source: {body: {pointer: /info/object_permission/vector_stores/0}}}
+      - {name: group, source: {body: {pointer: /info/access_group_ids/0}}}
+    compare: &detail {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /info/created_at, why: independent database clocks},
+      {pointer: /info/updated_at, why: independent database clocks},
+      {pointer: /info/settings_updated_at, why: independent database clocks},
+      {pointer: /info/object_permission_id, why: independently generated row id},
+      {pointer: /info/object_permission/object_permission_id, why: independently generated row id}]}
+  - request: {method: POST, path: "/key/update",
+      headers: *session, body: {key: 3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566, max_budget: null}}
+    compare: *update
+  - request: {method: GET, path: "/key/info?key=3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566",
+      headers: *session, body: null}
+    captures: [{name: preserved, source: {body: {pointer: /info/metadata/description}}}]
+    compare: *detail
