@@ -8,6 +8,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::DeletedVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_server_base::audit_events::record::timestamp_text;
 
 use crate::key_query_plan::KeyQueryPlanError;
 use crate::key_query_plan::plan::KeyTable;
@@ -110,7 +111,7 @@ fn rewrite_timestamps(fields: &mut BTreeMap<String, JsonData>, names: &[&str]) {
     }
 }
 
-// pydantic writes a UTC datetime with a literal Z and six fractional digits only when they are non-zero
+// pydantic hands Prisma's UTC datetimes to the response, so the shared formatter writes their text
 fn pydantic_timestamp(text: &str) -> Option<String> {
     let utc = DateTime::parse_from_rfc3339(text)
         .map(|value| value.with_timezone(&Utc))
@@ -118,11 +119,7 @@ fn pydantic_timestamp(text: &str) -> Option<String> {
             NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").map(NaiveDateTime::and_utc)
         })
         .ok()?;
-    Some(if utc.timestamp_subsec_nanos() == 0 {
-        utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
-    } else {
-        utc.format("%Y-%m-%dT%H:%M:%S.%6fZ").to_string()
-    })
+    Some(timestamp_text(utc.fixed_offset(), "Z"))
 }
 
 #[derive(Debug, Clone, Serialize)]

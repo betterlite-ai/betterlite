@@ -215,7 +215,7 @@ fn dump_fallback() {
 #[test]
 fn live_entry_datetimes_take_pydantic_text() {
     let live = row(
-        r#"{"token":"k1","expires":"2020-01-01T00:00:00","created_at":"2024-01-02T03:04:05.12","updated_at":"2024-01-02T03:04:05.120000","budget_reset_at":"2024-01-02T03:04:05.123456","settings_updated_at":"2024-01-02T03:04:05","metadata":{"created_at":"2024-01-02T03:04:05.12"},"litellm_budget_table":{"budget_id":"b1","created_at":"2024-01-02T03:04:05.5","updated_at":"2024-01-02T03:04:05"}}"#,
+        r#"{"token":"k1","expires":"2020-01-01T00:00:00","created_at":"2024-01-02T03:04:05.12","updated_at":"2024-01-02T03:04:05.120000","budget_reset_at":"2024-01-02T03:04:05.123456","settings_updated_at":"2024-01-02T03:04:05","key_rotation_at":"2024-01-02T03:04:05+02:00","metadata":{"created_at":"2024-01-02T03:04:05.12"},"litellm_budget_table":{"budget_id":"b1","created_at":"2024-01-02T03:04:05.5","updated_at":"2024-01-02T03:04:05"}}"#,
     );
     let entry = entry_for_row(live, KeyTable::Live, true).unwrap();
     let fields = entry_fields(&entry);
@@ -244,6 +244,11 @@ fn live_entry_datetimes_take_pydantic_text() {
     assert_eq!(
         fields.get("settings_updated_at"),
         Some(&JsonData::String(String::from("2024-01-02T03:04:05Z")))
+    );
+    // an offset row reads as the UTC instant prisma would have handed pydantic
+    assert_eq!(
+        fields.get("key_rotation_at"),
+        Some(&JsonData::String(String::from("2024-01-02T01:04:05Z")))
     );
     let Some(JsonData::Object(budget)) = fields.get("litellm_budget_table") else {
         panic!("the budget table passes through as an object");
