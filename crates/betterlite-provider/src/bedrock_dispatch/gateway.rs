@@ -150,7 +150,7 @@ impl Adapter for BedrockChat {
         request::configure(shared, runtime, index, &mut input)?;
         let mut completion = request::resolve(input, runtime, catalog)?;
         if *self == Self::Nova {
-            return nova::prepare(chat, deployment, &completion, catalog);
+            return nova::prepare(chat, deployment, &completion);
         }
         environment::validate(&mut completion, runtime, index)?;
         if completion.tag == Tag::AgentCore {
@@ -258,16 +258,16 @@ struct ErrorBody<'message> {
     #[serde(rename = "type")]
     kind: &'static str,
     param: (),
-    code: u16,
+    code: String,
 }
 
-// Both buffered errors and SSE errors carry a numeric status code.
+// ProxyException.code is str(status): buffered and SSE errors both carry the status as text.
 pub(super) fn error_payload(status: u16, message: &str) -> String {
     let error = ErrorBody {
         message,
         kind: openai_error_type_for(status),
         param: (),
-        code: status,
+        code: status.to_string(),
     };
     serde_json::to_string(&Envelope { error }).unwrap_or_default()
 }

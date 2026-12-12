@@ -94,7 +94,7 @@ fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatConte
     }
 }
 
-// Converse merges extra_body inside its own signing path.
+// Only the HTTP composition merges extra_body over the body; Converse nests it in its own transform.
 fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, OperationError> {
     if let Some(extra) = extra_body {
         let fields: IndexMap<String, Json> = convert(extra)?;

@@ -10,7 +10,10 @@ use crate::prepared::{
     body::{convert, header_value},
 };
 use crate::transform_retry::TransformRetry;
-use betterlite_bedrock::agentcore_request::prepare::{PrepareRequest, prepare_request};
+use betterlite_bedrock::agentcore_request::{
+    payload::transform_request as agentcore_payload, signing as agentcore_signing,
+    url::complete_url as agentcore_url,
+};
 use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::openai_invoke::Surface;
@@ -29,8 +32,10 @@ use betterlite_bedrock::{
 };
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_models::decisions::Json;
 use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use url::Url;
@@ -78,14 +83,18 @@ pub(super) async fn request(
         .get(inputs.index)
         .ok_or_else(unavailable)?;
     let region_inputs = regions(runtime, settings);
-    let (request, json_mode) = if inputs.call.tag == Tag::AgentCore {
-        (agentcore(inputs, settings, region_inputs).await?, None)
+    let (request, json_mode, fake) = if inputs.call.tag == Tag::AgentCore {
+        let signed = agentcore(inputs, settings, region_inputs).await?;
+        (signed, None, false)
     } else {
         match shared.bedrock_payload(inputs).await? {
             Payload::Body(body) => {
                 let mode = body.json_mode;
                 let signed = sign(inputs, settings, region_inputs, body).boxed().await?;
-                (signed, mode)
+                // The native Invoke wrapper sends Ai21 to the buffered endpoint and fakes its stream from the URL.
+                #[rustfmt::skip]
+                let fake = !matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::ClaudePlatform | Tag::Mantle) && inputs.call.stream.0 && signed.url.contains("ai21");
+                (signed, mode, fake)
             }
             Payload::Signed(signed) => return Ok(signed),
         }
@@ -93,7 +102,7 @@ pub(super) async fn request(
     Ok(Signed {
         request,
         plan: None,
-        fake: false,
+        fake,
         json_mode,
     })
 }
@@ -175,33 +184,36 @@ pub(super) fn signing(error: SigningError) -> OperationError {
     provider_error(status, error)
 }
 
-async fn agentcore(
-    inputs: &Inputs<'_>,
-    settings: &AwsSettings,
-    region_inputs: RegionInputs<'_>,
-) -> Result<AwsSignedRequest, OperationError> {
+#[rustfmt::skip]
+async fn agentcore(inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: RegionInputs<'_>) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let mut options = call.optional.clone();
     if let Some(endpoint) = &call.api_base {
-        options.insert(
-            "aws_bedrock_runtime_endpoint".to_owned(),
-            convert(endpoint)?,
-        );
+        #[rustfmt::skip]
+        options.insert("aws_bedrock_runtime_endpoint".to_owned(), convert(endpoint)?);
     }
+    let mut headers = pairs(&call.headers);
+    let mut payload = agentcore_payload(
+        &convert::<_, Vec<_>>(&inputs.chat.request.messages)?,
+        &options,
+        &call.metadata,
+        &mut headers,
+        (inputs.runtime.sources.clock.next_id)(),
+    )
+    .map_err(rejected)?;
+    // LiteLLM's HTTP composition merges extra_body over the transformed AgentCore payload before signing.
     #[rustfmt::skip]
-    let request = PrepareRequest {
-        model: &call.model,
-        messages: &convert::<_, Vec<_>>(&inputs.chat.request.messages)?,
-        optional_params: &options,
-        litellm_params: &call.metadata,
-        headers: &pairs(&call.headers), api_key: call.api_key.as_ref(),
-        configured_bearer: settings.bearer_token.as_ref(),
-        region_inputs,
+    if let Some(extra) = &call.extra_body { let fields: IndexMap<String, Json> = convert(extra)?; payload.extend(fields); }
+    let url = agentcore_url(&call.model, &options).map_err(rejected)?;
+    #[rustfmt::skip]
+    let request = agentcore_signing::SignRequest {
+        headers: &headers, optional_params: &options, request_data: &payload, api_base: &url,
+        model: Some(&call.model), api_key: call.api_key.as_ref(),
+        configured_bearer: settings.bearer_token.as_ref(), region_inputs,
         now: (inputs.runtime.sources.now)(),
-        generated_session_id: (inputs.runtime.sources.clock.next_id)(),
     };
     let credentials = &inputs.runtime.credentials;
-    prepare_request(request, |_, region| {
+    agentcore_signing::sign_request(request, |_, region| {
         credentials
             .resolve(settings.clone(), region.to_owned())
             .boxed()

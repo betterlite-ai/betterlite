@@ -28,7 +28,6 @@ use betterlite_models::{
     params::{ParameterError, ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES},
 };
 use betterlite_openai::compatible_wire::ChatParams;
-use betterlite_openai::openai_base_config::{ConfigFamily, OpenAiConfig};
 use indexmap::IndexMap;
 
 struct Requested {
@@ -54,7 +53,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     };
     let listed = listed_parameters(&fields, names, &call.model, input.deployment)?;
     options.retain(|name, _| !listed.dropped_fields.contains(name));
-    // The handler pops extra_body before the provider transform and merges it over the body just before signing.
+    // The handler pops extra_body before the provider transform: Converse nests it, the HTTP body merges it on top.
     let mut extra_body = match options.shift_remove("extra_body") {
         None | Some(ParamValue::Null) => None,
         Some(ParamValue::Mapping(extra)) => Some(extra),
@@ -87,9 +86,9 @@ pub(super) async fn parameters<'env>(
     env: &mut Environment<'env>,
     catalogs: &'env CatalogSources<'env>,
 ) -> Result<Completion, OperationError> {
-    // OpenAILikeChatConfig replaces max_completion_tokens with max_tokens; only the direct Mantle route is OpenAI-like.
+    // The direct Mantle route is OpenAI-like (max_completion_tokens becomes max_tokens); both configs inherit the GPT list, which carries no reasoning_effort.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
-    let config = base_config(input.call.mapping_tag);
+    let config = MantleChatConfig::new(None).openai;
     #[rustfmt::skip]
     let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:direct_mantle};
     let names = supported(input, &parent, env, catalogs).await;
@@ -107,7 +106,7 @@ pub(super) async fn parameters<'env>(
             let request=Mapping{parent,model,requested:&selected,existing:&existing,settings:&input.runtime.drops,drop_params:policy.drop_params};
             params::map_params(request,env).await.map_err(rejected)?
         }
-        Tag::Mantle if direct_mantle=>map_compatible(&parent,model,selected,existing)?,
+        Tag::Mantle if direct_mantle=>map_compatible(parent.replace_max_completion_tokens,selected,existing),
         Tag::ClaudePlatform => {
             let request = ParamsRequest { model, provider: "bedrock", drop: drop_flags, budgets: &shared.budgets, default_max_tokens: shared.max_tokens, catalogs };
             let mut options = convert(existing)?;
@@ -120,7 +119,7 @@ pub(super) async fn parameters<'env>(
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        Tag::OpenAi=>map_compatible(&parent,model,selected,existing)?,
+        Tag::OpenAi=>map_compatible(parent.replace_max_completion_tokens,selected,existing),
         tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
     finish(input.call, mapped, extra_body, &policy)
@@ -151,23 +150,20 @@ fn finish(
     Ok(result)
 }
 
-pub(super) fn map_compatible(
-    parent: &ChatParams<'_>,
-    model: &str,
-    requested: ParamMap,
-    existing: ParamMap,
-) -> Result<ParamMap, OperationError> {
-    let mut options = convert(existing)?;
-    parent.map(model, &convert(requested)?, &mut options);
-    convert(options)
+// The selected config's own supported list already accepted these names, so the generic OpenAI list must not filter again.
+#[rustfmt::skip]
+pub(super) fn map_compatible(replace_max_completion_tokens: bool, requested: ParamMap, mut existing: ParamMap) -> ParamMap {
+    let completion_limit = requested.get("max_completion_tokens").cloned();
+    existing.extend(requested);
+    if replace_max_completion_tokens && let Some(limit) = completion_limit {
+        existing.insert("max_tokens".to_owned(), limit);
+        existing.shift_remove("max_completion_tokens");
+    }
+    existing
 }
 
-async fn supported(
-    input: &Inputs<'_>,
-    parent: &ChatParams<'_>,
-    env: &mut Environment<'_>,
-    catalogs: &CatalogSources<'_>,
-) -> Vec<&'static str> {
+#[rustfmt::skip]
+async fn supported(input: &Inputs<'_>, parent: &ChatParams<'_>, env: &mut Environment<'_>, catalogs: &CatalogSources<'_>) -> Vec<&'static str> {
     let model = &input.call.model;
     #[rustfmt::skip]
     let dynamic = match input.call.mapping_tag {
@@ -268,12 +264,4 @@ pub(super) fn qwen(input: &Inputs<'_>) -> Result<IndexMap<String, Json>, Operati
     let messages: Vec<_> = convert(&input.chat.request.messages)?;
     let params = options::map_openai_params(&convert(&input.call.optional)?, Params::new());
     convert(options::transform_request(&messages, &params).map_err(rejected)?)
-}
-
-fn base_config(tag: Tag) -> OpenAiConfig {
-    let mut config = MantleChatConfig::new(None).openai;
-    if tag == Tag::OpenAi {
-        config.family = ConfigFamily::OpenAi;
-    }
-    config
 }

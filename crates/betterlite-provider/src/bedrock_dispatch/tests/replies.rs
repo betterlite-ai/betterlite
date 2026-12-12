@@ -8,12 +8,15 @@ use crate::{
     operation::{OperationError, OperationResult},
     provider::Adapter as _,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::{reply::reply as answer, server::serve};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{io, time::Duration};
 use uuid::Uuid;
 
@@ -187,6 +190,143 @@ async fn fake_stream() {
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
 
+// The native Invoke wrapper sends Ai21 to the buffered /invoke endpoint and simulates the stream from its answer.
+#[tokio::test]
+async fn ai21_stream_is_simulated() {
+    let body = r#"{"completions":[{"data":{"text":"answer"}}]}"#;
+    let serving = serve(
+        answer("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.model = "invoke/ai21.j2-mid-v1".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    let request = serving.finish().unwrap();
+    assert!(
+        request.line.ends_with("/invoke HTTP/1.1"),
+        "{}",
+        request.line
+    );
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing simulated stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains("answer"), "{text}");
+    assert!(text.contains(r#""role":"assistant""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
+const LLAMA_STREAM: &str = "AAAA4wAAAEvrWPp+CzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlMQ0p6ZEc5d1gzSmxZWE52YmlJNmJuVnNiQ3dpY0hKdmJYQjBYM1J2YTJWdVgyTnZkVzUwSWpveExDSm5aVzVsY21GMGFXOXVYM1J2YTJWdVgyTnZkVzUwSWpveGZRPT0ifYaqGRoAAADjAAAAS+tY+n4LOmV2ZW50LXR5cGUHAAVjaHVuaw06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImJ5dGVzIjoiZXlKblpXNWxjbUYwYVc5dUlqb2lJSGR2Y214a0lpd2ljM1J2Y0Y5eVpXRnpiMjRpT201MWJHd3NJbkJ5YjIxd2RGOTBiMnRsYmw5amIzVnVkQ0k2TVN3aVoyVnVaWEpoZEdsdmJsOTBiMnRsYmw5amIzVnVkQ0k2TW4wPSJ9Fx9mcQ==";
+
+fn changing_uuid() -> Uuid {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    Uuid::from_u128(u128::from(NEXT.fetch_add(1, Ordering::SeqCst)) + 1)
+}
+
+fn changing_seconds() -> i64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    i64::try_from(NEXT.fetch_add(1, Ordering::SeqCst)).unwrap_or(i64::MAX)
+}
+
+#[derive(serde::Deserialize)]
+struct ChunkIdentity {
+    id: String,
+    created: i64,
+    choices: Vec<IdentityChoice>,
+}
+
+#[derive(serde::Deserialize)]
+struct IdentityChoice {
+    delta: IdentityDelta,
+}
+
+#[derive(serde::Deserialize)]
+struct IdentityDelta {
+    role: Option<String>,
+    content: Option<String>,
+}
+
+// The wrapper keeps one id and creation time and gives the assistant role to its first delta only.
+#[tokio::test]
+async fn llama_stream_identity() {
+    let events = STANDARD.decode(LLAMA_STREAM).unwrap();
+    let mut response = answer(
+        "200 OK",
+        &[("content-type", "application/vnd.amazon.eventstream")],
+        &" ".repeat(events.len()),
+    );
+    response.truncate(response.len().saturating_sub(events.len()));
+    response.extend(events);
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "invoke/meta.llama".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    shared.bedrock.as_mut().unwrap().sources.clock = DecoderClock {
+        next_id: changing_uuid,
+        now: changing_seconds,
+    };
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    let frames: Vec<ChunkIdentity> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| payload.starts_with('{'))
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 3, "{text}");
+    assert!(
+        frames.iter().all(|frame| frame.id == frames[0].id),
+        "{text}"
+    );
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.created == frames[0].created),
+        "{text}"
+    );
+    assert_eq!(
+        frames[0].choices[0].delta.role.as_deref(),
+        Some("assistant"),
+        "{text}"
+    );
+    assert!(
+        frames
+            .iter()
+            .skip(1)
+            .all(|frame| frame.choices[0].delta.role.is_none()),
+        "{text}"
+    );
+    let content: String = frames
+        .iter()
+        .filter_map(|frame| frame.choices[0].delta.content.as_deref())
+        .collect();
+    assert_eq!(content, "hello world");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
 #[rstest]
 #[case::invalid("private-value", 500, "internal_server_error", "invalid stream JSON")]
 #[case::provider(
@@ -220,8 +360,8 @@ async fn stream_failure(
         true,
     );
     let text = String::from_utf8(output.next().await.unwrap().unwrap()).unwrap();
-    // openai_error_payload: the status picks the type, param is null and the code is the status itself
-    assert!(text.contains(&format!(r#""code":{code}"#)), "{text}");
+    // openai_error_payload: the status picks the type, param is null and the code is the status as text
+    assert!(text.contains(&format!(r#""code":"{code}""#)), "{text}");
     assert!(
         text.contains(&format!(r#""message":"{message}""#)),
         "{text}"

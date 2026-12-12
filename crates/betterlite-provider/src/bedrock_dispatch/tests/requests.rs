@@ -2,7 +2,7 @@
 
 use super::super::gateway::service_failure;
 use super::super::runtime;
-use super::super::{BedrockChat, BedrockChatPrepared};
+use super::super::{BedrockChat, BedrockChatPrepared, transform::Inputs, wire};
 use super::catalog;
 use super::execution::{deployment, prepare, signed_call};
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
@@ -244,7 +244,12 @@ async fn nova_body() {
     let mut inputs = deployment();
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "nova-2".to_owned();
-    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Nova, false);
+    let prepared = with_params(
+        &inputs,
+        r#""max_tokens":4,"reasoning_effort":"high""#,
+        BedrockChat::Nova,
+        false,
+    );
     let PreparedRequest::Chat(chat) = prepared else {
         panic!("missing Nova request")
     };
@@ -255,6 +260,11 @@ async fn nova_body() {
     let body: ParamMap = serde_json::from_slice(&chat.http.body).unwrap();
     assert_eq!(body.get("stream"), Some(&ParamValue::Bool(false)));
     assert!(body.contains_key("max_tokens"));
+    // AmazonNovaChatConfig's own supported list accepts reasoning_effort
+    assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&ParamValue::Text("high".to_owned()))
+    );
     assert!(!chat.http.headers.contains_key("x-merged"));
     assert!(!body.contains_key("extra_headers"));
     assert_eq!(
@@ -371,12 +381,24 @@ async fn extra_body_merged(#[case] model: &str) {
         false,
     );
     let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert!(!body.contains_key("dropped"));
+    if model.starts_with("converse/") {
+        // the Converse transform nests the whole extra_body under additionalModelRequestFields
+        assert_eq!(
+            body.get("additionalModelRequestFields"),
+            Some(
+                &serde_json::from_str(r#"{"extra_body":{"custom_field":"kept","nested":{"b":2}}}"#)
+                    .unwrap()
+            )
+        );
+        assert!(!body.contains_key("custom_field"));
+        return;
+    }
     assert_eq!(
         body.get("custom_field"),
         Some(&ParamValue::Text("kept".to_owned()))
     );
     assert!(!body.contains_key("extra_body"));
-    assert!(!body.contains_key("dropped"));
     assert_eq!(
         body.get("nested"),
         Some(&serde_json::from_str(r#"{"b":2}"#).unwrap())
@@ -441,13 +463,53 @@ async fn agentcore_params() {
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,
-        r#""max_tokens":4,"qualifier":"release""#,
+        r#""max_tokens":4,"qualifier":"release","extra_body":{"context":{"custom":"kept"},"removed":1},"additional_drop_params":["extra_body.removed"]"#,
         BedrockChat::Runtime,
         false,
     );
     let (url, _, body) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/invocations?qualifier=release"));
     assert!(!body.contains_key("max_tokens"));
+    // the HTTP composition merges extra_body over the transformed AgentCore payload before signing
+    assert_eq!(
+        body.get("prompt"),
+        Some(&ParamValue::Text(String::from("hello")))
+    );
+    assert_eq!(
+        body.get("context"),
+        Some(&serde_json::from_str(r#"{"custom":"kept"}"#).unwrap())
+    );
+    assert!(!body.contains_key("removed"));
+    assert!(!body.contains_key("extra_body"));
+}
+
+// The native Invoke URL heuristic must not fake an AgentCore stream, even when the runtime ARN spells ai21.
+#[tokio::test]
+async fn agentcore_arn_is_not_faked() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model =
+        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/ai21".to_owned();
+    inputs.global_drop_params = true;
+    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Runtime, true);
+    let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
+        panic!("missing AgentCore request")
+    };
+    let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let request = Inputs {
+        runtime,
+        index,
+        chat: &inner.chat,
+        call: &inner.completion,
+        deployment: &inputs,
+    };
+    let signed = wire::request(shared, &request).await.unwrap();
+    assert!(
+        signed.request.url.contains("ai21"),
+        "{}",
+        signed.request.url
+    );
+    assert!(!signed.fake);
 }
 
 #[tokio::test]
@@ -529,11 +591,25 @@ async fn nested_mantle_params() {
     assert!(body.contains_key("stop_sequences"));
 }
 
+// AmazonBedrockOpenAIConfig inherits the GPT list, which carries no reasoning_effort
 #[tokio::test]
 async fn imported_params() {
     let mut inputs = deployment();
     inputs.model = "openai/test".to_owned();
     inputs.api_key = Some(SecretString::from("trusted"));
+    let request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"high"}"#,
+    )
+    .unwrap();
+    let chat = ChatOperation {
+        request,
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    };
+    let rejected =
+        BedrockChat::Runtime.prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog());
+    assert!(matches!(rejected, Err(OperationError::Parameters { .. })));
+    inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,
         r#""reasoning_effort":"high","model_id":"override","fake_stream":false"#,
@@ -541,10 +617,26 @@ async fn imported_params() {
         false,
     );
     let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert!(!body.contains_key("reasoning_effort"));
+    assert!(!body.contains_key("model_id"));
+    assert!(!body.contains_key("fake_stream"));
+}
+
+// Direct Mantle forwards reasoning_effort once the capability policy says the model reasons.
+#[tokio::test]
+async fn mantle_reasoning_effort() {
+    let mut inputs = deployment();
+    inputs.model = "openai.gpt-oss-20b".to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(
+        &inputs,
+        r#""reasoning_effort":"high""#,
+        BedrockChat::Mantle,
+        false,
+    );
+    let (_, _, body) = signed_call(&inputs, prepared).await;
     assert_eq!(
         body.get("reasoning_effort"),
         Some(&ParamValue::Text("high".to_owned()))
     );
-    assert!(!body.contains_key("model_id"));
-    assert!(!body.contains_key("fake_stream"));
 }

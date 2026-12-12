@@ -7,22 +7,17 @@ use crate::prepared::{
 };
 use crate::regional_host_dispatch::compatible_gateway::{flatten_extra, openai_body};
 use betterlite_bedrock::{
-    mantle_settings::chat::MantleChatConfig,
     model_routes::{ParamMap, ParamValue},
     nova_chat::direct,
     signing::request::AwsSignedRequest,
 };
-use betterlite_openai::{
-    compatible_wire::{ChatParams, EndpointType, validate_environment},
-    openai_base_config::CatalogCapabilities,
-};
+use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_prompts::arguments::json::{Json, Object};
 
 pub(super) fn prepare(
     chat: &ChatOperation,
     deployment: &Deployment,
     call: &Completion,
-    catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
     let mut options = call.optional.clone();
     let custom = options.shift_remove("custom_endpoint") == Some(ParamValue::Bool(true));
@@ -34,7 +29,7 @@ pub(super) fn prepare(
         custom,
     )
     .map_err(rejected)?;
-    let mut body = nova_body(chat, deployment, &url, catalog, options)?;
+    let mut body = nova_body(chat, deployment, &url, options)?;
     body.insert("stream".to_owned(), Json::Bool(call.stream.0));
     flatten_extra(&mut body)?;
     let request = AwsSignedRequest {
@@ -56,7 +51,6 @@ fn nova_body(
     chat: &ChatOperation,
     deployment: &Deployment,
     url: &str,
-    catalog: &CatalogCapabilities,
     mut options: ParamMap,
 ) -> Result<Object, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
@@ -77,13 +71,7 @@ fn nova_body(
     let (requested, existing) = options
         .into_iter()
         .partition(|(name, _)| names.contains(&name.as_str()));
-    let config = MantleChatConfig::new(None).openai;
-    let parent = ChatParams {
-        config: &config,
-        catalog,
-        replace_max_completion_tokens: true,
-    };
-    let mut mapped = map_compatible(&parent, model, requested, existing)?;
+    let mut mapped = map_compatible(true, requested, existing);
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
     openai_body(
         model,

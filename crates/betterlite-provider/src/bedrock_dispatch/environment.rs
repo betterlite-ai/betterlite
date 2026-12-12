@@ -107,9 +107,16 @@ pub(super) fn agentcore(
     let listed = listed_parameters(&fields, &[], &call.model, deployment)?;
     call.optional
         .retain(|name, _| !listed.dropped_fields.contains(name));
-    for name in ["fake_stream", "json_mode", "extra_body"] {
+    for name in ["fake_stream", "json_mode"] {
         call.optional.shift_remove(name);
     }
     drop_nested_paths(&mut call.optional, &policy.additional_drop_params)?;
+    // The HTTP composition merges extra_body over the transformed AgentCore payload before signing.
+    #[rustfmt::skip]
+    let extra = match call.optional.shift_remove("extra_body") { None => None, Some(value) => convert(value)? };
+    if let Some(extra) = &mut extra {
+        extra.retain(|name, _| !listed.dropped_fields.contains(name));
+    }
+    call.extra_body = extra;
     Ok(())
 }

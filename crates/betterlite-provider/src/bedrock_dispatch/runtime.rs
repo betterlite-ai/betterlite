@@ -46,9 +46,18 @@ impl state::IdSource for Sources {
 
 // Lengths separate adjacent values even when a credential contains a field name.
 #[must_use]
-pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>) -> String {
+#[rustfmt::skip]
+pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>, platform: Option<&claude_platform_inputs::PlatformInputs>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(model_id.as_bytes());
+    let mut hash = |field: Option<&str>| match field {
+        None => hasher.update([0_u8]),
+        Some(text) => {
+            hasher.update([1_u8]);
+            hasher.update(text.len().to_be_bytes());
+            hasher.update(text.as_bytes());
+        }
+    };
     if let Some(aws) = settings {
         let tags = aws
             .session_tags
@@ -74,15 +83,12 @@ pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>) -> String {
             aws.web_identity_token_file.as_deref(),
             aws.bearer_token.as_ref().map(ExposeSecret::expose_secret),
         ] {
-            match field {
-                None => hasher.update([0_u8]),
-                Some(text) => {
-                    hasher.update([1_u8]);
-                    hasher.update(text.len().to_be_bytes());
-                    hasher.update(text.as_bytes());
-                }
-            }
+            hash(field);
         }
+    }
+    #[rustfmt::skip]
+    if let Some(platform) = platform {
+        for field in [platform.workspace_id.as_deref(), platform.aws_workspace_id.as_deref(), platform.anthropic_hyphen_workspace_id.as_deref(), platform.anthropic_workspace_id.as_deref()] { hash(field); }
     }
     hex::encode(hasher.finalize())
 }

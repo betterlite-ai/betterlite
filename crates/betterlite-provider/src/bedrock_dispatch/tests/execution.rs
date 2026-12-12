@@ -16,6 +16,7 @@ use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::claude_platform_inputs::PlatformInputs;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
@@ -264,6 +265,28 @@ pub(super) async fn http_dispatch() {
     );
 }
 
+// Claude Platform deployments differing only by workspace_id must not share one generated identity.
+#[test]
+fn claude_platform_workspace_identity() {
+    let inputs = deployment();
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let aws = runtime.settings.deployments.first().unwrap();
+    let one = PlatformInputs {
+        workspace_id: Some(String::from("first")),
+        ..PlatformInputs::default()
+    };
+    let two = PlatformInputs {
+        workspace_id: Some(String::from("second")),
+        ..PlatformInputs::default()
+    };
+    let first = deployment_id("claude", Some(aws), Some(&one));
+    let second = deployment_id("claude", Some(aws), Some(&two));
+    assert_ne!(first, second);
+    assert_eq!(first, deployment_id("claude", Some(aws), Some(&one)));
+    let ids = [first.clone(), second];
+    assert_eq!(identity(&ids, Some(first.as_str())), Some(0));
+}
+
 #[test]
 fn same_group_deployments() {
     assert!(metadata_policy(&[]).is_none());
@@ -273,13 +296,13 @@ fn same_group_deployments() {
     let [first, second] = deployments.as_slice() else {
         panic!("expected two AWS deployments")
     };
-    let one = deployment_id("same", Some(first));
-    let two = deployment_id("same", Some(second));
-    assert_eq!(one, deployment_id("same", Some(first)));
+    let one = deployment_id("same", Some(first), None);
+    let two = deployment_id("same", Some(second), None);
+    assert_eq!(one, deployment_id("same", Some(first), None));
     assert_eq!(one.len(), 64);
     assert!(one.chars().all(|digit| digit.is_ascii_hexdigit()));
     assert_ne!(one, two);
-    assert_ne!(one, deployment_id("same", None));
+    assert_ne!(one, deployment_id("same", None, None));
     assert!(!one.contains("first-access"));
     assert!(!one.contains("secret-one"));
     let ids = [one.clone(), two, "manual".to_owned()];

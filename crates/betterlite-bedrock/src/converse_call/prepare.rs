@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_core::api::anthropic_beta_filter::{Headers, matrix_filter::filter_header_betas};
 use betterlite_http::user_url::validate::Resolve;
-use betterlite_logging::python_json;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
@@ -131,10 +130,9 @@ where
     )
     .await?;
     let headers = transform_headers(call, &prepared);
-    let extra_body = pop_extra_body(&mut call.optional_params)?;
     let body = build_body(call, headers.as_ref(), assembly).await?;
-    let data = merge_extra_body(body.data, extra_body)?;
-    let authenticated = sign_payload(call, &prepared, &target, &data, signer)?;
+    let data = body.data;
+    let authenticated = sign_payload(call, &prepared, &target, data.as_str(), signer)?;
     Ok(CallPlan {
         url: target.url,
         signed: authenticated,
@@ -158,30 +156,6 @@ impl CallPlan {
             tool_name_mappings: &self.tool_name_mappings,
         }
     }
-}
-
-const EXTRA_BODY: &str = "extra_body";
-
-// Extra fields belong on the final body before signing, outside the Converse transform.
-fn pop_extra_body(params: &mut ParamMap) -> Result<Option<ParamMap>, ConverseCallError> {
-    match params.shift_remove(EXTRA_BODY) {
-        None | Some(ParamValue::Null) => Ok(None),
-        Some(ParamValue::Mapping(fields)) => Ok(Some(fields)),
-        Some(_) => Err(ConverseCallError::Param { field: EXTRA_BODY }),
-    }
-}
-
-fn merge_extra_body(data: String, extra: Option<ParamMap>) -> Result<String, ConverseCallError> {
-    let Some(overrides) = extra else {
-        return Ok(data);
-    };
-    let Json::Object(mut fields) = serde_json::from_str(&data)? else {
-        return Err(ConverseCallError::Param { field: EXTRA_BODY });
-    };
-    for (name, field) in overrides {
-        fields.insert(name, serde_json::from_value(serde_json::to_value(field)?)?);
-    }
-    Ok(python_json::dumps(&Json::Object(fields)))
 }
 
 fn transform_headers(
