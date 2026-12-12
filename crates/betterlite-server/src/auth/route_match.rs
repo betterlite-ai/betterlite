@@ -14,14 +14,21 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
+use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::auth::auth_errors::raised_exception;
+use crate::auth::failures::stage_failure_response;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
+use crate::error_body::json_error;
 use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
+use crate::state::ServerState;
+use crate::virtual_key_auth::authorize;
+use std::sync::Arc;
 
 mod tests;
 
@@ -156,6 +163,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
+        || vector_route(route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || route == MAKE_PUBLIC_PATH
@@ -177,10 +185,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || RESOURCE_ROUTE_PATTERNS
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
-    if !recognized {
-        return Err(RouteMatchError::Unrecognized);
-    }
-    Ok(())
+    recognized
+        .then_some(())
+        .ok_or(RouteMatchError::Unrecognized)
 }
 
 // The organization paths the dashboard pages request, including the v2 PATCH template
@@ -198,10 +205,18 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let method = request.method().as_str().to_owned();
-    match admit(&route, &method) {
-        Ok(()) => next.run(mark_admitted(request)).await,
-        Err(error) => error.into_response(),
+    if let Err(error) = admit(&route, &method) {
+        return error.into_response();
     }
+    let admitted = mark_admitted(request);
+    if vector_route(&route) {
+        return vector_auth(admitted, next).await;
+    }
+    next.run(admitted).await
+}
+
+fn vector_route(path: &str) -> bool {
+    matches!(path, INDEX_PATH | "/vector_stores" | "/v1/vector_stores") || search_id(path).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -221,4 +236,38 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
         .decode_utf8()
         .ok()
         .map(std::borrow::Cow::into_owned)
+}
+
+// B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
+async fn vector_auth(request: Request, next: Next) -> Response {
+    let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        return next.run(request).await;
+    };
+    let Some(master) = server.config.general_settings.master_key.clone() else {
+        return next.run(request).await;
+    };
+    match Box::pin(authorize(
+        server,
+        Some(master),
+        request,
+        stage_failure_response,
+    ))
+    .await
+    {
+        Ok(authorized) => next.run(authorized).await,
+        Err(denial) => {
+            let exception = denial.failure.as_deref().and_then(raised_exception);
+            if denial.response.status() == StatusCode::UNAUTHORIZED
+                || exception.is_some_and(|error| error.error_type == "no_db_connection")
+            {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the API key is not valid",
+                    "authentication_error",
+                    "401",
+                );
+            }
+            *denial.response
+        }
+    }
 }

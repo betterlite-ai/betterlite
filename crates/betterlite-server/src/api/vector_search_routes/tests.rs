@@ -1,30 +1,38 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
-use betterlite_db::budget_permission_rows::JsonData;
+
+use crate::api::vector_file_routes::processing::ProcessorSettings;
+use crate::app::spend::cli_writer_store;
+use crate::auth::route_match::{admit, stage};
+use crate::routes::tests::empty_config;
+use axum::{Extension, middleware, routing::post as post_route};
+use betterlite_auth::ui_session_identity::UiSessionTeams as _;
+use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::openai_base_config::Object;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::testing::master_caller;
 use clap::Parser as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::registry::{Stores, registration};
-use super::target_models;
+use super::{routes, target_models};
+use crate::api::vector_file_routes::tests::support::context;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::{router, tests::state_for};
 
@@ -78,7 +86,7 @@ fn post(path: &str, body: &str) -> Request<Body> {
 async fn send(app: &Router, request: Request<Body>, status: StatusCode) -> (HeaderMap, JsonValue) {
     let response = app.clone().oneshot(request).await.unwrap();
     let (parts, stream) = response.into_parts();
-    let bytes = to_bytes(stream, 65536).await.unwrap();
+    let bytes = to_bytes(stream, 65_536).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     assert_eq!(
         parts.headers.get("content-type").unwrap(),
@@ -114,7 +122,7 @@ async fn search_aliases_and_path_id(#[case] path: &str, #[case] expected: &str) 
     );
     assert!(!wire.head.contains("sk-master"));
     let payload: JsonValue = serde_json::from_str(&wire.body).unwrap();
-    assert_eq!(payload.get("query"), Some(&json!("hello")));
+    assert_eq!(payload.get("query"), Some(&JsonValue::from("hello")));
 }
 
 #[rstest]
@@ -136,9 +144,9 @@ async fn auth_precedes_selection(#[case] credential: Option<&str>) {
 
 fn assert_error(body: &JsonValue, kind: &str, code: &str) {
     let error = body.get("error").unwrap();
-    assert_eq!(error.get("type"), Some(&json!(kind)));
+    assert_eq!(error.get("type"), Some(&JsonValue::from(kind)));
     assert_eq!(error.get("param"), Some(&JsonValue::Null));
-    assert_eq!(error.get("code"), Some(&json!(code)));
+    assert_eq!(error.get("code"), Some(&JsonValue::from(code)));
 }
 
 #[tokio::test]
@@ -169,7 +177,7 @@ async fn caller_embedding_selection_is_rejected(#[case] payload: &str, #[case] n
     let (_, body) = send(&gateway(""), post(SEARCH, payload), StatusCode::BAD_REQUEST).await;
     assert_eq!(
         body,
-        json!({"detail":{"error":format!("'{name}' cannot be set in the search request body. Embedding configuration comes from the vector store's server-side registration.")}})
+        serde_json::from_str::<JsonValue>(&format!(r#"{{"detail":{{"error":"'{name}' cannot be set in the search request body. Embedding configuration comes from the vector store's server-side registration."}}}}"#)).unwrap()
     );
 }
 
@@ -189,7 +197,7 @@ async fn registered_search_overlay() {
         r#"{"query":"hello","custom_llm_provider":"gemini"}"#,
     );
     let (_, body) = send(&gateway(&config), request, StatusCode::OK).await;
-    assert_eq!(body.get("search_query"), Some(&json!("hello")));
+    assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
     let actual = server.finish().unwrap();
     assert!(
         actual
@@ -200,9 +208,12 @@ async fn registered_search_overlay() {
 }
 
 #[rstest]
-#[case::omitted(r#"{"vector_store_name":"not-projected"}"#,json!({}))]
-#[case::nulls(r#"{"custom_llm_provider":null,"litellm_credential_name":null,"litellm_params":null}"#,json!({"custom_llm_provider":null,"litellm_credential_name":null}))]
-#[case::inner(r#"{"custom_llm_provider":"openai","litellm_credential_name":"outer","litellm_params":{"api_key":"sk-server","litellm_credential_name":"inner"}}"#,json!({"custom_llm_provider":"openai","litellm_credential_name":"inner","api_key":"sk-server"}))]
+#[case::omitted(
+    r#"{"vector_store_name":"not-projected"}"#,
+    JsonValue::Object(Object::new())
+)]
+#[case::nulls(r#"{"custom_llm_provider":null,"litellm_credential_name":null,"litellm_params":null}"#,serde_json::from_str::<JsonValue>(r#"{"custom_llm_provider":null,"litellm_credential_name":null}"#).unwrap())]
+#[case::inner(r#"{"custom_llm_provider":"openai","litellm_credential_name":"outer","litellm_params":{"api_key":"sk-server","litellm_credential_name":"inner"}}"#,serde_json::from_str::<JsonValue>(r#"{"custom_llm_provider":"openai","litellm_credential_name":"inner","api_key":"sk-server"}"#).unwrap())]
 fn registration_fields(#[case] raw: &str, #[case] expected: JsonValue) {
     let record: ManagedVectorStore = serde_json::from_str(raw).unwrap();
     assert_eq!(JsonValue::Object(registration(&record).unwrap()), expected);
@@ -214,6 +225,8 @@ fn registration_fields(#[case] raw: &str, #[case] expected: JsonValue) {
 #[case::null("/vector_stores", r#","target_model_names":null"#)]
 #[case::empty("/vector_stores", r#","target_model_names":"""#)]
 #[case::empty_list("/v1/vector_stores", r#","target_model_names":[]"#)]
+#[case::empty_object("/vector_stores", r#","target_model_names":{}"#)]
+#[case::off("/vector_stores", r#","target_model_names":false"#)]
 #[case::zero("/v1/vector_stores", r#","target_model_names":0"#)]
 #[tokio::test]
 async fn create_target_models_without_enterprise(#[case] path: &str, #[case] suffix: &str) {
@@ -228,8 +241,8 @@ async fn create_target_models_without_enterprise(#[case] path: &str, #[case] suf
 }
 
 #[rstest]
-#[case::csv(json!(" gpt-4, ,gemini-2.0 "),json!(["gpt-4","","gemini-2.0"]))]
-#[case::list(json!([" x ","y"]),json!([" x ","y"]))]
+#[case::csv(JsonValue::from(" gpt-4, ,gemini-2.0 "),serde_json::from_str::<JsonValue>(r#"["gpt-4","","gemini-2.0"]"#).unwrap())]
+#[case::list(serde_json::from_str::<JsonValue>(r#"[" x ","y"]"#).unwrap(),serde_json::from_str::<JsonValue>(r#"[" x ","y"]"#).unwrap())]
 #[tokio::test]
 async fn unavailable_managed_hook(#[case] names: JsonValue, #[case] parsed: JsonValue) {
     assert_eq!(
@@ -238,22 +251,29 @@ async fn unavailable_managed_hook(#[case] names: JsonValue, #[case] parsed: Json
     );
     let request = post(
         "/vector_stores",
-        &json!({"target_model_names":names}).to_string(),
+        &format!(r#"{{"target_model_names":{names}}}"#),
     );
     let (_, body) = send(&gateway(""), request, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert_eq!(
         body,
-        json!({"detail":"Managed vector stores not configured. Please ensure the proxy is initialized with database support."})
+        serde_json::from_str::<JsonValue>(r#"{"detail":"Managed vector stores not configured. Please ensure the proxy is initialized with database support."}"#).unwrap()
     );
 }
 
+#[rstest]
+#[case::number("1")]
+#[case::object(r#"{"model":"x"}"#)]
+#[case::enabled("true")]
 #[tokio::test]
-async fn invalid_target() {
-    let request = post("/v1/vector_stores", r#"{"target_model_names":1}"#);
+async fn invalid_target(#[case] value: &str) {
+    let request = post(
+        "/v1/vector_stores",
+        &format!(r#"{{"target_model_names":{value}}}"#),
+    );
     let (_, body) = send(&gateway(""), request, StatusCode::BAD_REQUEST).await;
     assert_eq!(
         body,
-        json!({"detail":"target_model_names must be a comma-separated string or list of model names"})
+        serde_json::from_str::<JsonValue>(r#"{"detail":"target_model_names must be a comma-separated string or list of model names"}"#).unwrap()
     );
 }
 
@@ -264,18 +284,6 @@ fn index_request(method: Method, identity: AuthContext) -> Request<Body> {
     request
 }
 
-fn member() -> AuthContext {
-    let mut identity = master_caller();
-    identity.principal.roles.clear();
-    let fields = BTreeMap::from([(
-        "user_role".to_owned(),
-        JsonData::String("internal_user".to_owned()),
-    )]);
-    identity.principal.source_key.0 =
-        Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
-    identity
-}
-
 #[rstest]
 #[case::create(Method::POST, "create")]
 #[case::list(Method::GET, "list")]
@@ -284,13 +292,13 @@ async fn admin_before_database(#[case] method: Method, #[case] verb: &str) {
     let app = gateway("");
     let (_, denied) = send(
         &app,
-        index_request(method.clone(), member()),
+        index_request(method.clone(), context(r#"{"user_role":"internal_user"}"#)),
         StatusCode::FORBIDDEN,
     )
     .await;
     assert_eq!(
         denied,
-        json!({"detail":format!("Only proxy admins can {verb} vector store indexes. Contact your LiteLLM administrator.")})
+        serde_json::from_str::<JsonValue>(&format!(r#"{{"detail":"Only proxy admins can {verb} vector store indexes. Contact your LiteLLM administrator."}}"#)).unwrap()
     );
     let (_, missing) = send(
         &app,
@@ -300,7 +308,11 @@ async fn admin_before_database(#[case] method: Method, #[case] verb: &str) {
     .await;
     assert_eq!(
         missing,
-        json!({"detail":CommonProxyErrors::DbNotConnectedError.as_str()})
+        serde_json::to_value(BTreeMap::from([(
+            "detail",
+            CommonProxyErrors::DbNotConnectedError.as_str()
+        )]))
+        .unwrap()
     );
 }
 
@@ -313,7 +325,10 @@ async fn index_name_is_required() {
     let (_, body) = send(&gateway(""), request, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(
         body,
-        json!({"detail":[{"type":"missing","msg":"Field required","loc":["body","index_name"]}]})
+        serde_json::from_str::<JsonValue>(
+            r#"{"detail":[{"type":"missing","msg":"Field required","loc":["body","index_name"]}]}"#
+        )
+        .unwrap()
     );
 }
 
@@ -323,66 +338,111 @@ struct Environment {
     url: Option<String>,
 }
 
-#[tokio::test]
-async fn index_admin_create_and_list() {
+async fn index_fixture() -> PostgresFixture {
     let url = Environment::parse_from(["indexes"])
         .url
         .map(SecretString::from);
     let schema = include_str!(
         "../../../../betterlite-db/src/schema_contract/fixtures/sql/20251101131415_add_managed_vector_store_index_table.sql"
     );
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), vec![schema.to_owned()])
+    PostgresFixture::provision_with_statements(url.as_ref(), vec![schema.to_owned()])
         .resolve()
         .await
-        .unwrap();
-    let app = gateway(&format!(
-        "  database_url: '{}'",
+        .unwrap()
+}
+
+#[tokio::test]
+async fn database_permissions_fail_closed() {
+    let fixture = index_fixture().await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  database_url: '{}'",
         fixture.options.url.expose_secret()
-    ));
-    let mut admin = master_caller();
-    let mut key = admin.principal.source_key.0.take().unwrap();
-    key.view.token.user_id = Some("writer".to_owned());
-    admin.principal.source_key.0 = Some(key);
-    let (_, empty) = send(
-        &app,
-        index_request(Method::GET, admin.clone()),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(empty, json!({"object":"list","data":[]}));
-    let (_, created) = send(
-        &app,
-        index_request(Method::POST, admin.clone()),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(created.get("created_by"), Some(&json!("writer")));
-    assert_eq!(created.get("updated_by"), Some(&json!("writer")));
-    assert_eq!(created.get("index_name"), Some(&json!("docs")));
-    let (_, duplicate) = send(
-        &app,
-        index_request(Method::POST, admin.clone()),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    assert_eq!(duplicate, json!({"detail":"Index docs already exists"}));
-    let (_, listed) = send(&app, index_request(Method::GET, admin), StatusCode::OK).await;
-    assert_eq!(listed, json!({"object":"list","data":[created]}));
-    drop(app);
+    ))
+    .unwrap();
+    let state = state_for(&config);
+    let stores = Stores::new(&state, cli_writer_store(&state)).unwrap();
+    assert!(ObjectPermissionLookup::has_database(&stores));
+    assert!(stores.users.has_database());
+    // The fixture only installs indexes. Failure to read a permission or user must not yield an empty grant.
+    stores.load_permission("unknown").await.unwrap_err();
+    stores.users.user_teams("unknown", true).await.unwrap_err();
+    let mut data = Object::new();
+    let error = stores.overlay(&mut data, "absent", None).await.unwrap_err();
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    drop(stores);
+    drop(state);
     fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
+async fn index_admin_create_and_list() {
+    let fixture = index_fixture().await;
+    let app = gateway(&format!(
+        "  database_url: '{}'",
+        fixture.options.url.expose_secret()
+    ));
+    let admin = context(r#"{"user_role":"proxy_admin","user_id":"writer"}"#);
+    assert_index_flow(&app, admin).await;
+    drop(app);
+    fixture.close_async().await.unwrap();
+}
+
+async fn assert_index_flow(app: &Router, admin: AuthContext) {
+    let (_, empty) = send(
+        app,
+        index_request(Method::GET, admin.clone()),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        empty,
+        serde_json::from_str::<JsonValue>(r#"{"object":"list","data":[]}"#).unwrap()
+    );
+    let (_, created) = send(
+        app,
+        index_request(Method::POST, admin.clone()),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(created.get("created_by"), Some(&JsonValue::from("writer")));
+    assert_eq!(created.get("updated_by"), Some(&JsonValue::from("writer")));
+    assert_eq!(created.get("index_name"), Some(&JsonValue::from("docs")));
+    let (_, duplicate) = send(
+        app,
+        index_request(Method::POST, admin.clone()),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        duplicate,
+        serde_json::from_str::<JsonValue>(r#"{"detail":"Index docs already exists"}"#).unwrap()
+    );
+    let (_, listed) = send(app, index_request(Method::GET, admin), StatusCode::OK).await;
+    assert_eq!(
+        listed,
+        serde_json::from_str::<JsonValue>(&format!(r#"{{"object":"list","data":[{created}]}}"#))
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn registered_store_requires_grant() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("")
-    .unwrap();
+    let config = empty_config();
     let mut stores = Stores::new(&state_for(&config), None).unwrap();
     stores.registry.add_store(serde_json::from_str(r#"{"vector_store_id":"private","team_id":"owner","litellm_params":{"api_key":"server"}}"#).unwrap());
     let mut data = serde_json::from_str(r#"{"api_key":"caller"}"#).unwrap();
-    let credential = member().principal.source_key.0.unwrap();
+    assert!(!ObjectPermissionLookup::has_database(&stores));
+    assert!(!stores.users.has_database());
+    stores.load_permission("missing").await.unwrap_err();
+
+    let credential = context(r#"{"user_role":"internal_user"}"#)
+        .principal
+        .source_key
+        .0
+        .unwrap();
     let failure = stores
         .overlay(&mut data, "private", Some(&credential))
         .await
@@ -391,15 +451,18 @@ async fn registered_store_requires_grant() {
     let bytes = to_bytes(failure.into_body(), 1024).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
-        json!({"detail":"Access denied: You do not have permission to access this vector store"})
+        serde_json::from_str::<JsonValue>(
+            r#"{"detail":"Access denied: You do not have permission to access this vector store"}"#
+        )
+        .unwrap()
     );
     stores
         .overlay(&mut data, "other", Some(&credential))
         .await
         .unwrap();
-    assert_eq!(data.get("api_key"), Some(&json!("caller")));
+    assert_eq!(data.get("api_key"), Some(&JsonValue::from("caller")));
     stores.overlay(&mut data, "private", None).await.unwrap();
-    assert_eq!(data.get("api_key"), Some(&json!("server")));
+    assert_eq!(data.get("api_key"), Some(&JsonValue::from("server")));
 }
 
 #[rstest]
@@ -422,22 +485,7 @@ async fn studio_dispatch(
         Duration::ZERO,
     )
     .unwrap();
-    let env = BTreeMap::from([
-        (
-            "GEMINI_API_BASE".to_owned(),
-            format!("http://{}", server.address),
-        ),
-        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
-    ]);
-    let config = ConfigLoader { lookup: env }
-        .load("general_settings:\n  master_key: sk-master")
-        .unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = studio_gateway(&format!("http://{}", server.address));
     let (_, response) = send(&app, post(path, payload), StatusCode::OK).await;
     let sent = server.finish().unwrap();
     assert_eq!(sent.line, format!("POST {expected} HTTP/1.1"));
@@ -447,18 +495,150 @@ async fn studio_dispatch(
             .contains("x-goog-api-key: studio-key")
     );
     let wire: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_studio_body(path, &response, &wire);
+}
+
+fn assert_studio_body(path: &str, response: &JsonValue, wire: &JsonValue) {
     if path.ends_with("/search") {
-        assert_eq!(response.get("search_query"), Some(&json!("hello world")));
+        assert_eq!(
+            response.get("search_query"),
+            Some(&JsonValue::from("hello world"))
+        );
         assert_eq!(
             wire.pointer("/tools/0/file_search/file_search_store_names/0"),
-            Some(&json!("fileSearchStores/a"))
+            Some(&JsonValue::from("fileSearchStores/a"))
         );
         assert_eq!(
             wire.pointer("/generationConfig/candidateCount"),
-            Some(&json!(1))
+            Some(&JsonValue::from(1_u8))
         );
     } else {
-        assert_eq!(wire, json!({"displayName":"notes"}));
-        assert_eq!(response.get("id"), Some(&json!("fileSearchStores/a")));
+        assert_eq!(
+            wire,
+            &serde_json::from_str::<JsonValue>(r#"{"displayName":"notes"}"#).unwrap()
+        );
+        assert_eq!(
+            response.get("id"),
+            Some(&JsonValue::from("fileSearchStores/a"))
+        );
     }
+}
+
+fn studio_gateway(base: &str) -> Router {
+    let env = BTreeMap::from([
+        ("GEMINI_API_BASE".to_owned(), base.to_owned()),
+        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
+    ]);
+    let config = ConfigLoader { lookup: env }
+        .load("general_settings:\n  master_key: sk-master")
+        .unwrap();
+    router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+}
+
+#[test]
+fn admits_only_exact_search_paths() {
+    admit("/vector_stores/long/id/search", "POST").unwrap();
+    admit("/v1/indexes", "GET").unwrap();
+    admit("/vector_stores/long/id/search/more", "POST").unwrap_err();
+    admit("/other/example/search", "POST").unwrap_err();
+}
+
+#[rstest]
+#[case::create("/vector_stores", r#"{"name":"notes","custom_llm_provider":"gemini"}"#)]
+#[case::search(SEARCH, r#"{"query":"hello","custom_llm_provider":"gemini"}"#)]
+#[tokio::test]
+async fn studio_rate_limit(#[case] path: &str, #[case] payload: &str) {
+    let server = serve(
+        reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json"), ("retry-after", "17")],
+            r#"{"error":{"message":"slow down"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = studio_gateway(&format!("http://{}", server.address));
+    let (headers, body) = send(&app, post(path, payload), StatusCode::TOO_MANY_REQUESTS).await;
+    assert_error(&body, "rate_limit_error", "429");
+    assert_eq!(headers.get("retry-after").unwrap(), "17");
+    assert!(server.finish().unwrap().head.contains("studio-key"));
+}
+
+#[rstest]
+#[case::alias("base_url", r#""http://127.0.0.1:1""#)]
+#[case::base("api_base", r#""http://127.0.0.1:1""#)]
+#[case::headers("extra_headers", r#"{"authorization":"other"}"#)]
+#[case::mock("mock_response", "{}")]
+#[tokio::test]
+async fn caller_cannot_redirect_provider(#[case] field: &str, #[case] value: &str) {
+    let request = post(SEARCH, &format!(r#"{{"query":"hello","{field}":{value}}}"#));
+    let (_, body) = send(&gateway(""), request, StatusCode::BAD_REQUEST).await;
+    assert!(body.to_string().contains(field));
+}
+
+#[tokio::test]
+async fn non_vector_auth_is_unchanged() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-master")
+    .unwrap();
+    let app = Router::new()
+        .route(
+            "/v1/completions",
+            post_route(|| async { StatusCode::ACCEPTED }),
+        )
+        .layer(middleware::from_fn(stage))
+        .layer(Extension(state_for(&config)));
+    let request = Request::post("/v1/completions")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn injected_defaults_reach_sdk() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let options = ProcessorSettings {
+        user_model: Some("test-model".to_owned()),
+        user_temperature: Some(0.45_f64),
+        user_request_timeout: Some(30.0_f64),
+        user_max_tokens: Some(60),
+        user_api_base: Some(format!("http://{}/proxy", server.address)),
+        version: Some("test-version".to_owned()),
+    };
+    let app = routes(&state_for(&empty_config()), options);
+    let mut request = post(SEARCH, r#"{"query":"hello","max_num_results":3}"#);
+    request.extensions_mut().insert(master_caller());
+    let (headers, _body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(headers.get("x-litellm-version").unwrap(), "test-version");
+    let sent = server.finish().unwrap();
+    assert_eq!(sent.line, "POST /proxy/vector_stores/vs_a/search HTTP/1.1");
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(payload.get("max_num_results"), Some(&JsonValue::from(3_u8)));
+}
+
+#[tokio::test]
+async fn bad_input_never_reaches_sdk() {
+    let app = gateway("");
+    let (_, body) = send(&app, post(SEARCH, "[]"), StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        body.get("detail"),
+        Some(&JsonValue::from("Expected an object, got list"))
+    );
+    let response = app
+        .oneshot(post("/v1/vector_stores/other", "{}"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
