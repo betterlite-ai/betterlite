@@ -139,6 +139,7 @@ fn publish(env: &SharedRuntimeEnvironment, values: &[(&str, Option<&str>)]) {
 
 #[rstest]
 #[case::entry(LOGIN, 200)]
+#[case::poll("/sso/cli/poll/handle", 400)]
 #[case::callback("/sso/callback?error=denied", 401)]
 #[case::database("/sso/callback", 500)]
 #[case::saml("/sso/saml/login", 501)]
@@ -224,7 +225,6 @@ async fn public_cli_login() {
 }
 
 #[rstest]
-#[case::poll(Method::GET, "/sso/cli/poll/handle")]
 #[case::acs(Method::POST, "/sso/saml/callback")]
 #[case::alias(Method::GET, "/google-login/key/generate")]
 #[tokio::test]

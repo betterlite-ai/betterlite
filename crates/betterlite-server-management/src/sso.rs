@@ -8,6 +8,7 @@ use self::settings::Generation;
 use self::storage::Mappings;
 use crate::admin_setup::ProxyAvailability;
 use crate::cli_login_flow::{self, Login, cache::Local};
+use crate::cli_poll_grants;
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::oauth_callback;
 use crate::saml_entrypoints::{
@@ -70,6 +71,7 @@ pub struct Ports<Redis, User, Effects, Enroller> {
 
 struct Exchange {
     cli: Login,
+    clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     login: SsoLoginEntryState,
     saml: SamlEntrypointsState,
     callback: Router,
@@ -89,6 +91,12 @@ pub fn routes(services: &Services) -> Result<Router, ConfigError> {
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
         sso_login_entry::routes(exchange.login, exchange.cli.clone())
+            .merge(cli_poll_grants::routes(
+                exchange.cli.stores.clone(),
+                &exchange.status.config,
+                exchange.cli.entropy.clone(),
+                exchange.clock,
+            ))
             .merge(cli_login_flow::routes(exchange.cli))
             .merge(saml_routes(exchange.saml))
             .merge(exchange.callback)
@@ -157,6 +165,7 @@ where
             environment: environment.values,
         };
         Ok(Exchange {
+            clock: Arc::clone(&self.clock),
             cli: Login::load(&login_state, &config, &generation.general, local)?,
             status: sso_status_debug::State {
                 config,
