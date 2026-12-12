@@ -33,6 +33,7 @@ use betterlite_auth::identity::{AgentIdentityFailure, MicrosoftInteractiveSubjec
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::saml_provider::cache::SamlCache;
 use betterlite_auth::saml_provider::idp_metadata::IdpSettings;
+use betterlite_auth::session_token_codec::builders::SessionTokenError;
 use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
@@ -118,11 +119,11 @@ impl SsoSettingsRows for Data {
 
 #[async_trait]
 impl VerifierStore for Data {
-    async fn store(&self, key: &str, value: &SecretString) -> Result<(), VerifierStoreError> {
+    async fn store(&self, key: &str, verifier: &SecretString) -> Result<(), VerifierStoreError> {
         self.verifiers
             .lock()
             .unwrap()
-            .insert(key.to_owned(), value.clone());
+            .insert(key.to_owned(), verifier.clone());
         Ok(())
     }
 }
@@ -132,24 +133,27 @@ impl VerifierCache for Data {
     fn kind(&self) -> PkceCacheKind {
         PkceCacheKind::UserCache
     }
-    async fn read(&self, key: &str) -> CacheRead {
+    async fn read(&self, cache_key: &str) -> CacheRead {
         self.verifiers
             .lock()
             .unwrap()
-            .get(key)
+            .get(cache_key)
             .map_or(CacheRead::Miss, |value| {
                 CacheRead::Found(PkceCacheEntry::Verifier(value.clone()))
             })
     }
-    async fn delete(&self, key: &str) {
-        self.verifiers.lock().unwrap().remove(key);
+    async fn delete(&self, cache_key: &str) {
+        self.verifiers.lock().unwrap().remove(cache_key);
     }
 }
 
 #[async_trait]
 impl SamlCache for Data {
-    async fn get_idp_settings(&self, key: &str) -> Result<Option<IdpSettings>, AuthCacheError> {
-        assert!(key.starts_with("saml_idp_settings:"));
+    async fn get_idp_settings(
+        &self,
+        cache_key: &str,
+    ) -> Result<Option<IdpSettings>, AuthCacheError> {
+        assert!(cache_key.starts_with("saml_idp_settings:"));
         Ok(Some(IdpSettings {
             entity_id: Some("https://idp.example/metadata".to_owned()),
             sso_url: Some("https://idp.example/sso".to_owned()),
@@ -168,9 +172,9 @@ impl SamlCache for Data {
     ) -> Result<(), AuthCacheError> {
         panic!("cached metadata was ignored")
     }
-    async fn put_authn_request(&self, key: &str, _: f64) -> Result<(), AuthCacheError> {
-        assert!(key.starts_with("saml_authn_request:"));
-        self.saml.lock().unwrap().push(key.to_owned());
+    async fn put_authn_request(&self, cache_key: &str, _: f64) -> Result<(), AuthCacheError> {
+        assert!(cache_key.starts_with("saml_authn_request:"));
+        self.saml.lock().unwrap().push(cache_key.to_owned());
         Ok(())
     }
 }
@@ -179,20 +183,20 @@ impl SamlCache for Data {
 impl LoginCodeCache for Data {
     async fn store_login_code(
         &self,
-        key: &str,
+        cache_key: &str,
         _: &LoginCode<'_>,
         _: f64,
     ) -> Result<(), CacheWriteError> {
-        self.users.lock().unwrap().push(key.to_owned());
+        self.users.lock().unwrap().push(cache_key.to_owned());
         Ok(())
     }
 }
 
 #[async_trait]
 impl SsoUserLookup for Data {
-    async fn find_user(&self, id: Option<&str>, _: Option<&str>) -> Option<LiteLLMUserTable> {
+    async fn find_user(&self, user_id: Option<&str>, _: Option<&str>) -> Option<LiteLLMUserTable> {
         let mut row: LiteLLMUserTable = serde_json::from_str(r#"{"user_id":"local"}"#).unwrap();
-        row.user_id = id.unwrap().to_owned();
+        row.user_id = user_id.unwrap().to_owned();
         Some(row)
     }
 }
@@ -215,7 +219,7 @@ impl DashboardKeys for Data {
 }
 impl ExperimentalIssuer for Data {
     fn mint(&self, _: &LiteLLMUserTable, _: DateTime<Utc>) -> Result<SecretString, LoginError> {
-        panic!("unexpected issuer")
+        Err(LoginError::Experimental(SessionTokenError::MissingSecret))
     }
 }
 impl InteractiveEnroller for Data {

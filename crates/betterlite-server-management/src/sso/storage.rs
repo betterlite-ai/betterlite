@@ -39,11 +39,11 @@ impl<T: VerifierCache> VerifierCache for Arc<T> {
     fn kind(&self) -> PkceCacheKind {
         self.as_ref().kind()
     }
-    async fn read(&self, key: &str) -> CacheRead {
-        self.as_ref().read(key).await
+    async fn read(&self, cache_key: &str) -> CacheRead {
+        self.as_ref().read(cache_key).await
     }
-    async fn delete(&self, key: &str) {
-        self.as_ref().delete(key).await;
+    async fn delete(&self, cache_key: &str) {
+        self.as_ref().delete(cache_key).await;
     }
 }
 
@@ -51,11 +51,13 @@ impl<T: VerifierCache> VerifierCache for Arc<T> {
 impl<T: LoginCodeCache> LoginCodeCache for Arc<T> {
     async fn store_login_code(
         &self,
-        key: &str,
+        cache_key: &str,
         code: &LoginCode<'_>,
-        ttl: f64,
+        ttl_seconds: f64,
     ) -> Result<(), CacheWriteError> {
-        self.as_ref().store_login_code(key, code, ttl).await
+        self.as_ref()
+            .store_login_code(cache_key, code, ttl_seconds)
+            .await
     }
 }
 

@@ -446,9 +446,14 @@ async fn saml_and_pkce_namespaces() {
 }
 
 fn check_verifier(data: &Data) {
-    let verifiers = data.verifiers.lock().unwrap();
-    assert_eq!(verifiers.len(), 1);
-    assert!(verifiers.contains_key("pkce_verifier:xyz"));
+    let only_expected_key = data
+        .verifiers
+        .lock()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .eq(["pkce_verifier:xyz"]);
+    assert!(only_expected_key);
 }
 
 async fn saml_endpoints(public: &Router) {
