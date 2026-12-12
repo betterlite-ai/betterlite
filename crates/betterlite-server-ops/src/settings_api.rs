@@ -3,6 +3,7 @@ use crate::{
     callback_metadata_routes,
     config_overlay_port::ConfigOverlayPort,
     coordination_redis_routes::{route as redis_routes, state::CoordinationRedisRoutesState},
+    cyberark_config_routes::{self, state::CyberArkState},
     search_settings_routes::{routes as search_routes, state::SearchState},
     signup_defaults_routes::{routes as signup_routes, state::SignupState},
     vault_config_routes::{self, state::VaultState},
@@ -49,6 +50,7 @@ pub struct SettingsState {
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub banner: BannerState,
     pub vault: VaultState,
+    pub cyberark: CyberArkState,
 }
 
 pub struct SettingsRouters {
@@ -85,7 +87,8 @@ pub fn routes(mut state: SettingsState, overlay: Arc<dyn ConfigOverlayPort>) -> 
         .merge(theme.keyed)
         .merge(callback_metadata_routes::router(state.callbacks))
         .merge(user_banner_routes::router(state.banner))
-        .merge(vault_config_routes::router(state.vault));
+        .merge(vault_config_routes::router(state.vault))
+        .merge(cyberark_config_routes::router(state.cyberark));
     SettingsRouters {
         keyed,
         public: theme
