@@ -248,6 +248,51 @@ async fn insert_failure_keeps_the_values_and_skips_membership() {
 }
 
 #[tokio::test]
+async fn insert_through_get_user_info_returns_the_created_user() {
+    let settings = Settings::default();
+    let lookup = FakeLookup::default();
+    let writes = FakeWrites::default();
+    let cache = FakeCache::default();
+    let adder = FakeAdder::default();
+    let sync = SsoSync {
+        settings: &settings,
+        jwt: None,
+        lookup: &lookup,
+        writes: &writes,
+        cache: &cache,
+        team_adder: &adder,
+    };
+    let effects = TestRun::default();
+    let identity = openid(Some(UserRole::InternalUser), &["team-a"]);
+    let found = user_info(
+        &sync,
+        &effects,
+        SsoUserIdentity::Custom(&identity),
+        None,
+        Some(values(Some("internal_user"), None)),
+    )
+    .await;
+    assert_eq!(
+        found.user.expect("the created user").user_id,
+        "created-user"
+    );
+    assert_eq!(
+        found
+            .values
+            .expect("the merged values")
+            .user_role
+            .as_deref(),
+        Some("internal_user")
+    );
+    assert_eq!(*effects.generate_calls.lock().unwrap(), 1);
+    assert!(writes.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        adder.calls.lock().unwrap().as_slice(),
+        &[("proxy_admin".to_owned(), "team-a".to_owned())]
+    );
+}
+
+#[tokio::test]
 async fn insert_overlays_defaults_and_preserves_roles() {
     let settings = Settings {
         default_internal_user_params: Some(params(vec![
