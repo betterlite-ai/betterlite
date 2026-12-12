@@ -1,0 +1,491 @@
+diff --git a/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.test.tsx b/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.test.tsx
+--- a/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.test.tsx
++++ b/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.test.tsx
+@@ -97,9 +97,9 @@
+
+-it("should show the enterprise notice for a non-premium user", () => {
++it("shows archived keys without an enterprise notice", () => {
+   renderWithProviders(<DeletedKeysPage />);
+
+-  expect(screen.getByText("Coming soon to Enterprise")).toBeInTheDocument();
++  expect(screen.queryByText("Coming soon to Enterprise")).not.toBeInTheDocument();
+   expect(
+-    screen.getByText("Deleted key auditing is graduating from beta into our Enterprise audit & compliance suite."),
+-  ).toBeInTheDocument();
++    screen.queryByText("Deleted key auditing is graduating from beta into our Enterprise audit & compliance suite."),
++  ).not.toBeInTheDocument();
+ });
+diff --git a/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx b/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx
+--- a/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx
++++ b/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx
+@@ -3,6 +3,3 @@
+ import { PaginationState } from "@tanstack/react-table";
+-import { Info } from "lucide-react";
+-import { Alert, AlertDescription, AlertTitle } from "@/components/shared/Alert";
+ import { useDeletedKeys } from "@/app/(dashboard)/hooks/keys/useKeys";
+-import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+ import { DeletedKeysTable } from "./DeletedKeysTable/DeletedKeysTable";
+@@ -10,3 +7,2 @@
+ export default function DeletedKeysPage() {
+-  const { premiumUser } = useAuthorized();
+   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 50 });
+@@ -17,11 +13,2 @@
+     <div className="flex flex-col gap-4">
+-      {!premiumUser && (
+-        <Alert>
+-          <Info />
+-          <AlertTitle>Coming soon to Enterprise</AlertTitle>
+-          <AlertDescription>
+-            Deleted key auditing is graduating from beta into our Enterprise audit &amp; compliance suite.
+-          </AlertDescription>
+-        </Alert>
+-      )}
+       <DeletedKeysTable
+diff --git a/ui/litellm-dashboard/src/components/Teams.test.tsx b/ui/litellm-dashboard/src/components/Teams.test.tsx
+--- a/ui/litellm-dashboard/src/components/Teams.test.tsx
++++ b/ui/litellm-dashboard/src/components/Teams.test.tsx
+@@ -9,3 +9,2 @@
+ import { fetchAvailableModelsForTeamOrKey } from "./key_team_helpers/fetch_available_models_team_key";
+-import { MODEL_MAX_BUDGET_PREMIUM_HINT } from "./key_team_helpers/ModelMaxBudgetEditor";
+ import {
+@@ -1550,7 +1549,7 @@
+
+-  it("locks the per-model budget editor and says why when the proxy has no enterprise license", async () => {
++  it("allows model budgets without a subscription", async () => {
+     await openCreateModal({ premiumUser: false });
+
+-    expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeDisabled();
+-    expect(screen.getByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).toBeInTheDocument();
++    expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeEnabled();
++    expect(screen.queryByText(/Upgrade to set per-model budgets/i)).not.toBeInTheDocument();
+   });
+diff --git a/ui/litellm-dashboard/src/components/guardrails/GuardrailSelector.tsx b/ui/litellm-dashboard/src/components/guardrails/GuardrailSelector.tsx
+--- a/ui/litellm-dashboard/src/components/guardrails/GuardrailSelector.tsx
++++ b/ui/litellm-dashboard/src/components/guardrails/GuardrailSelector.tsx
+@@ -45,3 +45,3 @@
+         disabled={disabled}
+-        placeholder={disabled ? "Setting guardrails is a premium feature." : "Select guardrails"}
++        placeholder={disabled ? "Guardrails are read-only for your role." : "Select guardrails"}
+         onValueChange={handleGuardrailChange}
+diff --git a/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx b/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx
+--- a/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx
++++ b/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.integration.test.tsx
+@@ -2,3 +2,3 @@
+ import { renderWithProviders, screen } from "../../../tests/test-utils";
+-import { MODEL_MAX_BUDGET_PREMIUM_HINT, ModelMaxBudgetEditor, type ModelMaxBudget } from "./ModelMaxBudgetEditor";
++import { ModelMaxBudgetEditor, type ModelMaxBudget } from "./ModelMaxBudgetEditor";
+
+@@ -18,11 +18,8 @@
+
+-// The proxy refuses a populated model_max_budget without an enterprise license,
+-// so an editable field would only ever hand a non-premium operator a 400 after
+-// they had filled the whole form in.
+ describe("ModelMaxBudgetEditor without an enterprise license", () => {
+-  it("locks every control on an existing row", () => {
++  it("enables the controls on an existing row", () => {
+     renderEditor(false);
+
+-    expect(screen.getByPlaceholderText("Max spend ($)")).toBeDisabled();
+-    expect(addButton()).toBeDisabled();
++    expect(screen.getByPlaceholderText("Max spend ($)")).toBeEnabled();
++    expect(addButton()).toBeEnabled();
+   });
+@@ -35,13 +32,15 @@
+
+-  it("says why the controls are locked instead of failing silently", () => {
++  it("shows the budget explanation without an upgrade hint", () => {
+     renderEditor(false);
+
+-    expect(screen.getByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).toBeInTheDocument();
++    expect(screen.getByText(/Cap spend per model/)).toBeInTheDocument();
++    expect(screen.queryByText(/Upgrade to set per-model budgets/i)).not.toBeInTheDocument();
+   });
+
+-  it("locks the empty state too, so no row can be started", () => {
++  it("allows the first row to be added", () => {
+     renderEditor(false, {});
+
+-    expect(addButton()).toBeDisabled();
+-    expect(screen.getByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).toBeInTheDocument();
++    expect(addButton()).toBeEnabled();
++    expect(screen.getByText(/Cap spend per model/)).toBeInTheDocument();
++    expect(screen.queryByText(/Upgrade to set per-model budgets/i)).not.toBeInTheDocument();
+   });
+@@ -60,3 +59,3 @@
+
+-    expect(screen.queryByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).not.toBeInTheDocument();
++    expect(screen.queryByText(/Upgrade to set per-model budgets/i)).not.toBeInTheDocument();
+   });
+diff --git a/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx b/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx
+--- a/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx
++++ b/ui/litellm-dashboard/src/components/key_team_helpers/ModelMaxBudgetEditor.tsx
+@@ -74,4 +74,2 @@
+
+-export const MODEL_MAX_BUDGET_PREMIUM_HINT = "Premium feature - Upgrade to set per-model budgets";
+-
+ interface ModelMaxBudgetEditorProps {
+@@ -80,3 +78,2 @@
+   availableModels: string[];
+-  /** The proxy rejects a populated model_max_budget without an enterprise license. */
+   premiumUser: boolean;
+@@ -85,9 +82,3 @@
+
+-export function ModelMaxBudgetEditor({
+-  value,
+-  onChange,
+-  availableModels,
+-  premiumUser,
+-  usage,
+-}: ModelMaxBudgetEditorProps) {
++export function ModelMaxBudgetEditor({ value, onChange, availableModels, usage }: ModelMaxBudgetEditorProps) {
+   const [entries, setEntries] = useState<ModelBudgetEntry[]>(() => modelMaxBudgetToEntries(value));
+@@ -111,3 +102,2 @@
+   const usedModels = new Set(entries.map((entry) => entry.model).filter(Boolean));
+-  const hintWhenLocked = premiumUser ? undefined : MODEL_MAX_BUDGET_PREMIUM_HINT;
+
+@@ -115,5 +105,4 @@
+     <div className="text-xs text-muted-foreground">
+-      {premiumUser
+-        ? "Cap spend per model over its own window. A budget set on the bare model name also covers the provider-prefixed spelling of that model."
+-        : MODEL_MAX_BUDGET_PREMIUM_HINT}
++      Cap spend per model over its own window. A budget set on the bare model name also covers the provider-prefixed
++      spelling of that model.
+     </div>
+@@ -125,3 +114,3 @@
+         <div className="mb-2">{blurb}</div>
+-        <Button variant="outline" size="sm" onClick={addEntry} disabled={!premiumUser} title={hintWhenLocked}>
++        <Button variant="outline" size="sm" onClick={addEntry}>
+           <Plus className="w-3 h-3" />
+@@ -144,4 +133,2 @@
+               onClick={() => removeEntry(entry.id)}
+-              disabled={!premiumUser}
+-              title={hintWhenLocked}
+               aria-label="Remove model budget"
+@@ -160,3 +147,2 @@
+                 emptyText="No models found"
+-                disabled={!premiumUser}
+               />
+@@ -181,3 +167,2 @@
+                   placeholder="Max spend ($)"
+-                  disabled={!premiumUser}
+                 />
+@@ -189,3 +174,3 @@
+               >
+-                <SelectTrigger className="w-[150px]" disabled={!premiumUser} title={hintWhenLocked}>
++                <SelectTrigger className="w-[150px]">
+                   <SelectValue />
+@@ -211,3 +196,3 @@
+       })}
+-      <Button variant="outline" size="sm" onClick={addEntry} disabled={!premiumUser} title={hintWhenLocked}>
++      <Button variant="outline" size="sm" onClick={addEntry}>
+         <Plus className="w-3 h-3" />
+diff --git a/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx b/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx
+--- a/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx
++++ b/ui/litellm-dashboard/src/components/organisms/create_key_button.tsx
+@@ -43,3 +43,3 @@
+ import PassThroughRoutesSelector from "../common_components/PassThroughRoutesSelector";
+-import PremiumLoggingSettings from "../common_components/PremiumLoggingSettings";
++import LoggingSettings from "../team/LoggingSettings";
+ import RateLimitTypeFormItem from "../common_components/RateLimitTypeFormItem";
+@@ -220,3 +220,3 @@
+   const { accessToken, userId: userID, userRole, premiumUser } = useAuthorized();
+-  const canEditGuardrails = premiumUser || (userRole != null && rolesWithWriteAccess.includes(userRole));
++  const canEditGuardrails = userRole != null && rolesWithWriteAccess.includes(userRole);
+   const canViewPolicies = useCan("viewPolicies");
+@@ -1274,7 +1274,3 @@
+                         className="mt-4"
+-                        help={
+-                          canEditGuardrails
+-                            ? "Select existing guardrails or enter new ones"
+-                            : "Premium feature - Upgrade to set guardrails by key"
+-                        }
++                        help="Select existing guardrails or enter new ones"
+                       >
+@@ -1286,7 +1282,3 @@
+                             disabled={!canEditGuardrails}
+-                            placeholder={
+-                              !canEditGuardrails
+-                                ? "Premium feature - Upgrade to set guardrails by key"
+-                                : "Select or enter guardrails"
+-                            }
++                            placeholder="Select or enter guardrails"
+                             options={guardrailsList.map((name) => ({ value: name, label: name }))}
+@@ -1314,7 +1306,3 @@
+                           className="mt-4"
+-                          help={
+-                            canEditGuardrails
+-                              ? "Bypass global guardrails for this key"
+-                              : "Premium feature - Upgrade to disable global guardrails by key"
+-                          }
++                          help="Bypass global guardrails for this key"
+                         >
+@@ -1350,7 +1338,3 @@
+                           className="mt-4"
+-                          help={
+-                            premiumUser
+-                              ? "Select existing policies or enter new ones"
+-                              : "Premium feature - Upgrade to set policies by key"
+-                          }
++                          help="Select existing policies or enter new ones"
+                         >
+@@ -1361,8 +1345,3 @@
+                               onValueChange={control.onChange}
+-                              disabled={!premiumUser}
+-                              placeholder={
+-                                !premiumUser
+-                                  ? "Premium feature - Upgrade to set policies by key"
+-                                  : "Select or enter policies"
+-                              }
++                              placeholder="Select or enter policies"
+                               options={policiesList.map((name) => ({ value: name, label: name }))}
+@@ -1391,7 +1370,3 @@
+                           className="mt-4"
+-                          help={
+-                            premiumUser
+-                              ? "Select existing prompts or enter new ones"
+-                              : "Premium feature - Upgrade to set prompts by key"
+-                          }
++                          help="Select existing prompts or enter new ones"
+                         >
+@@ -1402,8 +1377,3 @@
+                               onValueChange={control.onChange}
+-                              disabled={!premiumUser}
+-                              placeholder={
+-                                !premiumUser
+-                                  ? "Premium feature - Upgrade to set prompts by key"
+-                                  : "Select or enter prompts"
+-                              }
++                              placeholder="Select or enter prompts"
+                               options={promptsList.map((name) => ({ value: name, label: name }))}
+@@ -1452,7 +1422,3 @@
+                         className="mt-4"
+-                        help={
+-                          premiumUser
+-                            ? "Select existing pass through routes or enter new ones"
+-                            : "Premium feature - Upgrade to set pass through routes by key"
+-                        }
++                        help="Select existing pass through routes or enter new ones"
+                       >
+@@ -1463,8 +1429,3 @@
+                             accessToken={accessToken}
+-                            placeholder={
+-                              !premiumUser
+-                                ? "Premium feature - Upgrade to set pass through routes by key"
+-                                : "Select or enter pass through routes"
+-                            }
+-                            disabled={!premiumUser}
++                            placeholder="Select or enter pass through routes"
+                             teamId={selectedCreateKeyTeam ? selectedCreateKeyTeam.team_id : null}
+@@ -1643,57 +1604,18 @@
+
+-                      {premiumUser ? (
+-                        <Collapsible className="mt-4 mb-4 overflow-hidden rounded-lg border">
+-                          <CollapsibleTrigger className={SECTION_HEADER_CLASS}>
+-                            <b>Logging Settings</b>
+-                            <ChevronDown className={SECTION_CHEVRON_CLASS} />
+-                          </CollapsibleTrigger>
+-                          <CollapsibleContent className="px-4 pb-3">
+-                            <div className="mt-4">
+-                              <PremiumLoggingSettings
+-                                value={loggingSettings}
+-                                onChange={setLoggingSettings}
+-                                premiumUser={true}
+-                                disabledCallbacks={disabledCallbacks}
+-                                onDisabledCallbacksChange={setDisabledCallbacks}
+-                              />
+-                            </div>
+-                          </CollapsibleContent>
+-                        </Collapsible>
+-                      ) : (
+-                        <SimpleTooltip
+-                          className="w-full"
+-                          content={
+-                            <span>
+-                              Key-level logging settings is an enterprise feature, get in touch -
+-                              <a href="https://www.litellm.ai/enterprise" target="_blank">
+-                                https://www.litellm.ai/enterprise
+-                              </a>
+-                            </span>
+-                          }
+-                          side="top"
+-                        >
+-                          <div style={{ position: "relative" }}>
+-                            <div style={{ opacity: 0.5 }}>
+-                              <Collapsible className="mt-4 mb-4 overflow-hidden rounded-lg border">
+-                                <CollapsibleTrigger className={SECTION_HEADER_CLASS}>
+-                                  <b>Logging Settings</b>
+-                                  <ChevronDown className={SECTION_CHEVRON_CLASS} />
+-                                </CollapsibleTrigger>
+-                                <CollapsibleContent className="px-4 pb-3">
+-                                  <div className="mt-4">
+-                                    <PremiumLoggingSettings
+-                                      value={loggingSettings}
+-                                      onChange={setLoggingSettings}
+-                                      premiumUser={false}
+-                                      disabledCallbacks={disabledCallbacks}
+-                                      onDisabledCallbacksChange={setDisabledCallbacks}
+-                                    />
+-                                  </div>
+-                                </CollapsibleContent>
+-                              </Collapsible>
+-                            </div>
+-                            <div style={{ position: "absolute", inset: 0, cursor: "not-allowed" }} />
++                      <Collapsible className="mt-4 mb-4 overflow-hidden rounded-lg border">
++                        <CollapsibleTrigger className={SECTION_HEADER_CLASS}>
++                          <b>Logging Settings</b>
++                          <ChevronDown className={SECTION_CHEVRON_CLASS} />
++                        </CollapsibleTrigger>
++                        <CollapsibleContent className="px-4 pb-3">
++                          <div className="mt-4">
++                            <LoggingSettings
++                              value={loggingSettings}
++                              onChange={setLoggingSettings}
++                              disabledCallbacks={disabledCallbacks}
++                              onDisabledCallbacksChange={setDisabledCallbacks}
++                            />
+                           </div>
+-                        </SimpleTooltip>
+-                      )}
++                        </CollapsibleContent>
++                      </Collapsible>
+
+diff --git a/ui/litellm-dashboard/src/components/templates/keyEditFieldNormalizers.ts b/ui/litellm-dashboard/src/components/templates/keyEditFieldNormalizers.ts
+--- a/ui/litellm-dashboard/src/components/templates/keyEditFieldNormalizers.ts
++++ b/ui/litellm-dashboard/src/components/templates/keyEditFieldNormalizers.ts
+@@ -69,9 +69,3 @@
+
+-export const currentValuePlaceholder = (
+-  premiumUser: boolean,
+-  current: unknown,
+-  premiumHint: string,
+-  emptyHint: string,
+-): string => {
+-  if (!premiumUser) return premiumHint;
++export const currentValuePlaceholder = (current: unknown, emptyHint: string): string => {
+   return Array.isArray(current) && current.length > 0 ? `Current: ${current.join(", ")}` : emptyHint;
+diff --git a/ui/litellm-dashboard/src/components/templates/key_edit_view.integration.test.tsx b/ui/litellm-dashboard/src/components/templates/key_edit_view.integration.test.tsx
+--- a/ui/litellm-dashboard/src/components/templates/key_edit_view.integration.test.tsx
++++ b/ui/litellm-dashboard/src/components/templates/key_edit_view.integration.test.tsx
+@@ -5,3 +5,2 @@
+ import { KeyResponse } from "../key_team_helpers/key_list";
+-import { MODEL_MAX_BUDGET_PREMIUM_HINT } from "../key_team_helpers/ModelMaxBudgetEditor";
+ import {
+@@ -408,3 +407,3 @@
+
+-    it("locks the prompts control for a non-premium admin so an unsavable value cannot be entered", async () => {
++    it("allows a non-premium admin to set prompts", async () => {
+       renderWithProviders(
+@@ -422,7 +421,6 @@
+       const prompts = await screen.findByLabelText(/Prompts/);
+-      expect(prompts).toBeDisabled();
+-
+-      await userEvent.type(prompts, "sneaky-prompt{Enter}");
+-
+-      expect(screen.queryByLabelText("sneaky-prompt")).not.toBeInTheDocument();
++      expect(prompts).toBeEnabled();
++
++      await userEvent.type(prompts, "local-prompt{Enter}");
++      expect(await screen.findByLabelText("local-prompt")).toBeInTheDocument();
+     });
+@@ -1318,9 +1316,9 @@
+
+-    it("should say why the editor is locked when the proxy has no enterprise license", async () => {
++    it("allows budget edits without a subscription", async () => {
+       renderWith(false);
+
+-      expect(await screen.findByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).toBeInTheDocument();
+-    });
+-
+-    it("should leave the editor usable when the proxy has one", async () => {
++      expect(await screen.findByPlaceholderText("Max spend ($)")).toBeEnabled();
++    });
++
++    it("leaves the editor usable for a premium user", async () => {
+       renderWith(true);
+@@ -1328,3 +1326,3 @@
+       expect(await screen.findByText(/Cap spend per model over its own window/)).toBeInTheDocument();
+-      expect(screen.queryByText(MODEL_MAX_BUDGET_PREMIUM_HINT)).not.toBeInTheDocument();
++      expect(screen.queryByText(/Upgrade to set per-model budgets/i)).not.toBeInTheDocument();
+     });
+diff --git a/ui/litellm-dashboard/src/components/templates/key_edit_view.tsx b/ui/litellm-dashboard/src/components/templates/key_edit_view.tsx
+--- a/ui/litellm-dashboard/src/components/templates/key_edit_view.tsx
++++ b/ui/litellm-dashboard/src/components/templates/key_edit_view.tsx
+@@ -100,3 +100,3 @@
+ }: KeyEditViewProps) {
+-  const canEditGuardrails = premiumUser || (userRole != null && rolesWithWriteAccess.includes(userRole));
++  const canEditGuardrails = userRole != null && rolesWithWriteAccess.includes(userRole);
+   const canViewPolicies = hasCapability(userRole, "viewPolicies");
+@@ -644,8 +644,3 @@
+                 accessToken ? (
+-                  <PolicySelector
+-                    onChange={onChange}
+-                    value={value as string[] | undefined}
+-                    accessToken={accessToken}
+-                    disabled={!premiumUser}
+-                  />
++                  <PolicySelector onChange={onChange} value={value as string[] | undefined} accessToken={accessToken} />
+                 ) : (
+@@ -670,7 +665,3 @@
+           {canViewPrompts && (
+-            <FormField
+-              control={form.control}
+-              name="prompts"
+-              label={premiumUser ? "Prompts" : labelWithHint("Prompts", "Setting prompts by key is a premium feature")}
+-            >
++            <FormField control={form.control} name="prompts" label="Prompts">
+               {({ value, onChange, id }) => (
+@@ -681,9 +672,3 @@
+                   options={promptsList.map((name) => ({ value: name, label: name }))}
+-                  disabled={!premiumUser}
+-                  placeholder={currentValuePlaceholder(
+-                    premiumUser,
+-                    keyData.metadata?.prompts,
+-                    "Premium feature - Upgrade to set prompts by key",
+-                    "Select or enter prompts",
+-                  )}
++                  placeholder={currentValuePlaceholder(keyData.metadata?.prompts, "Select or enter prompts")}
+                 />
+@@ -710,14 +695,3 @@
+
+-          <FormField
+-            control={form.control}
+-            name="allowed_passthrough_routes"
+-            label={
+-              premiumUser
+-                ? "Allowed Pass Through Routes"
+-                : labelWithHint(
+-                    "Allowed Pass Through Routes",
+-                    "Setting allowed pass through routes by key is a premium feature",
+-                  )
+-            }
+-          >
++          <FormField control={form.control} name="allowed_passthrough_routes" label="Allowed Pass Through Routes">
+             {({ value, onChange }) => (
+@@ -728,8 +702,5 @@
+                 placeholder={currentValuePlaceholder(
+-                  premiumUser,
+                   keyData.metadata?.allowed_passthrough_routes,
+-                  "Premium feature - Upgrade to set allowed pass through routes by key",
+                   "Select or enter allowed pass through routes",
+                 )}
+-                disabled={!premiumUser}
+               />
+diff --git a/ui/litellm-dashboard/src/components/templates/key_info_view.tsx b/ui/litellm-dashboard/src/components/templates/key_info_view.tsx
+--- a/ui/litellm-dashboard/src/components/templates/key_info_view.tsx
++++ b/ui/litellm-dashboard/src/components/templates/key_info_view.tsx
+@@ -99,3 +99,3 @@
+   const queryClient = useQueryClient();
+-  const canEditGuardrails = premiumUser || (userRole != null && rolesWithWriteAccess.includes(userRole));
++  const canEditGuardrails = userRole != null && rolesWithWriteAccess.includes(userRole);
+   const { teams: teamsData } = useTeams();
+@@ -197,3 +197,2 @@
+
+-      // Guard premium features
+       if (!canEditGuardrails) {
+@@ -571,6 +570,2 @@
+         backButtonText={backButtonText}
+-        regenerateDisabled={!premiumUser}
+-        regenerateTooltip={
+-          !premiumUser ? "This is a LiteLLM Enterprise feature, and requires a valid key to use." : undefined
+-        }
+       />
