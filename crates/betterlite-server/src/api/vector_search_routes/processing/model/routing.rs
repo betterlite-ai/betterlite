@@ -48,18 +48,18 @@ impl CandidateView for View<'_> {
     fn filter_access_groups(
         &self,
         _model: &str,
-        rows: Vec<DeploymentSpec>,
-        _team: Option<&str>,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        rows
+        deployments
     }
 
     fn filter_reserved(
         &self,
-        rows: Vec<DeploymentSpec>,
-        _team: Option<&str>,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(rows)
+        Ok(deployments)
     }
 
     fn default_fallback(&self) -> Option<String> {
