@@ -1,0 +1,74 @@
+use super::{ChatOperation, OperationError, convert};
+use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
+use betterlite_logging::logging_pre_post::{
+    args::AdditionalArgs,
+    post_call::{PostCall, post_call},
+};
+use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use chrono::Utc;
+use indexmap::IndexMap;
+use std::{fmt, sync::OnceLock};
+use uuid::Uuid;
+
+pub(super) struct Failure {
+    model: String,
+    input: Json,
+    args: AdditionalArgs,
+    pub(super) recorded: OnceLock<IndexMap<String, Json>>,
+}
+
+impl fmt::Debug for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Failure")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Failure {
+    pub(super) fn new(chat: &ChatOperation, model: &str) -> Result<Self, OperationError> {
+        let fields = &chat.request.passthrough;
+        let supplied = fields
+            .get("headers")
+            .or_else(|| fields.get("extra_headers"));
+        Ok(Self {
+            model: model.to_owned(),
+            input: convert(&chat.request.messages)?,
+            args: AdditionalArgs {
+                headers: convert(supplied)?,
+                ..AdditionalArgs::default()
+            },
+            recorded: OnceLock::new(),
+        })
+    }
+
+    pub(super) fn post(&self, error: &OperationError) {
+        let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) else {
+            return;
+        };
+        let id = Uuid::new_v4().to_string();
+        let Ok((mut log, env)) = state(
+            &TracingSink,
+            &redactor,
+            &self.model,
+            &id,
+            Utc::now().fixed_offset(),
+        ) else {
+            return;
+        };
+        let original = if let OperationError::Provider { response } = error {
+            String::from_utf8_lossy(&response.body).into_owned()
+        } else {
+            error.to_string()
+        };
+        let call = PostCall {
+            original_response: Json::Text(original),
+            input: self.input.clone(),
+            additional_args: self.args.clone(),
+        };
+        post_call(&mut log, &call, &env);
+        let _ = self.recorded.set(log.model_call_details);
+    }
+}

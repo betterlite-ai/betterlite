@@ -388,3 +388,69 @@ fn rejects_an_invalid_dispatched_name() {
     let error = failed("provider rejected the input");
     assert!(error.to_string().contains("provider rejected the input"));
 }
+
+#[test]
+fn xai_failure_records_supplied_headers_and_original_input() {
+    let deployment = listed("xai/grok");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"original"}],"headers":{"x-id":"supplied"}}"#).unwrap(),
+    };
+    let messages = convert(&chat.request.messages).unwrap();
+    let op = OperationRequest::Chat(Box::new(chat));
+    let prepared = XaiMistral.prepare(&op, &deployment, &catalog()).unwrap();
+    let PreparedRequest::XaiMistral(plan) = &prepared else {
+        panic!("missing xai")
+    };
+    let raw = UpstreamResponse {
+        status: 429,
+        headers: HeaderMap::new(),
+        body: b"quota".to_vec(),
+    };
+    let Err(OperationError::Provider { response }) =
+        XaiMistral.decode(&prepared, Upstream::Buffered(raw))
+    else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.body, b"quota");
+    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
+    assert_eq!(details.get("input"), Some(&messages));
+    assert_eq!(
+        details.get("original_response"),
+        Some(&convert("quota").unwrap())
+    );
+    let args: Object = convert(details.get("additional_args").unwrap()).unwrap();
+    let headers = args.get("headers").unwrap().as_object().unwrap();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers.get("x-id").unwrap(), "supplied");
+}
+
+#[test]
+fn xai_model_discovery() {
+    let op = OperationRequest::XaiMistral(XaiMistralRequest);
+    let prepared = XaiMistral
+        .prepare(&op, &listed("xai/grok"), &catalog())
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = &prepared else {
+        panic!("missing models")
+    };
+    assert_eq!(plan.chat.http.method, Method::GET);
+    assert_eq!(plan.chat.http.url.path(), "/v1/models");
+    let raw = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"data":[{"id":"grok"}]}"#.to_vec(),
+    };
+    let OperationResult::XaiMistral(XaiMistralResult::Models(names)) = XaiMistral
+        .decode(&prepared, Upstream::Buffered(raw))
+        .unwrap()
+    else {
+        panic!("missing models")
+    };
+    assert_eq!(names, ["xai/grok"]);
+    assert!(matches!(
+        XaiMistral.prepare(&op, &listed("mistral/m"), &catalog()),
+        Err(OperationError::UnavailableAdapter { .. })
+    ));
+}

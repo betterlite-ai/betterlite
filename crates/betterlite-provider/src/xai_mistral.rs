@@ -1,4 +1,6 @@
 pub mod audio;
+mod body;
+mod failure;
 mod search;
 mod target;
 mod tests;
@@ -13,14 +15,12 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::TransformRetry;
-use betterlite_core::xai_mistral::Efforts;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_openai::chat_content::{ChatContent, RefuseDownloads};
-use betterlite_openai::mistral_chat::{reply, request};
+use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
-use betterlite_openai::mistral_options;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
-use betterlite_openai::xai_chat::{params, request as grok, response};
+use betterlite_openai::xai_chat::response;
+use betterlite_openai::xai_identity::decode_xai_models;
 use betterlite_openai::xai_login::{
     listener::CallbackSettings,
     pkce::OsEntropy,
@@ -30,22 +30,34 @@ use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_prompts::arguments::json::{Json, Object as Body};
 use http::{HeaderMap, Method, header::AUTHORIZATION};
 use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io;
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Discover the configured xAI account's models.
 pub struct XaiMistralRequest;
-pub struct XaiMistralResult;
+pub enum XaiMistralResult {
+    Models(Vec<String>),
+}
 #[derive(Debug, Clone)]
 pub struct XaiMistralPrepared {
     chat: Box<PreparedChat>,
     xai: bool,
     stream: bool,
     search: Option<String>,
+    failure: Option<Arc<failure::Failure>>,
+}
+
+impl XaiMistralPrepared {
+    fn post_failure(&self, error: &OperationError) {
+        if let Some(log) = &self.failure {
+            log.post(error);
+        }
+    }
 }
 
 impl XaiMistral {
@@ -88,6 +100,9 @@ impl Adapter for XaiMistral {
             return Err(unavailable());
         }
         let resolved = target::resolve(deployment, slug)?;
+        if slug == "xai" && matches!(request, OperationRequest::XaiMistral(_)) {
+            return target::models(&resolved);
+        }
         match request.kind() {
             RequestKind::Chat(chat) => prepare_chat(chat, &resolved, model, slug, false),
             RequestKind::Stream(chat) => prepare_chat(chat, &resolved, model, slug, true),
@@ -126,7 +141,10 @@ impl Adapter for XaiMistral {
         if let Some(model) = &plan.search {
             return search::execute(&plan.chat, client, deployment, model).await;
         }
-        plan.chat.send(client, plan.stream).await
+        plan.chat
+            .send(client, plan.stream)
+            .await
+            .inspect_err(|error| plan.post_failure(error))
     }
 
     fn decode(
@@ -142,12 +160,19 @@ impl Adapter for XaiMistral {
         };
         let answer = match upstream {
             Upstream::Streaming(stream) => return Ok(OperationResult::Stream(Box::new(stream))),
-            Upstream::Buffered(raw) => success(raw)?,
+            Upstream::Buffered(raw) => {
+                success(raw).inspect_err(|error| plan.post_failure(error))?
+            }
             Upstream::Anthropic(_) => return Err(unavailable()),
         };
+        if plan.chat.http.method == Method::GET {
+            let names = decode_xai_models(answer.status, &answer.body).map_err(failed)?;
+            return Ok(OperationResult::XaiMistral(XaiMistralResult::Models(names)));
+        }
         let reply = if plan.xai {
             response::transform_response(&response::ReplyInput { body: &answer.body })
-                .map_err(failed)?
+                .map_err(failed)
+                .inspect_err(|error| plan.post_failure(error))?
                 .response
         } else {
             convert(
@@ -183,7 +208,17 @@ fn prepare_chat(
             .get("web_search_options")
             .is_some_and(|options| !options.is_null()))
     .then(|| model.replace("responses/", ""));
-    let (url, body) = payload(chat, deployment, model, search.as_deref(), stream)?;
+    let failure = if xai && search.is_none() {
+        Some(Arc::new(failure::Failure::new(chat, model)?))
+    } else {
+        None
+    };
+    let (url, body) =
+        payload(chat, deployment, model, search.as_deref(), stream).inspect_err(|error| {
+            if let Some(log) = &failure {
+                log.post(error);
+            }
+        })?;
     let http = PreparedHttp {
         method: Method::POST,
         url,
@@ -202,6 +237,7 @@ fn prepare_chat(
         xai,
         stream,
         search,
+        failure,
     }))
 }
 fn payload(
@@ -215,66 +251,10 @@ fn payload(
         let body = search::kwargs(chat, name, stream)?;
         return Ok((deployment.endpoint_for("responses"), body));
     }
-    let mut data = chat_body(chat, deployment, model)?;
+    let mut data = body::chat_body(chat, deployment, model)?;
     if stream {
         data.insert("stream".to_owned(), Json::Bool(true));
     }
     let body = serde_json::to_vec(&data).map_err(failed)?;
     Ok((deployment.endpoint.clone(), body))
-}
-
-fn chat_body(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    model: &str,
-) -> Result<Body, OperationError> {
-    let fields = chat_request_fields(&chat.request)?.params;
-    let messages = &chat.request.messages;
-    if deployment.model.starts_with("xai/") {
-        let supports = deployment
-            .regional
-            .as_deref()
-            .is_some_and(|runtime| runtime.supports_reasoning(model, "xai"));
-        let mut mapped = Body::new();
-        params::map_openai_params(model, supports, &convert(fields)?, &mut mapped)
-            .map_err(failed)?;
-        return grok::transform_request(&ChatContent {
-            model,
-            messages,
-            optional_params: &mapped,
-            provider: Some("xai"),
-            api_base: Some(&deployment.api_base),
-            global_api_base: None,
-            openai_system_messages_first: false,
-            environment: &BTreeMap::new(),
-            downloads: &RefuseDownloads,
-        })
-        .map_err(failed);
-    }
-    mistral_body(chat, deployment, model, convert(fields)?)
-}
-
-fn mistral_body(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    model: &str,
-    input: Object,
-) -> Result<Body, OperationError> {
-    let messages = &chat.request.messages;
-    let mut output = Object::new();
-    let selector = Efforts(deployment.anthropic.as_deref().map(|runtime| &runtime.map));
-    mistral_options::map_openai_params(
-        &input.into_iter().collect::<Vec<_>>(),
-        &mut output,
-        model,
-        &selector,
-        mistral_options::STANDALONE_MAX_RECURSE_DEPTH,
-    );
-    request::transform_request(&request::RequestTransform {
-        model,
-        messages,
-        optional_params: &convert(output)?,
-        downloads: &RefuseDownloads,
-    })
-    .map_err(failed)
 }
