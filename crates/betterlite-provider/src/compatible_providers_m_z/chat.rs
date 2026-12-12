@@ -28,6 +28,13 @@ mod bodies;
 mod maritalk;
 mod params;
 
+// openai_like always writes the flag, and _complete_nadir and _complete_ovhcloud pass the router's stream=False into the body.
+const STREAM_FALSE_PROVIDERS: [ProviderId; 3] = [
+    ProviderId::Maritalk,
+    ProviderId::Nadir,
+    ProviderId::Ovhcloud,
+];
+
 // The values every stage of one chat request shares; deployment is the effective one.
 struct Context<'request> {
     provider: ProviderId,
@@ -76,8 +83,10 @@ pub(super) fn prepare(
     let headers = headers(&context, explicit)?;
     let url = complete_url(&context)?;
     let mut body = bodies::transform(&context, &mapped.optional, mapped.call_drop)?;
-    // the router passes stream=false for buffered calls and openai_like always writes the flag
-    body.insert(String::from("stream"), Json::Bool(stream));
+    // the JSON chat path writes the flag only for a stream, while these handlers always carry the router's own value
+    if stream || STREAM_FALSE_PROVIDERS.contains(&provider) {
+        body.insert(String::from("stream"), Json::Bool(stream));
+    }
     flatten_extra(&mut body)?;
     prepared(&context, url, headers, &body, stream)
 }
