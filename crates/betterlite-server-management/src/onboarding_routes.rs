@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod error;
+mod file;
 mod input;
 pub mod store;
 mod tests;

@@ -102,20 +102,22 @@ pub(super) fn mint_failure(error: &OnboardingError) -> Response {
     )
 }
 
+fn missing_query() -> Response {
+    let issue = Issue {
+        kind: "missing",
+        loc: vec!["query", "invite_link"],
+        msg: "Field required",
+    };
+    let body = Detail {
+        detail: vec![issue],
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+}
+
 impl IntoResponse for OnboardingError {
     fn into_response(self) -> Response {
         match self {
-            Self::MissingQuery => {
-                let issue = Issue {
-                    kind: "missing",
-                    loc: vec!["query", "invite_link"],
-                    msg: "Field required",
-                };
-                let body = Detail {
-                    detail: vec![issue],
-                };
-                (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-            }
+            Self::MissingQuery => missing_query(),
             Self::NoMaster => denial_response(&rejection(500, "master_key", &self.to_string())),
             Self::NoDatabase => detail(
                 StatusCode::INTERNAL_SERVER_ERROR,

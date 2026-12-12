@@ -2,9 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{Query, Request, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -14,12 +13,11 @@ use betterlite_server_guardrails::assets::images::{
     AssetLogger, ResolvedImage, resolve_local_image,
 };
 use serde::{Deserialize, Serialize};
-use tokio::fs::File;
 use tokio::task::JoinSet;
-use tokio_util::io::ReaderStream;
 use tracing::dispatcher;
 
 use super::error::Detail;
+use super::file::serve;
 use super::input::Issue;
 
 #[derive(Clone)]
@@ -112,10 +110,13 @@ impl Assets {
                 .unwrap_or_default();
             Json(Logo { logo_url }).into_response()
         };
-        let image = |State(assets): State<Arc<Self>>, Query(query): Query<Image>| {
-            respond(move || assets.logo(&query))
+        let image =
+            |State(assets): State<Arc<Self>>, Query(query): Query<Image>, request: Request| {
+                respond(request, move || assets.logo(&query))
+            };
+        let favicon = |State(assets): State<Arc<Self>>, request: Request| {
+            respond(request, move || assets.icon())
         };
-        let favicon = |State(assets): State<Arc<Self>>| respond(move || assets.icon());
         Router::new()
             .route("/get_logo_url", get(url))
             .route("/get_image", get(image))
@@ -249,7 +250,7 @@ impl Assets {
     }
 }
 
-async fn respond<F>(resolve: F) -> Response
+async fn respond<F>(request: Request, resolve: F) -> Response
 where
     F: FnOnce() -> Source + Send + 'static,
 {
@@ -264,19 +265,7 @@ where
         Some(Ok(Source::Invalid(detail))) => {
             (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
         }
-        Some(Ok(Source::Local(image))) => {
-            let Ok(file) = File::open(&image.path).await else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
-            let Ok(metadata) = file.metadata().await else {
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            };
-            let headers = [
-                (header::CONTENT_TYPE, image.media_type.to_owned()),
-                (header::CONTENT_LENGTH, metadata.len().to_string()),
-            ];
-            (headers, Body::from_stream(ReaderStream::new(file))).into_response()
-        }
+        Some(Ok(Source::Local(image))) => serve(request, image).await,
         Some(Err(_)) | None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

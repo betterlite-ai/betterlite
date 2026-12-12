@@ -3,7 +3,7 @@
 mod postgres;
 
 use betterlite_config::ui_theme::UIThemeEnvironment;
-use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -477,7 +477,7 @@ fn verify<T: DeserializeOwned>(token: &SecretString) -> T {
 
 fn verify_ui(answer: &Answer, auth: &str) -> SecretString {
     let token: ReturnedUiTokenObject = verify(&answer.token);
-    let fields: BTreeMap<String, IgnoredAny> = verify(&answer.token);
+    let fields: BTreeMap<String, Box<RawValue>> = verify(&answer.token);
     assert_eq!(fields.len(), 10);
     assert!(!fields.contains_key("exp"));
     assert_eq!(token.user_id, "alice");
@@ -562,7 +562,7 @@ async fn verify_password_change(shared: &Memory) {
         *shared.calls.lock().unwrap(),
         ["screen", "commit", "revoke", "mint"]
     );
-    let stored = shared.hash.lock().unwrap().clone().unwrap();
+    let stored = shared.hash.lock().unwrap().take().unwrap();
     assert!(
         PasswordHasher::new(OsSalts, 1)
             .verify(&SecretString::from(PASSWORD), &stored)
@@ -598,19 +598,7 @@ async fn rejects_invalid_sessions(#[case] fault: &str) {
         "signature" => signed(&session, "wrong key"),
         "format" => "Bearer invalid".to_owned(),
         "scheme" => format!("Basic {}", signed(&session, MASTER)),
-        "timeless" => {
-            let claims = BTreeMap::from([
-                ("token_type", "litellm_onboarding"),
-                ("invitation_link", "invite"),
-                ("user_id", "alice"),
-            ]);
-            encode(
-                &Header::new(Algorithm::HS256),
-                &claims,
-                &EncodingKey::from_secret(MASTER.as_bytes()),
-            )
-            .unwrap()
-        }
+        "timeless" => timeless(),
         _ => signed(&session, MASTER),
     };
     let reply = app(state)
@@ -624,6 +612,20 @@ async fn rejects_invalid_sessions(#[case] fault: &str) {
     )
     .await;
     assert!(shared.calls.lock().unwrap().is_empty());
+}
+
+fn timeless() -> String {
+    let claims = BTreeMap::from([
+        ("token_type", "litellm_onboarding"),
+        ("invitation_link", "invite"),
+        ("user_id", "alice"),
+    ]);
+    encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(MASTER.as_bytes()),
+    )
+    .unwrap()
 }
 
 async fn submit(router: Router, password: &str) -> Response {
@@ -649,29 +651,26 @@ async fn policy_before_screening() {
             .login_url
             .starts_with("https://custom.test/proxy/ui/onboarding?")
     );
-    let _inner = verify_ui(&response, "Authorization");
+    let inner = verify_ui(&response, "Authorization");
+    assert!(!inner.expose_secret().is_empty());
     let weak = submit(router.clone(), "abc").await;
-    assert!(
-        proxy(
-            weak,
-            StatusCode::BAD_REQUEST,
-            "validation_error",
-            "password"
-        )
-        .await
-        .contains("policy")
-    );
+    let policy = proxy(
+        weak,
+        StatusCode::BAD_REQUEST,
+        "validation_error",
+        "password",
+    )
+    .await;
+    assert!(policy.contains("policy"));
     let breached = submit(router, PASSWORD).await;
-    assert!(
-        proxy(
-            breached,
-            StatusCode::BAD_REQUEST,
-            "validation_error",
-            "password"
-        )
-        .await
-        .contains("breaches")
-    );
+    let message = proxy(
+        breached,
+        StatusCode::BAD_REQUEST,
+        "validation_error",
+        "password",
+    )
+    .await;
+    assert!(message.contains("breaches"));
     assert_eq!(*shared.calls.lock().unwrap(), ["screen"]);
 }
 
@@ -779,6 +778,10 @@ async fn redirects(#[case] path: &str, #[case] location: &str) {
 async fn image(assets: Assets, path: &str, mime: &str, bytes: &[u8]) {
     let response = get(routes(setup(Memory::new(Failure::None)).0, assets), path).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        bytes.len().to_string()
+    );
     assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
     assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), bytes);
 }
@@ -811,6 +814,8 @@ async fn validated_files_and_defaults() {
     assets.theme.favicon_url = None;
     image(assets.clone(), "/get_favicon", "image/x-icon", b"icon").await;
     assets.theme.logo_url = Some(" ".to_owned());
+    assets.directory = Some(Path::new("").to_path_buf());
+    image(assets.clone(), dark, "image/gif", b"GIF89a-dark").await;
     assets.directory = Some(root.join("bad/cache"));
     image(assets.clone(), dark, "image/gif", b"GIF89a-dark").await;
     assets.directory = Some(root.join("cache"));
@@ -926,4 +931,58 @@ async fn empty_master_refuses_signing() {
     )
     .await;
     assert!(message.contains("Master Key not set"));
+}
+
+#[tokio::test]
+async fn file_ranges_use_detected_type() {
+    let temp = tempdir().unwrap();
+    let router = routes(
+        setup(Memory::new(Failure::None)).0,
+        custom_images(temp.path()),
+    );
+    let response = get(router.clone(), "/get_image").await;
+    assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+    assert!(response.headers().contains_key(header::LAST_MODIFIED));
+    let tag = response.headers()[header::ETAG].clone();
+    let request = Request::get("/get_image")
+        .header(header::RANGE, "bytes=2-4")
+        .header(header::IF_RANGE, tag)
+        .body(Body::empty())
+        .unwrap();
+    let partial = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.headers()[header::CONTENT_RANGE], "bytes 2-4/6");
+    assert_eq!(partial.headers()[header::CONTENT_TYPE], "image/gif");
+    assert_eq!(to_bytes(partial.into_body(), 1024).await.unwrap(), "F89");
+    let by_date = Request::get("/get_image")
+        .header(header::RANGE, "bytes=2-4")
+        .header(
+            header::IF_RANGE,
+            response.headers()[header::LAST_MODIFIED].clone(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(by_date).await.unwrap().status(),
+        StatusCode::PARTIAL_CONTENT
+    );
+    changed_range(router).await;
+}
+
+async fn changed_range(router: Router) {
+    let multipart = Request::get("/get_image")
+        .header(header::RANGE, "bytes=0-1,3-4")
+        .body(Body::empty())
+        .unwrap();
+    let rejected = router.clone().oneshot(multipart).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(rejected.headers()[header::CONTENT_RANGE], "bytes */6");
+    let changed = Request::get("/get_image")
+        .header(header::RANGE, "bytes=2-4")
+        .header(header::IF_RANGE, "old")
+        .body(Body::empty())
+        .unwrap();
+    let full = router.oneshot(changed).await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(to_bytes(full.into_body(), 1024).await.unwrap(), "GIF89a");
 }
