@@ -15,16 +15,19 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 
 use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{
-    CREATE, RESULT, SEARCH, context, gateway, post, reply, routes, send, serve, state_for,
+    CREATE, RESULT, SEARCH, assert_error, context, gateway, index_request, post, reply, routes,
+    send, serve, state_for,
 };
 use crate::api::vector_file_routes::processing::ProcessorSettings;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn modeled_create_keeps_the_explicit_provider_override() {
@@ -284,14 +287,42 @@ async fn modeled_create_uses_router_timeout_instead_of_passthrough_timeout(#[cas
 }
 
 #[rstest]
-#[case::teamless("private", r#"{"user_role":"internal_user"}"#)]
-#[case::viewer("private", r#"{"user_role":"proxy_admin_viewer"}"#)]
-#[case::scoped_admin("private", r#"{"user_role":"proxy_admin","team_id":"other"}"#)]
-#[case::alias("alias", r#"{"user_role":"internal_user","team_id":"other"}"#)]
-#[case::group("group", r#"{"user_role":"internal_user"}"#)]
-#[case::by_id("owned-id", r#"{"user_role":"internal_user","team_id":"other"}"#)]
+#[case::teamless(
+    "private",
+    r#"{"user_role":"internal_user"}"#,
+    StatusCode::TOO_MANY_REQUESTS
+)]
+#[case::viewer(
+    "private",
+    r#"{"user_role":"proxy_admin_viewer"}"#,
+    StatusCode::TOO_MANY_REQUESTS
+)]
+#[case::scoped_admin(
+    "private",
+    r#"{"user_role":"proxy_admin","team_id":"other"}"#,
+    StatusCode::BAD_REQUEST
+)]
+#[case::alias(
+    "alias",
+    r#"{"user_role":"internal_user","team_id":"other"}"#,
+    StatusCode::BAD_REQUEST
+)]
+#[case::group(
+    "group",
+    r#"{"user_role":"internal_user"}"#,
+    StatusCode::TOO_MANY_REQUESTS
+)]
+#[case::by_id(
+    "owned-id",
+    r#"{"user_role":"internal_user","team_id":"other"}"#,
+    StatusCode::BAD_REQUEST
+)]
 #[tokio::test]
-async fn foreign_team_is_excluded_before_selection(#[case] model: &str, #[case] caller: &str) {
+async fn foreign_team_is_excluded_before_selection(
+    #[case] model: &str,
+    #[case] caller: &str,
+    #[case] status: StatusCode,
+) {
     let source = "model_list:
   - model_name: private
     litellm_params: {model: openai/embedding, mock_response: forbidden}
@@ -308,8 +339,16 @@ router_settings:
     let app = routes(&state_for(&config), ProcessorSettings::default());
     let mut request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
     request.extensions_mut().insert(context(caller));
-    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
-    assert!(body.to_string().contains("no healthy deployments"));
+    let (_, body) = send(&app, request, status).await;
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        assert_error(&body, "rate_limit_error", "429", &JsonValue::Null);
+        assert!(
+            body.to_string()
+                .contains("No deployments available for selected model")
+        );
+    } else {
+        assert!(body.to_string().contains("no healthy deployments"));
+    }
 }
 
 #[rstest]
@@ -352,7 +391,7 @@ async fn admin_public_name_requires_one_team(#[case] caller: &str, #[case] statu
         "model_list:
   - model_name: first
     litellm_params: {model: openai/first, mock_response: allowed}
-    model_info: {team_id: a, team_public_model_name: shared}
+    model_info: {team_id: a, team_public_model_name: shared, id: team-a-id}
   - model_name: second
     litellm_params: {model: openai/second, api_base: 'http://127.0.0.1:1'}
     model_info: {team_id: b, team_public_model_name: shared}",
@@ -364,6 +403,13 @@ async fn admin_public_name_requires_one_team(#[case] caller: &str, #[case] statu
     let (_, body) = send(&app, request, status).await;
     if status == StatusCode::BAD_REQUEST {
         assert!(body.to_string().contains("multiple teams"));
+        let mut direct = post(SEARCH, r#"{"model":"team-a-id","query":"hello"}"#);
+        direct.extensions_mut().insert(context(caller));
+        let (_, selected) = send(&app, direct, StatusCode::OK).await;
+        assert_eq!(
+            selected.get("search_query"),
+            Some(&JsonValue::from("sample query"))
+        );
     } else {
         assert_eq!(
             body.get("search_query"),
@@ -649,4 +695,194 @@ async fn unresolved_model_keeps_the_requested_name() {
     )
     .await;
     assert!(body.to_string().contains("You passed in model=absent."));
+}
+
+#[rstest]
+#[case::search(SEARCH, r#"{"query":"hello"}"#, RESULT)]
+#[case::create("/v1/vector_stores", r#"{"name":"notes"}"#, CREATE)]
+#[tokio::test]
+async fn model_less_routes_use_the_first_team_model(
+    #[case] path: &str,
+    #[case] payload: &str,
+    #[case] result: &str,
+) {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], result),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "litellm_settings:
+  api_key: sk-global
+  api_base: http://{address}/global
+model_list:
+  - model_name: private-a
+    model_info: {{team_id: a, team_public_model_name: public-a}}
+    litellm_params: {{model: openai/embedding, api_key: sk-team, api_base: 'http://{address}/team'}}
+  - model_name: other
+    model_info: {{team_id: a}}
+    litellm_params: {{model: openai/other, api_key: sk-other, api_base: 'http://{address}/other'}}",
+        address = server.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(path, payload);
+    request
+        .extensions_mut()
+        .insert(context(r#"{"team_id":"a","user_role":"internal_user"}"#));
+    send(&app, request, StatusCode::OK).await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/team/vector_stores"));
+    assert!(wire.head.contains("sk-team"));
+    assert!(!wire.head.contains("sk-global"));
+}
+
+#[rstest]
+#[case::owner("owner", "reserved", StatusCode::OK)]
+#[case::other("other", "reserved", StatusCode::BAD_REQUEST)]
+#[case::available_sibling("other", "pool", StatusCode::OK)]
+#[tokio::test]
+async fn active_reservations_screen_vector_candidates(
+    #[case] team: &str,
+    #[case] model: &str,
+    #[case] status: StatusCode,
+) {
+    let windows = "[{start: '00:00', end: '12:00', timezone: UTC, team_ids: [owner]}, {start: '12:00', end: '00:00', timezone: UTC, team_ids: [owner]}]";
+    let source = format!(
+        "model_list:
+  - model_name: reserved
+    model_info: {{access_windows: {windows}}}
+    litellm_params: {{model: openai/embedding, mock_response: sample}}
+  - model_name: pool
+    model_info: {{access_windows: {windows}}}
+    litellm_params: {{model: openai/blocked, weight: 1, api_base: 'http://127.0.0.1:1'}}
+  - model_name: pool
+    litellm_params: {{model: openai/available, mock_response: sample}}
+router_settings:
+  default_fallbacks: [pool]"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    request.extensions_mut().insert(context(&format!(
+        r#"{{"team_id":"{team}","user_role":"internal_user"}}"#
+    )));
+    let (_, body) = send(&app, request, status).await;
+    if status == StatusCode::BAD_REQUEST {
+        assert!(
+            body.to_string()
+                .contains("Deployment reserved is reserved for another team until")
+        );
+    } else {
+        assert_eq!(
+            body.get("search_query"),
+            Some(&JsonValue::from("sample query"))
+        );
+    }
+}
+
+#[rstest]
+#[case::priority("preferred")]
+#[case::fallback("missing")]
+#[tokio::test]
+async fn priority_and_default_fallback_select_the_primary(#[case] model: &str) {
+    let source = "model_list:
+  - model_name: backup
+    litellm_params: {model: openai/backup, weight: 100, api_base: 'http://127.0.0.1:1'}
+  - model_name: primary
+    litellm_params: {model: openai/primary, mock_response: sample}
+router_settings:
+  default_fallbacks: [primary, backup]
+  routing_groups:
+    - {group_name: preferred, models: [backup, primary], routing_strategy: priority, model_priorities: {primary: 1, backup: 2}}";
+    let request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    let (_, body) = send(&gateway(source, BTreeMap::new()), request, StatusCode::OK).await;
+    assert_eq!(
+        body.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
+}
+
+#[rstest]
+#[case::implicit(r#"{"name":"notes","model":"unclassified-model"}"#)]
+#[case::explicit(r#"{"name":"notes","model":"unclassified-model","custom_llm_provider":"openai"}"#)]
+#[tokio::test]
+async fn wildcard_create_requires_a_resolvable_provider(#[case] payload: &str) {
+    let source = "model_list:
+  - model_name: '*'
+    litellm_params: {model: '*', mock_response: sample}";
+    let (_, body) = send(
+        &gateway(source, BTreeMap::new()),
+        post("/v1/vector_stores", payload),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_error(&body, "invalid_request_error", "400", &JsonValue::Null);
+    assert!(body.to_string().contains("LLM Provider NOT provided"));
+}
+
+#[tokio::test]
+async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "litellm_settings:
+  ssl_verify: false
+  api_key: sk-default
+  api_base: http://{}/default",
+        server.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    let env = BTreeMap::from([(
+        "SSL_CERT_FILE".to_owned(),
+        "/missing/vector-ca.pem".to_owned(),
+    )]);
+    let injected = shared(
+        Arc::clone(&state.executor.bundled_catalog),
+        state.shared.client.clone(),
+        env,
+    )
+    .unwrap();
+    let server_state = Arc::new(ServerState::new(
+        &config,
+        Arc::clone(&state.executor),
+        Arc::new(injected),
+    ));
+    let app = routes(&server_state, ProcessorSettings::default());
+    let caller = r#"{"user_role":"internal_user"}"#;
+    send(
+        &app,
+        index_request(Method::GET, context(caller)),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
+    request.extensions_mut().insert(context(caller));
+    send(&app, request, StatusCode::OK).await;
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .contains("/default/vector_stores/")
+    );
+    let mut verified = post(SEARCH, r#"{"query":"hello","ssl_verify":true}"#);
+    verified.extensions_mut().insert(context(caller));
+    send(&app, verified, StatusCode::INTERNAL_SERVER_ERROR).await;
 }
