@@ -189,8 +189,8 @@ fn exception(error: &AudioError) -> Box<ProxyException> {
         AudioError::Ovhcloud(source) => source.status_code,
         AudioError::Operation(_) | AudioError::Url(_) | AudioError::Unsupported => None,
     };
-    // A decode failure can carry a successful HTTP status. Like a transport failure,
-    // it becomes an APIConnectionError whose empty type renders as null.
+
+    // Decode failures below 400 map to APIConnectionError, whose empty type renders as null.
     let (status, error_type) = match provider_status {
         Some(429) => (429, "throttling_error"),
         Some(500) => (500, "internal_server_error"),
