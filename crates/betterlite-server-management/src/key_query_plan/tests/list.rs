@@ -42,6 +42,13 @@ fn entry_fields(entry: &KeyListEntry) -> BTreeMap<String, JsonData> {
     fields
 }
 
+fn entry_text(fields: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
+    match fields.get(name) {
+        Some(JsonData::String(text)) => Some(text.clone()),
+        Some(_) | None => None,
+    }
+}
+
 fn user_table(user_id: &str, email: Option<&str>, alias: Option<&str>) -> LiteLLMUserTable {
     LiteLLMUserTable {
         user_id: user_id.to_owned(),
@@ -215,61 +222,62 @@ fn dump_fallback() {
 #[test]
 fn live_entry_datetimes_take_pydantic_text() {
     let live = row(
-        r#"{"token":"k1","expires":"2020-01-01T00:00:00","created_at":"2024-01-02T03:04:05.12","updated_at":"2024-01-02T03:04:05.120000","budget_reset_at":"2024-01-02T03:04:05.123456","settings_updated_at":"2024-01-02T03:04:05","key_rotation_at":"2024-01-02T03:04:05+02:00","metadata":{"created_at":"2024-01-02T03:04:05.12"},"litellm_budget_table":{"budget_id":"b1","created_at":"2024-01-02T03:04:05.5","updated_at":"2024-01-02T03:04:05"}}"#,
+        r#"{"token":"k1","expires":"2020-01-01T00:00:00","created_at":"2024-01-02T03:04:05.12","updated_at":"2024-01-02T03:04:05.120000","budget_reset_at":"2024-01-02T03:04:05.123456","settings_updated_at":"2024-01-02T03:04:05","key_rotation_at":"2024-01-02T03:04:05+02:00"}"#,
     );
     let entry = entry_for_row(live, KeyTable::Live, true).unwrap();
     let fields = entry_fields(&entry);
     assert_eq!(
-        fields.get("expires"),
-        Some(&JsonData::String(String::from("2020-01-01T00:00:00Z")))
+        entry_text(&fields, "expires"),
+        Some(String::from("2020-01-01T00:00:00Z"))
     );
     assert_eq!(
-        fields.get("created_at"),
-        Some(&JsonData::String(String::from(
-            "2024-01-02T03:04:05.120000Z"
-        )))
+        entry_text(&fields, "created_at"),
+        Some(String::from("2024-01-02T03:04:05.120000Z"))
     );
     assert_eq!(
-        fields.get("updated_at"),
-        Some(&JsonData::String(String::from(
-            "2024-01-02T03:04:05.120000Z"
-        )))
+        entry_text(&fields, "updated_at"),
+        Some(String::from("2024-01-02T03:04:05.120000Z"))
     );
     assert_eq!(
-        fields.get("budget_reset_at"),
-        Some(&JsonData::String(String::from(
-            "2024-01-02T03:04:05.123456Z"
-        )))
+        entry_text(&fields, "budget_reset_at"),
+        Some(String::from("2024-01-02T03:04:05.123456Z"))
     );
     assert_eq!(
-        fields.get("settings_updated_at"),
-        Some(&JsonData::String(String::from("2024-01-02T03:04:05Z")))
+        entry_text(&fields, "settings_updated_at"),
+        Some(String::from("2024-01-02T03:04:05Z"))
     );
     // an offset row reads as the UTC instant prisma would have handed pydantic
     assert_eq!(
-        fields.get("key_rotation_at"),
-        Some(&JsonData::String(String::from("2024-01-02T01:04:05Z")))
+        entry_text(&fields, "key_rotation_at"),
+        Some(String::from("2024-01-02T01:04:05Z"))
     );
+}
+
+#[test]
+fn entry_nested_datetimes_take_pydantic_text() {
+    let live = row(
+        r#"{"token":"k1","metadata":{"created_at":"2024-01-02T03:04:05.12"},"litellm_budget_table":{"budget_id":"b1","created_at":"2024-01-02T03:04:05.5","updated_at":"2024-01-02T03:04:05"}}"#,
+    );
+    let entry = entry_for_row(live, KeyTable::Live, true).unwrap();
+    let fields = entry_fields(&entry);
     let Some(JsonData::Object(budget)) = fields.get("litellm_budget_table") else {
         panic!("the budget table passes through as an object");
     };
     assert_eq!(
-        budget.get("created_at"),
-        Some(&JsonData::String(String::from(
-            "2024-01-02T03:04:05.500000Z"
-        )))
+        entry_text(budget, "created_at"),
+        Some(String::from("2024-01-02T03:04:05.500000Z"))
     );
     assert_eq!(
-        budget.get("updated_at"),
-        Some(&JsonData::String(String::from("2024-01-02T03:04:05Z")))
+        entry_text(budget, "updated_at"),
+        Some(String::from("2024-01-02T03:04:05Z"))
     );
     // a caller's metadata is opaque, so a key named like a column keeps its own text
     let Some(JsonData::Object(metadata)) = fields.get("metadata") else {
         panic!("the key metadata passes through as an object");
     };
     assert_eq!(
-        metadata.get("created_at"),
-        Some(&JsonData::String(String::from("2024-01-02T03:04:05.12")))
+        entry_text(metadata, "created_at"),
+        Some(String::from("2024-01-02T03:04:05.12"))
     );
 }
 
