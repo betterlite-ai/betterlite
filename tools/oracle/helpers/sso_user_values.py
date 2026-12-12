@@ -13,6 +13,7 @@ from litellm.proxy.management_endpoints.ui_sso import (
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 
+
 class IdentityInput(TypedDict):
     kind: Literal["custom", "plain"]
     id: str | None
