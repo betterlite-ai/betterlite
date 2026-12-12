@@ -1,0 +1,6 @@
+task: B1614
+deviations:
+  - what: A new successful CLI callback clears any earlier browser confirmation on the same login.
+    why: LiteLLM replaces the identity and browser token but leaves user_code_verified unchanged. A poll could then mint for the replacement identity before its browser confirmed the code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2359-L2371
+kept_bugs: []

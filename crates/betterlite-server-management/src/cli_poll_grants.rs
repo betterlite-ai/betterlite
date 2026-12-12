@@ -2,7 +2,8 @@ mod tests;
 
 use crate::cli_login_flow::cache::{DeleteError, Stores};
 use crate::cli_login_flow::error::LoginError;
-use crate::cli_team_grants::selection::selected_cached_cli_sso_team_detail;
+// ast-grep-ignore: no-long-names - B10114 exposes the selector under its LiteLLM name.
+use crate::cli_team_grants::selection::selected_cached_cli_sso_team_detail as cached_grant;
 use crate::sso_login_entry::response::detail;
 use crate::sso_login_entry::state::SharedEntropy;
 use axum::extract::{Query, RawPathParams, State};
@@ -120,7 +121,6 @@ enum Reply<'session> {
     Ready {
         user_id: &'session str,
         teams: &'session [String],
-        team_details: Option<JsonValue>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         attribution_metadata: BTreeMap<String, JsonData>,
         #[serde(flatten)]
@@ -133,9 +133,11 @@ enum Reply<'session> {
 enum Outcome<'session> {
     Choose {
         requires_team_selection: bool,
+        team_details: JsonValue,
     },
     Issued {
         key: &'session str,
+        team_details: Option<JsonValue>,
         team_id: Option<&'session str>,
     },
 }
@@ -196,7 +198,7 @@ impl Poll {
         data: Extra,
         requested: Option<&str>,
     ) -> Result<Response, PollError> {
-        let mut details = data
+        let details = data
             .get("team_details")
             .map(serde_json::to_value)
             .transpose()?;
@@ -205,12 +207,10 @@ impl Poll {
         let attribution_metadata = poll_attribution_metadata(&serde_json::from_value(document)?);
         let token;
         let outcome = match (requested, user.teams.as_slice()) {
-            (None, [_, _, ..]) => {
-                details = Some(selection_details(details, &user.teams)?);
-                Outcome::Choose {
-                    requires_team_selection: true,
-                }
-            }
+            (None, [_, _, ..]) => Outcome::Choose {
+                requires_team_selection: true,
+                team_details: selection_details(details, &user.teams)?,
+            },
             (Some(team), teams) if !teams.iter().any(|member| member == team) => {
                 return Err(PollError::Membership);
             }
@@ -220,6 +220,7 @@ impl Poll {
                 self.stores.delete(id).await?;
                 Outcome::Issued {
                     key: token.expose_secret(),
+                    team_details: details,
                     team_id,
                 }
             }
@@ -227,7 +228,6 @@ impl Poll {
         Ok(Json(Reply::Ready {
             user_id: &user.user_id,
             teams: &user.teams,
-            team_details: details,
             attribution_metadata,
             outcome,
         })
@@ -240,8 +240,7 @@ impl Poll {
         details: Option<&JsonValue>,
         team_id: Option<&str>,
     ) -> Result<SecretString, PollError> {
-        let grant =
-            selected_cached_cli_sso_team_detail(details, team_id).ok_or(PollError::Grants)?;
+        let grant = cached_grant(details, team_id).ok_or(PollError::Grants)?;
         let session = CliSession {
             team_id: grant.team_id,
             team_alias: grant.team_alias,

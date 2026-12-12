@@ -6,7 +6,8 @@ mod providers;
 use self::ports::{Database, database};
 use self::providers::{Ports, endpoint, provider, providers};
 use super::error::CallbackError;
-use super::{Services, routes};
+use super::{Services, cli::Completion, routes};
+use crate::cli_login_flow::{Login, cache::Local, decode_cli_flow};
 use crate::password_login::error::{LoginError, rejection};
 use crate::sso_browser_session::SessionError;
 use crate::sso_return_targets::SsoReturnTargetError;
@@ -16,12 +17,15 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::agent_identity::error::AgentIdentityError;
 use betterlite_auth::sso_types::identity::{LoginMethod, ReturnedUiTokenObject};
+use betterlite_config::cli_attribution::cli_claim_map;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::jwt_settings::records::{RoleMap, UserRole};
+use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::sso_assertion_rows::{AssertionRows as _, PostgresAssertionRows};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_models::decisions::Extra;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use clap::Parser;
@@ -60,9 +64,17 @@ fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
         litellm_role: UserRole::InternalUser,
     }]);
     jwt.rbac.roles_jwt_field = Some("roles".to_owned());
+    let providers = Arc::new(providers(&config, env));
+    let local = Arc::new(Local::new(Arc::new(|| 0.0_f64)).unwrap());
+    let general = SettingsStore::from(Section::GeneralSettings);
+    let login = Login::load(&providers.login, &config, &general, Some(&local)).unwrap();
     Services {
+        cli: Completion {
+            login,
+            claim_map: cli_claim_map(env),
+        },
         dashboard: database(&config, env),
-        providers: Arc::new(providers(&config, env)),
+        providers,
         config: Arc::new(config),
     }
 }
@@ -297,8 +309,8 @@ async fn cli_only_after_exchange(#[case] state: &str) {
     let response = get(Some(&service), &query, "litellm_cp_return_to=/go").await;
     check_detail(
         response,
-        StatusCode::NOT_IMPLEMENTED,
-        "the CLI SSO login is not installed",
+        StatusCode::BAD_REQUEST,
+        "Invalid CLI login session id",
     )
     .await;
     idp.token.finish().unwrap();
@@ -557,4 +569,84 @@ async fn enrollment_failure_status() {
         "unavailable",
     )
     .await;
+}
+
+const CLI_ID: &str = "cli-SSOLogin1234";
+const CLI_QUERY: &str = "state=litellm-session-token:cli-SSOLogin1234&code=ok";
+
+async fn cli_service(source: &str, env: &BTreeMap<String, String>) -> TestServices {
+    let mut service = services(source, env);
+    service.dashboard.assertions.rows = Some(PostgresAssertionRows {
+        store: PostgresStore { pool: None },
+    });
+    let record =
+        decode_cli_flow(br#"{"poll_secret_hash":"cached","user_code_hash":"verify"}"#).unwrap();
+    service
+        .cli
+        .login
+        .stores
+        .save(CLI_ID, &record)
+        .await
+        .unwrap();
+    service
+}
+
+#[tokio::test]
+async fn cli_restricted_group_denial() {
+    let idp = provider("GENERIC", OPAQUE);
+    let service = Arc::new(cli_service(&GROUP.replace("staff", "other"), &idp.env).await);
+    check_error(
+        get(Some(&service), CLI_QUERY, "").await,
+        StatusCode::FORBIDDEN,
+        "restricted_sso_group",
+    )
+    .await;
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+    assert!(
+        !service
+            .cli
+            .login
+            .stores
+            .load(CLI_ID)
+            .await
+            .unwrap()
+            .sso_complete
+    );
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+}
+
+#[tokio::test]
+async fn cli_preserves_claims_and_hashes() {
+    let idp = provider("GENERIC", OPAQUE);
+    let service = Arc::new(cli_service(GROUP, &idp.env).await);
+    let response = get(Some(&service), CLI_QUERY, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = String::from_utf8(
+        to_bytes(response.into_body(), 16_384)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(page.contains("Enter the verification code"));
+    let record = service.cli.login.stores.load(CLI_ID).await.unwrap();
+    assert!(record.sso_complete);
+    assert!(!record.user_code_verified);
+    assert_eq!(record.poll_secret_hash, "cached");
+    assert_eq!(record.user_code_hash.as_deref(), Some("verify"));
+    let hash = record.browser_complete_token_hash.unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(!page.contains(&hash));
+    let expected = r#"{"user_id":"local","user_email":"user@example.org","user_role":"internal_user_viewer","models":[],"teams":[],"team_details":[],"attribution_metadata":{}}"#;
+    assert_eq!(
+        record.session_data.unwrap(),
+        serde_json::from_str::<Extra>(expected).unwrap()
+    );
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        ["oidc", "profile", "ops", "staff"]
+    );
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
 }

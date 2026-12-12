@@ -58,7 +58,7 @@ impl CustomSso {
         Ok(Some(Self(hook)))
     }
 
-    pub(super) async fn call(
+    pub(crate) async fn call(
         &self,
         result: ProviderResult<'_>,
     ) -> Result<Option<SsoUserDefinedValues>, HookError> {

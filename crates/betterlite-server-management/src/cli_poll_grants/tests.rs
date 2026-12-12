@@ -360,3 +360,6 @@ fn check_selected(claims: &TypedValue) {
         serde_json::from_str::<JsonData>(r#"{"fast":"alpha"}"#).unwrap()
     );
 }
+
+mod browser;
+mod redis;
