@@ -132,16 +132,43 @@ async fn redirect(
     provider: LoginProvider,
     target: RedirectTarget<'_>,
 ) -> Result<Response, Box<Response>> {
-    let RedirectTarget {
-        url: redirect_url,
-        secure,
-        cli_state,
-    } = target;
-    match provider {
-        LoginProvider::Google => google(state, redirect_url, cli_state).await,
-        LoginProvider::Microsoft => microsoft(state, redirect_url, cli_state),
-        LoginProvider::Generic => generic(state, redirect_url, secure, cli_state).await,
-    }
+    let (client, discovery) = match provider {
+        LoginProvider::Google => {
+            let client = google_client(state, target.url)?;
+            let url = state
+                .google
+                .discovery_url
+                .as_deref()
+                .unwrap_or(GOOGLE_DISCOVERY_URL);
+            let source = DiscoverySource::WellKnown(url.to_owned());
+            let discovery = fetch_discovery(&client, &state.transport, &source)
+                .await
+                .map_err(|error| {
+                    Box::new(response::oauth_shape(error.response(), &error.to_string()))
+                })?;
+            (client, discovery)
+        }
+        LoginProvider::Microsoft => {
+            let settings = &state.settings;
+            let id = settings
+                .providers
+                .microsoft_client_id
+                .as_deref()
+                .unwrap_or_default();
+            let client =
+                microsoft_sso_client(&settings.microsoft, id, target.url).map_err(|error| {
+                    Box::new(response::oauth_shape(error.response(), &error.to_string()))
+                })?;
+            (client.oauth, client.discovery)
+        }
+        LoginProvider::Generic => return generic(state, target).await,
+    };
+    authorization_redirect(
+        &client,
+        &discovery.authorization_endpoint,
+        &state.entropy,
+        target.cli_state,
+    )
 }
 
 // CLI and browser logins must use the same registered callback URL.
@@ -152,11 +179,10 @@ fn callback_url(state: &SsoLoginEntryState, request: &Request) -> String {
     get_redirect_url_for_sso(proxy_base_url, &base, &root_path, SSO_CALLBACK_ROUTE, None)
 }
 
-async fn google(
+fn google_client(
     state: &SsoLoginEntryState,
     redirect_url: &str,
-    cli_state: Option<&str>,
-) -> Result<Response, Box<Response>> {
+) -> Result<OAuthClient, Box<Response>> {
     let Some(client_secret) = state.settings.google.client_secret.clone() else {
         let error = GoogleSsoError::MissingClientSecret;
         return Err(Box::new(response::oauth_shape(
@@ -164,7 +190,7 @@ async fn google(
             &error.to_string(),
         )));
     };
-    let client = OAuthClient {
+    Ok(OAuthClient {
         client_id: state
             .settings
             .providers
@@ -176,54 +202,12 @@ async fn google(
         scopes: GOOGLE_SCOPES.iter().copied().map(str::to_owned).collect(),
         allow_insecure_http: state.google.allow_insecure_http,
         additional_headers: HeaderMap::new(),
-    };
-    let discovery_url = state
-        .google
-        .discovery_url
-        .clone()
-        .unwrap_or_else(|| GOOGLE_DISCOVERY_URL.to_owned());
-    let discovery = fetch_discovery(
-        &client,
-        &state.transport,
-        &DiscoverySource::WellKnown(discovery_url),
-    )
-    .await
-    .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
-    authorization_redirect(
-        &client,
-        &discovery.authorization_endpoint,
-        &state.entropy,
-        cli_state,
-    )
-}
-
-// CustomMicrosoftSSO with the tenant microsoft_sso_client resolves to common when MICROSOFT_TENANT is absent
-fn microsoft(
-    state: &SsoLoginEntryState,
-    redirect_url: &str,
-    cli_state: Option<&str>,
-) -> Result<Response, Box<Response>> {
-    let client_id = state
-        .settings
-        .providers
-        .microsoft_client_id
-        .clone()
-        .unwrap_or_default();
-    let client = microsoft_sso_client(&state.settings.microsoft, &client_id, redirect_url)
-        .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
-    authorization_redirect(
-        &client.oauth,
-        &client.discovery.authorization_endpoint,
-        &state.entropy,
-        cli_state,
-    )
+    })
 }
 
 async fn generic(
     state: &SsoLoginEntryState,
-    redirect_url: &str,
-    secure: bool,
-    cli_state: Option<&str>,
+    target: RedirectTarget<'_>,
 ) -> Result<Response, Box<Response>> {
     let settings = &state.settings;
     let generic = generic_sso_settings(&settings.mappings)
@@ -235,13 +219,13 @@ async fn generic(
             .clone()
             .unwrap_or_default(),
         client_secret: generic.client_secret,
-        redirect_uri: Some(redirect_url.to_owned()),
+        redirect_uri: Some(target.url.to_owned()),
         scopes: generic.scope,
         // SSOProvider(..., allow_insecure_http=True), so its sso_state cookie is never Secure
         allow_insecure_http: true,
         additional_headers: HeaderMap::new(),
     };
-    let redirect = generic_sso_redirect_params(cli_state, &settings.pkce, &state.entropy)
+    let redirect = generic_sso_redirect_params(target.cli_state, &settings.pkce, &state.entropy)
         .map_err(|_error| Box::new(internal_error()))?;
     let mut cookies = vec![state_cookie(
         SSO_STATE_COOKIE,
@@ -254,7 +238,7 @@ async fn generic(
         &generic.authorization_endpoint,
         &redirect.params.state,
     )?;
-    if let Some(cookie) = bind_pkce(state, &redirect, &mut location, secure).await? {
+    if let Some(cookie) = bind_pkce(state, &redirect, &mut location, target.secure).await? {
         cookies.push(cookie);
     }
     Ok(response::redirect(location.as_str(), &cookies))
