@@ -1,6 +1,6 @@
 import asyncio
-from logging import WARNING, Handler, LogRecord, Logger, getLogger
-from typing import Final, Literal, NotRequired, TypedDict
+from logging import WARNING, Handler, Logger, LogRecord, getLogger
+from typing import Final, Literal, NotRequired, TypeAlias, TypedDict
 
 from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException
 from litellm.proxy.auth import handle_jwt
@@ -12,6 +12,7 @@ from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
 JsonRow = dict[str, JsonValue]
+LookupArgument: TypeAlias = str | bool | None | Span | PrismaClient | UserApiKeyCache | ProxyLogging
 
 # LiteLLM's verbose_proxy_logger writes to the logger named "LiteLLM Proxy"
 PROXY_LOGGER: Final = "LiteLLM Proxy"
@@ -83,20 +84,9 @@ class Resolve:
             user_allowed_email_domain=settings.get("user_allowed_email_domain"),
         )
 
-    async def absent_user(  # noqa: FBT001, PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2616-L2626
-        self,
-        user_id: str | None,
-        prisma_client: PrismaClient | None,
-        user_api_key_cache: UserApiKeyCache,
-        user_id_upsert: bool,
-        parent_otel_span: Span | None = None,
-        proxy_logging_obj: ProxyLogging | None = None,
-        sso_user_id: str | None = None,
-        user_email: str | None = None,
-        check_db_only: bool | None = None,
+    async def absent_user(
+        self, user_id: str | None, *_args: LookupArgument, **_kwargs: LookupArgument
     ) -> LiteLLM_UserTable | None:
-        del prisma_client, user_api_key_cache, user_id_upsert, parent_otel_span
-        del proxy_logging_obj, sso_user_id, user_email, check_db_only
         if user_id is not None:
             self.events.append("identity")
         return None
