@@ -725,7 +725,7 @@ async fn structured_credential_fields_reach_the_provider() {
     )
     .unwrap();
     let config = format!(
-        "credential_list:\n  - credential_name: stored\n    credential_info: {{}}\n    credential_values: {{max_num_results: 3}}\nvector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_a\n      custom_llm_provider: openai\n      api_base: http://{}/registered\n      litellm_credential_name: stored",
+        "credential_list:\n  - credential_name: stored\n    credential_info: {{}}\n    credential_values: {{max_num_results: 3, request_timeout: 30, extra_headers: {{x-store: notes}}}}\nvector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_a\n      custom_llm_provider: openai\n      api_base: http://{}/registered\n      litellm_credential_name: stored",
         server.address
     );
     let (_, body) = send(
