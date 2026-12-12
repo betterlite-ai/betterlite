@@ -19,12 +19,6 @@ impl<'identity> SsoUserIdentity<'identity> {
         }
     }
 
-    #[must_use]
-    pub fn provider(self) -> Option<&'identity str> {
-        let identity = self.openid()?;
-        identity.provider.as_deref()
-    }
-
     // only a CustomOpenID carries the teams litellm computed for this SSO login
     #[must_use]
     pub fn team_ids(self) -> &'identity [String] {

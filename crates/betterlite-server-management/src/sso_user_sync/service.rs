@@ -103,14 +103,13 @@ impl SsoSync<'_> {
             defaults = ?self.settings.default_internal_user_params,
             "user_info"
         );
-        let info = self
-            .upsert_user(
-                run,
-                identity,
-                email.as_deref(),
-                SsoUserInfo { user, values },
-            )
-            .await;
+        let info = match user {
+            Some(stored) => {
+                self.update_user(identity, email.as_deref(), stored, values)
+                    .await
+            }
+            None => self.insert_user(run, identity, values).await,
+        };
         add_user_to_sso_teams(self.team_adder, identity, info.user.as_ref()).await;
         info
     }
@@ -138,21 +137,14 @@ impl SsoSync<'_> {
         user
     }
 
-    // upsert_sso_user: an existing row is updated and returned unchanged, and a missing row goes through insert_sso_user.
-    pub async fn upsert_user<Effects>(
+    // upsert_sso_user's existing-row branch: B733 writes the update, and the stored row is returned as it was.
+    async fn update_user(
         &self,
-        run: &CreateRun<'_, Effects>,
         identity: SsoUserIdentity<'_>,
         user_email: Option<&str>,
-        info: SsoUserInfo,
-    ) -> SsoUserInfo
-    where
-        Effects: CreateEffects,
-    {
-        let SsoUserInfo { user, values } = info;
-        let Some(stored) = user else {
-            return self.insert_user(run, identity, values).await;
-        };
+        stored: LiteLLMUserTable,
+        values: Option<SsoUserDefinedValues>,
+    ) -> SsoUserInfo {
         let data = build_sso_user_update_data(identity, user_email, stored.user_alias.as_deref());
         if let Err(error) = self.writes.write_update(&stored.user_id, &data).await {
             tracing::error!("Error upserting SSO user into LiteLLM DB: {error}");

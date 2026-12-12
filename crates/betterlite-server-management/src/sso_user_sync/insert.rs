@@ -168,7 +168,11 @@ fn new_user_request(
     values: &SsoUserDefinedValues,
     role: UserRole,
 ) -> NewUserRequest {
-    let mut base = request_base(&values.user_id, identity.provider());
+    let provider = match identity.openid() {
+        Some(openid) => openid.provider.as_deref(),
+        None => None,
+    };
+    let mut base = request_base(&values.user_id, provider);
     base.budget_duration = values.budget_duration.clone().map(Some);
     NewUserRequest {
         base,
@@ -208,7 +212,10 @@ fn request_base(user_id: &str, provider: Option<&str>) -> GenerateRequestBase {
         team_id: None,
         agent_id: None,
         max_parallel_requests: None,
-        metadata: Some(Some(auth_metadata(provider))),
+        metadata: Some(Some(Payload(BTreeMap::from([(
+            String::from("auth_provider"),
+            provider.map_or(JsonData::Null, |text| JsonData::String(text.to_owned())),
+        )])))),
         tpm_limit: None,
         rpm_limit: None,
         budget_duration: None,
@@ -229,12 +236,6 @@ fn request_base(user_id: &str, provider: Option<&str>) -> GenerateRequestBase {
         aliases: None,
         object_permission: None,
     }
-}
-
-// new_user_request.metadata = {"auth_provider": result_openid.provider}, null when the identity has no provider.
-fn auth_metadata(provider: Option<&str>) -> Payload {
-    let value = provider.map_or(JsonData::Null, |text| JsonData::String(text.to_owned()));
-    Payload(BTreeMap::from([(String::from("auth_provider"), value)]))
 }
 
 fn created_user(fields: &Fields) -> Result<LiteLLMUserTable, serde_json::Error> {
