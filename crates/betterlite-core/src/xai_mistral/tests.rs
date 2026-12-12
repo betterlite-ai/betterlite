@@ -2,8 +2,13 @@
 use rstest::rstest;
 mod edges;
 use super::fim::fim_target;
+use super::native::hooks::{xai_connection, xai_session};
+use super::native::native;
+use super::oauth::xai_chat_target;
+use super::resources::{read_resource, xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
+use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use secrecy::ExposeSecret as _;
 
 #[test]
@@ -104,17 +109,22 @@ use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _
 use crate::api::responses_create_http::config::{CreateConfig, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
-use crate::api::responses_routes::configs::ResponsesConfigs;
+use crate::api::responses_routes::configs::{ResponsesConfigs, ResponsesProviderConfig};
 use crate::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::api::batch_records::WireDecodeLimits;
 use std::collections::BTreeMap;
 
-#[tokio::test]
-async fn native_responses_use_xai_settings() {
+fn proxied_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+fn xai_responses_fixture() -> (BTreeMap<String, String>, Config, ProxiedClient) {
     let env = BTreeMap::from([
         ("XAI_API_KEY".to_owned(), "key".to_owned()),
         (
@@ -127,8 +137,27 @@ async fn native_responses_use_xai_settings() {
     }
     .load("{}")
     .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    (env, config, proxied_client())
+}
+
+fn responses_provider<'env>(
+    lookup: &ResponsesConfigs<'env>,
+    model: &str,
+    provider: &str,
+) -> ResponsesProviderConfig<'env> {
+    lookup
+        .create_config(&ConfigRequest {
+            model,
+            provider,
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn native_responses_use_xai_settings() {
+    let (env, config, client) = xai_responses_fixture();
     let runtime = SubscriptionRuntime::new(&config, &client);
     let lookup = ResponsesConfigs {
         environment: &env,
@@ -142,31 +171,6 @@ async fn native_responses_use_xai_settings() {
             .unwrap()
             .encrypted_agent_messages
     );
-    let provider = lookup
-        .create_config(&ConfigRequest {
-            model: "grok",
-            provider: "xai",
-            api_base: None,
-            model_info: &JsonValue::Null,
-        })
-        .unwrap();
-    assert_eq!(provider.name(), "xai");
-    let other = lookup
-        .create_config(&ConfigRequest {
-            model: "gpt",
-            provider: "openai",
-            api_base: None,
-            model_info: &JsonValue::Null,
-        })
-        .unwrap();
-    assert_eq!(other.name(), "openai");
-    let ordinary = other
-        .validate_environment(Headers::new(), "gpt", &CreateParams::default())
-        .await
-        .unwrap();
-    assert_eq!(ordinary.get("Authorization").unwrap(), "Bearer None");
-    assert_eq!(reported_cost(&other), None);
-    assert_eq!(reported_cost(&provider).as_deref(), Some("1.25"));
     assert!(
         lookup
             .responses_api_config("gpt", "openai", None)
@@ -178,6 +182,33 @@ async fn native_responses_use_xai_settings() {
             .responses_api_config("none", "unknown", None)
             .is_none()
     );
+    let xai = responses_provider(&lookup, "grok", "xai");
+    let openai = responses_provider(&lookup, "gpt", "openai");
+    assert_eq!(xai.name(), "xai");
+    assert_eq!(openai.name(), "openai");
+    let ordinary = openai
+        .validate_environment(Headers::new(), "gpt", &CreateParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        ordinary.get("Authorization").map(String::as_str),
+        Some("Bearer None")
+    );
+    assert_eq!(reported_cost(&openai), None);
+    assert_eq!(reported_cost(&xai).as_deref(), Some("1.25"));
+}
+
+#[tokio::test]
+async fn native_responses_use_the_xai_base_and_key() {
+    let (env, config, client) = xai_responses_fixture();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    let provider = responses_provider(&lookup, "grok", "xai");
     let params = CreateParams::default();
     assert_eq!(
         provider.complete_url(&params).await.unwrap(),
@@ -187,7 +218,10 @@ async fn native_responses_use_xai_settings() {
         .validate_environment(Headers::new(), "grok", &params)
         .await
         .unwrap();
-    assert_eq!(headers.get("Authorization").unwrap(), "Bearer key");
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer key")
+    );
     let explicit = CreateParams {
         api_key: Some(SecretString::from("direct")),
         api_base: None,
@@ -198,25 +232,47 @@ async fn native_responses_use_xai_settings() {
         .validate_environment(Headers::new(), "grok", &explicit)
         .await
         .unwrap();
-    assert_eq!(selected.get("Authorization").unwrap(), "Bearer direct");
-    let empty = BTreeMap::<String, String>::new();
-    let no_key = ResponsesConfigs {
-        environment: &empty,
-        ..lookup
+    assert_eq!(
+        selected.get("Authorization").map(String::as_str),
+        Some("Bearer direct")
+    );
+}
+
+#[tokio::test]
+async fn xai_responses_require_an_api_key() {
+    let env = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let client = proxied_client();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
     };
-    let missing = no_key
-        .create_config(&ConfigRequest {
-            model: "grok",
-            provider: "xai",
-            api_base: None,
-            model_info: &JsonValue::Null,
-        })
-        .unwrap();
-    let failure = missing
-        .validate_environment(Headers::new(), "grok", &params)
+    let provider = responses_provider(&lookup, "grok", "xai");
+    let failure = provider
+        .validate_environment(Headers::new(), "grok", &CreateParams::default())
         .await
         .unwrap_err();
     assert!(failure.to_string().contains("XAI API key is required"));
+}
+
+#[test]
+fn xai_responses_map_search_tools() {
+    let (env, config, client) = xai_responses_fixture();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    let provider = responses_provider(&lookup, "grok", "xai");
     let input = serde_json::from_str(
         r#"{"metadata":{"x":"y"},"tools":[{"type":"web_search","search_context_size":"low"}]}"#,
     )
@@ -243,17 +299,25 @@ fn normalizes_one_connection_and_closes_at_the_cache_bound() {
     let dispatch = gateway("xai");
     let mut session = XaiRealtimeNormalizer::default();
     let ping = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
-    assert_eq!(dispatch.xai_event("id", &mut session, ping).unwrap(), None);
+    assert_eq!(
+        xai_event(&dispatch, "id", &mut session, ping).unwrap(),
+        None
+    );
     let mut insert = |id: usize| {
         let wire = format!(
             r#"{{"type":"response.content_part.added","item_id":"i{id}","part":{{"type":"text"}}}}"#
         );
-        dispatch.xai_event("id", &mut session, serde_json::from_str(&wire).unwrap())
+        xai_event(
+            &dispatch,
+            "id",
+            &mut session,
+            serde_json::from_str(&wire).unwrap(),
+        )
     };
     assert!((0..4096_usize).all(|id| insert(id).unwrap().is_some()));
     assert!(matches!(insert(4096), Err(NativeError::Close(1009))));
     assert!(matches!(
-        gateway("mistral").xai_event("id", &mut session, Json::Null),
+        xai_event(&gateway("mistral"), "id", &mut session, Json::Null),
         Err(NativeError::Unsupported)
     ));
 }
@@ -278,8 +342,7 @@ async fn native_file_batch_and_model_plans(
     #[case] read: Read<'static>,
     #[case] path: &str,
 ) {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let client = proxied_client();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -298,8 +361,7 @@ async fn native_file_batch_and_model_plans(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let response = dispatch
-        .read_resource("id", read, &config, &client)
+    let response = read_resource(&dispatch, "id", read, &config, &client)
         .await
         .unwrap();
     assert_eq!(response.status, 200);
@@ -309,29 +371,34 @@ async fn native_file_batch_and_model_plans(
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(&format!("GET {path} ")));
     assert!(matches!(
-        gateway("mistral")
-            .read_resource("id", Read::Models, &config, &client)
-            .await,
+        read_resource(&gateway("mistral"), "id", Read::Models, &config, &client).await,
         Err(NativeError::Unsupported)
     ));
 }
 
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_prompts::factory::hub::{Hub, builtin_entries};
 use std::sync::Mutex;
 
+fn fim_prompts() -> PromptFactory {
+    PromptFactory {
+        cache: Mutex::new(builtin_entries()),
+        hub: Hub::Unreachable,
+    }
+}
+
+fn fim_server(status: &str, headers: &[(&str, &str)], wire: &str) -> (Serving, String) {
+    let server = serve(reply(status, headers, wire), Duration::ZERO).unwrap();
+    let url = format!("http://{}/fill", server.address);
+    (server, url)
+}
+
 #[tokio::test]
 async fn fim_sends_the_resolved_target_and_suffix() {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let wire = r#"{"id":"cmpl-fixed","created":42,"choices":[{"index":0,"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], wire),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let url = format!("http://{}/fill", server.address);
+    let (server, url) = fim_server("200 OK", &[("content-type", "application/json")], wire);
     let mut target = deployment("id", Duration::from_secs(8));
     target.api_base = url;
     let input=CompletionRequest::parse(br#"{"model":"fim","prompt":"before","suffix":"after","seed":84,"max_completion_tokens":23}"#).unwrap();
@@ -339,15 +406,11 @@ async fn fim_sends_the_resolved_target_and_suffix() {
         deployment: target,
         request: &input,
     };
-    let prompts = PromptFactory {
-        cache: Mutex::new(builtin_entries()),
-        hub: Hub::Unreachable,
-    };
     let answer = fim(
         &call,
         "codestral-latest",
-        client,
-        &prompts,
+        proxied_client(),
+        &fim_prompts(),
         &Settings::default(),
     )
     .await
@@ -375,32 +438,28 @@ async fn fim_sends_the_resolved_target_and_suffix() {
 
 #[tokio::test]
 async fn fim_stream_skips_non_records_and_keeps_delta() {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let event = r#"data: {"id":"fixed","model":"codestral","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
     let wire = format!(": ping\n\n{event}\n\ndata: [DONE]\n\n");
-    let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &wire),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let (server, url) = fim_server("200 OK", &[("content-type", "text/event-stream")], &wire);
     let mut target = deployment("id", Duration::from_secs(8));
-    target.api_base = format!("http://{}/fill", server.address);
+    target.api_base = url;
     let input =
         CompletionRequest::parse(br#"{"prompt":"before","stream":true,"suffix":"after"}"#).unwrap();
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
     };
-    let prompts = PromptFactory {
-        cache: Mutex::new(builtin_entries()),
-        hub: Hub::Unreachable,
-    };
-    let stream = fim(&call, "codestral", client, &prompts, &Settings::default())
-        .await
-        .unwrap()
-        .streamed()
-        .unwrap();
+    let stream = fim(
+        &call,
+        "codestral",
+        proxied_client(),
+        &fim_prompts(),
+        &Settings::default(),
+    )
+    .await
+    .unwrap()
+    .streamed()
+    .unwrap();
     let chunks: Vec<_> = stream.body.try_collect().await.unwrap();
     assert_eq!(chunks.len(), 1);
     let text = serde_json::to_string(&chunks).unwrap();
@@ -418,21 +477,23 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
 #[case::rate_limit(429, "429 Too Many Requests")]
 #[tokio::test]
 async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let input = CompletionRequest::parse(br#"{"prompt":"before"}"#).unwrap();
-    let prompts = PromptFactory {
-        cache: Mutex::new(builtin_entries()),
-        hub: Hub::Unreachable,
-    };
-    let server = serve(reply(line, &[], "provider failure"), Duration::ZERO).unwrap();
+    let (server, url) = fim_server(line, &[], "provider failure");
     let mut target = deployment("id", Duration::from_secs(8));
-    target.api_base = format!("http://{}/fill", server.address);
+    target.api_base = url;
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
     };
-    let Err(error) = fim(&call, "codestral", client, &prompts, &Settings::default()).await else {
+    let Err(error) = fim(
+        &call,
+        "codestral",
+        proxied_client(),
+        &fim_prompts(),
+        &Settings::default(),
+    )
+    .await
+    else {
         panic!("expected a rejection")
     };
     assert_eq!(error.status, status);
@@ -443,8 +504,7 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
 
 #[tokio::test]
 async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let client = proxied_client();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -456,11 +516,11 @@ async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
         max_event_bytes: 64,
     };
     assert!(matches!(
-        gateway("mistral").xai_batches("id", &config, client.clone(), limits),
+        xai_batches(&gateway("mistral"), "id", &config, client.clone(), limits),
         Err(NativeError::Unsupported)
     ));
     let dispatch = gateway("xai");
-    let (service, context) = dispatch.xai_batches("id", &config, client, limits).unwrap();
+    let (service, context) = xai_batches(&dispatch, "id", &config, client, limits).unwrap();
     assert_eq!(context.timeout, Duration::from_secs(8));
     assert_eq!(context.api_base, Some("http://127.0.0.1:9/v1"));
     assert_eq!(service.limits, limits);
@@ -477,7 +537,9 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_openai::response_events::{RawResponse, ReplyBody};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
+use std::fs;
 use tempfile::NamedTempFile;
+use tracing::subscriber::with_default;
 
 fn reported_cost<C>(provider: &C) -> Option<String>
 where
@@ -514,11 +576,7 @@ where
     let ReplyBody::Typed(result) = answer.response else {
         panic!("expected typed Responses usage")
     };
-    result
-        .usage
-        .unwrap()
-        .cost
-        .map(|cost| cost.normalize().to_string())
+    result.usage?.cost.map(|cost| cost.normalize().to_string())
 }
 
 #[test]
@@ -530,7 +588,7 @@ fn fim_logs_counts_without_the_prompt_or_key() {
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(Arc::new(output.reopen().unwrap()))
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    with_default(subscriber, || {
         let mut logger = FimLog;
         logger.pre_call(PreCall {
             input: "secret-prompt",
@@ -553,19 +611,12 @@ fn fim_logs_counts_without_the_prompt_or_key() {
             request_data: "secret-prompt",
         });
     });
-    let text = std::fs::read_to_string(output.path()).unwrap();
-    assert!(
-        [
-            "Codestral prompt",
-            "Codestral reply",
-            "Codestral stream",
-            "bytes=13",
-            "messages=0",
-        ]
-        .iter()
-        .all(|event| text.contains(*event)),
-        "{text}"
-    );
+    let text = fs::read_to_string(output.path()).unwrap();
+    assert!(text.contains("Codestral prompt"), "{text}");
+    assert!(text.contains("Codestral reply"), "{text}");
+    assert!(text.contains("Codestral stream"), "{text}");
+    assert!(text.contains("bytes=13"), "{text}");
+    assert!(text.contains("messages=0"), "{text}");
     assert!(!text.contains("secret"));
 }
 
@@ -644,8 +695,7 @@ async fn native_writes_and_typed_replies(
     #[case] path: &str,
     #[case] wire: &str,
 ) {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let client = proxied_client();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -680,22 +730,22 @@ async fn native_writes_and_typed_replies(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let answer = dispatch.native("id", action, &runtime).await.unwrap();
+    let answer = native(&dispatch, "id", action, &runtime).await.unwrap();
     assert_eq!(answer.headers.get("x-id").unwrap(), "fixed");
     assert_eq!(answer.status, 200);
     match (action, answer.body) {
         (Action::Create(_) | Action::Retrieve(_), Reply::Batch(batch)) => {
-            assert_eq!(batch.id, "j")
+            assert_eq!(batch.id, "j");
         }
         (Action::Upload(_) | Action::Read(FilesTarget::File(_)), Reply::File(record)) => {
-            assert_eq!(record.id, "f")
+            assert_eq!(record.id, "f");
         }
         (Action::Delete(_), Reply::Deleted(deleted)) => assert!(deleted.deleted),
         (Action::Read(FilesTarget::Collection), Reply::List(records)) => {
-            assert_eq!(records.first().unwrap().id, "f")
+            assert_eq!(records.first().unwrap().id, "f");
         }
         (Action::Read(FilesTarget::Content(_)), Reply::Bytes(bytes)) => {
-            assert_eq!(bytes, b"binary")
+            assert_eq!(bytes, b"binary");
         }
         _ => panic!("wrong reply"),
     }
@@ -710,7 +760,8 @@ async fn native_writes_and_typed_replies(
         } else {
             "ocr"
         }));
-    } else if matches!(action, Action::Create(_)) {
+    }
+    if matches!(action, Action::Create(_)) {
         let body: Object = serde_json::from_str(&sent.body).unwrap();
         assert_eq!(body.get("model").unwrap(), "up");
         assert_eq!(
@@ -724,9 +775,7 @@ async fn native_writes_and_typed_replies(
         );
     }
     assert!(matches!(
-        gateway("codestral")
-            .native("id", Action::Upload(&file), &runtime)
-            .await,
+        native(&gateway("codestral"), "id", Action::Upload(&file), &runtime).await,
         Err(NativeError::Unsupported)
     ));
 }
@@ -738,7 +787,7 @@ async fn native_writes_and_typed_replies(
 async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[case] base: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    std::fs::write(
+    fs::write(
         &path,
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
@@ -754,8 +803,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         ),
     ]);
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let client = proxied_client();
     let mut entry = deployment("id", Duration::from_secs(8));
     entry.litellm_model = "xai/up".to_owned();
     entry.model_group = "alias".to_owned();
@@ -765,8 +813,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let target = dispatch
-        .xai_chat_target("id", &config, &client)
+    let target = xai_chat_target(&dispatch, "id", &config, &client)
         .await
         .unwrap();
     assert_eq!(
@@ -809,10 +856,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         .validate_environment(Headers::new(), "up", &params)
         .await
         .unwrap();
-    assert_eq!(
-        headers.get("Authorization").unwrap(),
-        &format!("Bearer {key}")
-    );
+    assert_eq!(headers.get("Authorization"), Some(&format!("Bearer {key}")));
 }
 
 use betterlite_config::tls::Verification;
@@ -820,17 +864,15 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::realtime::connect::RealtimeConnectSettings;
 use betterlite_openai::realtime::logging::{RealtimeLogRecord, RealtimeLogger};
 
-struct RealtimeLog;
+#[derive(Default)]
+struct RealtimeLog {
+    authorization: Option<String>,
+    model: Option<String>,
+}
 impl RealtimeLogger for RealtimeLog {
     fn pre_call(&mut self, record: RealtimeLogRecord<'_>) -> Result<(), PrePostError> {
-        assert_eq!(
-            record.headers.get("Authorization").unwrap(),
-            "Bearer configured-key"
-        );
-        assert_eq!(
-            record.query_params.get("model").unwrap().as_deref(),
-            Some("up")
-        );
+        self.authorization = record.headers.get("Authorization").cloned();
+        self.model = record.query_params.get("model").cloned().flatten();
         Ok(())
     }
 }
@@ -847,14 +889,15 @@ fn realtime_uses_the_deployment_and_patches_sessions() {
         max_message_size_bytes: 1024,
     };
     let dispatch = gateway("xai");
-    let plan = dispatch
-        .xai_connection("id", &settings, &mut RealtimeLog)
-        .unwrap();
+    let mut log = RealtimeLog::default();
+    let plan = xai_connection(&dispatch, "id", &settings, &mut log).unwrap();
+    assert_eq!(log.authorization.as_deref(), Some("Bearer configured-key"));
+    assert_eq!(log.model.as_deref(), Some("up"));
     assert!(!plan.headers.contains_key("OpenAI-Beta"));
     assert!(plan.url.contains("127.0.0.1:9"));
     assert_eq!(plan.max_message_size_bytes, 1024);
     let session = serde_json::from_str(r#"{"turn_detection":{"type":"server_vad"}}"#).unwrap();
-    let patched = dispatch.xai_session("id", session).unwrap();
+    let patched = xai_session(&dispatch, "id", session).unwrap();
     assert!(
         serde_json::to_string(&patched)
             .unwrap()
@@ -862,11 +905,11 @@ fn realtime_uses_the_deployment_and_patches_sessions() {
     );
     let mistral = gateway("mistral");
     assert!(matches!(
-        mistral.xai_session("id", Json::Null),
+        xai_session(&mistral, "id", Json::Null),
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        mistral.xai_connection("id", &settings, &mut RealtimeLog),
+        xai_connection(&mistral, "id", &settings, &mut log),
         Err(NativeError::Unsupported)
     ));
 }

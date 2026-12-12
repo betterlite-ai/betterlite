@@ -3,20 +3,17 @@ use betterlite_config::{sections::codestral_credentials::Settings, types::Config
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::mistral_batches::transformation::retrieve_batch;
 use betterlite_openai::mistral_files::transformation::{file_url, list_request};
 use betterlite_openai::mistral_identity::auth_headers;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use betterlite_openai::xai_batches::transformation::{
     get_xai_api_base, get_xai_auth_headers, xai_batches_url,
 };
 use betterlite_openai::xai_files::{FilesTarget, files_url};
 use betterlite_openai::xai_identity::models_request;
-use betterlite_openai::xai_realtime::normalizer::{XaiRealtimeNormalizer, should_drop};
 use http::{HeaderMap, Method};
 use url::Url;
 
@@ -42,10 +39,11 @@ use betterlite_prompts::factory::PromptFactory;
 use chrono::Utc;
 use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, error::Error as StdError, time::Instant};
 use uuid::Uuid;
 pub mod native;
 pub mod oauth;
+pub mod resources;
 mod tests;
 
 pub struct Efforts<'catalog>(pub Option<&'catalog ModelCostMap>);
@@ -158,7 +156,7 @@ pub enum NativeError {
     #[error(transparent)]
     Url(#[from] url::ParseError),
     #[error(transparent)]
-    Request(#[from] Box<dyn std::error::Error + Send + Sync>),
+    Request(#[from] Box<dyn StdError + Send + Sync>),
 }
 
 pub enum Read<'id> {
@@ -167,62 +165,6 @@ pub enum Read<'id> {
     Batch(&'id str),
 }
 
-impl Dispatch {
-    pub fn xai_batches(
-        &self,
-        id: &str,
-        config: &Config,
-        transport: ProxiedClient,
-        limits: WireDecodeLimits,
-    ) -> Result<(XaiBatches<ProxiedClient>, CallContext<'_>), NativeError> {
-        let target = self.deployment(id)?;
-        if !target.litellm_model.starts_with("xai/") {
-            return Err(NativeError::Unsupported);
-        }
-        let context = CallContext {
-            api_key: target.api_key.as_ref(),
-            api_base: Some(target.api_base.as_str()).filter(|url| !url.is_empty()),
-            timeout: target.timeout,
-        };
-        let settings = config.sections.xai_identity.clone();
-        let service = XaiBatches {
-            transport,
-            settings,
-            limits,
-        };
-        Ok((service, context))
-    }
-
-    pub fn xai_event(
-        &self,
-        id: &str,
-        session: &mut XaiRealtimeNormalizer,
-        event: Json,
-    ) -> Result<Option<Json>, NativeError> {
-        if !self.deployment(id)?.litellm_model.starts_with("xai/") {
-            return Err(NativeError::Unsupported);
-        }
-        if should_drop(&event) {
-            return Ok(None);
-        }
-        session
-            .normalize(event)
-            .map(Some)
-            .map_err(|_| NativeError::Close(1009))
-    }
-
-    pub async fn read_resource(
-        &self,
-        id: &str,
-        read: Read<'_>,
-        config: &Config,
-        client: &ProxiedClient,
-    ) -> Result<UpstreamResponse, NativeError> {
-        let target = self.deployment(id)?;
-        let address = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
-        send(target, client, address, Method::GET, RequestBody::Empty).await
-    }
-}
 async fn send(
     target: &ChatDeployment,
     client: &ProxiedClient,
@@ -252,7 +194,7 @@ fn resource(
     target: &ChatDeployment,
     read: Read<'_>,
     config: &Config,
-) -> Result<Option<Address>, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Option<Address>, Box<dyn StdError + Send + Sync>> {
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
     let key = target.api_key.as_ref();
     let xai = &config.sections.xai_identity;

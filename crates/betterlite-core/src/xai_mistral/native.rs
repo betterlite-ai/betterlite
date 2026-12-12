@@ -1,11 +1,10 @@
+pub mod hooks;
 mod jobs;
-use super::{
-    Address, ChatDeployment, Config, Dispatch, FilesTarget, HeaderMap, Headers, Method,
-    NativeError, ProxiedClient, Read, RequestBody, UpstreamResponse, Utc, Uuid, WireDecodeLimits,
-    auth_headers, header_map, resource, send,
-};
+
+use std::error::Error as StdError;
+
 use betterlite_http::proxy::multipart::MultipartPart;
-use betterlite_openai::api::batch_records::CreateBatchRequest;
+use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::files::records::{FileDeleted, FileObject};
 use betterlite_openai::mistral_batches::transformation::{create_batch, to_batch_object};
@@ -14,9 +13,19 @@ use betterlite_openai::mistral_files::{
     transformation::{self as files, FileUploadRequest},
 };
 use betterlite_openai::xai_batches::transformation::OpenAiBatchListResponse;
-use betterlite_openai::xai_files::{self, decode_file_reply};
+use betterlite_openai::xai_files::{self, FilesTarget, decode_file_reply};
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
+use crate::routes::CallType;
+
+use super::resources::{read_resource, xai_batches};
+use super::{
+    Address, ChatDeployment, Config, Dispatch, HeaderMap, Headers, Method, NativeError,
+    ProxiedClient, Read, RequestBody, UpstreamResponse, Utc, Uuid, auth_headers, header_map,
+    resource, send,
+};
+
+type Error = Box<dyn StdError + Send + Sync>;
+
 pub struct Runtime<'call> {
     pub client: &'call ProxiedClient,
     pub config: &'call Config,
@@ -24,15 +33,15 @@ pub struct Runtime<'call> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Action<'a> {
-    Upload(&'a FileUploadRequest),
-    Delete(&'a str),
-    Read(FilesTarget<'a>),
-    Create(&'a CreateBatchRequest),
-    Retrieve(&'a str),
-    Cancel(&'a str),
-    Batches(Option<&'a str>, Option<i64>),
-    Results(&'a str),
+pub enum Action<'request> {
+    Upload(&'request FileUploadRequest),
+    Delete(&'request str),
+    Read(FilesTarget<'request>),
+    Create(&'request CreateBatchRequest),
+    Retrieve(&'request str),
+    Cancel(&'request str),
+    Batches(Option<&'request str>, Option<i64>),
+    Results(&'request str),
 }
 
 pub struct Response {
@@ -49,84 +58,86 @@ pub enum Reply {
     Batches(Box<OpenAiBatchListResponse>),
 }
 
-impl Dispatch {
-    pub async fn native(
-        &self,
-        id: &str,
-        action: Action<'_>,
-        runtime: &Runtime<'_>,
-    ) -> Result<Response, NativeError> {
-        let target = self.deployment(id)?;
-        let xai = target.litellm_model.starts_with("xai/");
-        if xai
-            && !matches!(
-                action,
-                Action::Upload(_) | Action::Delete(_) | Action::Read(_)
-            )
-        {
-            let (service, context) =
-                self.xai_batches(id, runtime.config, runtime.client.clone(), runtime.limits)?;
-            return jobs::execute(&service, context, action)
-                .await
-                .map_err(NativeError::Request);
+pub async fn native(
+    dispatch: &Dispatch,
+    id: &str,
+    action: Action<'_>,
+    runtime: &Runtime<'_>,
+) -> Result<Response, NativeError> {
+    let target = dispatch.deployment(id)?;
+    let xai = target.litellm_model.starts_with("xai/");
+    if xai
+        && !matches!(
+            action,
+            Action::Upload(_) | Action::Delete(_) | Action::Read(_)
+        )
+    {
+        let (service, context) = xai_batches(
+            dispatch,
+            id,
+            runtime.config,
+            runtime.client.clone(),
+            runtime.limits,
+        )?;
+        return jobs::execute(&service, context, action)
+            .await
+            .map_err(NativeError::Request);
+    }
+    let now = Utc::now().timestamp();
+    let reply = transfer(dispatch, id, action, runtime, now).await?;
+    let status = reply.status;
+    let headers = reply.headers.clone();
+    let body = decode(reply, action, xai, now, &runtime.limits)?;
+    Ok(Response {
+        status,
+        headers,
+        body,
+    })
+}
+
+async fn transfer(
+    dispatch: &Dispatch,
+    id: &str,
+    action: Action<'_>,
+    runtime: &Runtime<'_>,
+    now: i64,
+) -> Result<UpstreamResponse, NativeError> {
+    let target = dispatch.deployment(id)?;
+    let config = runtime.config;
+    Ok(match action {
+        Action::Read(file) => {
+            read_resource(dispatch, id, Read::File(file), config, runtime.client).await?
         }
-        let now = Utc::now().timestamp();
-        let reply = self.transfer(id, action, runtime, now).await?;
-        let status = reply.status;
-        let headers = reply.headers.clone();
-        let body = decode(reply, action, xai, now, &runtime.limits)?;
-        Ok(Response {
-            status,
-            headers,
-            body,
-        })
-    }
-    async fn transfer(
-        &self,
-        id: &str,
-        action: Action<'_>,
-        runtime: &Runtime<'_>,
-        now: i64,
-    ) -> Result<UpstreamResponse, NativeError> {
-        let target = self.deployment(id)?;
-        let config = runtime.config;
-        Ok(match action {
-            Action::Read(file) => {
-                self.read_resource(id, Read::File(file), config, runtime.client)
-                    .await?
-            }
-            Action::Delete(file) => {
-                let address = resource(target, Read::File(FilesTarget::File(file)), config)?
-                    .ok_or(NativeError::Unsupported)?;
-                let body = RequestBody::Empty;
-                send(target, runtime.client, address, Method::DELETE, body).await?
-            }
-            Action::Upload(data) => {
-                let (address, parts) =
-                    upload(target, data, config, now)?.ok_or(NativeError::Unsupported)?;
-                let body = RequestBody::Multipart {
-                    boundary: Uuid::new_v4().simple().to_string(),
-                    parts,
-                };
-                send(target, runtime.client, address, Method::POST, body).await?
-            }
-            Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
-                return Err(NativeError::Unsupported);
-            }
-            Action::Retrieve(job) => {
-                self.read_resource(id, Read::Batch(job), config, runtime.client)
-                    .await?
-            }
-            Action::Create(data) => {
-                let model = target
-                    .litellm_model
-                    .strip_prefix("mistral/")
-                    .ok_or(NativeError::Unsupported)?;
-                let (address, body) = batch(target, model, data, config)?;
-                send(target, runtime.client, address, Method::POST, body).await?
-            }
-        })
-    }
+        Action::Delete(file) => {
+            let address = resource(target, Read::File(FilesTarget::File(file)), config)?
+                .ok_or(NativeError::Unsupported)?;
+            let body = RequestBody::Empty;
+            send(target, runtime.client, address, Method::DELETE, body).await?
+        }
+        Action::Upload(data) => {
+            let (address, parts) =
+                upload(target, data, config, now)?.ok_or(NativeError::Unsupported)?;
+            let body = RequestBody::Multipart {
+                boundary: Uuid::new_v4().simple().to_string(),
+                parts,
+            };
+            send(target, runtime.client, address, Method::POST, body).await?
+        }
+        Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
+            return Err(NativeError::Unsupported);
+        }
+        Action::Retrieve(job) => {
+            read_resource(dispatch, id, Read::Batch(job), config, runtime.client).await?
+        }
+        Action::Create(data) => {
+            let model = target
+                .litellm_model
+                .strip_prefix("mistral/")
+                .ok_or(NativeError::Unsupported)?;
+            let (address, body) = batch(target, model, data, config)?;
+            send(target, runtime.client, address, Method::POST, body).await?
+        }
+    })
 }
 
 fn batch(
@@ -218,57 +229,6 @@ fn decode(
     Ok(output)
 }
 
-use super::Json;
-use crate::routes::CallType;
-use betterlite_openai::realtime::{connect::RealtimeConnectSettings, logging::RealtimeLogger};
-use betterlite_openai::xai_realtime::{
-    connect::{XaiRealtimeConnection, prepare_connection},
-    session::patch_outgoing_session,
-};
-
 pub trait OcrTranslations: Sized {
     const HANDLERS: [(CallType, Self); 2];
-}
-impl Dispatch {
-    pub fn ocr<T>(&self, id: &str, kind: CallType) -> Result<T, NativeError>
-    where
-        T: OcrTranslations,
-    {
-        if !self.deployment(id)?.litellm_model.starts_with("mistral/") {
-            return Err(NativeError::Unsupported);
-        }
-        T::HANDLERS
-            .into_iter()
-            .find(|(registered, _)| *registered == kind)
-            .map(|(_, handler)| handler)
-            .ok_or(NativeError::Unsupported)
-    }
-
-    pub fn xai_session(&self, id: &str, session: Json) -> Result<Json, NativeError> {
-        if !self.deployment(id)?.litellm_model.starts_with("xai/") {
-            return Err(NativeError::Unsupported);
-        }
-        Ok(patch_outgoing_session(session))
-    }
-
-    pub fn xai_connection(
-        &self,
-        id: &str,
-        settings: &RealtimeConnectSettings<'_>,
-        logger: &mut dyn RealtimeLogger,
-    ) -> Result<XaiRealtimeConnection, NativeError> {
-        let target = self.deployment(id)?;
-        let model = target
-            .litellm_model
-            .strip_prefix("xai/")
-            .ok_or(NativeError::Unsupported)?;
-        let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
-        let selected = RealtimeConnectSettings {
-            model,
-            api_base: base.or(settings.api_base),
-            api_key: target.api_key.as_ref().or(settings.api_key),
-            ..*settings
-        };
-        prepare_connection(&selected, logger).map_err(|error| NativeError::Request(Box::new(error)))
-    }
 }

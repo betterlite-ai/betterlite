@@ -62,8 +62,7 @@ async fn oauth_is_scoped_to_the_configured_deployment(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let answer = dispatch
-        .xai_chat_target("id", &config, &client)
+    let answer = xai_chat_target(&dispatch, "id", &config, &client)
         .await
         .unwrap();
     assert_eq!(
@@ -109,7 +108,10 @@ async fn openai_responses_keep_the_openai_key_and_base() {
         .validate_environment(Headers::new(), "gpt", &params)
         .await
         .unwrap();
-    assert_eq!(headers.get("Authorization").unwrap(), "Bearer own");
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer own")
+    );
     assert_eq!(
         other.complete_url(&params).await.unwrap(),
         "https://openai.example/v1/responses"
@@ -156,10 +158,7 @@ async fn typed_xai_batch_actions(
         },
     };
     let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
-    let action = match choice {
-        Some(other) => other,
-        None => Action::Create(&create),
-    };
+    let action = choice.map_or(Action::Create(&create), |other| other);
     let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
     let mut target = deployment("id", Duration::from_secs(8));
     target.litellm_model = "xai/up".to_owned();
@@ -169,7 +168,7 @@ async fn typed_xai_batch_actions(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let answer = dispatch.native("id", action, &runtime).await.unwrap();
+    let answer = native(&dispatch, "id", action, &runtime).await.unwrap();
     match answer.body {
         Reply::Batch(job) => assert_eq!(job.id, "batch_a"),
         Reply::Batches(jobs) => assert_eq!(jobs.first_id.as_deref(), Some("batch_a")),
@@ -180,9 +179,13 @@ async fn typed_xai_batch_actions(
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(path), "{}", sent.line);
     assert!(matches!(
-        gateway("mistral")
-            .native("id", Action::Cancel("batch_a"), &runtime)
-            .await,
+        native(
+            &gateway("mistral"),
+            "id",
+            Action::Cancel("batch_a"),
+            &runtime
+        )
+        .await,
         Err(NativeError::Unsupported)
     ));
 }

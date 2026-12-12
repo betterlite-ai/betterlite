@@ -134,6 +134,7 @@ async fn skips_blank_pages_and_user() {
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::xai_mistral::NativeError;
+use betterlite_core::xai_mistral::native::hooks::ocr;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use std::collections::BTreeMap;
 
@@ -161,7 +162,7 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     );
-    let handler = dispatch.ocr::<OcrHandler>(&id, kind).unwrap();
+    let handler = ocr::<OcrHandler>(&dispatch, &id, kind).unwrap();
     let mut data: Data =
         serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
     handler
@@ -170,11 +171,11 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         .unwrap();
     assert!(data.contains_key("seen"));
     assert!(matches!(
-        dispatch.ocr::<OcrHandler>("other", kind),
+        ocr::<OcrHandler>(&dispatch, "other", kind),
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        dispatch.ocr::<OcrHandler>(&id, CallType::Completion),
+        ocr::<OcrHandler>(&dispatch, &id, CallType::Completion),
         Err(NativeError::Unsupported)
     ));
 }

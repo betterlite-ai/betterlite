@@ -105,50 +105,47 @@ impl Account {
     }
 }
 
-impl Dispatch {
-    pub async fn xai_chat_target(
-        &self,
-        id: &str,
-        config: &Config,
-        client: &ProxiedClient,
-    ) -> Result<ChatDeployment, NativeError> {
-        let mut target = self.deployment(id)?.clone();
-        if !target.litellm_model.starts_with("xai/") {
-            return Err(NativeError::Unsupported);
-        }
-        let settings = &config.sections.xai_oauth_settings;
-        let use_oauth =
-            config
-                .model_list
-                .iter()
-                .zip(&settings.deployments)
-                .any(|(entry, enabled)| {
-                    *enabled
-                        && entry.model_name == target.model_group
-                        && entry.litellm_params.model.as_ref() == Some(&target.litellm_model)
-                        && entry.model_info.id.as_deref().is_none_or(|name| name == id)
-                });
-        let account = Account {
-            identity: config.sections.xai_identity.clone(),
-            oauth: settings.clone(),
-        };
-        let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
-        let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);
-        let (url, key) = if use_oauth && provider.api_key.is_none() {
-            let tokens = account.tokens(client, target.timeout);
-            let key = tokens
-                .0
-                .get_access_token()
-                .await
-                .map_err(|error| NativeError::Request(Box::new(error)))?;
-            (settings.api_base.clone(), Some(key))
-        } else {
-            (provider.api_base, provider.api_key)
-        };
-        target
-            .override_base(&url)
-            .map_err(|error| NativeError::Request(Box::new(error)))?;
-        target.api_key = key;
-        Ok(target)
+pub async fn xai_chat_target(
+    dispatch: &Dispatch,
+    id: &str,
+    config: &Config,
+    client: &ProxiedClient,
+) -> Result<ChatDeployment, NativeError> {
+    let mut target = dispatch.deployment(id)?.clone();
+    if !target.litellm_model.starts_with("xai/") {
+        return Err(NativeError::Unsupported);
     }
+    let settings = &config.sections.xai_oauth_settings;
+    let use_oauth = config
+        .model_list
+        .iter()
+        .zip(&settings.deployments)
+        .any(|(entry, enabled)| {
+            *enabled
+                && entry.model_name == target.model_group
+                && entry.litellm_params.model.as_ref() == Some(&target.litellm_model)
+                && entry.model_info.id.as_deref().is_none_or(|name| name == id)
+        });
+    let account = Account {
+        identity: config.sections.xai_identity.clone(),
+        oauth: settings.clone(),
+    };
+    let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
+    let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);
+    let (url, key) = if use_oauth && provider.api_key.is_none() {
+        let tokens = account.tokens(client, target.timeout);
+        let key = tokens
+            .0
+            .get_access_token()
+            .await
+            .map_err(|error| NativeError::Request(Box::new(error)))?;
+        (settings.api_base.clone(), Some(key))
+    } else {
+        (provider.api_base, provider.api_key)
+    };
+    target
+        .override_base(&url)
+        .map_err(|error| NativeError::Request(Box::new(error)))?;
+    target.api_key = key;
+    Ok(target)
 }
