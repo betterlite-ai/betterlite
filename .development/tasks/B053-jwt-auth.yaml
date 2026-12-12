@@ -167,6 +167,7 @@ dod:
     proof:
       - behavior-tests
 checks:
+  mutants_tests: 'test(/auth_backend_dispatch::/) | test(/jwt_/) | test(/master_database_auth::/) | test(/resolved_key::/) | test(/scim_access_reconciliation::/) | test(/^routes::team_(create|member_delete|member_writes)::/)'
   optional:
     - mutants
   commands:
