@@ -81,7 +81,7 @@ fn bedrock_invoke_request_config_cases(
     // An environment reference is parsed into the field's type.
     let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
     assert_eq!(
-        load(&format!("{key}: os.environ/VALUE"), "", &variables)
+        load(&environment_reference(key), "", &variables)
             .resolve(0)
             .cohere,
         global
@@ -89,11 +89,19 @@ fn bedrock_invoke_request_config_cases(
     // An empty environment string counts as unset.
     let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
     let unset = load(
-        &format!("{key}: os.environ/VALUE"),
+        &environment_reference(key),
         &format!("{key}: {fallback}"),
         &empty,
     );
     assert_eq!(unset.resolve(0).cohere, global);
+}
+
+fn environment_reference(key: &str) -> String {
+    if key == "stop_sequences" {
+        format!("{key}: \"os.environ/VALUE\"")
+    } else {
+        format!("{key}: os.environ/VALUE")
+    }
 }
 
 fn prompts(key: &str, value: &str) {

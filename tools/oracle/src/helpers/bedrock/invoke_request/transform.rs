@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::sync::Mutex;
 
+use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_bedrock::aws_endpoints::provider::{
@@ -16,6 +17,7 @@ use betterlite_bedrock::invoke_request::error::{InvokeError, PreparationError};
 use betterlite_bedrock::invoke_request::families::{Defaults, Families};
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_config::sections::bedrock_legacy_models::families::{AnthropicValues, Resolved};
+use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_openai::chat::ChatMessage;
@@ -33,7 +35,7 @@ use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 
 use super::failure;
-use super::fixture::Fixture;
+use super::fixture::{Fixture, NoHfTransport, NoLookup};
 use super::input::{Classic, Request, Transform};
 use super::stubs::{NoFileBlocks, Refusing, RefusingFetcher, remote};
 
@@ -120,13 +122,75 @@ async fn assemble(
     let blocks = NoFileBlocks;
     let fetcher = RefusingFetcher;
     let new_id: fn() -> String = || "generated".to_owned();
-    let deps = PromptDeps {
-        fetcher: &fetcher,
-        blocks: &blocks,
-        new_id: &new_id,
-    };
+    let deps = prompt_deps(&fetcher, &blocks, &new_id);
     let option_defaults = OptionDefaults::default();
-    let claude = ClaudeInvokeRequest {
+    let claude = claude_request(fixture, &option_defaults);
+    let sources = transform_sources(fixture, &mut environment, &catalogs, &deps);
+    let chat_messages: Vec<ChatMessage> = Vec::new();
+    let chat_options = Object::new();
+    let chat_environment = BTreeMap::<String, String>::new();
+    let downloads = RefuseDownloads;
+    let openai = openai_content(&chat_messages, &chat_options, &chat_environment, &downloads);
+    let model_cost = ParamMap::new();
+    let mut families = Families {
+        claude: &claude,
+        sources,
+        nova_settings: nova_settings(),
+        model_cost: &model_cost,
+        remote: media,
+        openai: &openai,
+    };
+    families.transform_request(call, defaults).await
+}
+
+type FixtureSources<'context, 'environment> = TransformSources<
+    'context,
+    'environment,
+    NoDynamicMetadata,
+    NoHfTransport,
+    RefusingFetcher,
+    NoFileBlocks,
+    fn() -> String,
+    NoLookup,
+>;
+
+fn prompt_deps<'deps>(
+    fetcher: &'deps RefusingFetcher,
+    blocks: &'deps NoFileBlocks,
+    new_id: &'deps (fn() -> String),
+) -> PromptDeps<'deps, RefusingFetcher, NoFileBlocks, fn() -> String> {
+    PromptDeps {
+        fetcher,
+        blocks,
+        new_id,
+    }
+}
+
+fn transform_sources<'context, 'environment>(
+    fixture: &'context Fixture,
+    environment: &'context mut CapabilityEnvironment<
+        'environment,
+        NoDynamicMetadata,
+        NoHfTransport,
+    >,
+    catalogs: &'context CatalogSources<'environment>,
+    deps: &'context PromptDeps<'context, RefusingFetcher, NoFileBlocks, fn() -> String>,
+) -> FixtureSources<'context, 'environment> {
+    TransformSources {
+        environment,
+        catalogs,
+        prompts: deps,
+        matrix: &fixture.matrix,
+        lookup: &fixture.lookup,
+        packaged: fixture.packaged.as_ref(),
+    }
+}
+
+fn claude_request<'request>(
+    fixture: &'request Fixture,
+    defaults: &'request OptionDefaults,
+) -> ClaudeInvokeRequest<'request> {
+    ClaudeInvokeRequest {
         model: "placeholder",
         messages: Vec::new(),
         optional_params: IndexMap::new(),
@@ -134,52 +198,42 @@ async fn assemble(
         headers: AnthropicHeaders {
             values: IndexMap::new(),
         },
-        defaults: &option_defaults,
+        defaults,
         catalog: &fixture.typed,
         default_chat_max_tokens: CLAUDE_TWO_MAX_TOKENS,
         modify_params: false,
         global_drop_params: false,
-    };
-    let sources = TransformSources {
-        environment: &mut environment,
-        catalogs: &catalogs,
-        prompts: &deps,
-        matrix: &fixture.matrix,
-        lookup: &fixture.lookup,
-        packaged: fixture.packaged.as_ref(),
-    };
-    let chat_messages: Vec<ChatMessage> = Vec::new();
-    let chat_options = Object::new();
-    let chat_environment = BTreeMap::<String, String>::new();
-    let downloads = RefuseDownloads;
-    let openai = ChatContent {
+    }
+}
+
+fn openai_content<'request>(
+    messages: &'request [ChatMessage],
+    options: &'request Object,
+    environment: &'request BTreeMap<String, String>,
+    downloads: &'request RefuseDownloads,
+) -> ChatContent<'request> {
+    ChatContent {
         model: "placeholder",
-        messages: &chat_messages,
-        optional_params: &chat_options,
+        messages,
+        optional_params: options,
         provider: Some("bedrock"),
         api_base: None,
         global_api_base: None,
         openai_system_messages_first: false,
-        environment: &chat_environment,
-        downloads: &downloads,
-    };
-    let model_cost = ParamMap::new();
-    let mut families = Families {
-        claude: &claude,
-        sources,
-        nova_settings: ConverseSettings {
-            global_drop: false,
-            messages: ConverseMessageSettings {
-                modify_params: false,
-                neutralize_orphans: false,
-            },
-            request_metadata: None,
+        environment,
+        downloads,
+    }
+}
+
+fn nova_settings() -> ConverseSettings<'static> {
+    ConverseSettings {
+        global_drop: false,
+        messages: ConverseMessageSettings {
+            modify_params: false,
+            neutralize_orphans: false,
         },
-        model_cost: &model_cost,
-        remote: media,
-        openai: &openai,
-    };
-    families.transform_request(call, defaults).await
+        request_metadata: None,
+    }
 }
 
 fn resolved(classic: &Classic) -> Resolved {
