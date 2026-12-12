@@ -37,19 +37,19 @@ async fn membership_budget_timestamps_use_pydantic_utc_text() {
     let Some(JsonData::Object(member)) = memberships.first() else {
         panic!("the membership is an object");
     };
-    let Some(JsonData::Object(budget)) = member.get("litellm_budget_table") else {
+    let Some(JsonData::Object(table)) = member.get("litellm_budget_table") else {
         panic!("the membership carries its budget");
     };
     assert_eq!(
-        budget.get("temp_budget_expiry"),
+        table.get("temp_budget_expiry"),
         Some(&JsonData::String(String::from("2030-01-01T00:00:00Z")))
     );
     assert_eq!(
-        budget.get("created_at"),
+        table.get("created_at"),
         Some(&JsonData::String(String::from("2024-01-01T00:00:00Z")))
     );
     assert_eq!(
-        budget.get("budget_reset_at"),
+        table.get("budget_reset_at"),
         Some(&JsonData::String(String::from("2024-02-01T00:00:00Z")))
     );
 }
@@ -83,14 +83,14 @@ async fn base_membership_budget_keeps_no_created_at() {
     let Some(JsonData::Object(member)) = memberships.first() else {
         panic!("the membership is an object");
     };
-    let Some(JsonData::Object(budget)) = member.get("litellm_budget_table") else {
+    let Some(JsonData::Object(table)) = member.get("litellm_budget_table") else {
         panic!("the membership carries its budget");
     };
     assert_eq!(
-        budget.get("temp_budget_expiry"),
+        table.get("temp_budget_expiry"),
         Some(&JsonData::String(String::from("2030-01-01T00:00:00Z")))
     );
-    assert_eq!(budget.get("created_at"), None);
+    assert_eq!(table.get("created_at"), None);
 }
 
 #[tokio::test]
@@ -154,15 +154,15 @@ async fn team_member_budget_timestamps_use_pydantic_utc_text() {
     let Some(JsonData::Object(info)) = fields.get("team_info") else {
         panic!("the response carries team_info");
     };
-    let Some(JsonData::Object(budget)) = info.get("team_member_budget_table") else {
+    let Some(JsonData::Object(table)) = info.get("team_member_budget_table") else {
         panic!("the team carries its default budget");
     };
     assert_eq!(
-        budget.get("created_at"),
+        table.get("created_at"),
         Some(&JsonData::String(String::from("2024-01-01T00:00:00Z")))
     );
     assert_eq!(
-        budget.get("temp_budget_expiry"),
+        table.get("temp_budget_expiry"),
         Some(&JsonData::String(String::from("2030-01-01T00:00:00Z")))
     );
 }
