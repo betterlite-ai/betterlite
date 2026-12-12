@@ -7,7 +7,6 @@ mod tests;
 mod tokens;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -28,6 +27,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
+use serde_with::{As, FromIntoRef};
 
 use self::assets::Assets;
 use self::error::{OnboardingError, mint_failure};
@@ -68,10 +68,11 @@ pub struct Onboarding<Database, Screen> {
     pub hashing: PasswordHasher<OsSalts>,
 }
 
-pub fn routes<Database: Backend, Screen: BreachScreening + 'static>(
-    state: Onboarding<Database, Screen>,
-    assets: Assets,
-) -> Router {
+pub fn routes<Database, Screen>(state: Onboarding<Database, Screen>, assets: Assets) -> Router
+where
+    Database: Backend,
+    Screen: BreachScreening + 'static,
+{
     Router::new()
         .route(
             "/onboarding/get_token",
@@ -87,10 +88,9 @@ pub fn routes<Database: Backend, Screen: BreachScreening + 'static>(
 
 #[derive(Serialize)]
 struct Login {
-    login_url: String,
-    #[serde(
-        serialize_with = "serde_with::As::<serde_with::FromIntoRef<ExposedSecret>>::serialize"
-    )]
+    #[serde(rename = "login_url")]
+    url: String,
+    #[serde(serialize_with = "As::<FromIntoRef<ExposedSecret>>::serialize")]
     token: SecretString,
     user_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,14 +149,14 @@ impl<Database: Backend, Screen: BreachScreening> Onboarding<Database, Screen> {
         let user = database.writer().user(&link.user_id).await?;
         let key = tokens.invite(link, (state.clock)())?;
         let token = tokens.wrap(&user, key)?;
-        let login_url = format!(
+        let url = format!(
             "{}/ui/onboarding?token={}&user_email={}",
             state.dashboard(&parts).trim_end_matches('/'),
             token.expose_secret(),
             user.user_email.as_deref().unwrap_or("None")
         );
         Ok(Json(Login {
-            login_url,
+            url,
             token,
             user_email: user.user_email,
             user: None,
@@ -189,12 +189,12 @@ impl<Database: Backend, Screen: BreachScreening> Onboarding<Database, Screen> {
             Ok(token) => token,
             Err(error) => return Ok(mint_failure(&error)),
         };
-        let login_url = format!(
+        let url = format!(
             "{}/ui?login=success",
             state.dashboard(&parts).trim_end_matches('/')
         );
         Ok(Json(Login {
-            login_url,
+            url,
             token,
             user_email: user.user_email.clone(),
             user: Some(user),
@@ -243,7 +243,10 @@ impl<Database: Backend, Screen: BreachScreening> Onboarding<Database, Screen> {
     }
 }
 
-async fn revoke<Database: Backend>(database: &Database, id: &str) -> Result<(), OnboardingError> {
+async fn revoke<Database>(database: &Database, id: &str) -> Result<(), OnboardingError>
+where
+    Database: Backend,
+{
     let identity = BTreeMap::from([("user_id".to_owned(), JsonData::String(id.to_owned()))]);
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(identity))?;
     revoke_ui_session_keys(&database.revocation(), &caller, id, None, None).await;

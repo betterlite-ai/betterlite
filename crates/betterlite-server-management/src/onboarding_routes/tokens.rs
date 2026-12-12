@@ -33,14 +33,14 @@ pub(super) struct Tokens<'state> {
 }
 
 impl Tokens<'_> {
-    fn sign<T: Serialize>(&self, claims: &T) -> Result<SecretString, OnboardingError> {
-        encode(
-            &Header::new(Algorithm::HS256),
-            claims,
-            &EncodingKey::from_secret(self.master.expose_secret().as_bytes()),
-        )
-        .map(SecretString::from)
-        .map_err(OnboardingError::Sign)
+    fn sign<T>(&self, claims: &T) -> Result<SecretString, OnboardingError>
+    where
+        T: Serialize,
+    {
+        let key = EncodingKey::from_secret(self.master.expose_secret().as_bytes());
+        encode(&Header::new(Algorithm::HS256), claims, &key)
+            .map(SecretString::from)
+            .map_err(OnboardingError::Sign)
     }
 
     pub(super) fn invite(

@@ -64,8 +64,8 @@ pub(super) struct Claim {
 impl<S: Send + Sync> FromRequest<S> for Claim {
     type Rejection = Response;
 
-    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
-        let fields = match Json::<Fields>::from_request(request, state).await {
+    async fn from_request(req: Request, state: &S) -> Result<Self, Response> {
+        let fields = match Json::<Fields>::from_request(req, state).await {
             Ok(Json(fields)) => fields,
             Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                 return Err(error.into_response());

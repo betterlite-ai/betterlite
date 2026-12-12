@@ -6,6 +6,7 @@ use betterlite_config::ui_theme::UIThemeEnvironment;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::ready;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tempfile::{NamedTempFile, tempdir};
@@ -98,9 +99,12 @@ impl Memory {
 }
 
 impl Backend for Memory {
-    async fn invitation(&self, id: &str) -> Result<Option<InvitationRecord>, OnboardingError> {
+    fn invitation(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<InvitationRecord>, OnboardingError>> + Send {
         assert_eq!(id, "invite");
-        Ok(self.link.clone())
+        ready(Ok(self.link.clone()))
     }
 
     fn writer(&self) -> &impl Accounts {
@@ -115,7 +119,10 @@ impl Backend for Memory {
         }
     }
 
-    async fn mint(&self, request: &SessionRequest) -> Result<SecretString, LoginError> {
+    fn mint(
+        &self,
+        request: &SessionRequest,
+    ) -> impl Future<Output = Result<SecretString, LoginError>> + Send {
         self.calls.lock().unwrap().push("mint");
         assert_eq!(request.team_id, UI_TEAM_ID);
         assert_eq!(request.duration, "18h");
@@ -128,7 +135,7 @@ impl Backend for Memory {
         assert_eq!(request.spend, Decimal::ZERO);
         assert!(request.metadata.is_none());
         assert!(request.allowed_routes.is_none());
-        match self.failure {
+        ready(match self.failure {
             Failure::Http => Err(LoginError::from(UserUpdateError::http(409, "conflict"))),
             Failure::Object => Err(LoginError::from(UserUpdateError::http_error(
                 429,
@@ -140,17 +147,20 @@ impl Backend for Memory {
             Failure::None | Failure::Race | Failure::Breach | Failure::NoUser => {
                 Ok(SecretString::from("new-key"))
             }
-        }
+        })
     }
 }
 
 impl Accounts for Memory {
-    async fn user(&self, id: &str) -> Result<LiteLLMUserTable, OnboardingError> {
+    fn user(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<LiteLLMUserTable, OnboardingError>> + Send {
         assert_eq!(id, "alice");
         if matches!(self.failure, Failure::NoUser) {
-            return Err(OnboardingError::NoUser);
+            return ready(Err(OnboardingError::NoUser));
         }
-        Ok(serde_json::from_str(r#"{"user_id":"alice","user_email":"a+b@example.org","user_role":"internal_user","user_alias":"Ali","password":"hidden","password_reset_required":false}"#).unwrap())
+        ready(Ok(serde_json::from_str(r#"{"user_id":"alice","user_email":"a+b@example.org","user_role":"internal_user","user_alias":"Ali","password":"hidden","password_reset_required":false}"#).unwrap()))
     }
 
     async fn accept(
@@ -170,18 +180,18 @@ impl Accounts for Memory {
         Ok(user)
     }
 
-    async fn release(
+    fn release(
         &self,
         link: &InvitationRecord,
         at: DateTime<Utc>,
-    ) -> Result<(), OnboardingError> {
+    ) -> impl Future<Output = Result<(), OnboardingError>> + Send {
         assert_eq!(at, now());
         assert_eq!(link.user_id, "alice");
         self.calls.lock().unwrap().push("release");
         if matches!(self.failure, Failure::Rollback) {
-            return Err(OnboardingError::NoDatabase);
+            return ready(Err(OnboardingError::NoDatabase));
         }
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -189,9 +199,9 @@ impl Accounts for Memory {
 impl UiSessionRows for Memory {
     async fn sessions_for_user(
         &self,
-        id: &str,
+        user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
-        assert_eq!(id, "alice");
+        assert_eq!(user_id, "alice");
         self.calls.lock().unwrap().push("revoke");
         Ok(Vec::new())
     }
@@ -283,9 +293,12 @@ fn claim(token: Option<&str>, user: &str, password: &str) -> Request<Body> {
     builder.body(Body::from(body)).unwrap()
 }
 
-async fn body<T: DeserializeOwned>(response: Response, status: StatusCode) -> T {
+async fn body<T>(response: Response, status: StatusCode) -> T
+where
+    T: DeserializeOwned,
+{
     assert_eq!(response.status(), status);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -357,12 +370,8 @@ async fn check_disconnected(message: &str) {
     failure(write, StatusCode::INTERNAL_SERVER_ERROR, db).await;
     let (mut available, _) = setup(Memory::new(Failure::None));
     available.database = None;
-    failure(
-        get(app(available), GET).await,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        db,
-    )
-    .await;
+    let disconnected = get(app(available), GET).await;
+    failure(disconnected, StatusCode::INTERNAL_SERVER_ERROR, db).await;
 }
 
 #[rstest]
@@ -385,12 +394,8 @@ async fn both_check_invitation(#[case] condition: &str, #[case] message: &str) {
     }
     let (state, shared) = setup(memory);
     let router = app(state);
-    failure(
-        get(router.clone(), GET).await,
-        StatusCode::UNAUTHORIZED,
-        message,
-    )
-    .await;
+    let read = get(router.clone(), GET).await;
+    failure(read, StatusCode::UNAUTHORIZED, message).await;
     let response = router
         .oneshot(claim(None, "wrong", PASSWORD))
         .await
@@ -462,7 +467,10 @@ fn valid() -> Session {
     }
 }
 
-fn verify<T: DeserializeOwned>(token: &SecretString) -> T {
+fn verify<T>(token: &SecretString) -> T
+where
+    T: DeserializeOwned,
+{
     let mut validation = Validation::new(Algorithm::HS256);
     validation.required_spec_claims.clear();
     validation.validate_exp = false;
@@ -638,8 +646,7 @@ async fn submit(router: Router, password: &str) -> Response {
 
 #[tokio::test]
 async fn policy_before_screening() {
-    let memory = Memory::new(Failure::Breach);
-    let (mut state, shared) = setup(memory);
+    let (mut state, shared) = setup(Memory::new(Failure::Breach));
     Arc::make_mut(&mut state.sections)
         .password_login
         .auth_header = None;
@@ -679,8 +686,7 @@ async fn policy_before_screening() {
 #[case::concurrent(Failure::Race, USED)]
 #[tokio::test]
 async fn failed_claim_stops_mint(#[case] fault: Failure, #[case] message: &str) {
-    let memory = Memory::new(fault);
-    let (state, shared) = setup(memory);
+    let (state, shared) = setup(Memory::new(fault));
     let router = app(state);
     if message == MISSING {
         failure(
@@ -713,8 +719,7 @@ async fn releases_after_mint_failure(
     #[case] status: StatusCode,
     #[case] message: &str,
 ) {
-    let memory = Memory::new(fault);
-    let (state, shared) = setup(memory);
+    let (state, shared) = setup(Memory::new(fault));
     let log = NamedTempFile::new().unwrap();
     let logger = fmt().with_writer(Arc::new(log.reopen().unwrap())).finish();
     let _guard = set_default(logger);
@@ -788,7 +793,7 @@ async fn image(assets: Assets, path: &str, mime: &str, bytes: &[u8]) {
 
 fn custom_images(root: &Path) -> Assets {
     let mut assets = assets_at(root);
-    fs::create_dir(&assets.dashboard).unwrap();
+    fs::create_dir_all(&assets.dashboard).unwrap();
     assets.theme.logo_url_dark = Some("~/bad".to_owned());
     assets.theme.logo_url = Some(" ~/image ".to_owned());
     assets.theme.favicon_url = Some("~/image".to_owned());
