@@ -20,7 +20,7 @@ use crate::state::ServerState;
 use super::deployment::merge_deployment;
 
 #[rustfmt::skip]
-pub(super) fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, key: &UserAPIKeyAuth, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
+pub(in crate::api::vector_search_routes::processing) fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, key: &UserAPIKeyAuth, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
     let model = match data.get("model") {
         Some(JsonValue::String(model)) if !model.is_empty() => model.clone(),
         None | Some(JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) | JsonValue::String(_)) => return Ok(None),
