@@ -32,6 +32,7 @@ mod embedding_mapping;
 mod errors;
 mod mapping;
 mod stream;
+mod studio_media;
 
 const OWN_KEY: &str = ", api_key: own-key";
 const PLAIN: &str = r#"{"model":"g","messages":[]}"#;

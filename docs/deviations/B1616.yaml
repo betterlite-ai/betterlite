@@ -1,0 +1,41 @@
+task: B1616
+deviations:
+  - what: >-
+      The SSO user update goes through B733's user write instead of a prisma update_many, so a row
+      deleted between the lookup and the write surfaces MissingField; the login logs it and returns
+      the stale row, where LiteLLM's update_many matched no rows and returned normally.
+    why: >-
+      B733 is the proxy's single user-write path and it rejects a write whose row is missing. The
+      response and the stored data are the same as LiteLLM's; only the log line differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3287-L3289
+  - what: >-
+      A login whose SSO result is a plain mapping inserts the user row in betterlite. LiteLLM's
+      insert_sso_user converts the mapping with OpenID(**mapping), and OpenID is the runtime alias
+      of typing.Any, so the call raises TypeError and the non-blocking upsert returns no user row.
+    why: >-
+      The row is simply missing, which no setup can rely on; betterlite holds the mapping as a
+      typed identity and creates the row it names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2613-L2616
+  - what: >-
+      PROXY_ADMIN_ID is read once from the proxy configuration at startup instead of os.getenv on
+      every SSO login.
+    why: >-
+      betterlite resolves its environment into configuration before the server serves requests
+      (loads_user_defaults), so a changed variable takes effect at the next load, not mid-run.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2004
+kept_bugs:
+  - what: >-
+      An SSO role outside proxy_admin, proxy_admin_viewer, internal_user and internal_user_viewer
+      still gets no user row: NewUserRequest's role Literal refuses org_admin, team and customer, so
+      the insert fails and the login continues without the user.
+    why: >-
+      betterlite rejects the same four accepted roles before B056, which keeps the visible outcome
+      of a working setup whose IdP sends one of the accepted roles.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1939-L1951
+  - what: >-
+      A failed user update or insert during an SSO login is logged and the login keeps the user row
+      it already had, so a stale role or email in the database does not fail the login.
+    why: >-
+      LiteLLM calls this non-blocking on purpose and setups rely on SSO staying available while a
+      user-row write fails; betterlite logs the same failure at error level and returns the row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3298-L3300
