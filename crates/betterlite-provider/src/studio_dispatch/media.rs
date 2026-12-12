@@ -146,7 +146,20 @@ where
     let call = input.image_call(settings)?;
     let response = send_call(transport, &call.url, &call.headers, call.body, timeout).await?;
     let reply = input.image_reply(&response)?;
-    let body = to_wire(&reply)?;
+    let mut body = to_wire(&reply)?;
+    // The proxy omits the chat token aliases that the SDK keeps for image cost calculation.
+    if let Json::Object(fields) = &mut body
+        && let Some(Json::Object(usage)) = fields.get_mut("usage")
+    {
+        for alias in [
+            "prompt_tokens",
+            "prompt_tokens_details",
+            "completion_tokens",
+            "completion_tokens_details",
+        ] {
+            usage.shift_remove(alias);
+        }
+    }
     Ok((reply, body))
 }
 

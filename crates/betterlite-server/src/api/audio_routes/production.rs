@@ -88,7 +88,6 @@ fn openai_model(deployment: &ChatDeployment) -> Result<&str, AudioFailure> {
     };
     Ok(provider_model.as_str())
 }
-// LiteLLM copies the exception's own message and status; GeminiError has no type or param, so both read "None".
 async fn studio_transcription(
     calls: &ProductionCalls,
     deployment: &ChatDeployment,
@@ -118,13 +117,10 @@ async fn studio_transcription(
     })
 }
 fn studio_failure(error: media::StudioFailure) -> AudioFailure {
-    AudioFailure::Other(generic_failure(
-        error.message,
-        None,
-        None,
-        Some(error.status),
-        None,
-    ))
+    let mut exception = generic_failure(error.message, None, None, Some(error.status), None);
+    // Gemini's mapped exception has an explicit null param, bypassing the missing-field fallback.
+    exception.param = None;
+    AudioFailure::Other(exception)
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
