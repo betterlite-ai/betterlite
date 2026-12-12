@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
 
 use axum::Json;
 use axum::http::header::HeaderValue;
@@ -12,7 +13,6 @@ use betterlite_core::api::vector_store_http_write::error::WriteError;
 use betterlite_core::api::vector_store_search::error::{
     SdkFailure, SdkRaise, VectorStoreSearchError as SdkError, failure,
 };
-use betterlite_core::api::vector_store_search::provider::resolve_provider;
 use betterlite_error::envelope::{WireField, allowed_response_headers};
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
@@ -24,7 +24,15 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Field;
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::passthrough_policies::sdk_timeout::{
+    DeploymentTimeouts as SdkDeploymentTimeouts, RequestTimeouts,
+    RouterTimeouts as SdkRouterTimeouts, TimeoutValue, resolve_sdk_timeout, timeout_value,
+};
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::ExposeSecret as _;
 
@@ -39,7 +47,7 @@ use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::routing::simple_shuffle::pick_matching;
 use crate::state::ServerState;
 
 #[rustfmt::skip]
@@ -53,19 +61,26 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     // Processing adds proxy-only metadata that must stay out of an upstream store.
     processed.data.remove("metadata");
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
-    let mut args = match serde_json::from_value(JsonValue::Object(processed.data)) {
-        Ok(fields) => fields,
-        Err(error) => return detail_response(400, &error.to_string()),
-    };
     let id = processed.logging.litellm_call_id.clone();
-    if let Err(failure) = route_model(&state.server, &mut args) {
-        return error_response(&FailureReply { state, key, id: &id }, request, &failure, &BTreeMap::new());
+    let reply = FailureReply { state, key, id: &id };
+    let routed = match route_model(&state.server, &mut processed.data) {
+        Ok(index) => index,
+        Err(failure) => return error_response(&reply, request, &failure, &BTreeMap::new()),
+    };
+    if let Some(index) = routed
+        && let Err(failure) = resolve_timeout(&state.server, &mut processed.data, index)
+    {
+        return error_response(&reply, request, &failure, &BTreeMap::new());
     }
-    match args.load_credentials(stores.credentials.as_ref()) {
-        Ok(Some(warning)) => tracing::debug!(credential = %warning.credential_name, "the credential matched none"),
+    match stores.credentials.fill_missing(&mut processed.data) {
+        Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
         Ok(None) => {}
         Err(error) => return detail_response(400, &error.to_string()),
     }
+    let args = match serde_json::from_value(JsonValue::Object(processed.data)) {
+        Ok(fields) => fields,
+        Err(error) => return detail_response(400, &error.to_string()),
+    };
     let task = invoke(&state.server, stores, route_type, args, &mut processed.logging);
     match Box::pin(task).await {
         Ok(body) => success(state, key, &id, body),
@@ -81,37 +96,67 @@ fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
     JsonValue::Object(fields)
 }
 
-// The router's generic-call path: a named model selects its deployment's model, credentials and provider; an unknown one is the router's 400
+// _ageneric_api_call_with_fallbacks: a model group or a deployment's own model selects its parameters, credential and provider
 #[rustfmt::skip]
-fn route_model(server: &ServerState, args: &mut sdk::Arguments) -> Result<(), ProviderFailure> {
-    let model = match args.params.get("model") {
-        Some(Field::Text(model)) if !model.is_empty() => model.clone(),
-        Some(Field::Text(_) | Field::Null | Field::Bool(_) | Field::Number(_) | Field::List(_) | Field::Object(_)) | None => return Ok(()),
+fn route_model(server: &ServerState, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
+    let model = match data.get("model") {
+        Some(JsonValue::String(model)) if !model.is_empty() => model.clone(),
+        Some(JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) | None => return Ok(None),
     };
-    let deployment = pick_deployment(&server.executor, &model).map_err(|_error| ProviderFailure::deployment(Some(model.as_str())))?;
-    args.params.insert("model".to_owned(), Field::Text(deployment.litellm_model.clone()));
-    if let Some(key) = &deployment.api_key {
-        args.params.entry("api_key".to_owned()).or_insert_with(|| Field::Text(key.expose_secret().to_owned()));
+    let mut matching: Vec<&ChatDeployment> = server.executor.deployments.iter().filter(|entry| entry.model_group == model).collect();
+    if matching.is_empty() { matching.extend(server.executor.deployments.iter().filter(|entry| entry.litellm_model == model)); }
+    let unknown = || ProviderFailure::deployment(Some(model.as_str()));
+    let deployment = pick_matching(&server.executor, &model, &matching, "a model group or deployment model").map_err(|_error| unknown())?;
+    let Some(index) = server.executor.deployments.iter().position(|candidate| ptr::eq(candidate, deployment)) else { return Err(unknown()); };
+    let Some(configured) = server.config.model_list.get(index) else { return Err(unknown()); };
+    data.insert("model".to_owned(), JsonValue::String(deployment.litellm_model.clone()));
+    let params = &configured.litellm_params;
+    if let Some(key) = params.api_key.as_ref().filter(|key| !key.expose_secret().is_empty()) {
+        data.entry("api_key".to_owned()).or_insert_with(|| JsonValue::String(key.expose_secret().to_owned()));
     }
-    if !deployment.api_base.is_empty() {
-        args.params.entry("api_base".to_owned()).or_insert_with(|| Field::Text(deployment.api_base.clone()));
+    if let Some(base) = params.api_base.as_ref().filter(|base| !base.is_empty()) {
+        data.entry("api_base".to_owned()).or_insert_with(|| JsonValue::String(base.clone()));
     }
-    let provider = provider_name(&deployment.litellm_model).or_else(|| match deployment.provider {
-        Provider::OpenAi { .. } => Some(String::from("openai")),
-        Provider::Unsupported { .. } => None,
-    });
-    if let Some(name) = provider { args.custom_llm_provider = Some(name); }
-    Ok(())
+    if let Some(name) = server.config.sections.model_info_v1.deployments.get(index).and_then(|entry| entry.litellm_credential_name.clone()) {
+        data.entry("litellm_credential_name".to_owned()).or_insert_with(|| JsonValue::String(name));
+    }
+    let declared = server.config.sections.provider_resolution.deployments.get(index).and_then(Option::as_deref).filter(|name| !name.is_empty());
+    let names = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog: &server.shared.bundled_catalog, known_model_names: &names, custom_providers: &names,
+        environment: &server.shared.environment, registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(), globals: GlobalCredentials::from(&server.config),
+    };
+    let request = ResolutionRequest { model: &deployment.litellm_model, custom_llm_provider: declared, api_base: None, api_key: None };
+    // provider_for_generic_call: the declaration, then the model's own prefix or get_llm_provider's inference
+    let provider = declared.map(str::to_owned).or_else(|| resolve(&request, &context).ok().map(|resolved| resolved.provider.slug().to_owned()));
+    if let Some(name) = provider {
+        data.insert("custom_llm_provider".to_owned(), JsonValue::String(name));
+    }
+    Ok(Some(index))
 }
 
-// provider_for_generic_call's second rule: a model carrying a known provider prefix keeps it
-fn provider_name(model: &str) -> Option<String> {
-    if !model.contains('/') {
-        return None;
-    }
-    resolve_provider("search", Some(model))
-        .ok()
-        .map(|resolved| resolved.provider.to_string())
+// _update_kwargs_with_deployment: the request, deployment and router levels, then litellm_settings and pass_through_request_timeout
+#[rustfmt::skip]
+fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize) -> Result<(), ProviderFailure> {
+    let section = &server.config.sections.routing_timeouts;
+    let configured = section.global.explicitly_set.then_some(section.global.seconds);
+    let request = RequestTimeouts {
+        stream: false, stream_timeout: None,
+        timeout: timeout_value(data.get("timeout")), request_timeout: timeout_value(data.get("request_timeout")),
+    };
+    let selected = section.deployments.get(index).copied().unwrap_or_default();
+    let deployment = SdkDeploymentTimeouts {
+        stream_timeout: selected.stream_timeout.map(TimeoutValue::Number), timeout: selected.timeout.map(TimeoutValue::Number),
+        request_timeout: selected.request_timeout.map(TimeoutValue::Number),
+    };
+    let router = SdkRouterTimeouts { stream_timeout: None, timeout: configured.or(section.router.timeout).map(TimeoutValue::Number) };
+    let settings_timeout = server.config.sections.passthrough_request_policies.request_timeout;
+    let seconds = resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
+        .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
+    data.insert("timeout".to_owned(), JsonValue::from(seconds));
+    data.remove("request_timeout");
+    Ok(())
 }
 
 #[rustfmt::skip]
@@ -159,10 +204,13 @@ struct FailureReply<'reply> {
     id: &'reply str,
 }
 
-// _handle_llm_api_exception: the exception's own headers first, then the proxy's, both filtered as unsafe ones are
+// _handle_llm_api_exception: the response's own headers as a projection, Retry-After kept bare, then the proxy's headers
 #[rustfmt::skip]
 fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderFailure, provider_headers: &BTreeMap<String, String>) -> Response {
-    let mut headers = allowed_response_headers(provider_headers, &BTreeMap::new());
+    let mut headers = allowed_response_headers(&BTreeMap::new(), provider_headers);
+    if let Some((_name, value)) = provider_headers.iter().find(|(name, _value)| name.eq_ignore_ascii_case("retry-after")) {
+        headers.insert("retry-after".to_owned(), value.clone());
+    }
     headers.extend(error_headers(reply.state, reply.key, reply.id));
     let exception = provider_exception(failure, headers);
     proxy_exception_response(reply.state.error_request(request), ProxyFailure::Exception(&exception))
@@ -195,12 +243,14 @@ fn wire_text(value: &WireField) -> Option<String> {
 
 #[rustfmt::skip]
 fn provider_exception(failure: &ProviderFailure, headers: BTreeMap<String, String>) -> ProxyException {
-    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(failure.status).to_owned());
+    // _handle_llm_api_exception: a status outside 400-599 would answer success, so it becomes the proxy's 500
+    let status = if (400..=599).contains(&failure.status) { failure.status } else { 500 };
+    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(status).to_owned());
     ProxyException::new(ProxyExceptionInit {
         message: failure.message.clone(),
         error_type,
         param: wire_text(&failure.param),
-        code: ExceptionCode::Status(i64::from(failure.status)),
+        code: ExceptionCode::Status(i64::from(status)),
         headers,
         openai_code: wire_text(&failure.code),
         provider_specific_fields: BTreeMap::new(),

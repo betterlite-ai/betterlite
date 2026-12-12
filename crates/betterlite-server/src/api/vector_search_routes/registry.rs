@@ -18,6 +18,7 @@ use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::credentials::CredentialItem;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::managed_store_access::assertion::assert_can_access_vector_store;
 use betterlite_core::api::managed_store_access::lookup::{
     ManagedStoreLookup, get_managed_vector_store,
@@ -32,19 +33,18 @@ use betterlite_core::api::vector_store_registry::store::{
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::call_setup::credentials::{Credential, CredentialLookup};
+use betterlite_sdk::call_setup::credentials::CredentialError;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
 use chrono::{DateTime, Utc};
-use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
+use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::build::stores::permission_store;
@@ -59,37 +59,50 @@ pub(crate) enum RegistryError {
     Access,
 }
 
-// The configured credential_list, secret in memory and text-only: a credential value the SDK loader cannot send is left out
-pub(crate) struct ConfigCredentials(Vec<Credential>);
+// The configured credential_list, every value type kept secret until a request names one
+pub(crate) struct ConfigCredentials(Vec<CredentialItem>);
 
 impl ConfigCredentials {
+    // load_credentials_from_list over the request: the named credential fills only the fields the caller left unset
     #[rustfmt::skip]
-    fn new(items: &[CredentialItem]) -> Self {
-        let credentials = items.iter().map(|item| Credential {
-            credential_name: item.credential_name.clone(),
-            credential_values: item.credential_values.0.iter().filter_map(|(name, value)| match value.expose_json() {
-                JsonData::String(text) => Some((name.clone(), SecretString::from(text))),
-                JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => None,
-            }).collect(),
-        }).collect();
-        Self(credentials)
+    pub(super) fn fill_missing(&self, data: &mut Object) -> Result<Option<String>, CredentialError> {
+        let name = match data.get("litellm_credential_name") {
+            None | Some(JsonValue::Null) => return Ok(None),
+            Some(JsonValue::String(name)) => name.clone(),
+            Some(JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) => {
+                return Err(CredentialError::FieldType { field: "litellm_credential_name" });
+            }
+        };
+        let Some(item) = self.0.iter().find(|item| item.credential_name == name) else { return Ok(Some(name)); };
+        for (key, value) in &item.credential_values.0 {
+            if !data.contains_key(key) { data.insert(key.clone(), credential_json(&value.expose_json())); }
+        }
+        Ok(None)
     }
 }
 
-impl CredentialLookup for ConfigCredentials {
-    fn find_credential(&self, credential_name: &str) -> Option<&Credential> {
-        self.0
-            .iter()
-            .find(|credential| credential.credential_name == credential_name)
+#[rustfmt::skip]
+fn credential_json(value: &JsonData) -> JsonValue {
+    match value {
+        JsonData::String(text) => JsonValue::String(text.clone()), JsonData::Null => JsonValue::Null,
+        JsonData::Bool(flag) => JsonValue::Bool(*flag), JsonData::Number(number) => JsonValue::Number(number.clone()),
+        JsonData::Array(items) => JsonValue::Array(items.iter().map(credential_json).collect()),
+        JsonData::Object(fields) => JsonValue::Object(fields.iter().map(|(key, item)| (key.clone(), credential_json(item))).collect()),
     }
 }
 
 impl VectorStoreCredentials for ConfigCredentials {
-    #[rustfmt::skip]
     fn credential_values(&self, credential_name: &str) -> JsonObject {
-        self.find_credential(credential_name).map_or_else(JsonObject::new, |credential| {
-            credential.credential_values.iter().map(|(name, value)| (name.clone(), Json::Text(value.expose_secret().to_owned()))).collect()
-        })
+        self.0
+            .iter()
+            .find(|item| item.credential_name == credential_name)
+            .map_or_else(JsonObject::new, |item| {
+                item.credential_values
+                    .0
+                    .iter()
+                    .map(|(key, value)| (key.clone(), decision_from(&value.expose_json())))
+                    .collect()
+            })
     }
 }
 
@@ -175,19 +188,12 @@ impl Stores {
     }
 }
 
-fn load_registry(
-    state: &ServerState,
-) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
-    let credentials = Arc::new(ConfigCredentials::new(
-        &state.config.sections.credential_list.credentials,
-    ));
+#[rustfmt::skip]
+fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
+    let credentials = Arc::new(ConfigCredentials(state.config.sections.credential_list.credentials.clone()));
     let clock = state.executor.clock;
     let stored: Arc<dyn VectorStoreCredentials> = Arc::<ConfigCredentials>::clone(&credentials);
-    let mut registry = VectorStoreRegistry {
-        credentials: stored,
-        stores: Vec::new(),
-        clock: Arc::new(move || epoch_seconds(clock())),
-    };
+    let mut registry = VectorStoreRegistry { credentials: stored, stores: Vec::new(), clock: Arc::new(move || epoch_seconds(clock())) };
     registry.load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)?;
     Ok((registry, credentials))
 }
@@ -199,15 +205,11 @@ pub(super) fn epoch_seconds(seconds: u64) -> DateTime<Utc> {
         .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
+#[rustfmt::skip]
 pub(crate) fn registration(store: &ManagedVectorStore) -> Result<Object, serde_json::Error> {
     let mut fields: Object = serde_json::from_value(serde_json::to_value(store)?)?;
     let params = fields.remove("litellm_params");
-    fields.retain(|name, _value| {
-        matches!(
-            name.as_str(),
-            "custom_llm_provider" | "litellm_credential_name"
-        )
-    });
+    fields.retain(|name, _value| matches!(name.as_str(), "custom_llm_provider" | "litellm_credential_name"));
     if let Some(value) = params.filter(|value| !value.is_null()) {
         fields.extend(serde_json::from_value::<Object>(value)?);
     }

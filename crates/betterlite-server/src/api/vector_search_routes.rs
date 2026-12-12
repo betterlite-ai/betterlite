@@ -48,62 +48,39 @@ struct Routes {
     version: Option<String>,
 }
 
+#[rustfmt::skip]
 impl Routes {
-    pub(super) fn error_request<'request>(
-        &'request self,
-        parts: &'request Parts,
-    ) -> ErrorRequest<'request> {
+    pub(super) fn error_request<'request>(&'request self, parts: &'request Parts) -> ErrorRequest<'request> {
         ErrorRequest {
-            method: &parts.method,
-            path: parts.uri.path(),
-            headers: &parts.headers,
-            span: None,
-            span_logger: None,
-            otel_v2: false,
+            method: &parts.method, path: parts.uri.path(), headers: &parts.headers, span: None, span_logger: None, otel_v2: false,
             notices: self.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: self
-                .server
-                .config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
+            include_call_id_in_error_body: self.server.config.sections.error_body_call_id.include_call_id_in_error_body,
         }
     }
 }
 
+#[rustfmt::skip]
 pub(super) fn timeout_response() -> Response {
     json_error(
-        StatusCode::REQUEST_TIMEOUT,
-        "request timed out",
-        "invalid_request_error",
-        "408",
+        StatusCode::REQUEST_TIMEOUT, "request timed out", "invalid_request_error", "408",
     )
 }
 
+#[rustfmt::skip]
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
     let settings = &server.config.sections.moderation_model;
     let defaults = ModelDefaults {
-        completion_model: settings.completion_model.clone(),
-        image_generation_model: settings.image_generation_model.clone(),
+        completion_model: settings.completion_model.clone(), image_generation_model: settings.image_generation_model.clone(),
         moderation_model: settings.moderation_model.clone(),
     };
     let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-        fallback_errors: server.config.sections.fallback_errors.clone(),
-        pre_call: server.config.sections.pre_call.clone(),
-        overrides: CliOverrides {
-            temperature: options.user_temperature,
-            request_timeout: options.user_request_timeout,
-            max_tokens: options.user_max_tokens,
-            api_base: options.user_api_base,
-        },
-        user_model: options.user_model,
-        model_defaults: defaults,
+        fallback_errors: server.config.sections.fallback_errors.clone(), pre_call: server.config.sections.pre_call.clone(),
+        overrides: CliOverrides { temperature: options.user_temperature, request_timeout: options.user_request_timeout, max_tokens: options.user_max_tokens, api_base: options.user_api_base },
+        user_model: options.user_model, model_defaults: defaults,
     });
     let state = Routes {
-        server: Arc::clone(server),
-        stores: Stores::new(server, cli_writer_store(server)),
-        step: Admission(Arc::new(step)),
-        version: options.version,
+        server: Arc::clone(server), stores: Stores::new(server, cli_writer_store(server)),
+        step: Admission(Arc::new(step)), version: options.version,
     };
     Router::new()
         .route("/v1/vector_stores", post(handle))
@@ -166,33 +143,18 @@ async fn dispatch(
     processing::run(state, stores, auth, parts, (route, data)).await
 }
 
-async fn prepare(
-    data: &mut Object,
-    stores: &Stores,
-    auth: &UserAPIKeyAuth,
-    path: &str,
-) -> Result<RouteType, Box<Response>> {
+#[rustfmt::skip]
+async fn prepare(data: &mut Object, stores: &Stores, auth: &UserAPIKeyAuth, path: &str) -> Result<RouteType, Box<Response>> {
     let search = search_id(path);
-    if search.is_some()
-        && let Some(response) = selection_error(data, "the search request body")
-    {
+    if search.is_some() && let Some(response) = selection_error(data, "the search request body") {
         return Err(Box::new(response));
     }
     // A caller-supplied destination or header could send configured credentials to another host.
-    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
-        .into_iter()
-        .find(|field| data.contains_key(*field))
-    {
-        return Err(Box::new(detail_response(
-            400,
-            &format!("{field} is reserved for server configuration"),
-        )));
+    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"].into_iter().find(|field| data.contains_key(*field)) {
+        return Err(Box::new(detail_response(400, &format!("{field} is reserved for server configuration"))));
     }
     if let Some(id) = search {
-        data.insert(
-            "vector_store_id".to_owned(),
-            JsonValue::String(id.to_owned()),
-        );
+        data.insert("vector_store_id".to_owned(), JsonValue::String(id.to_owned()));
         stores.overlay(data, id, Some(auth)).await?;
         return Ok(RouteType::VectorStoreSearch);
     }

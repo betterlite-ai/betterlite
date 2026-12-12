@@ -100,28 +100,18 @@ impl SearchConfig for FileSearch {
             .unwrap_or_else(|| self.settings.api_base.clone()))
     }
 
-    fn transform_search_request(
-        &self,
-        request: SearchRequest<'_>,
-    ) -> Result<PreparedSearch, SearchError> {
+    #[rustfmt::skip]
+    fn transform_search_request(&self, request: SearchRequest<'_>) -> Result<PreparedSearch, SearchError> {
         let query = match request.query {
             SearchQuery::Text(text) => StudioQuery::Text(text.clone()),
             SearchQuery::Sequence(parts) => StudioQuery::Sequence(parts.clone()),
         };
         let fields = options(request.litellm_params)?;
-        let credentials = RequestParams {
-            api_key: fields.api_key,
-            model: fields.model,
-        };
+        let credentials = RequestParams { api_key: fields.api_key, model: fields.model };
         let plan = search_request(&SearchInput {
-            vector_store_id: request.vector_store_id,
-            query: &query,
-            filters: request.optional_params.get("filters"),
-            max_num_results: options(request.optional_params)?.max_num_results,
-            extra_body: None,
-            params: &credentials,
-            api_base: Some(request.api_base),
-            settings: &self.settings,
+            vector_store_id: request.vector_store_id, query: &query, filters: request.optional_params.get("filters"),
+            max_num_results: options(request.optional_params)?.max_num_results, extra_body: None, params: &credentials,
+            api_base: Some(request.api_base), settings: &self.settings,
         })
         .map_err(|error| DirectFailure(Box::new(error)))?;
         let details = &mut request.logging.model_call_details;

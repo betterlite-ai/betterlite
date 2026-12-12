@@ -33,10 +33,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::studio_dispatch::file_search::{FileSearch, Transport};
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::credentials::{
-    CredentialError, CredentialLookup, CredentialWarning, load_credentials_from_list,
-};
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_file_search::create::create_request;
@@ -194,15 +190,6 @@ impl Arguments {
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         });
         Ok(Some(serde_json::to_vec(&create_request(name, "").body)?))
-    }
-
-    // load_credentials_from_list over the flattened request: a registration's nested credential fills only absent fields
-    #[rustfmt::skip]
-    pub(super) fn load_credentials(&mut self, lookup: &dyn CredentialLookup) -> Result<Option<CredentialWarning>, CredentialError> {
-        let mut request: RequestMap = self.params.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
-        let warning = load_credentials_from_list(&mut request, lookup)?;
-        for (name, value) in request { self.params.entry(name).or_insert(value); }
-        Ok(warning)
     }
 
     #[rustfmt::skip]
