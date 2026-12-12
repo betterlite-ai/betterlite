@@ -99,7 +99,7 @@ async fn image_url(settings: &VertexDispatchSettings, api_base: Option<&str>) ->
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    media::generate_image(&capture, settings, &input)
+    media::image_answer(&capture, settings, &input, input.timeout)
         .await
         .unwrap();
     capture.take().url.as_str().to_owned()
@@ -121,7 +121,7 @@ async fn image_failure(
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    media::generate_image(capture, settings, &input)
+    media::image_answer(capture, settings, &input, input.timeout)
         .await
         .unwrap_err()
 }
@@ -180,7 +180,7 @@ async fn the_studio_image_call_posts_the_imagen_request() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    media::generate_image(&capture, &settings, &input)
+    media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
@@ -240,7 +240,7 @@ async fn the_pooled_client_sends_the_studio_image_request() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::generate_image(&client, &settings, &input)
+    let generated = media::image_answer(&client, &settings, &input, input.timeout)
         .await
         .unwrap();
     assert_eq!(generated.reply.data[0].b64_json.as_deref(), Some("aGk="));
@@ -280,7 +280,7 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::generate_image(&capture, &settings, &input)
+    let generated = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
     assert_eq!(generated.reply.created, 7);
@@ -316,7 +316,7 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
         created: 7,
         timeout: Duration::from_secs(9),
     };
-    let generated = media::generate_image(&capture, &settings, &input)
+    let generated = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
@@ -471,18 +471,6 @@ fn edit_input<'request>(
     }
 }
 
-async fn edit_failure(
-    capture: &Capture,
-    settings: &VertexDispatchSettings,
-    listed: &ChatDeployment,
-) -> media::StudioFailure {
-    let optional = IndexMap::new();
-    let input = edit_input(listed, &optional, None);
-    media::edit_image(capture, settings, &input)
-        .await
-        .unwrap_err()
-}
-
 #[tokio::test]
 async fn the_studio_image_edit_call_posts_a_generate_content_request() {
     let capture =
@@ -495,7 +483,7 @@ async fn the_studio_image_edit_call_posts_a_generate_content_request() {
     );
     let optional = IndexMap::new();
     let input = edit_input(&listed, &optional, Some("https://deployment.example"));
-    media::edit_image(&capture, &settings, &input)
+    media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
@@ -535,7 +523,7 @@ async fn a_gemini_edit_answer_is_projected_without_its_signature() {
     );
     let optional = IndexMap::new();
     let input = edit_input(&listed, &optional, None);
-    let edited = media::edit_image(&capture, &settings, &input)
+    let edited = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
 
@@ -567,7 +555,11 @@ async fn a_rejected_studio_edit_key_is_an_authentication_failure() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let failure = edit_failure(&capture, &settings, &listed).await;
+    let optional = IndexMap::new();
+    let input = edit_input(&listed, &optional, None);
+    let failure = media::image_answer(&capture, &settings, &input, input.timeout)
+        .await
+        .unwrap_err();
     assert_eq!(failure.status, 401);
     assert_eq!(failure.message, REJECTED_KEY_REPLY);
 }
@@ -581,7 +573,11 @@ async fn a_non_json_studio_edit_answer_falls_back_to_500() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let failure = edit_failure(&capture, &settings, &listed).await;
+    let optional = IndexMap::new();
+    let input = edit_input(&listed, &optional, None);
+    let failure = media::image_answer(&capture, &settings, &input, input.timeout)
+        .await
+        .unwrap_err();
     assert_eq!(failure.status, 500);
     assert_eq!(failure.message, "the Google image reply is not JSON");
 }
@@ -595,7 +591,11 @@ async fn a_studio_edit_usage_that_is_not_an_object_falls_back_to_500() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let failure = edit_failure(&capture, &settings, &listed).await;
+    let optional = IndexMap::new();
+    let input = edit_input(&listed, &optional, None);
+    let failure = media::image_answer(&capture, &settings, &input, input.timeout)
+        .await
+        .unwrap_err();
     assert_eq!(failure.status, 500);
     assert_eq!(
         failure.message,

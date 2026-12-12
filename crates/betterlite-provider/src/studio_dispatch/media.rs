@@ -4,8 +4,7 @@ use std::time::Duration;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
-use betterlite_core::operation::image_edit::ImageEditResult;
-use betterlite_core::operation::image_generation::ImageGenerationResult;
+use betterlite_core::api::studio_bindings::image::NativeImageCall;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::vertex_errors::map_vertex_exception;
 use betterlite_http::proxy::UpstreamResponse;
@@ -14,6 +13,7 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use http::Method;
 use http::header::HeaderMap;
@@ -25,6 +25,7 @@ use url::Url;
 
 use self::transcription::audio_body;
 
+mod edit_image;
 mod image;
 mod transcription;
 
@@ -106,29 +107,6 @@ pub struct StudioImageInput<'request> {
     pub timeout: Duration,
 }
 
-// B1350's generation call sent over B173's client, then projected into the OpenAI image reply.
-pub async fn generate_image<Transport>(
-    transport: &Transport,
-    settings: &VertexDispatchSettings,
-    input: &StudioImageInput<'_>,
-) -> Result<ImageGenerationResult, StudioFailure>
-where
-    Transport: TranscriptionTransport,
-{
-    let call = image::image_call(settings, input)?;
-    let response = send_call(
-        transport,
-        &call.url,
-        &call.headers,
-        call.body,
-        input.timeout,
-    )
-    .await?;
-    let reply = image::image_reply(input.model, &response, input.created)?;
-    let body = to_wire(&reply)?;
-    Ok(ImageGenerationResult { body, reply })
-}
-
 pub struct StudioImageEditInput<'request> {
     pub model: &'request str,
     // litellm.aimage_edit takes the prompt as a positional argument, and an empty one appends no part
@@ -141,27 +119,35 @@ pub struct StudioImageEditInput<'request> {
     pub timeout: Duration,
 }
 
-// B1351's edit call sent over B173's client, then projected into the OpenAI image reply.
-pub async fn edit_image<Transport>(
+// A generation or edit input builds its own provider call and reply, so the route pipeline is shared.
+pub trait StudioImageOperation {
+    fn image_call(
+        &self,
+        settings: &VertexDispatchSettings,
+    ) -> Result<NativeImageCall, StudioFailure>;
+
+    fn image_reply(
+        &self,
+        response: &UpstreamResponse,
+    ) -> Result<ImageGenerationReply, StudioFailure>;
+}
+
+// B1350's generation call and B1351's edit call share one pipeline: build the call, send it, project the reply.
+pub async fn image_answer<Transport, Operation>(
     transport: &Transport,
     settings: &VertexDispatchSettings,
-    input: &StudioImageEditInput<'_>,
-) -> Result<ImageEditResult, StudioFailure>
+    input: &Operation,
+    timeout: Duration,
+) -> Result<(ImageGenerationReply, Json), StudioFailure>
 where
     Transport: TranscriptionTransport,
+    Operation: StudioImageOperation + Send + Sync,
 {
-    let call = image::edit_call(settings, input)?;
-    let response = send_call(
-        transport,
-        &call.url,
-        &call.headers,
-        call.body,
-        input.timeout,
-    )
-    .await?;
-    let reply = image::edit_reply(&response, input.created)?;
+    let call = input.image_call(settings)?;
+    let response = send_call(transport, &call.url, &call.headers, call.body, timeout).await?;
+    let reply = input.image_reply(&response)?;
     let body = to_wire(&reply)?;
-    Ok(ImageEditResult { reply, body })
+    Ok((reply, body))
 }
 
 pub struct StudioTranscriptionInput<'request> {

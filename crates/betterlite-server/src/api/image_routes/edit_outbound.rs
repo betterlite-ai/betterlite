@@ -57,13 +57,15 @@ impl EditPort for ImageCalls {
                     created: now_seconds(),
                     timeout: deployment.timeout,
                 };
-                media::edit_image(
+                let (reply, body) = media::image_answer(
                     &self.executor.client,
                     &self.executor.vertex_dispatch_settings,
                     &input,
+                    input.timeout,
                 )
                 .await
-                .map_err(|failure| error::provider_failure(failure.status, failure.message))
+                .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+                Ok(ImageEditResult { reply, body })
             }
             None => {
                 let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;

@@ -246,13 +246,15 @@ async fn studio_image(
     calls: &ImageCalls,
     input: &media::StudioImageInput<'_>,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-    media::generate_image(
+    let (reply, body) = media::image_answer(
         &calls.executor.client,
         &calls.executor.vertex_dispatch_settings,
         input,
+        input.timeout,
     )
     .await
-    .map_err(|failure| error::provider_failure(failure.status, failure.message))
+    .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+    Ok(ImageGenerationResult { reply, body })
 }
 
 async fn openai_image(

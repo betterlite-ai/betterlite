@@ -1,7 +1,6 @@
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::image::{
-    ImageEditRequest as BindingEditRequest, ImageGenerationRequest as BindingRequest,
-    NativeImageCall, StudioImageEdit as _, StudioImageGeneration as _,
+    ImageGenerationRequest as BindingRequest, NativeImageCall, StudioImageGeneration as _,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
@@ -9,7 +8,6 @@ use betterlite_openai::api::image_contracts::records::ImageInputTokens;
 use betterlite_openai::image_generation::reply::{
     ImageDatum, ImageGenerationReply, ImageUsage, ImageUsageDetails,
 };
-use betterlite_vertex::studio_image_edit::response::transform_image_edit_response;
 use betterlite_vertex::studio_image_generation::error::StudioImageError;
 use betterlite_vertex::studio_image_generation::response::ImageGenerationResponse;
 // ast-grep-ignore: no-long-names
@@ -23,48 +21,44 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::native::image::GeminiImages;
-use super::{StudioFailure, StudioImageEditInput, StudioImageInput, bounded, to_wire};
+use super::{StudioFailure, StudioImageInput, StudioImageOperation, bounded, to_wire};
 
-pub(super) fn image_call(
-    settings: &VertexDispatchSettings,
-    input: &StudioImageInput<'_>,
-) -> Result<NativeImageCall, StudioFailure> {
-    let adapter = GeminiImages {
-        settings: image_settings(settings),
-    };
-    adapter
-        .generate(&BindingRequest {
-            model: input.model.to_owned(),
-            prompt: input.prompt.to_owned(),
-            optional_params: to_wire(input.optional_params)?,
-            api_key: input.api_key.cloned(),
-            api_base: image_api_base(settings, input.api_base).map(str::to_owned),
-            image_size_support: None,
-        })
-        .map_err(StudioFailure::binding)
-}
+impl<'request> StudioImageOperation for StudioImageInput<'request> {
+    fn image_call(
+        &self,
+        settings: &VertexDispatchSettings,
+    ) -> Result<NativeImageCall, StudioFailure> {
+        let adapter = GeminiImages {
+            settings: image_settings(settings),
+        };
+        adapter
+            .generate(&BindingRequest {
+                model: self.model.to_owned(),
+                prompt: self.prompt.to_owned(),
+                optional_params: to_wire(self.optional_params)?,
+                api_key: self.api_key.cloned(),
+                api_base: image_api_base(settings, self.api_base).map(str::to_owned),
+                image_size_support: None,
+            })
+            .map_err(StudioFailure::binding)
+    }
 
-pub(super) fn edit_call(
-    settings: &VertexDispatchSettings,
-    input: &StudioImageEditInput<'_>,
-) -> Result<NativeImageCall, StudioFailure> {
-    let adapter = GeminiImages {
-        settings: image_settings(settings),
-    };
-    adapter
-        .edit(&BindingEditRequest {
-            model: input.model.to_owned(),
-            prompt: input.prompt.map(str::to_owned),
-            images: input.images.clone(),
-            optional_params: to_wire(input.optional_params)?,
-            api_key: input.api_key.cloned(),
-            api_base: image_api_base(settings, input.api_base).map(str::to_owned),
-        })
-        .map_err(StudioFailure::binding)
+    fn image_reply(
+        &self,
+        response: &UpstreamResponse,
+    ) -> Result<ImageGenerationReply, StudioFailure> {
+        if !(200..300).contains(&response.status) {
+            return Err(StudioFailure::upstream(response.status, &response.body));
+        }
+        // ast-grep-ignore: no-long-names
+        let generated = transform_image_generation_response(self.model, response);
+        let transformed = generated.map_err(image_transform_failure)?;
+        Ok(reply_body(self.created, transformed))
+    }
 }
 
 // GoogleImageGenConfig reads GEMINI_API_KEY alone; the environment key may be GOOGLE_API_KEY.
-fn image_settings(settings: &VertexDispatchSettings) -> ImageSettings {
+pub(super) fn image_settings(settings: &VertexDispatchSettings) -> ImageSettings {
     ImageSettings {
         gemini_api_key: None,
         api_base: settings
@@ -75,27 +69,13 @@ fn image_settings(settings: &VertexDispatchSettings) -> ImageSettings {
 }
 
 // litellm.api_base follows the call's own base; GEMINI_API_BASE and the default live in the settings.
-fn image_api_base<'base>(
+pub(super) fn image_api_base<'base>(
     settings: &'base VertexDispatchSettings,
     given: Option<&'base str>,
 ) -> Option<&'base str> {
     given
         .filter(|base| !base.is_empty())
         .or(settings.generic_api_base.as_deref())
-}
-
-pub(super) fn image_reply(
-    model: &str,
-    response: &UpstreamResponse,
-    created: i64,
-) -> Result<ImageGenerationReply, StudioFailure> {
-    if !(200..300).contains(&response.status) {
-        return Err(StudioFailure::upstream(response.status, &response.body));
-    }
-    // ast-grep-ignore: no-long-names
-    let generated = transform_image_generation_response(model, response);
-    let transformed = generated.map_err(image_transform_failure)?;
-    Ok(reply_body(created, transformed))
 }
 
 // A body that does not parse keeps the provider's status; a 2xx one is not a route status, so it falls back to 500.
@@ -109,21 +89,11 @@ fn image_transform_failure(error: StudioImageError) -> StudioFailure {
     }
 }
 
-pub(super) fn edit_reply(
-    response: &UpstreamResponse,
-    created: i64,
-) -> Result<ImageGenerationReply, StudioFailure> {
-    if !(200..300).contains(&response.status) {
-        return Err(StudioFailure::upstream(response.status, &response.body));
-    }
-    // a transform failure on a 2xx reply is LiteLLM's local error, which the proxy answers as a 500
-    let transformed = transform_image_edit_response(response)
-        .map_err(|error| StudioFailure::internal(error.to_string()))?;
-    Ok(reply_body(created, transformed))
-}
-
 // ImageResponse always carries created and usage, and an ImageDatum carries all four of its fields.
-fn reply_body(created: i64, transformed: ImageGenerationResponse) -> ImageGenerationReply {
+pub(super) fn reply_body(
+    created: i64,
+    transformed: ImageGenerationResponse,
+) -> ImageGenerationReply {
     ImageGenerationReply {
         created,
         data: transformed.data.into_iter().map(image_datum).collect(),
