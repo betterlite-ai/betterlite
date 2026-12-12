@@ -168,10 +168,9 @@ fn new_user_request(
     values: &SsoUserDefinedValues,
     role: UserRole,
 ) -> NewUserRequest {
-    let provider = match identity.openid() {
-        Some(openid) => openid.provider.as_deref(),
-        None => None,
-    };
+    let provider = identity
+        .openid()
+        .and_then(|openid| openid.provider.as_deref());
     let mut base = request_base(&values.user_id, provider);
     base.budget_duration = values.budget_duration.clone().map(Some);
     NewUserRequest {

@@ -314,6 +314,7 @@ impl CreateEffects for TestRun {
     async fn generate_user(&self, fields: &Fields) -> Result<Fields, TestFailure> {
         let mut calls = self.generate_calls.lock().unwrap();
         *calls = calls.saturating_add(1);
+        drop(calls);
         *self.sent.lock().unwrap() = fields.clone();
         Ok(Fields::from([
             (
