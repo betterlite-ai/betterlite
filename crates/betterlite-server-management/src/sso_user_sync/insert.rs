@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use betterlite_auth::resolved_key::auth::AuthError as CallerAuthError;
 use betterlite_auth::user_roles::UserRole;
@@ -118,7 +119,7 @@ fn created_outcome<Effect>(
     values: SsoUserDefinedValues,
 ) -> Result<SsoInsertOutcome, Box<SsoInsertFailure<Effect>>>
 where
-    Effect: std::error::Error + Send + Sync + 'static,
+    Effect: Error + Send + Sync + 'static,
 {
     match created_user(fields) {
         Ok(user) => Ok(SsoInsertOutcome {

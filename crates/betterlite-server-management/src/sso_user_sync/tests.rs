@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::user_management::error::CreateError;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::jwt_settings;
@@ -525,9 +526,7 @@ async fn insert_preserves_the_typed_creation_error_as_its_source() {
 
     assert!(matches!(
         &failure.error,
-        super::super::insert::SsoInsertError::Create(
-            crate::user_management::error::CreateError::Effect(TestFailure)
-        )
+        SsoInsertError::Create(CreateError::Effect(TestFailure))
     ));
     assert!(std::error::Error::source(&failure.error).is_some());
 }
