@@ -611,41 +611,23 @@ fn a_stream_asks_for_usage_only_where_stream_options_is_listed() {
 
 #[test]
 fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it() {
+    let message = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
     let moonshot = deployment(
         "",
         &[],
         r#"{"model":"kimi-k2.5","api_base":"https://moonshot.test/v1","api_key":"moonshot-key"}"#,
     );
-    let moonshot_buffered = chat(
-        "moonshot",
-        &moonshot,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
-    assert_eq!(body(&moonshot_buffered).get("stream"), None);
-    let moonshot_streaming = chat(
-        "moonshot",
-        &moonshot,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        true,
-    );
-    assert_eq!(
-        body(&moonshot_streaming).get("stream"),
-        Some(&Json::Bool(true))
-    );
+    let buffered = chat("moonshot", &moonshot, message, false);
+    assert_eq!(body(&buffered).get("stream"), None);
+    let streaming = chat("moonshot", &moonshot, message, true);
+    assert_eq!(body(&streaming).get("stream"), Some(&Json::Bool(true)));
     let nadir = deployment(
         "",
         &[],
         r#"{"model":"nadir-chat","api_base":"https://nadir.test/v1","api_key":"nadir-key"}"#,
     );
-    let nadir_buffered = chat(
-        "nadir",
-        &nadir,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
     assert_eq!(
-        body(&nadir_buffered).get("stream"),
+        body(&chat("nadir", &nadir, message, false)).get("stream"),
         Some(&Json::Bool(false))
     );
     let ovhcloud = deployment(
@@ -653,14 +635,8 @@ fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it(
         &[],
         r#"{"model":"ovhcloud-chat","api_base":"https://ovhcloud.test/v1","api_key":"ovh-key"}"#,
     );
-    let ovhcloud_buffered = chat(
-        "ovhcloud",
-        &ovhcloud,
-        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
-        false,
-    );
     assert_eq!(
-        body(&ovhcloud_buffered).get("stream"),
+        body(&chat("ovhcloud", &ovhcloud, message, false)).get("stream"),
         Some(&Json::Bool(false))
     );
 }
