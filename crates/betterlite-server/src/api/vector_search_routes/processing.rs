@@ -100,9 +100,10 @@ fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
 #[rustfmt::skip]
 fn route_model(server: &ServerState, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
     let model = match data.get("model") {
-        Some(JsonValue::String(model)) if !model.is_empty() => model.clone(),
-        Some(JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) | None => return Ok(None),
+        Some(JsonValue::String(model)) => model.clone(),
+        Some(JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) | None => return Ok(None),
     };
+    if model.is_empty() { return Ok(None); }
     let mut matching: Vec<&ChatDeployment> = server.executor.deployments.iter().filter(|entry| entry.model_group == model).collect();
     if matching.is_empty() { matching.extend(server.executor.deployments.iter().filter(|entry| entry.litellm_model == model)); }
     let unknown = || ProviderFailure::deployment(Some(model.as_str()));
