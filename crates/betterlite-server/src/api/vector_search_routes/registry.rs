@@ -40,6 +40,7 @@ use betterlite_server_management::key_info::access_support::{empty_team_lookup, 
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -150,7 +151,7 @@ impl Stores {
             cache: self.cache.as_ref(),
             rows: self,
         };
-        let managed = tokio::time::timeout(self.deadline, get_managed_vector_store(&lookup, id))
+        let managed = timeout(self.deadline, get_managed_vector_store(&lookup, id))
             .await
             .map_err(|_elapsed| Box::new(super::timeout_response()))?
             .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
@@ -164,7 +165,7 @@ impl Stores {
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
-            tokio::time::timeout(self.deadline, assertion)
+            timeout(self.deadline, assertion)
                 .await
                 .map_err(|_elapsed| Box::new(super::timeout_response()))?
                 .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;

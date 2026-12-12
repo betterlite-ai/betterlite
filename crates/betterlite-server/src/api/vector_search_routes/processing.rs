@@ -59,7 +59,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     };
     let id = processed.logging.litellm_call_id.clone();
     if let Err(failure) = route_model(&state.server, &mut args) {
-        return error_response(&FailureReply { state, key, id: &id }, request, &failure, BTreeMap::new());
+        return error_response(&FailureReply { state, key, id: &id }, request, &failure, &BTreeMap::new());
     }
     match args.load_credentials(stores.credentials.as_ref()) {
         Ok(Some(warning)) => tracing::debug!(credential = %warning.credential_name, "the credential matched none"),
@@ -100,7 +100,7 @@ fn route_model(server: &ServerState, args: &mut sdk::Arguments) -> Result<(), Pr
         Provider::OpenAi { .. } => Some(String::from("openai")),
         Provider::Unsupported { .. } => None,
     });
-    if let Some(provider) = provider { args.custom_llm_provider = Some(provider); }
+    if let Some(name) = provider { args.custom_llm_provider = Some(name); }
     Ok(())
 }
 
@@ -150,7 +150,7 @@ fn sdk_failure(state: &Routes, key: &UserAPIKeyAuth, request: &Parts, error: &Sd
         }
         SdkRaise::TypeError(raised) => ProviderFailure::status(400, redactor.redact_string(&raised.message)),
     };
-    error_response(&FailureReply { state, key, id }, request, &raised, provider_headers(error))
+    error_response(&FailureReply { state, key, id }, request, &raised, &provider_headers(error))
 }
 
 struct FailureReply<'reply> {
@@ -161,8 +161,8 @@ struct FailureReply<'reply> {
 
 // _handle_llm_api_exception: the exception's own headers first, then the proxy's, both filtered as unsafe ones are
 #[rustfmt::skip]
-fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderFailure, provider_headers: BTreeMap<String, String>) -> Response {
-    let mut headers = allowed_response_headers(&provider_headers, &BTreeMap::new());
+fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderFailure, provider_headers: &BTreeMap<String, String>) -> Response {
+    let mut headers = allowed_response_headers(provider_headers, &BTreeMap::new());
     headers.extend(error_headers(reply.state, reply.key, reply.id));
     let exception = provider_exception(failure, headers);
     proxy_exception_response(reply.state.error_request(request), ProxyFailure::Exception(&exception))

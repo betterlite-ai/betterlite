@@ -3,7 +3,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::vector_index_admin::{IndexOperation, require_index_admin};
+use betterlite_auth::vector_index_admin::{Create, List, require_index_admin};
 use betterlite_core::api::vector_store_registry::repository::VectorStoreDatabase as _;
 use betterlite_db::auxiliary_repository::bindings::ManagedVectorStoreIndexTable;
 use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
@@ -17,6 +17,7 @@ use betterlite_openai::api::vector_store_records::records::pydantic::{
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::json_body::decode_body;
 use deadpool_postgres::GenericClient as _;
+use tokio::time::timeout;
 use tokio_postgres::types::Json as SqlJson;
 
 use super::{Routes, Stores, timeout_response};
@@ -40,11 +41,7 @@ pub(super) async fn handle(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let operation = if request.is_some() {
-        IndexOperation::Create
-    } else {
-        IndexOperation::List
-    };
+    let operation = if request.is_some() { Create } else { List };
     if let Err(error) = require_index_admin(key, operation) {
         return detail_response(403, &error.to_string());
     }
@@ -53,7 +50,7 @@ pub(super) async fn handle(
     };
     if let Some(input) = request {
         let id = (stores.next_id)().to_string();
-        return match tokio::time::timeout(
+        return match timeout(
             stores.deadline,
             create(db, &input, key_identity(key).user_id, id),
         )
@@ -67,7 +64,7 @@ pub(super) async fn handle(
             Err(_elapsed) => timeout_response(),
         };
     }
-    match tokio::time::timeout(stores.deadline, db.indexes()).await {
+    match timeout(stores.deadline, db.indexes()).await {
         Ok(Ok(data)) => Json(IndexListResponse {
             object: IndexListObject::List,
             data,
@@ -93,10 +90,9 @@ fn store_failure(state: &Routes, parts: &Parts, error: &TableError) -> Response 
         TableError::Database(_) | TableError::Batch(_) | TableError::Row(_) | TableError::MissingRow
         | TableError::RowCount { .. } | TableError::Publish { .. } => None,
     };
-    let Some(fault) = &fault else { return internal_error(); };
+    let Some(outage) = &fault else { return internal_error(); };
     let message = error.to_string();
-    let cause: &(dyn std::error::Error + 'static) = fault;
-    let exception = UnhandledFailure { exception_type: "TableError", message: &message, cause: Some(cause) };
+    let exception = UnhandledFailure { exception_type: "TableError", message: &message, cause: Some(outage) };
     unhandled_error_response(state.error_request(parts), &exception)
 }
 
