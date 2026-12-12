@@ -20,7 +20,9 @@ use betterlite_bedrock::{
 };
 use betterlite_config::sections::drop_params;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use secrecy::ExposeSecret as _;
 use serde_json::value::to_raw_value;
+use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -42,10 +44,81 @@ impl state::IdSource for Sources {
     }
 }
 
-pub fn distinguish(id: &mut String, index: usize, explicit: Option<&str>) {
-    if explicit.is_none() {
-        *id = format!("{id}-bedrock-{index}");
+// generate_model_id over the deployment's own id and every configured AWS setting: reordering the model list keeps
+// each id, and two entries that differ only in their AWS account stay apart.
+#[must_use]
+pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(model_id.as_bytes());
+    if let Some(settings) = settings {
+        for (name, value) in aws_values(settings) {
+            hasher.update(name.as_bytes());
+            hasher.update(value.as_bytes());
+        }
     }
+    hex::encode(hasher.finalize())
+}
+
+fn aws_values(settings: &AwsSettings) -> Vec<(&'static str, String)> {
+    let pairs = [
+        (
+            "aws_access_key_id",
+            settings
+                .access_key_id
+                .as_ref()
+                .map(|value| value.expose_secret().clone()),
+        ),
+        (
+            "aws_secret_access_key",
+            settings
+                .secret_access_key
+                .as_ref()
+                .map(|value| value.expose_secret().clone()),
+        ),
+        (
+            "aws_session_token",
+            settings
+                .session_token
+                .as_ref()
+                .map(|value| value.expose_secret().clone()),
+        ),
+        ("aws_region_name", settings.region_name.clone()),
+        ("aws_session_name", settings.session_name.clone()),
+        ("aws_profile_name", settings.profile_name.clone()),
+        ("aws_role_name", settings.role_name.clone()),
+        (
+            "aws_web_identity_token",
+            settings
+                .web_identity_token
+                .as_ref()
+                .map(|value| value.expose_secret().clone()),
+        ),
+        ("aws_sts_endpoint", settings.sts_endpoint.clone()),
+        ("aws_external_id", settings.external_id.clone()),
+        (
+            "aws_session_tags",
+            settings
+                .session_tags
+                .as_ref()
+                .and_then(|value| serde_json::to_string(value).ok()),
+        ),
+        ("aws_role_arn", settings.role_arn.clone()),
+        (
+            "aws_web_identity_token_file",
+            settings.web_identity_token_file.clone(),
+        ),
+        (
+            "aws_bearer_token",
+            settings
+                .bearer_token
+                .as_ref()
+                .map(|value| value.expose_secret().clone()),
+        ),
+    ];
+    pairs
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
 }
 
 pub struct BedrockRuntime {
@@ -69,9 +142,7 @@ pub struct BedrockRuntime {
 #[must_use]
 pub fn identity(ids: &[String], model_id: Option<&str>) -> Option<usize> {
     let id = model_id?;
-    let mut found = ids.iter().enumerate().filter(|(_, key)| key.as_str() == id);
-    let (index, _key) = found.next()?;
-    found.next().is_none().then_some(index)
+    ids.iter().position(|key| key == id)
 }
 
 #[must_use]

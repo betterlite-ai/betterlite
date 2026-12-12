@@ -1,0 +1,6 @@
+task: B028
+deviations:
+  - what: A generated Bedrock deployment ID hashes the model id and the fourteen named AWS settings, where LiteLLM hashes the model group and every litellm_param.
+    why: The ID is an internal lookup identity, so it hashes only stable configured parameters; the public model ID stays the one the config declares. Hashing the request-side params, as LiteLLM does, would make the value depend on JSON key order and number spelling, which docs/compatibility.md keeps out of parity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8798
+kept_bugs: []

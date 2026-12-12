@@ -1,4 +1,5 @@
 mod converse;
+mod environment;
 mod frames;
 use betterlite_bedrock::agentcore_stream::transport::Chunks;
 pub(crate) mod gateway;
@@ -7,10 +8,12 @@ mod mapping;
 mod nova;
 mod platform;
 mod reply;
+mod request;
 pub mod runtime;
 mod selection;
 mod tests;
 pub(crate) mod transform;
+mod urls;
 mod wire;
 
 use crate::bedrock_dispatch_contract::{
@@ -78,6 +81,7 @@ pub struct Call {
     pub headers: BTreeMap<String, String>,
     pub prompts: ParamMap,
     pub optional: ParamMap,
+    pub metadata: ParamMap,
     pub stream: bool,
 }
 #[derive(Default)]
@@ -107,6 +111,9 @@ pub struct Completion {
     pub api_key: Option<SecretString>,
     pub optional: ParamMap,
     pub metadata: ParamMap,
+    // json_mode and extra_body are popped from the provider options before the body transform, as the handler does.
+    pub json_mode: Option<bool>,
+    pub extra_body: Option<ParamMap>,
     pub stream: CompletionFlag,
     pub target: Option<BedrockPrepared>,
     pub price_map: ParamMap,
@@ -159,7 +166,9 @@ pub fn compose(
         api_base: input.plan.api_base,
         api_key: input.api_key,
         optional: input.optional,
-        metadata: ParamMap::new(),
+        metadata: input.metadata,
+        json_mode: None,
+        extra_body: None,
         stream: CompletionFlag(input.stream),
     })
 }

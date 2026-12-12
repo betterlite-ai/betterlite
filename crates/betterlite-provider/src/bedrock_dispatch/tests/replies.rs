@@ -13,7 +13,7 @@ use betterlite_http_fixture::{reply::reply as answer, server::serve};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::{io, sync::Arc, time::Duration};
+use std::{io, time::Duration};
 use uuid::Uuid;
 
 #[rstest]
@@ -39,15 +39,14 @@ async fn buffered_native(#[case] model: &str, #[case] body: &str, #[case] expect
     let mut inputs = deployment();
     inputs.model = model.to_owned();
     inputs.api_base = format!("http://{}", serving.address);
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    shared
-        .bedrock
-        .as_mut()
-        .unwrap()
-        .endpoints
-        .aws_bedrock_runtime_endpoint = Some(inputs.api_base.clone());
     inputs.api_key = Some(SecretString::from("trusted"));
-    let prepared = prepare(&inputs, false);
+    // AgentCore reads the runtime endpoint from the request's own litellm parameters, never the process environment.
+    let endpoint = format!(r#""aws_bedrock_runtime_endpoint":"{}""#, inputs.api_base);
+    let prepared = if inputs.model.starts_with("agentcore/") {
+        with_params(&inputs, &endpoint, BedrockChat::Runtime, false)
+    } else {
+        prepare(&inputs, false)
+    };
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let adapter = BedrockChat::Runtime;
     let upstream = adapter
@@ -73,10 +72,12 @@ async fn split_reasoning() {
     let chunks = stream::iter([Ok(first.to_vec()), Ok(rest.to_vec())]).boxed();
     let output = frames::reasoning(
         chunks,
+        "test".to_owned(),
         DecoderClock {
             next_id: Uuid::nil,
             now: || 0,
         },
+        true,
     )
     .try_collect::<Vec<_>>()
     .await
@@ -84,6 +85,8 @@ async fn split_reasoning() {
     let text = String::from_utf8(output.concat()).unwrap();
     assert!(text.contains(r#""reasoning_content":"why""#));
     assert!(text.contains(r#""content":"answer""#));
+    // the provider omitted the model, so the request's resolved model fills it
+    assert!(text.contains(r#""model":"test""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
 
@@ -96,7 +99,7 @@ async fn converse_tools() {
     inputs.model = "converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();
     let fields = r#""tools":[{"type":"function","function":{"name":"1lookup","description":"Lookup","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}}]"#;
     let adapter = BedrockChat::Runtime;
-    let prepared = with_params(&inputs, fields, adapter);
+    let prepared = with_params(&inputs, fields, adapter, false);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let upstream = adapter
         .execute(&runtime.remote.client, &prepared, &inputs)
@@ -162,21 +165,46 @@ async fn fake_stream() {
 }
 
 #[rstest]
-#[case::invalid("private-value", "502")]
-#[case::provider(r#"{"error":{"message":"private-value","code":429}}"#, "429")]
+#[case::invalid("private-value", 500, "invalid_request_error", "invalid stream JSON")]
+#[case::provider(
+    r#"{"error":{"message":"private-value","code":429}}"#,
+    429,
+    "rate_limit_error",
+    "private-value"
+)]
+#[case::auth(
+    r#"{"error":{"message":"private-value","code":401}}"#,
+    401,
+    "authentication_error",
+    "private-value"
+)]
 #[tokio::test]
-async fn stream_failure(#[case] data: &str, #[case] code: &str) {
+async fn stream_failure(
+    #[case] data: &str,
+    #[case] code: u16,
+    #[case] kind: &str,
+    #[case] message: &str,
+) {
     let chunks = stream::iter([Ok(format!("data: {data}\n\n").into_bytes())]).boxed();
     let mut output = frames::reasoning(
         chunks,
+        "test".to_owned(),
         DecoderClock {
             next_id: Uuid::nil,
             now: || 0,
         },
+        true,
     );
     let text = String::from_utf8(output.next().await.unwrap().unwrap()).unwrap();
-    assert!(text.contains(code), "{text}");
-    assert!(!text.contains("private-value"));
+    // openai_error_payload: the status picks the type, param is null and the code is the status itself
+    assert!(text.contains(&format!(r#""code":{code}"#)), "{text}");
+    assert!(
+        text.contains(&format!(r#""message":"{message}""#)),
+        "{text}"
+    );
+    assert!(text.contains(&format!(r#""type":"{kind}""#)), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
     assert!(output.next().await.is_none());
 }
 
@@ -226,16 +254,14 @@ async fn agent_sse(#[case] media: &str, #[case] body: &str) {
     )
     .unwrap();
     let mut inputs = deployment();
+    // the Converse config's Ai21 fake-stream heuristic must not reach an AgentCore ARN that contains ai21
     inputs.model =
-        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    shared
-        .bedrock
-        .as_mut()
-        .unwrap()
-        .endpoints
-        .aws_bedrock_runtime_endpoint = Some(format!("http://{}", serving.address));
-    let prepared = prepare(&inputs, true);
+        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/ai21-test".to_owned();
+    let endpoint = format!(
+        r#""aws_bedrock_runtime_endpoint":"http://{}""#,
+        serving.address
+    );
+    let prepared = with_params(&inputs, &endpoint, BedrockChat::Runtime, true);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let adapter = BedrockChat::Runtime;
     let upstream = adapter
@@ -251,6 +277,102 @@ async fn agent_sse(#[case] media: &str, #[case] body: &str) {
     let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
     assert!(text.contains("hello"));
     assert!(text.contains("stop"));
+}
+
+// the imported OpenAI route is not runtime chat: B620's reasoning splitter must not touch its content
+#[tokio::test]
+async fn imported_openai_keeps_reasoning() {
+    let body = r#"{"id":"chatcmpl-answer","model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"<reasoning>why</reasoning>answer"}}]}"#;
+    let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "openai/test".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing reply")
+    };
+    let reply = String::from_utf8(bytes).unwrap();
+    assert!(
+        reply.contains("<reasoning>why</reasoning>answer"),
+        "{reply}"
+    );
+    assert!(!reply.contains("reasoning_content"), "{reply}");
+}
+
+// the separate bedrock_mantle branch is OpenAI-like, so its SSE goes through the OpenAI handler as-is
+#[tokio::test]
+async fn direct_mantle_stream() {
+    let body = concat!(
+        "data: {\"id\":\"chatcmpl-x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"why\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let serving = serve(
+        answer("200 OK", &[("content-type", "text/event-stream")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.model = "google.gemma-4-31b".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(&inputs, r#""temperature":0.5"#, BedrockChat::Mantle, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Mantle;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains(r#""reasoning_content":"why""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
+// Converse maps response_format to json_mode, and the buffered converter turns the synthetic tool into content
+#[tokio::test]
+async fn converse_json_mode() {
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"json_tool_call","input":{"properties":{"city":"Paris"}}}}]},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(
+        &inputs,
+        r#""response_format":{"type":"json_object"}"#,
+        BedrockChat::Runtime,
+        false,
+    );
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing reply")
+    };
+    let reply = String::from_utf8(bytes).unwrap();
+    assert!(!reply.contains(r#""tool_calls""#), "{reply}");
+    assert!(reply.contains("Paris"), "{reply}");
 }
 
 #[tokio::test]

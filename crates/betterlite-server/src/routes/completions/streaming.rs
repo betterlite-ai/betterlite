@@ -179,7 +179,8 @@ impl FrameSource<io::Error> for ChunkFrames {
         let value = serde_json::to_value(&chunk).map_err(io::Error::other)?;
         let text = serde_json::to_string(&without_nulls(value)).map_err(io::Error::other)?;
         pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-        Ok(false)
+        // a provider error event ends LiteLLM's stream on its own, without a [DONE]
+        Ok(matches!(&chunk, Json::Object(fields) if fields.contains_key("error")))
     }
 }
 

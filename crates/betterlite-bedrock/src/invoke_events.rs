@@ -54,6 +54,12 @@ pub struct InvokeStreamDecoder {
     has_finished_thinking: bool,
     clock: DecoderClock,
 }
+impl InvokeStreamDecoder {
+    // The mappings the request transform built, which reverse a sanitized tool name in the response.
+    pub fn adopt_mappings(&mut self, mappings: IndexMap<String, String>) {
+        self.base.mappings = mappings;
+    }
+}
 
 enum Projection {
     Base,

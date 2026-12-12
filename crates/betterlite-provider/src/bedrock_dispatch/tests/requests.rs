@@ -22,6 +22,7 @@ pub(super) fn with_params(
     inputs: &Deployment,
     fields: &str,
     provider: BedrockChat,
+    stream: bool,
 ) -> PreparedRequest {
     let source =
         format!(r#"{{"model":"alias","messages":[{{"role":"user","content":"hello"}}],{fields}}}"#);
@@ -30,14 +31,17 @@ pub(super) fn with_params(
         "extra_headers".to_owned(),
         serde_json::from_str(r#"{"x-merged":"trusted"}"#).unwrap(),
     );
-    let chat = ChatOperation {
+    let chat = Box::new(ChatOperation {
         model: inputs.model.clone(),
         request,
         control: ControlOptions::default(),
+    });
+    let operation = if stream {
+        OperationRequest::Stream(chat)
+    } else {
+        OperationRequest::Chat(chat)
     };
-    provider
-        .prepare(&OperationRequest::Chat(Box::new(chat)), inputs, &catalog())
-        .unwrap()
+    provider.prepare(&operation, inputs, &catalog()).unwrap()
 }
 #[tokio::test]
 async fn inference_config() {
@@ -47,6 +51,7 @@ async fn inference_config() {
         &inputs,
         r#""max_tokens":64,"stop":"END""#,
         BedrockChat::Runtime,
+        false,
     );
     let (_, headers, body) = signed_call(&inputs, prepared).await;
     let native: ParamValue =
@@ -75,10 +80,12 @@ async fn native_limits(#[case] model: &str) {
 async fn guardrail_and_override() {
     let mut inputs = deployment();
     inputs.model = "converse_like/ai21.j2".to_owned();
+    // top_k is a converse-only route key, but the second selection reads the stripped model alone.
     let prepared = with_params(
         &inputs,
-        r#""model_id":"alternate","guardrailConfig":{"guardrailIdentifier":"abc","guardrailVersion":"1","trace":"enabled"}"#,
+        r#""model_id":"alternate","top_k":3,"guardrailConfig":{"guardrailIdentifier":"abc","guardrailVersion":"1","trace":"enabled"}"#,
         BedrockChat::Runtime,
+        false,
     );
     let (url, headers, body) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/model/alternate/invoke"));
@@ -121,10 +128,21 @@ async fn mantle_host() {
     let mut inputs = deployment();
     inputs.model = "google.gemma-4-31b".to_owned();
     inputs.api_base = "https://bedrock-mantle.eu-west-1.api.aws/v1".to_owned();
-    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle);
-    let (_, headers, _) = signed_call(&inputs, prepared).await;
+    // the direct Mantle route is OpenAI-like: its mapper replaces max_completion_tokens with max_tokens
+    let prepared = with_params(
+        &inputs,
+        r#""max_completion_tokens":5"#,
+        BedrockChat::Mantle,
+        false,
+    );
+    let (_, headers, body) = signed_call(&inputs, prepared).await;
     let auth = headers.get("authorization").unwrap().to_str().unwrap();
     assert!(auth.contains("/eu-west-1/bedrock/"));
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&ParamValue::Number(serde_json::Number::from(5_u32)))
+    );
+    assert!(!body.contains_key("max_completion_tokens"));
 }
 #[tokio::test]
 async fn mantle_catalog() {
@@ -136,7 +154,7 @@ async fn mantle_catalog() {
         "bedrock_mantle/google.gemma-4-31b".to_owned(),
         serde_json::from_str(r#"{"use_openai_responses_path":true}"#).unwrap(),
     );
-    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle);
+    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
     let (url, _, _) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/openai/v1/chat/completions"));
 }
@@ -158,8 +176,11 @@ async fn platform_override(#[case] params: &str, #[case] sent: bool) {
         .unsupported_params = Some(UnsupportedParams::List(vec![PlatformValue::Text(
         "temperature".to_owned(),
     )]));
-    let (_, _, body) =
-        signed_call(&inputs, with_params(&inputs, params, BedrockChat::Runtime)).await;
+    let (_, _, body) = signed_call(
+        &inputs,
+        with_params(&inputs, params, BedrockChat::Runtime, false),
+    )
+    .await;
     assert_eq!(body.contains_key("temperature"), sent);
     assert!(!body.contains_key("claude_platform_unsupported_params"));
 }
@@ -168,15 +189,18 @@ async fn reasoning_policy() {
     let mut inputs = deployment();
     inputs.model = "chat_completions/openai.gpt-5.6-sol".to_owned();
     let params = r#""reasoning_effort":"high","temperature":0.5"#;
-    let prepared = with_params(&inputs, params, BedrockChat::Runtime);
+    let prepared = with_params(&inputs, params, BedrockChat::Runtime, false);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let result = BedrockChat::Runtime
         .execute(&runtime.remote.client, &prepared, &inputs)
         .await;
     assert!(matches!(result, Err(OperationError::Parameters { .. })));
     inputs.global_drop_params = true;
-    let (_, _, body) =
-        signed_call(&inputs, with_params(&inputs, params, BedrockChat::Runtime)).await;
+    let (_, _, body) = signed_call(
+        &inputs,
+        with_params(&inputs, params, BedrockChat::Runtime, false),
+    )
+    .await;
     assert!(!body.contains_key("temperature"));
 }
 #[tokio::test]
@@ -195,14 +219,22 @@ async fn missing_workspace() {
     let result = BedrockChat::Runtime
         .execute(&runtime.remote.client, &prepare(&inputs, false), &inputs)
         .await;
-    assert!(matches!(result, Err(OperationError::MissingApiKey)));
+    let Err(OperationError::Provider { response }) = result else {
+        panic!("missing workspace answer")
+    };
+    assert_eq!(response.status, 401);
+    let body = String::from_utf8_lossy(&response.body);
+    assert!(
+        body.contains("Missing workspace ID for Claude Platform on AWS"),
+        "{body}"
+    );
 }
 #[tokio::test]
 async fn nova_body() {
     let mut inputs = deployment();
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "nova-2".to_owned();
-    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Nova);
+    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Nova, false);
     let PreparedRequest::Chat(chat) = prepared else {
         panic!("missing Nova request")
     };
@@ -235,12 +267,14 @@ async fn metadata_policy(#[case] model: &str, #[case] converse: bool) {
         &inputs,
         r#""metadata":{"user_api_key_team_id":"example","other":"omitted"}"#,
         BedrockChat::Runtime,
+        false,
     );
     let (url, headers, body) = signed_call(&inputs, prepared).await;
     assert!(!body.contains_key("metadata"));
     let expected = r#"{"user_api_key_team_id":"example"}"#;
     if converse {
         assert!(url.ends_with("/converse"));
+        assert!(!headers.contains_key("x-amzn-bedrock-request-metadata"));
         assert_eq!(
             body.get("requestMetadata"),
             Some(&serde_json::from_str(expected).unwrap())
@@ -295,4 +329,120 @@ fn runtime_auth() {
         .get("Authorization")
         .map(String::as_str);
     assert_eq!(authorization, Some("Bearer trusted"));
+}
+
+#[rstest]
+#[case::platform("claude_platform/claude-sonnet-4-5")]
+#[case::mantle("mantle/claude-sonnet-4-5")]
+#[tokio::test]
+async fn claude_stop_alias(#[case] model: &str) {
+    let mut inputs = deployment();
+    inputs.model = model.to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(&inputs, r#""stop":["END"]"#, BedrockChat::Runtime, false);
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    let expected: ParamValue = serde_json::from_str(r#"["END"]"#).unwrap();
+    assert_eq!(body.get("stop_sequences"), Some(&expected));
+    assert!(!body.contains_key("stop"));
+}
+
+#[rstest]
+#[case::converse("converse/test")]
+#[case::invoke("invoke/meta.llama")]
+#[tokio::test]
+async fn extra_body_merged(#[case] model: &str) {
+    let mut inputs = deployment();
+    inputs.model = model.to_owned();
+    let prepared = with_params(
+        &inputs,
+        r#""extra_body":{"custom_field":"kept"}"#,
+        BedrockChat::Runtime,
+        false,
+    );
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(
+        body.get("custom_field"),
+        Some(&ParamValue::Text("kept".to_owned()))
+    );
+    assert!(!body.contains_key("extra_body"));
+}
+
+#[tokio::test]
+async fn nova_params() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "nova-2".to_owned();
+    let request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hello"}],"frequency_penalty":0.5}"#,
+    )
+    .unwrap();
+    let chat = ChatOperation {
+        request,
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    };
+    let rejected =
+        BedrockChat::Nova.prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog());
+    assert!(matches!(rejected, Err(OperationError::Parameters { .. })));
+    inputs.global_drop_params = true;
+    let prepared = with_params(
+        &inputs,
+        r#""max_completion_tokens":4,"frequency_penalty":0.5"#,
+        BedrockChat::Nova,
+        false,
+    );
+    let PreparedRequest::Chat(chat) = prepared else {
+        panic!("missing Nova request")
+    };
+    let body: ParamMap = serde_json::from_slice(&chat.http.body).unwrap();
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&ParamValue::Number(serde_json::Number::from(4_u32)))
+    );
+    assert!(!body.contains_key("max_completion_tokens"));
+    assert!(!body.contains_key("frequency_penalty"));
+}
+
+#[tokio::test]
+async fn agentcore_params() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model =
+        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
+    let request =
+        ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}],"max_tokens":4}"#)
+            .unwrap();
+    let chat = ChatOperation {
+        request,
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    };
+    let rejected =
+        BedrockChat::Runtime.prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog());
+    assert!(matches!(rejected, Err(OperationError::Parameters { .. })));
+    inputs.global_drop_params = true;
+    let prepared = with_params(&inputs, r#""max_tokens":4"#, BedrockChat::Runtime, false);
+    let (url, _, body) = signed_call(&inputs, prepared).await;
+    assert!(url.ends_with("/invocations"));
+    assert!(!body.contains_key("max_tokens"));
+}
+
+#[tokio::test]
+async fn agentcore_ignores_the_environment_endpoint() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model =
+        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
+    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    shared
+        .bedrock
+        .as_mut()
+        .unwrap()
+        .endpoints
+        .aws_bedrock_runtime_endpoint = Some("http://169.254.169.254".to_owned());
+    let endpoint = r#""aws_bedrock_runtime_endpoint":"http://127.0.0.1:1""#;
+    let prepared = with_params(&inputs, endpoint, BedrockChat::Runtime, false);
+    let (url, _, _) = signed_call(&inputs, prepared).await;
+    assert!(url.starts_with("http://127.0.0.1:1/"), "{url}");
+    assert!(!url.contains("169.254.169.254"));
 }

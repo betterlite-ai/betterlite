@@ -34,7 +34,7 @@ use std::time::UNIX_EPOCH;
 type Fields = IndexMap<String, Json>;
 
 #[rustfmt::skip]
-pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,plan:Option<&CallPlan>)->Result<Vec<u8>,OperationError>{
+pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,plan:Option<&CallPlan>,json_mode:Option<bool>)->Result<Vec<u8>,OperationError>{
     let sources=input.runtime.sources;
     let clock=sources.clock;
     let id=format!("chatcmpl-{}",(clock.next_id)());
@@ -47,12 +47,12 @@ pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
         let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
         convert(converse::response(input,shared,call_plan,reply,log)?)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
-        compatible(input,raw,data,log)?
+        compatible(input,raw,data,log,json_mode)?
     }else{
         let message=Message{role:"assistant".to_owned(),content:None,tool_calls:None,provider_specific_fields:None};
         let choice=Choice{index:0,message,finish_reason:Some("stop".to_owned()),provider_specific_fields:None};
         let seed=Reply{id,object:"chat.completion".to_owned(),created:u64::try_from((clock.now)()).map_err(malformed)?,model:model.clone(),choices:vec![choice],usage:Some(Usage::default())};
-        let request=Native{input,shared,raw,data,headers};
+        let request=Native{input,shared,raw,data,headers,json_mode};
         request.decode(seed,log).await?
     };
     if let Some(alias)=&input.chat.request.model{
@@ -62,12 +62,13 @@ pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
 }
 
 #[rustfmt::skip]
-fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
+fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext<'_, '_>,json_mode:Option<bool>)->Result<Fields,OperationError>{
     let LogContext{state,env}=log;
     let clock=input.runtime.sources.clock;
-    let options=ReplyOptions{json_mode:false,provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
+    let options=ReplyOptions{json_mode:json_mode.unwrap_or(false),provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
     let args=LogInput{messages:convert(&input.chat.request.messages)?,data:RawBody::Object(data)};
-    if input.call.target.is_none(){
+    // The imported OpenAI route uses compatible_wire; only runtime chat completions run B620's reasoning splitter.
+    if input.call.target.is_none()||input.call.tag==Tag::OpenAi{
         let reply=compatible_wire::transform_response(&raw.body,&options,state,env,args).map_err(malformed)?;
         return convert(reply.response.for_client(None));
     }
@@ -90,6 +91,7 @@ struct Native<'request> {
     raw: &'request UpstreamResponse,
     data: Fields,
     headers: Vec<(String, String)>,
+    json_mode: Option<bool>,
 }
 
 impl Native<'_> {
@@ -116,13 +118,13 @@ impl Native<'_> {
         if matches!(call.tag,Tag::ClaudePlatform|Tag::Mantle){
             let mut answer=ResponseEnvelope::new(seed.id);
             let raw=response::RawResponse{status,headers:&self.raw.headers,body};
-            let request=ResponseRequest{messages:&convert::<_,Vec<_>>(messages)?,optional_params,litellm_params,request_data,json_mode:None,now:(sources.clock.now)(),disable_add_prefix_to_prompt};
+            let request=ResponseRequest{messages:&convert::<_,Vec<_>>(messages)?,optional_params,litellm_params,request_data,json_mode:self.json_mode,now:(sources.clock.now)(),disable_add_prefix_to_prompt};
             response::transform_response(&mut answer,&raw,&request,log,&counter).map_err(malformed)?;
             return convert(AnthropicReply::new(&answer,None));
         }
         let raw=RawInvokeReply{status,headers:&self.headers,body};
         let now=(sources.now)().duration_since(UNIX_EPOCH).map_err(malformed)?.as_secs_f64();
-        let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&prompt_messages,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:None,disable_add_prefix_to_prompt,now,ids:&sources,log};
+        let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&prompt_messages,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:self.json_mode,disable_add_prefix_to_prompt,now,ids:&sources,log};
         if matches!(call.tag,Tag::Qwen2|Tag::Qwen3){
             let projection=if call.tag==Tag::Qwen2{QwenProjection::Qwen2}else{QwenProjection::Qwen3};
             return convert(transform_qwen_response(projection,args,&raw,seed).map_err(malformed)?);

@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::super::{
     BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals,
-    runtime::{BedrockRuntime, Sources, distinguish, identity, metadata_policy, user_urls},
+    runtime::{BedrockRuntime, Sources, deployment_id, identity, metadata_policy, user_urls},
     transform::Inputs,
     wire,
 };
@@ -16,6 +16,7 @@ use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
@@ -267,12 +268,29 @@ pub(super) async fn http_dispatch() {
 #[test]
 fn same_group_deployments() {
     assert!(metadata_policy(&[]).is_none());
-    let mut ids = ["same".to_owned(), "same".to_owned(), "manual".to_owned()];
-    let [one, two, manual] = &mut ids;
-    distinguish(one, 0, None);
-    distinguish(two, 1, None);
-    distinguish(manual, 2, Some("manual"));
-    assert_eq!(identity(&ids, Some("same-bedrock-0")), Some(0));
-    assert_eq!(identity(&ids, Some("same-bedrock-1")), Some(1));
+    let first = AwsSettings {
+        access_key_id: Some(SecretString::from("first-access")),
+        secret_access_key: Some(SecretString::from("secret-one")),
+        region_name: Some("us-east-1".to_owned()),
+        ..AwsSettings::default()
+    };
+    let second = AwsSettings {
+        access_key_id: Some(SecretString::from("second-access")),
+        secret_access_key: Some(SecretString::from("secret-two")),
+        region_name: Some("us-west-2".to_owned()),
+        ..AwsSettings::default()
+    };
+    let one = deployment_id("same", Some(&first));
+    let two = deployment_id("same", Some(&second));
+    assert_eq!(one, deployment_id("same", Some(&first)));
+    assert_eq!(one.len(), 64);
+    assert!(one.chars().all(|digit| digit.is_ascii_hexdigit()));
+    assert_ne!(one, two);
+    assert_ne!(one, deployment_id("same", None));
+    assert!(!one.contains("first-access"));
+    assert!(!one.contains("secret-one"));
+    let ids = [one.clone(), two, "manual".to_owned()];
+    assert_eq!(identity(&ids, Some(one.as_str())), Some(0));
     assert_eq!(identity(&ids, Some("manual")), Some(2));
+    assert_eq!(identity(&ids, Some("missing")), None);
 }

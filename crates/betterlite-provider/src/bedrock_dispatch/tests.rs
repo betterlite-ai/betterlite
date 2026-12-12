@@ -281,12 +281,19 @@ fn bedrock_provider_secret_safe_failure() {
 
 #[test]
 fn signing_failures() {
-    let runtime = auth_failure(AuthError::Signing(SigningError::NoCredentials));
-    assert!(matches!(runtime, OperationError::MissingApiKey));
-    let mantle = mantle_failure(MantleSettingsError::Auth {
+    let Err(OperationError::Provider { response }) =
+        auth_failure(AuthError::Signing(SigningError::NoCredentials))
+    else {
+        panic!("missing credentials answer")
+    };
+    assert_eq!(response.status, 401);
+    assert!(String::from_utf8_lossy(&response.body).contains("Unable to locate credentials"));
+    let Err(OperationError::Provider { response }) = mantle_failure(MantleSettingsError::Auth {
         source: Box::new(SigningError::MissingRegion),
-    });
-    assert!(matches!(mantle, OperationError::MissingApiKey));
+    }) else {
+        panic!("missing region answer")
+    };
+    assert_eq!(response.status, 400);
     let rejected = mantle_failure(MantleSettingsError::Field { field: "api_base" });
     assert!(matches!(rejected, OperationError::Parameters { .. }));
 }

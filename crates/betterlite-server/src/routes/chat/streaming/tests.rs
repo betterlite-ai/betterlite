@@ -567,6 +567,30 @@ async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
     assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
 }
 
+// a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]
+#[tokio::test]
+async fn relay_bytes_ends_on_a_provider_error_event() {
+    let request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    )
+    .expect("the chat request");
+    let failure = "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"None\",\"param\":\"None\",\"code\":\"429\"}}\n\n";
+    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(failure.as_bytes().to_vec())];
+    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
+        .collect()
+        .await;
+    let mut written = String::new();
+    for frame in frames {
+        written.push_str(from_utf8(&frame.expect("a relay frame")).expect("utf8"));
+    }
+    assert!(
+        written.contains(r#""message":"upstream failed""#),
+        "{written}"
+    );
+    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(!written.contains("[DONE]"), "{written}");
+}
+
 // the client chat text answered_result writes for one client stream_options value, over a text usage chunk
 async fn answered_text(executor: &ChatExecutor, stream_options: &str) -> String {
     let body = format!(

@@ -1,0 +1,127 @@
+use super::gateway::{rejected, unavailable};
+use super::runtime::BedrockRuntime;
+use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
+use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
+use crate::prepared::deployment::Deployment;
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use indexmap::IndexSet;
+use std::collections::BTreeMap;
+
+// The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
+pub(super) fn parameters(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+    stream: bool,
+    provider: BedrockChat,
+) -> Result<Call, OperationError> {
+    let fields = chat_request_fields(&chat.request)?.params;
+    let (policy, _global) = parameter_policy(&fields, deployment)?;
+    let mut optional: ParamMap = convert(fields)?;
+    let plan = BedrockPlanRequest {
+        model: deployment.model.clone(),
+        api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
+        request_params: optional.clone(),
+        additional_drop_params: policy.additional_drop_params,
+        model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
+        aws_region_name: None,
+        aws_bedrock_runtime_endpoint: None,
+        settings: BedrockAwsSettings::default(),
+        price_map: ParamMap::new(),
+        converse_models: IndexSet::new(),
+        request_metadata_owned: false,
+    };
+    // aws_bedrock_runtime_endpoint is a signing parameter, not a body field; only AgentCore reads it, from litellm_params.
+    let mut metadata = ParamMap::new();
+    if let Some(endpoint) = optional.get("aws_bedrock_runtime_endpoint") {
+        metadata.insert("aws_bedrock_runtime_endpoint".to_owned(), endpoint.clone());
+    }
+    let headers = merged_headers(&mut optional)?;
+    let prompts = match optional.shift_remove("custom_prompt_dict") {
+        None | Some(ParamValue::Null) => ParamMap::new(),
+        Some(value) => convert(value)?,
+    };
+    #[rustfmt::skip]
+    optional.retain(|name, value| {
+        !matches!(value, ParamValue::Null)
+            && !matches!(name.as_str(), "allowed_openai_params" | "additional_drop_params" | "drop_params" | "aws_bedrock_client")
+            && !AUTHENTICATION_PARAMS.contains(&name.as_str()) && !plan.additional_drop_params.contains(name)
+    });
+    if stream {
+        optional.insert("stream".to_owned(), ParamValue::Bool(true));
+    }
+    Ok(Call {
+        plan,
+        headers,
+        prompts,
+        api_key: deployment.api_key.clone(),
+        optional,
+        metadata,
+        stream,
+        provider,
+    })
+}
+
+pub(super) fn configure(
+    shared: &AnthropicRuntime,
+    runtime: &BedrockRuntime,
+    index: usize,
+    input: &mut Call,
+) -> Result<(), OperationError> {
+    input.plan.request_metadata_owned = runtime.policy.is_some();
+    let endpoints = &runtime.endpoints;
+    input.plan.settings = BedrockAwsSettings {
+        aws_region_name: endpoints.aws_region_name.clone(),
+        aws_region: endpoints.aws_region.clone(),
+        session_region: endpoints.session_region.clone(),
+        aws_bedrock_runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.clone(),
+    };
+    let deployments = &runtime.settings.deployments;
+    let deployment = deployments.get(index).ok_or_else(unavailable)?;
+    let region = &mut input.plan.aws_region_name;
+    region.clone_from(&deployment.region_name);
+    if input.prompts.is_empty() {
+        input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
+    }
+    selection::catalog_entries(shared, &mut input.plan)
+}
+
+fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, OperationError> {
+    let mut headers = BTreeMap::new();
+    for key in ["headers", "extra_headers"] {
+        if let Some(value) = optional.shift_remove(key) {
+            let supplied: Option<BTreeMap<String, String>> = convert(value)?;
+            headers.extend(supplied.unwrap_or_default());
+        }
+    }
+    Ok(headers)
+}
+
+// get_llm_provider's second pass: a converse_like model is re-routed on its stripped name alone.
+pub(super) fn resolve(
+    input: Call,
+    runtime: &BedrockRuntime,
+    catalog: &CatalogCapabilities,
+) -> Result<Completion, OperationError> {
+    let mut plan = input.plan.clone();
+    let mut completion = compose(input, &runtime.globals, catalog).map_err(rejected)?;
+    if completion.route == BedrockRoute::ConverseLike {
+        plan.model.clone_from(&completion.model);
+        // get_llm_provider runs again on the stripped model alone: the request's parameters and drops do not reach it.
+        plan.request_params = ParamMap::new();
+        plan.additional_drop_params.clear();
+        let (route, target) = runtime_route(&plan).map_err(rejected)?;
+        completion.tag = selection::select(&plan.model, route, catalog).map_err(rejected)?;
+        completion.target = Some(target);
+    }
+    for key in ["metadata", "litellm_metadata", "aws_bedrock_project_id"] {
+        if let Some(value) = completion.optional.shift_remove(key) {
+            completion.metadata.insert(key.to_owned(), value);
+        }
+    }
+    Ok(completion)
+}

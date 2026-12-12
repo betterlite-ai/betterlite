@@ -148,6 +148,11 @@ fn completed_vertex(
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
+// LiteLLM's stream error path: the error event goes out as it is and ends the stream without a [DONE] frame.
+pub(crate) fn error_event(event: &[u8]) -> bool {
+    serde_json::from_slice::<JsonObject>(event).is_ok_and(|body| body.contains_key("error"))
+}
+
 // The streaming counterpart of completed_vertex: one relayed event read as the chunk the client parses.
 pub(crate) fn frame(
     event: &[u8],

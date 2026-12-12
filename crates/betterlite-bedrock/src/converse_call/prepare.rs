@@ -4,6 +4,7 @@ use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_core::api::anthropic_beta_filter::Headers;
 use betterlite_core::api::anthropic_beta_filter::matrix_filter::filter_header_betas;
 use betterlite_http::user_url::validate::Resolve;
+use betterlite_logging::python_json;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
@@ -59,10 +60,10 @@ pub struct CallPlan {
     pub(super) data: String,
     pub(super) messages: Json,
     pub(super) optional: OptionalParams,
-    pub(super) tool_name_mappings: ToolNameMap,
+    pub tool_name_mappings: ToolNameMap,
     pub(super) stream: Option<bool>,
     pub(super) fake_stream: bool,
-    pub(super) json_mode: Option<bool>,
+    pub json_mode: Option<bool>,
     pub(super) stream_chunk_size: Option<u64>,
 }
 
@@ -130,13 +131,15 @@ where
     )
     .await?;
     let headers = transform_headers(call, &prepared);
+    let extra_body = pop_extra_body(&mut call.optional_params)?;
     let body = build_body(call, headers.as_ref(), assembly).await?;
-    let authenticated = sign_payload(call, &prepared, &target, &body.data, signer)?;
+    let data = merge_extra_body(&body.data, extra_body)?;
+    let authenticated = sign_payload(call, &prepared, &target, &data, signer)?;
     let json_mode = body.optional.json_mode;
     Ok(CallPlan {
         url: target.url,
         signed: authenticated,
-        data: body.data,
+        data,
         messages: serde_json::from_value(serde_json::to_value(call.messages)?)?,
         json_mode,
         optional: body.optional,
@@ -145,6 +148,34 @@ where
         fake_stream: prepared.fake_stream,
         stream_chunk_size: prepared.stream_chunk_size,
     })
+}
+
+// llm_http_handler.completion pops extra_body before the provider config transforms and merges it over the dumped body
+// before signing, so the Converse transform never sees it and its keys land at the top level.
+fn pop_extra_body(params: &mut ParamMap) -> Result<Option<ParamMap>, ConverseCallError> {
+    match params.shift_remove("extra_body") {
+        None | Some(ParamValue::Null) => Ok(None),
+        Some(ParamValue::Mapping(fields)) => Ok(Some(fields)),
+        Some(_) => Err(ConverseCallError::Param {
+            field: "extra_body",
+        }),
+    }
+}
+
+fn merge_extra_body(data: &str, extra: Option<ParamMap>) -> Result<String, ConverseCallError> {
+    let Some(extra) = extra else {
+        return Ok(data.to_owned());
+    };
+    let Json::Object(mut fields) = serde_json::from_str(data)? else {
+        return Err(ConverseCallError::Param {
+            field: "extra_body",
+        });
+    };
+    for (name, field) in extra {
+        let field: Json = serde_json::from_value(serde_json::to_value(field)?)?;
+        fields.insert(name, field);
+    }
+    Ok(python_json::dumps(&Json::Object(fields)))
 }
 
 fn transform_headers(

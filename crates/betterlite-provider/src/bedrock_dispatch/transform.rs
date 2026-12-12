@@ -57,6 +57,8 @@ pub(crate) enum Payload {
 pub(crate) struct Body {
     pub data: IndexMap<String, Json>,
     pub headers: BTreeMap<String, String>,
+    // The handler pops json_mode before the provider transform and hands it to the response converter.
+    pub json_mode: Option<bool>,
 }
 
 impl ModelInfoLookup for AnthropicRuntime {
@@ -82,16 +84,28 @@ pub(crate) async fn assemble<'env>(
     env: &mut Environment<'env>,
     catalogs: &'env CatalogSources<'env>,
 ) -> Result<Payload, OperationError> {
-    let mapped = mapping::parameters(input, shared, env, catalogs)
+    let mut mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;
     let effective = Inputs {
         call: &mapped,
         ..*input
     };
-    assemble_mapped(&effective, shared, env, catalogs)
+    match assemble_mapped(&effective, shared, env, catalogs)
         .boxed()
-        .await
+        .await?
+    {
+        Payload::Signed(signed) => Ok(Payload::Signed(signed)),
+        Payload::Body(mut body) => {
+            // transform_extra_body merges the handler's extra_body over the transformed request before it is signed.
+            if let Some(extra) = mapped.extra_body.take() {
+                body.data
+                    .extend(convert::<_, IndexMap<String, Json>>(extra)?);
+            }
+            body.json_mode = mapped.json_mode;
+            Ok(Payload::Body(body))
+        }
+    }
 }
 
 async fn assemble_mapped<'env>(
@@ -117,7 +131,11 @@ async fn assemble_mapped<'env>(
         | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
         | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).boxed().await?,
     };
-    Ok(Payload::Body(Body { data, headers }))
+    Ok(Payload::Body(Body {
+        data,
+        headers,
+        json_mode: None,
+    }))
 }
 
 fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatContent<'call> {

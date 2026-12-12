@@ -1,7 +1,6 @@
 use super::{
     Completion,
     gateway::{classified, rejected},
-    runtime::BedrockRuntime,
     transform::{Environment, Inputs},
 };
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -14,113 +13,29 @@ use betterlite_bedrock::{
     claude_invoke::params as claude,
     converse_options::supported::supported_openai_params,
     converse_params::compose::{ConverseParamsRequest, map_openai_params},
-    converse_response::environment as converse,
-    invoke_primitives::{
-        config::{self, Params},
-        environment::validate_environment,
-    },
+    invoke_primitives::config,
     legacy_models::{family::Family, mapping as classic},
-    mantle_chat::environment::chat_headers,
     mantle_settings::chat::MantleChatConfig,
     model_routes::{ParamMap, ParamValue},
-    openai_invoke::{
-        Surface,
-        auth::{self, HeaderInput},
-        params::{self, Mapping},
-    },
+    openai_invoke::params::{self, Mapping},
     pegasus::options as pegasus,
     qwen_deepseek::options,
-    request_policy::{Params as Metadata, RequestValue},
 };
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_models::{
     decisions::Json,
-    params::{ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES},
+    params::{ParameterError, ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES},
 };
 use betterlite_openai::{compatible_wire::ChatParams, openai_base_config::ConfigFamily};
 use indexmap::IndexMap;
-use serde_json::value::to_raw_value;
-
-fn metadata(values: &ParamMap) -> Metadata {
-    values
-        .iter()
-        .filter_map(|(name, value)| {
-            let field = match value {
-                ParamValue::Text(text) => RequestValue::Text(text.clone()),
-                ParamValue::Mapping(fields) => RequestValue::Mapping(metadata(fields)),
-                ParamValue::Bool(_)
-                | ParamValue::Number(_)
-                | ParamValue::Null
-                | ParamValue::List(_) => return None,
-            };
-            Some((name.clone(), field))
-        })
-        .collect()
-}
-
-fn guardrail(call: &mut Completion) -> Result<Params, OperationError> {
-    let mut raw = Params::new();
-    if !matches!(
-        call.tag,
-        Tag::Converse
-            | Tag::ClaudePlatform
-            | Tag::AgentCore
-            | Tag::OpenAi
-            | Tag::RuntimeChatCompletions
-    ) && let Some(config) = call.optional.shift_remove("guardrailConfig")
-    {
-        raw.insert(
-            "guardrailConfig".to_owned(),
-            to_raw_value(&config).map_err(rejected)?,
-        );
-    }
-    Ok(raw)
-}
-
-pub(super) fn validate(
-    call: &mut Completion,
-    runtime: &BedrockRuntime,
-    index: usize,
-) -> Result<(), OperationError> {
-    let policy = runtime.policy.as_ref();
-    let fields = metadata(&call.metadata);
-    let headers = convert(&call.headers)?;
-    if call.tag == Tag::Mantle && call.target.is_none() {
-        let project: Option<String> = call
-            .metadata
-            .get("aws_bedrock_project_id")
-            .map(convert)
-            .transpose()?;
-        call.headers = MantleChatConfig::new(None).validate_environment(
-            call.api_key.as_ref(),
-            &call.headers,
-            project.as_deref(),
-        );
-        return Ok(());
-    }
-    let mut raw = guardrail(call)?;
-    #[rustfmt::skip]
-    let merged=match call.tag{
-        Tag::OpenAi|Tag::RuntimeChatCompletions=>{
-            let surface=if call.tag==Tag::OpenAi{Surface::Invoke}else{Surface::Runtime};
-            let input=HeaderInput{headers:&headers,api_key:call.api_key.as_ref(),configured_bearer:runtime.settings.deployments.get(index).and_then(|aws|aws.bearer_token.as_ref()),policy,litellm_params:&fields};
-            auth::validate_environment(surface,&input).map_err(rejected)?
-        }
-        Tag::Converse=>converse::validate_environment(&headers,None,policy,&fields).map_err(rejected)?,
-        Tag::ClaudePlatform|Tag::AgentCore=>return Ok(()),
-        Tag::Mantle=>chat_headers(&headers,&mut raw,&fields,policy).map_err(rejected)?,
-        Tag::Titan|Tag::Anthropic|Tag::AnthropicClaude|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Nova|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot=>
-            validate_environment(&headers,&mut raw,&fields,policy).map_err(rejected)?,
-    };
-    call.headers = merged.into_iter().collect();
-    Ok(())
-}
+use std::io::Error as IoError;
 
 struct Requested {
     selected: ParamMap,
     existing: ParamMap,
     policy: ParameterPolicy,
     drop_flags: DropParams,
+    extra_body: Option<ParamMap>,
 }
 
 fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, OperationError> {
@@ -136,6 +51,21 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     let drop_flags=DropParams{global:input.deployment.global_drop_params,call:local};
     let listed = listed_parameters(&fields, names, &call.model, input.deployment)?;
     options.retain(|name, _| !listed.dropped_fields.contains(name));
+    // The handler pops extra_body before the provider transform and merges it over the body just before signing.
+    let mut extra_body = match options.shift_remove("extra_body") {
+        None | Some(ParamValue::Null) => None,
+        Some(ParamValue::Mapping(fields)) => Some(fields),
+        Some(_) => {
+            return Err(OperationError::Parameters {
+                source: ParameterError::NotAnObject {
+                    name: String::from("extra_body"),
+                },
+            });
+        }
+    };
+    if let Some(extra) = &mut extra_body {
+        extra.retain(|name, _| !listed.dropped_fields.contains(name));
+    }
     let (requested, existing): (ParamMap, ParamMap) = options
         .into_iter()
         .partition(|(name, _)| names.contains(&name.as_str()));
@@ -144,6 +74,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
         existing,
         policy,
         drop_flags,
+        extra_body,
     })
 }
 
@@ -153,15 +84,17 @@ pub(super) async fn parameters<'env>(
     env: &mut Environment<'env>,
     catalogs: &'env CatalogSources<'env>,
 ) -> Result<Completion, OperationError> {
+    // OpenAILikeChatConfig replaces max_completion_tokens with max_tokens; only the direct Mantle route is OpenAI-like.
+    let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let mut config = MantleChatConfig::new(None).openai;
     if input.call.tag == Tag::OpenAi {
         config.family = ConfigFamily::OpenAi;
     }
     #[rustfmt::skip]
-    let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:false};
+    let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:direct_mantle};
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
-    let Requested{selected, mut existing,policy,drop_flags}=split(input,&names)?;
+    let Requested{selected, mut existing,policy,drop_flags,extra_body}=split(input,&names)?;
     let model = &input.call.model;
     #[rustfmt::skip]
     let mut mapped=match input.call.tag{
@@ -179,18 +112,56 @@ pub(super) async fn parameters<'env>(
             let request=Mapping{parent,model,requested:&selected,existing:&existing,settings:&input.runtime.drops,drop_params:policy.drop_params};
             params::map_params(request,env).await.map_err(rejected)?
         }
-        Tag::AnthropicClaude=>{
+        Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle if !direct_mantle=>{
             let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalog,lookup:shared};
             let mut options=convert(existing)?;
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore|Tag::ClaudePlatform|Tag::Mantle)=>map_family(tag,model,selected,existing,drop_flags)?,
+        Tag::Mantle=>{
+            let mut options=convert(existing)?;
+            parent.map(model,&convert(selected)?,&mut options);
+            convert(options)?
+        }
+        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
+    };
+    // The handler pops the mapper's json_mode before the request transform; the Converse transform reads it back itself.
+    let json_mode = if input.call.tag == Tag::Converse {
+        None
+    } else {
+        take_json_mode(mapped.shift_remove("json_mode"))?
     };
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
     let mut mapped_call = input.call.clone();
     mapped_call.optional = mapped;
+    mapped_call.json_mode = json_mode;
+    if input.call.tag == Tag::Converse {
+        if let Some(extra) = extra_body {
+            mapped_call
+                .optional
+                .insert("extra_body".to_owned(), ParamValue::Mapping(extra));
+        }
+    } else {
+        mapped_call.extra_body = extra_body;
+    }
     Ok(mapped_call)
+}
+
+fn take_json_mode(value: Option<ParamValue>) -> Result<Option<bool>, OperationError> {
+    match value {
+        None | Some(ParamValue::Null) => Ok(None),
+        Some(ParamValue::Bool(value)) => Ok(Some(value)),
+        Some(
+            ParamValue::Text(_)
+            | ParamValue::Number(_)
+            | ParamValue::List(_)
+            | ParamValue::Mapping(_),
+        ) => Err(OperationError::Parameters {
+            source: ParameterError::Encode {
+                source: serde_json::Error::io(IoError::other("json_mode must be a boolean")),
+            },
+        }),
+    }
 }
 
 async fn supported(
@@ -204,10 +175,10 @@ async fn supported(
     let dynamic=match input.call.tag{
         Tag::Converse|Tag::Nova=>supported_openai_params(model,env,catalogs).await,
         Tag::Mantle if input.call.target.is_none()=>MantleChatConfig::new(None).supported_params(model,parent.catalog,env).await,
+        Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle=>return claude::get_supported_openai_params(model,env,catalogs).await,
         Tag::OpenAi=>return parent.config.supported_params(model,parent.catalog),
         Tag::RuntimeChatCompletions=>return params::supported_params(parent.config,parent.catalog,model,env).await,
-        Tag::AnthropicClaude=>return claude::get_supported_openai_params(model,env,catalogs).await,
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore|Tag::ClaudePlatform|Tag::Mantle)=>return family_names(tag).to_vec(),
+        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>return family_names(tag).to_vec(),
     };
     CHAT_STANDARD_PARAMETER_NAMES
         .iter()
@@ -254,6 +225,9 @@ pub(super) fn family_names(tag: Tag) -> &'static [&'static str] {
     }
     if tag == Tag::Invoke {
         return &config::SUPPORTED_OPENAI_PARAMS;
+    }
+    if tag == Tag::AgentCore {
+        return &[];
     }
     CHAT_STANDARD_PARAMETER_NAMES
 }

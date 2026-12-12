@@ -364,6 +364,69 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         .expect("provider");
 }
 
+async fn chat_error_events(listener: TcpListener) {
+    let (mut socket, _) = listener.accept().await.expect("accepted");
+    let _request = read_request(&mut socket).await;
+    let events = "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"None\",\"param\":\"None\",\"code\":\"429\"}}\n\n";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{events}",
+        events.len()
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("response");
+}
+
+// a provider's typed failure reaches the text route as one error chunk and ends the stream
+#[tokio::test]
+async fn chat_stream_answer_ends_on_a_provider_error_event() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let executor = chat_setup(address);
+    let deployment = executor.deployments[0].clone();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(chat_error_events(listener));
+    let parsed = ChatRequest::parse(
+        br#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    )
+    .expect("chat request");
+    let (result, _headers) = provider_stream(
+        &executor,
+        &deployment,
+        &parsed,
+        ControlOptions::default(),
+        StreamRoute {
+            usage: StreamUsage::Text,
+            anthropic: None,
+            regional: None,
+            self_hosted: None,
+            subscription: None,
+            azure: &Arc::new(Composition::default()),
+        },
+    )
+    .await
+    .expect("provider stream");
+    let OperationResult::Stream(stream) = result else {
+        panic!("the provider answers a stream");
+    };
+    let answer = chat_stream_answer(*stream, Some("client"), false, Duration::ZERO);
+    let items = timeout(Duration::from_secs(5), answer.body.collect::<Vec<_>>())
+        .await
+        .expect("the stream ends within five seconds");
+    let chunks: Vec<Json> = items.into_iter().collect::<Result<_, _>>().expect("chunks");
+    assert_eq!(chunks.len(), 1, "{chunks:?}");
+    let Json::Object(fields) = &chunks[0] else {
+        panic!("missing error chunk")
+    };
+    assert!(fields.contains_key("error"), "{fields:?}");
+    tasks
+        .join_next()
+        .await
+        .expect("provider task")
+        .expect("provider");
+}
+
 fn text_field<'json>(body: &'json Json, name: &str) -> Option<&'json str> {
     let Json::Object(fields) = body else {
         return None;

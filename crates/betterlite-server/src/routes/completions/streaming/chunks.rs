@@ -13,6 +13,7 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 
 use super::pump::{FrameSource, Pump, next_frame};
+use crate::server::chat_setup::provider_call::error_event;
 
 // which reader each upstream frame set goes through: the shared chat chunk reader, or the Anthropic adapter's own chunks
 #[derive(Clone, Copy)]
@@ -62,23 +63,43 @@ impl FrameSource<TextCompletionFailure> for ChatChunks {
     type Item = Json;
 
     async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextCompletionFailure> {
-        let (events, ended) = match self.bytes.next().await {
+        let (events, mut ended) = match self.bytes.next().await {
             Some(Ok(bytes)) => (self.parser.push(&bytes), false),
             Some(Err(error)) => return Err(TextCompletionFailure::internal(&error.to_string())),
             None => (Ok(self.parser.finish()), true),
         };
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
-        let chunks = match self.usage {
-            ChunkUsage::Chat(with_usage) => decode_chat_events(&parsed, &self.model, with_usage)
-                .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?,
-            ChunkUsage::Anthropic => parsed
-                .iter()
-                .map(|event| chunk_frame(event, &self.model))
-                .collect::<Result<Vec<Json>, TextCompletionFailure>>()?,
+        let position = parsed.iter().position(|event| error_event(event));
+        let (body, error) = match position {
+            Some(index) => (&parsed[..index], Some(&parsed[index])),
+            None => (parsed.as_slice(), None),
         };
+        let mut chunks = decoded(self.usage, body, &self.model)?;
+        if let Some(event) = error {
+            chunks.push(
+                serde_json::from_slice(event)
+                    .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?,
+            );
+            ended = true;
+        }
         pending.extend(chunks);
         Ok(ended)
+    }
+}
+
+fn decoded(
+    usage: ChunkUsage,
+    events: &[Vec<u8>],
+    model: &str,
+) -> Result<Vec<Json>, TextCompletionFailure> {
+    match usage {
+        ChunkUsage::Chat(with_usage) => decode_chat_events(events, model, with_usage)
+            .map_err(|error| TextCompletionFailure::internal(&error.to_string())),
+        ChunkUsage::Anthropic => events
+            .iter()
+            .map(|event| chunk_frame(event, model))
+            .collect(),
     }
 }
 

@@ -2,6 +2,7 @@
 
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
+use super::requests::with_params;
 use super::{call, catalog};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
@@ -174,7 +175,58 @@ async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
     assert!(text.ends_with("data: [DONE]\n\n"));
     if !encoded.is_empty() {
         assert!(text.contains(r#""content":"hello""#), "{text}");
+        // a native stream that ended without a finish chunk still gets the wrapper's closing chunk
+        assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     }
+}
+
+#[rstest]
+#[case::platform("claude_platform/claude-sonnet-4-5", "claude-sonnet-4-5")]
+#[case::mantle("mantle/claude-sonnet-4-5", "mantle/claude-sonnet-4-5")]
+#[tokio::test]
+async fn claude_stream_chunks(#[case] model: &str, #[case] expected_model: &str) {
+    let events = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stream\",\"role\":\"assistant\",\"model\":\"claude-3-haiku\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let serving = serve(
+        answer("200 OK", &[("content-type", "text/event-stream")], events),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.model = model.to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing frames")
+    };
+    let text = String::from_utf8(frames.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(
+        text.contains(r#""object":"chat.completion.chunk""#),
+        "{text}"
+    );
+    assert!(text.contains(r#""id":"chatcmpl-"#), "{text}");
+    assert!(text.contains(r#""created":0"#), "{text}");
+    assert!(
+        text.contains(&format!(r#""model":"{expected_model}""#)),
+        "{text}"
+    );
+    assert!(text.contains(r#""content":"hello""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
 #[tokio::test]
@@ -190,12 +242,44 @@ async fn special_routes() {
     assert!(body.contains_key("messages"));
     inputs.model =
         "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
-    let (target, _, agent) = signed_call(&inputs, prepare(&inputs, false)).await;
+    let endpoint = r#""aws_bedrock_runtime_endpoint":"http://127.0.0.1:1""#;
+    let prepared = with_params(&inputs, endpoint, BedrockChat::Runtime, false);
+    let (target, _, agent) = signed_call(&inputs, prepared).await;
     assert!(target.ends_with("/invocations"));
     assert_eq!(
         agent.get("prompt"),
         Some(&ParamValue::Text("hello".to_owned()))
     );
+}
+
+// One Converse stream for a tool the request sanitized from 1lookup to a1lookup.
+const CONVERSE_TOOL_STREAM: &str = "AAAAdgAAAFKW1freCzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsicm9sZSI6ImFzc2lzdGFudCJ9bzw4ZAAAALsAAABX9zoiOws6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja1N0YXJ0DTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsic3RhcnQiOnsidG9vbFVzZSI6eyJ0b29sVXNlSWQiOiJ0b29sLTEiLCJuYW1lIjoiYTFsb29rdXAifX0sImNvbnRlbnRCbG9ja0luZGV4IjowfcHaQSsAAACzAAAAV8dKafoLOmV2ZW50LXR5cGUHABFjb250ZW50QmxvY2tEZWx0YQ06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImRlbHRhIjp7InRvb2xVc2UiOnsiaW5wdXQiOiJ7XCJjaXR5XCI6XCJQYXJpc1wifSJ9fSwiY29udGVudEJsb2NrSW5kZXgiOjB96qThMgAAAH0AAABW5mgP1gs6ZXZlbnQtdHlwZQcAEGNvbnRlbnRCbG9ja1N0b3ANOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MH1YQmUaAAAAegAAAFHKLEZlCzpldmVudC10eXBlBwALbWVzc2FnZVN0b3ANOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoidG9vbF91c2UifaN5YzsAAACaAAAATm/wjE8LOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InVzYWdlIjp7ImlucHV0VG9rZW5zIjoxLCJvdXRwdXRUb2tlbnMiOjIsInRvdGFsVG9rZW5zIjozfX2n6F5B";
+
+// the Converse plan survives execute, so the stream undoes the request's tool-name sanitizing
+#[tokio::test]
+async fn converse_stream_tool_names() {
+    let serving = serve(stream_response(CONVERSE_TOOL_STREAM), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let fields = r#""tools":[{"type":"function","function":{"name":"1lookup","description":"Lookup","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}}]"#;
+    let prepared = with_params(&inputs, fields, BedrockChat::Runtime, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    assert!(serving.finish().unwrap().body.contains("a1lookup"));
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing frames")
+    };
+    let text = String::from_utf8(frames.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains(r#""name":"1lookup""#), "{text}");
+    assert!(!text.contains("a1lookup"), "{text}");
 }
 
 #[rstest]

@@ -1,8 +1,8 @@
-use super::Completion;
 use super::converse::Identity;
-use super::gateway::{classified, rejected, unavailable};
-use super::runtime::{BedrockRuntime, mantle_globals, regions, signing_options};
+use super::gateway::{provider_error, rejected, unavailable};
+use super::runtime::{mantle_globals, regions, signing_options};
 use super::transform::{Body, Inputs, Payload};
+use super::urls;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::{
@@ -12,18 +12,9 @@ use crate::prepared::{
 use crate::transform_retry::TransformRetry;
 use betterlite_bedrock::agentcore_request::prepare::{PrepareRequest, prepare_request};
 use betterlite_bedrock::claude_platform::resolve_api_key;
-use betterlite_bedrock::claude_platform_inputs::endpoint::{self, UrlInputs};
 use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::invoke_primitives::config::Params;
-use betterlite_bedrock::invoke_primitives::url::{
-    CompleteUrl, InvokeEnvironment, invoke_model_url,
-};
-use betterlite_bedrock::mantle_chat;
-use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
-use betterlite_bedrock::openai_invoke::{
-    Surface,
-    urls::{UrlRequest, complete_url},
-};
+use betterlite_bedrock::openai_invoke::Surface;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_bedrock::signing::service::{ServiceName, ServiceRequest, sign_service_request};
 use betterlite_bedrock::signing::target::RegionInputs;
@@ -74,6 +65,7 @@ pub(super) fn http(
 pub(crate) struct Signed {
     pub(crate) request: AwsSignedRequest,
     pub(crate) fake: Option<bool>,
+    pub(crate) json_mode: Option<bool>,
     pub(crate) plan: Option<Box<CallPlan>>,
 }
 pub(super) async fn request(
@@ -87,20 +79,22 @@ pub(super) async fn request(
         .get(inputs.index)
         .ok_or_else(unavailable)?;
     let region_inputs = regions(runtime, settings);
-    let request = if inputs.call.tag == Tag::AgentCore {
-        agentcore(inputs, settings, region_inputs).await?
+    let (request, fake) = if inputs.call.tag == Tag::AgentCore {
+        (agentcore(inputs, settings, region_inputs).await?, None)
     } else {
         match shared.bedrock_payload(inputs).await? {
-            Payload::Body(body) => sign(inputs, settings, region_inputs, body).boxed().await?,
+            Payload::Body(body) => (
+                sign(inputs, settings, region_inputs, body).boxed().await?,
+                None,
+            ),
             Payload::Signed(signed) => return Ok(signed),
         }
     };
-    #[rustfmt::skip]
-    let fake = inputs.call.optional.get("fake_stream").map(convert).transpose()?;
     Ok(Signed {
         request,
         plan: None,
         fake,
+        json_mode: inputs.call.json_mode,
     })
 }
 
@@ -115,7 +109,7 @@ async fn sign(
     let runtime = inputs.runtime;
     let now = (runtime.sources.now)();
     let options = signing_options(call, settings)?;
-    let url = destination(call, runtime, region_inputs, &options)?;
+    let url = urls::destination(call, runtime, region_inputs, &options)?;
     let headers = &pairs(&payload.headers);
     let credentials = &runtime.credentials;
     let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
@@ -169,13 +163,20 @@ pub(super) fn mantle_failure(error: MantleSettingsError) -> OperationError {
 }
 
 pub(super) fn signing(error: SigningError) -> OperationError {
-    if matches!(
-        error,
-        SigningError::NoCredentials | SigningError::MissingRegion | SigningError::Credential(_)
-    ) {
-        OperationError::MissingApiKey
-    } else {
-        rejected(error)
+    // _map_exception_by_status answers with the exception's own status and message, so a missing region or token
+    // stays distinguishable from a missing API key; only an invalid auth field is the caller's 400.
+    let status = match &error {
+        SigningError::NoCredentials | SigningError::Credential(_) => Some(401),
+        SigningError::MissingRegion => Some(400),
+        SigningError::Auth(_) => None,
+        SigningError::Endpoint
+        | SigningError::SigV4
+        | SigningError::Join
+        | SigningError::ExecutorClosed => Some(500),
+    };
+    match status {
+        Some(status) => provider_error(status, &error),
+        None => rejected(error),
     }
 }
 
@@ -186,11 +187,9 @@ async fn agentcore(
 ) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let mut options = call.optional.clone();
-    if let Some(endpoint) = &inputs.runtime.endpoints.aws_bedrock_runtime_endpoint {
-        options.insert(
-            "aws_bedrock_runtime_endpoint".to_owned(),
-            convert(endpoint)?,
-        );
+    // get_complete_url reads an endpoint the deployment or the request configured, never the process environment.
+    if let Some(endpoint) = call.metadata.get("aws_bedrock_runtime_endpoint") {
+        options.insert("aws_bedrock_runtime_endpoint".to_owned(), endpoint.clone());
     }
     #[rustfmt::skip]
     let request = PrepareRequest {
@@ -224,77 +223,4 @@ fn pairs(headers: &BTreeMap<String, String>) -> Vec<(String, Option<String>)> {
         .iter()
         .map(|(key, value)| (key.clone(), Some(value.clone())))
         .collect()
-}
-
-fn destination(
-    call: &Completion,
-    runtime: &BedrockRuntime,
-    regions: RegionInputs<'_>,
-    optional_params: &Params,
-) -> Result<String, OperationError> {
-    let api_base = call.api_base.as_deref();
-    let model = &call.model;
-    let stream = call.stream.0;
-    let environment = InvokeEnvironment {
-        region_name: regions.environment_region_name,
-        region: regions.environment_region,
-        session_region: regions.session_region,
-        runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
-    };
-    if matches!(call.tag, Tag::ClaudePlatform | Tag::Mantle) {
-        return special_url(call, runtime, regions, optional_params);
-    }
-    if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
-        let surface = if call.tag == Tag::OpenAi {
-            Surface::Invoke
-        } else {
-            Surface::Runtime
-        };
-        #[rustfmt::skip]
-        let url = UrlRequest { model, surface, api_base, optional_params, stream, environment };
-        return complete_url(&url).map_err(rejected);
-    }
-    #[rustfmt::skip]
-    let url = CompleteUrl { api_base, model, optional_params, stream, environment };
-    let target = invoke_model_url(url).map_err(rejected)?;
-    Ok(target.endpoint_url)
-}
-
-fn special_url(
-    call: &Completion,
-    runtime: &BedrockRuntime,
-    regions: RegionInputs<'_>,
-    options: &Params,
-) -> Result<String, OperationError> {
-    let api_base = call.api_base.as_deref();
-    if call.tag == Tag::ClaudePlatform {
-        let request = UrlInputs {
-            api_base,
-            litellm_api_base: runtime.globals.api_base.as_deref(),
-            optional_params: &call.optional,
-        };
-        let mut endpoints = runtime.endpoints.clone();
-        endpoints.aws_region_name = regions.environment_region_name.map(str::to_owned);
-        return endpoint::complete_url(&request, &runtime.platform.environment, &endpoints)
-            .map_err(|error| classified(error.status_code(), error));
-    }
-    let globals = mantle_globals(runtime, regions);
-    if call.target.is_some() {
-        return mantle_chat::url::complete_url(api_base, &call.model, options, &globals)
-            .map_err(rejected);
-    }
-    let params = ChatEndpointParams {
-        model: Some(&call.model),
-        api_base,
-        api_key: call.api_key.as_ref(),
-        aws_region_name: options
-            .get("aws_region_name")
-            .map(|raw| serde_json::from_str(raw.get()))
-            .transpose()
-            .map_err(rejected)?,
-    };
-    let base = chat_endpoint_inputs(params, &globals, &call.price_map)
-        .map_err(rejected)?
-        .api_base;
-    Ok(format!("{}/chat/completions", base.trim_end_matches('/')))
 }
