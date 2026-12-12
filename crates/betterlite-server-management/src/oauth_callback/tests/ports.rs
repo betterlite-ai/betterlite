@@ -42,7 +42,7 @@ use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 pub(super) struct Database {
@@ -53,6 +53,15 @@ pub(super) struct Database {
     pub(super) auth: UserAPIKeyAuth,
     pub(super) caller: CreateCaller,
     pub(super) assertions: DbSsoAssertionStore<PostgresAssertionRows>,
+}
+
+impl Database {
+    fn record(&self, event: &str) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.to_owned());
+    }
 }
 
 pub(super) fn database(config: &Config, env: &BTreeMap<String, String>) -> Database {
@@ -142,10 +151,7 @@ impl SsoUserLookup for Database {
         email: Option<&str>,
     ) -> Option<LiteLLMUserTable> {
         assert_eq!(email, Some("user@example.org"));
-        self.events
-            .lock()
-            .unwrap()
-            .push(user_id.unwrap().to_owned());
+        self.record(user_id.unwrap());
         Some(
             serde_json::from_str(r#"{"user_id":"local","user_role":"internal_user_viewer"}"#)
                 .unwrap(),
@@ -165,7 +171,7 @@ impl SsoUserWrites for Database {
             .as_ref()
             .and_then(Option::as_deref)
             .unwrap_or("profile");
-        self.events.lock().unwrap().push(value.to_owned());
+        self.record(value);
         Ok(())
     }
 }
@@ -173,7 +179,7 @@ impl SsoUserWrites for Database {
 impl DashboardKeys for Database {
     async fn generate(&self, key: DashboardKey<'_>) -> Result<Issued, LoginError> {
         assert_eq!(key.values.user_id, "local");
-        self.events.lock().unwrap().push(key.team_id.to_owned());
+        self.record(key.team_id);
         Ok(Issued {
             user_id: key.values.user_id.clone(),
             token: SecretString::from("session-key"),
@@ -182,7 +188,7 @@ impl DashboardKeys for Database {
 }
 impl ExperimentalIssuer for Database {
     fn mint(&self, _: &LiteLLMUserTable, _: DateTime<Utc>) -> Result<SecretString, LoginError> {
-        self.events.lock().unwrap().push("experimental".to_owned());
+        self.record("experimental");
         Err(LoginError::Experimental(SessionTokenError::MissingSecret))
     }
 }
@@ -192,7 +198,7 @@ impl InteractiveEnroller for Database {
         _: &MicrosoftInteractiveSubject,
         _: &str,
     ) -> impl Future<Output = Result<(), AgentIdentityFailure>> + Send {
-        self.events.lock().unwrap().push("enrolled".to_owned());
+        self.record("enrolled");
         ready(Ok(()))
     }
 }
@@ -203,7 +209,7 @@ impl UserCache for Database {
     }
     async fn write(&self, key: &str, _: &LiteLLMUserTable, _: f64) -> Result<(), UserCacheError> {
         assert_eq!(key, "local");
-        self.events.lock().unwrap().push("cached".to_owned());
+        self.record("cached");
         Ok(())
     }
     fn management_ttl(&self) -> f64 {
@@ -213,10 +219,7 @@ impl UserCache for Database {
 #[async_trait]
 impl TeamMemberAdder for Database {
     async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
-        self.events
-            .lock()
-            .unwrap()
-            .push(call.request.team_id.clone());
+        self.record(&call.request.team_id);
         Ok(())
     }
 }
