@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{chat, deployment};
+use super::{chat, deployment, embedding};
 
 #[test]
 fn maritalk_appends_the_chat_endpoint_without_trimming() {
@@ -90,5 +90,70 @@ fn sail_keeps_a_base_that_names_the_chat_endpoint() {
     assert_eq!(
         prepared.http.url.as_str(),
         "https://sail.test/v1/chat/completions"
+    );
+}
+
+#[rstest::rstest]
+#[case::maritalk("maritalk", "MARITALK_API_KEY")]
+#[case::ovhcloud("ovhcloud", "OVHCLOUD_API_KEY")]
+fn chat_key_uses_environment_before_the_shared_fallback(
+    #[case] slug: &str,
+    #[case] variable: &str,
+) {
+    let source = "litellm_settings: {api_key: shared, api_base: https://common.test/v1}";
+    let params = r#"{"model":"test-model"}"#;
+    let message = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+    let env = deployment(source, &[(variable, "env")], params);
+    let from_env = chat(slug, &env, message, false);
+    assert_eq!(from_env.http.headers["authorization"], "Bearer env");
+    assert_eq!(
+        from_env.http.url.as_str(),
+        "https://common.test/v1/chat/completions"
+    );
+    let global = deployment(source, &[], params);
+    let fallback = chat(slug, &global, message, false);
+    assert_eq!(fallback.http.headers["authorization"], "Bearer shared");
+}
+
+#[rstest::rstest]
+#[case::nebius("nebius", "NEBIUS_API_KEY")]
+#[case::wandb("wandb", "WANDB_API_KEY")]
+#[case::sambanova("sambanova", "SAMBANOVA_API_KEY")]
+#[case::ovhcloud("ovhcloud", "OVHCLOUD_API_KEY")]
+fn embedding_prefers_explicit_then_shared_credentials(#[case] slug: &str, #[case] variable: &str) {
+    let source = "litellm_settings: {api_key: shared, api_base: https://common.test/v1}";
+    let environment = [(variable, "env")];
+    let input = r#"{"model":"alias","input":"hello"}"#;
+    let global = deployment(source, &environment, r#"{"model":"test-model"}"#);
+    let fallback = embedding(slug, &global, input);
+    assert_eq!(fallback.http.headers["authorization"], "Bearer shared");
+    assert_eq!(
+        fallback.http.url.as_str(),
+        "https://common.test/v1/embeddings"
+    );
+    let explicit = deployment(
+        source,
+        &environment,
+        r#"{"model":"test-model","api_base":"https://explicit.test/v1","api_key":"explicit"}"#,
+    );
+    let prepared = embedding(slug, &explicit, input);
+    assert_eq!(prepared.http.headers["authorization"], "Bearer explicit");
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://explicit.test/v1/embeddings"
+    );
+}
+
+#[test]
+fn sambanova_uses_its_default_embedding_endpoint() {
+    let selected = deployment("", &[], r#"{"model":"test-model","api_key":"key"}"#);
+    let prepared = embedding(
+        "sambanova",
+        &selected,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://api.sambanova.ai/v1/embeddings"
     );
 }

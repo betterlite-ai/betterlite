@@ -3,6 +3,7 @@ use std::io::Error as IoError;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::ovhcloud_chat::request::complete_url as ovhcloud_complete_url;
 use betterlite_openai::small_chat_hosts::moonshot;
@@ -15,7 +16,7 @@ use url::Url;
 use self::params::Reasoning;
 use super::identity::{self, Purpose};
 use super::support::{rejected, sensitive};
-use crate::operation::{ChatOperation, OperationError};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::body::{chat_request_fields, convert, drop_nested_paths};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -29,7 +30,7 @@ mod maritalk;
 mod params;
 
 // openai_like always writes the flag, and _complete_nadir and _complete_ovhcloud pass the router's stream=False into the body.
-const STREAM_FALSE_PROVIDERS: [ProviderId; 3] = [
+pub(super) const NATIVE_CHAT: [ProviderId; 3] = [
     ProviderId::Maritalk,
     ProviderId::Nadir,
     ProviderId::Ovhcloud,
@@ -51,13 +52,27 @@ struct Mapped {
     stream_options: bool,
 }
 
-pub(super) fn prepare(
+pub(super) struct Prepared<'chat> {
+    pub(super) messages: &'chat [ChatMessage],
+    pub(super) deployment: Deployment,
+    pub(super) headers: Headers,
+    pub(super) request: PreparedRequest,
+}
+
+pub(super) fn prepare<'chat>(
     provider: ProviderId,
-    chat: &ChatOperation,
+    operation: &'chat OperationRequest,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    stream: bool,
-) -> Result<PreparedRequest, OperationError> {
+    supplied: Option<Headers>,
+) -> Result<Prepared<'chat>, OperationError> {
+    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = operation.kind() else {
+        return Err(OperationError::UnsupportedOperation {
+            provider: provider.to_string(),
+            operation: String::from("chat"),
+        });
+    };
+    let stream = matches!(operation, OperationRequest::Stream(_));
     let fallback = Settings::default();
     let settings = deployment
         .regional
@@ -74,21 +89,38 @@ pub(super) fn prepare(
             provider: <&'static str>::from(provider),
         },
     };
-    let mut mapped = mapped_parameters(&context, catalog)?;
-    // _stream_usage_tracking_updates: an acompletion stream whose model lists stream_options asks for the usage chunk
+    let explicit = match supplied {
+        Some(headers) => Some(headers),
+        None => explicit_headers(chat)?,
+    };
+    let headers = context_headers(&context, explicit);
+    let request = build(&context, catalog, headers.clone(), stream)?;
+    Ok(Prepared {
+        messages: &chat.request.messages,
+        deployment: effective,
+        headers,
+        request,
+    })
+}
+
+fn build(
+    context: &Context<'_>,
+    catalog: &CatalogCapabilities,
+    fields: Headers,
+    stream: bool,
+) -> Result<PreparedRequest, OperationError> {
+    let mut mapped = mapped_parameters(context, catalog)?;
     if stream && mapped.stream_options {
         ask_for_usage(&mut mapped.optional);
     }
-    let explicit = explicit_headers(chat)?;
-    let headers = headers(&context, explicit)?;
-    let url = complete_url(&context)?;
-    let mut body = bodies::transform(&context, &mapped.optional, mapped.call_drop)?;
-    // the JSON chat path writes the flag only for a stream, while these handlers always carry the router's own value
-    if stream || STREAM_FALSE_PROVIDERS.contains(&provider) {
+    let headers = headers(context, fields)?;
+    let url = complete_url(context)?;
+    let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
+    if stream || NATIVE_CHAT.contains(&context.provider) {
         body.insert(String::from("stream"), Json::Bool(stream));
     }
     flatten_extra(&mut body)?;
-    prepared(&context, url, headers, &body, stream)
+    prepared(context, url, headers, &body, stream)
 }
 
 fn mapped_parameters(
@@ -162,32 +194,9 @@ fn complete_url(context: &Context<'_>) -> Result<Url, OperationError> {
     })
 }
 
-fn headers(
-    context: &Context<'_>,
-    explicit: Option<Headers>,
-) -> Result<http::HeaderMap, OperationError> {
-    let mut headers = if context.provider == ProviderId::Maritalk {
-        // openai_like gets no headers from the dispatcher, not even the context's
-        Headers::new()
-    } else if context.provider == ProviderId::Ovhcloud {
-        // OVHCloud forwards the context headers only, never litellm.headers
-        explicit.unwrap_or_default()
-    } else {
-        context_headers(explicit, context.settings)
-    };
-    if context.provider == ProviderId::Maritalk {
-        let Some(key) = context.deployment.api_key.as_ref() else {
-            return Err(OperationError::MissingApiKey);
-        };
-        headers.insert(
-            String::from("Content-Type"),
-            String::from("application/json"),
-        );
-        headers.insert(
-            String::from("Authorization"),
-            format!("Bearer {}", key.expose_secret()),
-        );
-        return sensitive(&headers);
+fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMap, OperationError> {
+    if context.provider == ProviderId::Maritalk && context.deployment.api_key.is_none() {
+        return Err(OperationError::MissingApiKey);
     }
     if context.provider == ProviderId::Novita {
         let validated =
@@ -210,10 +219,16 @@ fn headers(
     sensitive(&headers)
 }
 
-fn context_headers(explicit: Option<Headers>, settings: &Settings) -> Headers {
+fn context_headers(context: &Context<'_>, explicit: Option<Headers>) -> Headers {
+    if context.provider == ProviderId::Maritalk {
+        return Headers::new();
+    }
+    if context.provider == ProviderId::Ovhcloud {
+        return explicit.unwrap_or_default();
+    }
     match explicit {
         Some(headers) if !headers.is_empty() => headers,
-        Some(_) | None => settings.headers.clone().unwrap_or_default(),
+        Some(_) | None => context.settings.headers.clone().unwrap_or_default(),
     }
 }
 
