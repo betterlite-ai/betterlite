@@ -153,10 +153,10 @@ fn sdk_failure(state: &Routes, key: &UserAPIKeyAuth, request: &Parts, error: &Sd
     error_response(&FailureReply { state, key, id }, request, &raised, provider_headers(error))
 }
 
-struct FailureReply<'a> {
-    state: &'a Routes,
-    key: &'a UserAPIKeyAuth,
-    id: &'a str,
+struct FailureReply<'reply> {
+    state: &'reply Routes,
+    key: &'reply UserAPIKeyAuth,
+    id: &'reply str,
 }
 
 // _handle_llm_api_exception: the exception's own headers first, then the proxy's, both filtered as unsafe ones are

@@ -181,7 +181,7 @@ fn load_registry(
         &state.config.sections.credential_list.credentials,
     ));
     let clock = state.executor.clock;
-    let stored: Arc<dyn VectorStoreCredentials> = Arc::clone(&credentials);
+    let stored: Arc<dyn VectorStoreCredentials> = Arc::<ConfigCredentials>::clone(&credentials);
     let mut registry = VectorStoreRegistry {
         credentials: stored,
         stores: Vec::new(),
