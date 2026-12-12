@@ -15,7 +15,7 @@ mod reset_errors;
 mod run;
 mod scheduler;
 mod tests;
-mod wiring;
+pub(super) mod wiring;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {

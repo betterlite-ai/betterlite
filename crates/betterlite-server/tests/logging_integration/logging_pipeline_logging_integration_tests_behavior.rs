@@ -9,6 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_server::server::ServerError;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::run_with_listener;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use serde::Deserialize;
@@ -161,7 +162,13 @@ async fn start(source: &str) -> Running {
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(7)).unwrap();
     let mut served = JoinSet::new();
-    served.spawn(run_with_listener(config, chat, listener, "127.0.0.1"));
+    served.spawn(run_with_listener(
+        config,
+        chat,
+        listener,
+        "127.0.0.1",
+        Arc::new(PythonHooks::new(None)),
+    ));
     Running {
         address,
         served,

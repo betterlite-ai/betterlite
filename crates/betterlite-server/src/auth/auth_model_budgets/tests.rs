@@ -539,16 +539,23 @@ fn fallback_rule(models: &str) -> ModelBudgetRule {
 
 async fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
     use crate::server::{application as server_application, chat_setup::chat_executor};
+    use betterlite_server_management::python_hooks::PythonHooks;
     use rand::{SeedableRng as _, rngs::StdRng};
     let source = format!(
         "general_settings: {{master_key: {MASTER_KEY}}}\nmodel_list:\n  - {{model_name: gpt-3.5, litellm_params: {{model: openai/fallback-wire, api_key: dummy, api_base: 'http://{address}/v1'}}}}\n"
     );
     let loaded = config(&source);
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    server_application(&loaded, executor, Arc::new(AtomicBool::new(false)), tasks)
-        .await
-        .unwrap()
-        .layer(Extension(Arc::new(fallback_rule(models))))
+    server_application(
+        &loaded,
+        executor,
+        Arc::new(AtomicBool::new(false)),
+        tasks,
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+    .unwrap()
+    .layer(Extension(Arc::new(fallback_rule(models))))
 }
 
 async fn call_chat(app: Router) -> Response {

@@ -1,0 +1,33 @@
+{
+  "name": "negative-budget",
+  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
+  "env": {
+    "ORACLE_CASE_GROUP": "negative-budget"
+  },
+  "upstream": [],
+  "request": {
+    "method": "POST",
+    "path": "/key/update",
+    "headers": {
+      "authorization": "Bearer sk-test",
+      "content-type": "application/json"
+    },
+    "body": {
+      "key": "sk-missing",
+      "max_budget": -1
+    }
+  },
+  "compare": {
+    "headers": [
+      "content-type"
+    ],
+    "headers_present": [],
+    "upstream_headers": [],
+    "ignore": [
+      {
+        "pointer": "/error/message",
+        "why": "implementation-owned error text"
+      }
+    ]
+  }
+}

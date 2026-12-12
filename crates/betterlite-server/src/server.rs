@@ -1,16 +1,13 @@
 pub mod chat_setup;
 
-use crate::admission_control::in_flight::InFlightRequests;
-use crate::admission_control::{AdmissionControl, AdmissionStack};
 use crate::api::request_intake::IntakeServiceEventRecorder;
-use crate::app::inference::native_compaction;
-use crate::middleware::{request_root_paths::RootPaths, request_stack};
+use crate::middleware::request_stack;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::embeddings::embedding_routes;
-use crate::routes::router;
+use crate::routes::{self, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
@@ -31,7 +28,7 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
@@ -94,10 +91,18 @@ pub async fn run(
     chat: ChatExecutor,
     host: &str,
     port: u16,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
     let listener = bind(host, port).await?;
     // a taken port stops startup before the application is built
-    Box::pin(run_with_listener(config, chat, listener, host)).await
+    Box::pin(run_with_listener(
+        config,
+        chat,
+        listener,
+        host,
+        python_hooks,
+    ))
+    .await
 }
 
 pub async fn run_with_listener(
@@ -105,6 +110,7 @@ pub async fn run_with_listener(
     chat: ChatExecutor,
     listener: TcpListener,
     host: &str,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
     let shutting_down = Arc::new(AtomicBool::new(false));
     let outbound = chat.client.clone();
@@ -120,10 +126,16 @@ pub async fn run_with_listener(
     let intake_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
         pipeline.record(event);
     });
-    let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)
-        .await?
-        .layer(Extension(intake_recorder))
-        .layer(from_fn_with_state(events, service_events));
+    let app = application(
+        &config,
+        chat,
+        Arc::clone(&shutting_down),
+        &tasks,
+        python_hooks,
+    )
+    .await?
+    .layer(Extension(intake_recorder))
+    .layer(from_fn_with_state(events, service_events));
     let background = Background { outbound, tasks };
     let served = Box::pin(serve(app, shutting_down, background, host, listener)).await;
     logging.pipeline.stop().await;
@@ -184,6 +196,7 @@ pub(crate) async fn application(
     chat: ChatExecutor,
     shutting_down: Arc<AtomicBool>,
     tasks: &TaskTracker,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<Router, ServerError> {
     let shared = shared_state::shared_from_process(&chat)
         .map_err(|source| ServerError::AwsCredentials { source })?;
@@ -211,32 +224,16 @@ pub(crate) async fn application(
         azure: &state.azure_runtime.composition,
     };
     let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
-    let routed = router(state, shutting_down, endpoints, embeddings)
+    let routed = routes::router(state, shutting_down, endpoints, embeddings)
         .layer(Extension(counter))
-        .layer(Extension(tasks.clone()));
+        .layer(Extension(tasks.clone()))
+        .layer(Extension(python_hooks));
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,
         &config.sections.security_headers,
     );
     Ok(guarded(stacked, config))
-}
-
-fn guarded(stacked: Router, config: &Config) -> Router {
-    let registry = Arc::new(CollectorRegistry::default());
-    let admission =
-        AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
-    let stack = AdmissionStack {
-        admission: Arc::new(admission),
-        in_flight: Arc::new(InFlightRequests::new(registry)),
-    };
-    let admitted = stack.wrap(stacked);
-    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
-        Some(paths) => paths.wrap(admitted),
-        None => admitted,
-    };
-    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
-    native_compaction::install(root_wrapped, scalar_root)
 }
 
 #[derive(serde::Serialize)]

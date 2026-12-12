@@ -25,6 +25,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::PydanticBool;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_models::decisions::Json;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
@@ -537,10 +538,16 @@ async fn application_tracks_validation() {
     let tasks = TaskTracker::new();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let lookup = Arc::new(ScriptedEndUserLookup::default());
-    let app = server_application(&config, chat, Arc::new(AtomicBool::new(false)), &tasks)
-        .await
-        .unwrap()
-        .layer(Extension(end_user_rule(&lookup, None)));
+    let app = server_application(
+        &config,
+        chat,
+        Arc::new(AtomicBool::new(false)),
+        &tasks,
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+    .unwrap()
+    .layer(Extension(end_user_rule(&lookup, None)));
     let mut known = inference_request();
     let (identity, _existence) = resolver(true, &ScriptedCache::new(false));
     known.extensions_mut().insert(Arc::new(EndUserIdentityRule {

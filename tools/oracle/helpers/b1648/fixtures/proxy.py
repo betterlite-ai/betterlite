@@ -20,11 +20,12 @@ from litellm.proxy.db.exception_handler import PrismaDBExceptionHandler
 from litellm.proxy.management_endpoints import config_override_endpoints
 from litellm.secret_managers import cyberark_secret_manager as cyberark
 from litellm.types.secret_managers.main import KeyManagementSystem
+from prisma.errors import RecordNotFoundError
 from pydantic import JsonValue
 from typing_extensions import override
 
-from .records import JsonObject, PROXY_MODULE, SALT_KEY, SALT_KEY_ENV, StoredInput
-from .transport import AsyncHandler, HashicorpVaultClient, SyncClient, SyncHandler, Transport
+from .records import PROXY_MODULE, SALT_KEY, SALT_KEY_ENV, JsonObject, StoredInput
+from .transport import HashicorpVaultClient, Transport
 
 AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
 AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
@@ -56,8 +57,7 @@ def decrypt_config(values: dict[str, JsonValue]) -> JsonObject:
 
 
 class ProxyConfig:
-    def __init__(self, transport: Transport) -> None:
-        self.transport = transport
+    def __init__(self) -> None:
         self._cyberark_boot_env: dict[str, str | None] | None = None
         self._last_cyberark_config: JsonValue = None
         self._last_hashicorp_vault_config: JsonValue = None
@@ -108,10 +108,13 @@ class Table:
     async def delete(self, *, where: dict[str, str]) -> None:
         del where
         if self.row is None:
-            from prisma.errors import RecordNotFoundError
-
             raise RecordNotFoundError(
-                {"user_facing_error": {"error_code": "P2025", "message": "Record to delete does not exist."}}
+                {
+                    "user_facing_error": {
+                        "error_code": "P2025",
+                        "message": "Record to delete does not exist.",
+                    }
+                }
             )
         self.row = None
 
@@ -134,7 +137,7 @@ class ProxyServer(ModuleType):
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.prisma_client: FakePrisma | None = None
-        self.proxy_config = ProxyConfig(Transport())
+        self.proxy_config = ProxyConfig()
         self.premium_user: bool = True
         self.CommonProxyErrors = CommonProxyErrors
         self.redis_usage_cache: None = None
@@ -226,28 +229,6 @@ class App(FastAPI):
         self.add_exception_handler(Exception, unhandled)
 
 
-def ssl_verify(params: dict[str, JsonValue]) -> bool:
-    verify = params["ssl_verify"]
-    if not isinstance(verify, bool):
-        raise ValueError("ssl_verify must be a boolean")
-    return verify
-
-
-def sync_handler(params: dict[str, JsonValue]) -> SyncHandler:
-    return SyncHandler(SyncClient(PROXY.proxy_config.transport, ssl_verify(params), None))
-
-
-def async_handler(
-    llm_provider: object, params: dict[str, JsonValue]
-) -> AsyncHandler:
-    del llm_provider
-    return AsyncHandler(PROXY.proxy_config.transport, ssl_verify(params))
-
-
-def certificate_client(*, cert: tuple[str, str], verify: bool) -> SyncClient:
-    return SyncClient(PROXY.proxy_config.transport, verify, cert)
-
-
 def seed_row(stored: StoredInput | None) -> Row | None:
     if stored is None:
         return None
@@ -267,13 +248,13 @@ def patched(transport: Transport) -> Generator[None]:
     saved_environment = {
         name: value for name, value in os.environ.items() if name.startswith("CYBERARK_")
     }
-    PROXY.proxy_config = ProxyConfig(transport)
+    PROXY.proxy_config = ProxyConfig()
     sys.modules[PROXY_MODULE] = PROXY
     litellm.store_audit_logs = False
     litellm.secret_manager_client = None
     os.environ[SALT_KEY_ENV] = SALT_KEY
     fake_httpx = SimpleNamespace(
-        Client=certificate_client,
+        Client=transport.certificate_client,
         HTTPStatusError=httpx.HTTPStatusError,
         Timeout=httpx.Timeout,
         Response=httpx.Response,
@@ -281,12 +262,12 @@ def patched(transport: Transport) -> Generator[None]:
     try:
         with ExitStack() as stack:
             stack.enter_context(
-                patch.object(cyberark, "_get_httpx_client", sync_handler)
+                patch.object(cyberark, "_get_httpx_client", transport.sync_handler)
             )
             stack.enter_context(patch.object(cyberark, "httpx", fake_httpx))
             stack.enter_context(
                 patch.object(
-                    config_override_endpoints, "get_async_httpx_client", async_handler
+                    config_override_endpoints, "get_async_httpx_client", transport.async_handler
                 )
             )
             for name in saved_environment:
