@@ -45,19 +45,17 @@ async def replace(
     return {"texts": self.replacements}
 
 
-async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> JsonValue:
+async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> list[JsonValue]:
     data = call["data"]
     if call["response"] is None:
         await handler.process_input_messages(data, guard)
-        answer: list[JsonValue] = [data, None]
-        return answer
+        return [data, None]
     response = TypeAdapter(OCRResponse).validate_python(call["response"])
     result = await handler.process_output_response(
         response, guard, request_data=data, user_api_key_dict=call["user"]
     )
     checked = TypeAdapter(JsonValue).validate_json(result.model_dump_json(exclude_unset=True))
-    answer = [data, checked]
-    return answer
+    return [data, checked]
 
 
 def run(input_value: Input) -> JsonValue:
