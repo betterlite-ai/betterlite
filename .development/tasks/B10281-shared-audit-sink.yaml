@@ -17,6 +17,15 @@ description: >-
   key_block's key_audit pub(crate) for the key update route; that route moves to the shared module too.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/user_update.rs"
+  - "crates/betterlite-server/src/routes/user_management/hook.rs"
+  - "crates/betterlite-server/src/routes/user_delete/engine/tests.rs"
+  - "crates/betterlite-server/src/routes/user_delete/engine.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/state/tests.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/state.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/audit.rs"
+  - "crates/betterlite-server/src/routes/team_callbacks.rs"
   - "crates/betterlite-server/src/state.rs"
   - "crates/betterlite-server/src/server.rs"
   - "crates/betterlite-server/src/routes/user_update/state.rs"
