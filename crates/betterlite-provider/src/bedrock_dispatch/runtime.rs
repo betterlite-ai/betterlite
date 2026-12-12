@@ -86,9 +86,15 @@ pub fn deployment_id(model_id: &str, settings: Option<&AwsSettings>, platform: O
             hash(field);
         }
     }
-    #[rustfmt::skip]
     if let Some(platform) = platform {
-        for field in [platform.workspace_id.as_deref(), platform.aws_workspace_id.as_deref(), platform.anthropic_hyphen_workspace_id.as_deref(), platform.anthropic_workspace_id.as_deref()] { hash(field); }
+        for field in [
+            platform.workspace_id.as_deref(),
+            platform.aws_workspace_id.as_deref(),
+            platform.anthropic_hyphen_workspace_id.as_deref(),
+            platform.anthropic_workspace_id.as_deref(),
+        ] {
+            hash(field);
+        }
     }
     hex::encode(hasher.finalize())
 }

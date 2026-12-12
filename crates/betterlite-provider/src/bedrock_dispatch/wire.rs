@@ -202,8 +202,10 @@ async fn agentcore(inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: R
     )
     .map_err(rejected)?;
     // LiteLLM's HTTP composition merges extra_body over the transformed AgentCore payload before signing.
-    #[rustfmt::skip]
-    if let Some(extra) = &call.extra_body { let fields: IndexMap<String, Json> = convert(extra)?; payload.extend(fields); }
+    if let Some(extra) = &call.extra_body {
+        let fields: IndexMap<String, Json> = convert(extra)?;
+        payload.extend(fields);
+    }
     let url = agentcore_url(&call.model, &options).map_err(rejected)?;
     #[rustfmt::skip]
     let request = agentcore_signing::SignRequest {

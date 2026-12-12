@@ -228,7 +228,8 @@ fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
                     for choice in &mut reply.choices {
                         choice.delta.role = None;
                     }
-                } else if let Some(choice) = reply.choices.first_mut() {
+                }
+                if !sent_first && let Some(choice) = reply.choices.first_mut() {
                     choice.delta.role = Some(String::from("assistant"));
                     sent_first = true;
                 }
@@ -243,8 +244,10 @@ fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
                     Ok(chunk) => chunk,
                     Err(error) => { yield Err(error); return; }
                 };
-                #[rustfmt::skip]
-                if let Some((id, created)) = identity { stop.id = id; stop.created = created; }
+                if let Some((id, created)) = identity {
+                    stop.id = id;
+                    stop.created = created;
+                }
                 match encode(&stop) {
                     Ok(bytes) => yield Ok(bytes),
                     Err(error) => { yield Err(error); return; }

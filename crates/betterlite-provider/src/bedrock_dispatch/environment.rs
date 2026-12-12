@@ -112,10 +112,12 @@ pub(super) fn agentcore(
     }
     drop_nested_paths(&mut call.optional, &policy.additional_drop_params)?;
     // The HTTP composition merges extra_body over the transformed AgentCore payload before signing.
-    #[rustfmt::skip]
-    let extra = match call.optional.shift_remove("extra_body") { None => None, Some(value) => convert(value)? };
-    if let Some(extra) = &mut extra {
-        extra.retain(|name, _| !listed.dropped_fields.contains(name));
+    let mut extra: Option<ParamMap> = match call.optional.shift_remove("extra_body") {
+        None => None,
+        Some(value) => Some(convert(value)?),
+    };
+    if let Some(retained) = &mut extra {
+        retained.retain(|name, _| !listed.dropped_fields.contains(name));
     }
     call.extra_body = extra;
     Ok(())
