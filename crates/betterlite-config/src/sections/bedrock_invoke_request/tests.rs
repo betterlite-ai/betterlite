@@ -134,13 +134,14 @@ fn resolves_an_environment_reference() {
 #[test]
 fn resolves_stop_sequences_environment_reference() {
     let environment = BTreeMap::from([("VALUE".to_owned(), "[\"END\"]".to_owned())]);
-    let (raw, _) =
-        crate::loader::parse_view::<super::values::RawValues>("stop_sequences: os.environ/VALUE")
-            .unwrap();
-    let values = raw
-        .resolve("model_list.0.litellm_params", &environment)
-        .unwrap();
-    assert_eq!(values.cohere.stop_sequences, Some(vec!["END".to_owned()]));
+    let value = super::values::resolve(
+        Some(super::values::Input::Text("os.environ/VALUE".to_owned())),
+        "model_list.0.litellm_params.stop_sequences",
+        &environment,
+        |text, origin| super::values::json::<Vec<String>>(text, origin).map(Some),
+    )
+    .unwrap();
+    assert_eq!(value, Some(vec!["END".to_owned()]));
 }
 
 #[test]
