@@ -159,6 +159,21 @@ impl Slot {
         built
     }
 
+    // A route test can supply the server tracker before startup has installed the slot.
+    pub(crate) fn parts_with_tracker(state: &Arc<ServerState>, tasks: &TaskTracker) -> Arc<Parts> {
+        let slot = &state.audit_sink;
+        let mut installed = slot
+            .installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(parts) = installed.as_ref() {
+            return Arc::clone(parts);
+        }
+        let built = Arc::new(Parts::build(state, tasks.clone()));
+        *installed = Some(Arc::clone(&built));
+        built
+    }
+
     // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {

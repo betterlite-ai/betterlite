@@ -63,7 +63,7 @@ async fn deliver(
         return Ok(());
     };
     let directory = PostgresCreatedUserDirectory { store };
-    let parts = audit_sink::Slot::parts(&engine.server);
+    let parts = audit_sink::Slot::parts_with_tracker(&engine.server, tasks);
     let audit = SinkUserAudit {
         sink: Arc::clone(sink),
         spawner: Arc::clone(&parts.spawner),
