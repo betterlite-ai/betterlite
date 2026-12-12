@@ -73,5 +73,5 @@ pitfalls:
 - B10269 moves the same routes to the shared auth invalidation; merge main first and keep its accessor pattern.
 review_level: standard
 budget:
-  max_changed_lines: 1100
+  max_changed_lines: 1300
   max_new_expects: 0
