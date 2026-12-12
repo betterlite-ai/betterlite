@@ -1,7 +1,6 @@
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_openai::compatible_wire::system_clock;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -30,15 +29,14 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
 fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) -> BedrockRuntime {
     let sections = &config.sections;
     BedrockRuntime {
-        environment: openai_environment(shared),
+        environment: shared
+            .environment
+            .iter()
+            .filter(|(key, _)| matches!(key.as_str(), "OPENAI_BASE_URL" | "OPENAI_API_BASE"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
         catalog: executor.catalog.clone(),
-        sources: Sources {
-            clock: DecoderClock {
-                next_id: executor.next_id,
-                now: system_clock,
-            },
-            now: SystemTime::now,
-        },
+        sources: sources(executor),
         policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
         drops: sections.drop_params.clone(),
         ids: executor
@@ -59,27 +57,23 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
             deadline: TRANSPORT_LIMITS.read_timeout,
             max_download_size_mb: sections.image_url_download.max_download_size_mb,
         },
-        globals: globals(config),
+        globals: Globals {
+            api_base: sections.resource_sdk_settings.api_base.clone(),
+            api_key: sections.resource_sdk_settings.api_key.clone(),
+            mantle: sections.bedrock_mantle_inputs.clone(),
+            nova: sections.bedrock_nova_chat.clone(),
+            headers: sections.embedding_provider_settings.headers.clone(),
+            prompts: ParamMap::new(),
+        },
     }
 }
 
-fn globals(config: &Config) -> Globals {
-    let sections = &config.sections;
-    Globals {
-        api_base: sections.resource_sdk_settings.api_base.clone(),
-        api_key: sections.resource_sdk_settings.api_key.clone(),
-        mantle: sections.bedrock_mantle_inputs.clone(),
-        nova: sections.bedrock_nova_chat.clone(),
-        headers: sections.embedding_provider_settings.headers.clone(),
-        prompts: ParamMap::new(),
+fn sources(executor: &ChatExecutor) -> Sources {
+    Sources {
+        clock: DecoderClock {
+            next_id: executor.next_id,
+            now: system_clock,
+        },
+        now: SystemTime::now,
     }
-}
-
-fn openai_environment(shared: &Shared) -> BTreeMap<String, String> {
-    shared
-        .environment
-        .iter()
-        .filter(|(key, _)| matches!(key.as_str(), "OPENAI_BASE_URL" | "OPENAI_API_BASE"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
 }
