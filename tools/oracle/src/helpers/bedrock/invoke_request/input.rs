@@ -12,7 +12,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Input {
-    Transform(Transform),
+    Transform(Box<Transform>),
     Constructors(Constructors),
 }
 

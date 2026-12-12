@@ -98,7 +98,7 @@ fn request_case(
     );
     let state = serde_json::to_value(&call).map_err(failure)?;
     let body = serde_json::to_value(assembled).map_err(failure)?;
-    let delegated_state = if delegated { Some(state.clone()) } else { None };
+    let delegated_state = delegated.then(|| state.clone());
     Ok(json!({
         "body": body,
         "call": state,
