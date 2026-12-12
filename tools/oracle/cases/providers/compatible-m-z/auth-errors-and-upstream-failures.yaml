@@ -2,7 +2,7 @@ kind: http_scenario
 name: auth-errors-and-upstream-failures
 config: |
   general_settings: {master_key: oracle-master}
-  router_settings: {num_retries: 0}
+  router_settings: {num_retries: 0, disable_cooldowns: true}
   model_list:
     - model_name: error-model
       litellm_params: {"model": "nadir/nadir-chat", "api_base": "{{upstream}}/v1", "api_key": "oracle-nadir"}

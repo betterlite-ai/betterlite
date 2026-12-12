@@ -27,4 +27,32 @@ deviations:
       A missing credential is a configuration error and no working setup relies on the exact
       status; the local refusal sends no unauthenticated request and names the missing key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/common_utils.py#L27-L31
+  - what: >-
+      A streaming Maritalk request answers 200 with the upstream SSE chunks, where LiteLLM 1.105.1
+      answers 500 with APIConnectionError "'generator' object has no attribute '__aiter__'".
+    why: >-
+      _complete_maritalk calls the openai_like handler without the acompletion flag, so the proxy's
+      async route wraps a sync HTTP iterator in CustomStreamWrapper and then iterates it with
+      async for. Every buffered field of the call still matches; betterlite streams the chunks the
+      provider sent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3128-L3142
+  - what: >-
+      A chat request body carrying extra_headers gets a 400 that names the key, so the gateway never
+      forwards Nadir's or OVHCloud's request-supplied context headers; the provider binding forwards
+      them and litellm.headers exactly as LiteLLM does.
+    why: >-
+      B004 documents the 400 for LiteLLM's own request keys, extra_headers among them, and owns that
+      wire decision. B039 keeps the provider-level forwarding and proves it with its own tests, so
+      the oracle cases cover these hosts' auth and upstream contracts instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3537
+  - what: >-
+      A Novita chat request carries the extra upstream header X-Novita-Source: litellm, which
+      LiteLLM's proxy and SDK never send. NovitaConfig.validate_environment adds the header, but
+      their completion path for a provider in openai_compatible_providers reaches the OpenAI SDK
+      handler, and only the supported-params lookup reads the config.
+    why: >-
+      betterlite binds the leaf's validate_environment into the common chat path, so the request
+      follows B6410's NovitaConfig. The header leaves every request field unchanged, and no
+      working setup relies on its absence.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/novita/chat/transformation.py#L30
 kept_bugs: []

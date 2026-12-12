@@ -26,11 +26,3 @@ steps:
       body: {"model": "maritalk-env", "messages": [{"role": "user", "content": "hello"}]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
     compare: *comparison
-  - name: stream-keeps-the-openai-like-flag
-    request:
-      method: POST
-      path: /v1/chat/completions
-      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "maritalk-explicit", "messages": [{"role": "user", "content": "hello"}], "stream": true}
-    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"id\":\"chatcmpl-maritalk\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"sabia-7b\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}", "[DONE]"]}]
-    compare: *comparison

@@ -57,7 +57,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "novita", "messages": [{"role": "user", "content": "hello"}]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: &novita {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-novita-source"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+    compare: *comparison
   - name: nscale
     request:
       method: POST

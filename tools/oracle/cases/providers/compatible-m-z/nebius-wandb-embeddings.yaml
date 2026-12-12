@@ -32,5 +32,5 @@ steps:
       path: /v1/embeddings
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "wandb-embedding", "input": ["hello"]}
-    upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
+    upstream: [{"status": 500, "headers": {"content-type": "application/json", "x-should-retry": "false"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
     compare: *comparison

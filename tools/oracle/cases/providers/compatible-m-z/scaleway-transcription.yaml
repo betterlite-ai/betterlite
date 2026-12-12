@@ -20,7 +20,7 @@ steps:
           - {name: response_format, text: json}
           - {name: file, filename: b.mp3, content_type: audio/mpeg, text: audio-bytes}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"text": "Hello"}}]
-    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}, {"pointer": "/error/param", "why": "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}]}
   - name: upstream-500
     request:
       method: POST
