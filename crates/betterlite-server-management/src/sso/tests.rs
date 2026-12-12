@@ -27,6 +27,7 @@ use futures_util::poll;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::pin::pin;
@@ -190,9 +191,38 @@ async fn status_and_debug_gates(#[case] path: &str, #[case] initial: u16, #[case
     );
 }
 
+#[derive(Deserialize)]
+struct Started {
+    login_id: String,
+}
+
+#[tokio::test]
+async fn public_cli_login() {
+    let app = setup(true).await;
+    let public = public_routes(&app.services).unwrap();
+    let response = send(&public, Method::POST, "/sso/cli/start", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let started: Started = serde_json::from_str(&text(response).await).unwrap();
+    let path = format!("/sso/cli/complete/{}", started.login_id);
+    let pending = send(&public, Method::POST, &path, false).await;
+    assert_eq!(pending.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(pending).await,
+        r#"{"detail":"CLI login is not ready"}"#
+    );
+    let invalid = send(&public, Method::POST, "/sso/cli/complete/handle", false).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(invalid).await,
+        r#"{"detail":"Invalid CLI login session id"}"#
+    );
+    let entry = format!("{LOGIN}?source=litellm-cli&key={}", started.login_id);
+    let form = send(&public, Method::GET, &entry, false).await;
+    assert_eq!(form.status(), StatusCode::OK);
+    assert!(text(form).await.contains("<form"));
+}
+
 #[rstest]
-#[case::start(Method::POST, "/sso/cli/start")]
-#[case::complete(Method::POST, "/sso/cli/complete/handle")]
 #[case::poll(Method::GET, "/sso/cli/poll/handle")]
 #[case::acs(Method::POST, "/sso/saml/callback")]
 #[case::alias(Method::GET, "/google-login/key/generate")]
