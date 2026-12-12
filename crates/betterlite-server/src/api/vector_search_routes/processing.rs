@@ -108,7 +108,7 @@ fn route_model(server: &ServerState, data: &mut Object) -> Result<Option<usize>,
     if matching.is_empty() { matching.extend(server.executor.deployments.iter().filter(|entry| entry.litellm_model == model)); }
     let unknown = || ProviderFailure::deployment(Some(model.as_str()));
     let deployment = pick_matching(&server.executor, &model, &matching, "a model group or deployment model").map_err(|_error| unknown())?;
-    let Some(index) = server.executor.deployments.iter().position(|candidate| ptr::eq(candidate, deployment)) else { return Err(unknown()); };
+    let Some(index) = server.executor.deployments.iter().position(|candidate| ptr::addr_eq(candidate, deployment)) else { return Err(unknown()); };
     let Some(configured) = server.config.model_list.get(index) else { return Err(unknown()); };
     data.insert("model".to_owned(), JsonValue::String(deployment.litellm_model.clone()));
     let params = &configured.litellm_params;
