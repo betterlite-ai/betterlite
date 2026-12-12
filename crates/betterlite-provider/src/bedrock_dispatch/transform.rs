@@ -1,0 +1,249 @@
+use std::collections::BTreeMap;
+
+use super::Completion;
+use super::converse;
+use super::gateway::{rejected, unavailable};
+use super::platform::platform;
+use super::runtime::BedrockRuntime;
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::convert;
+use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_anthropic::headers::AnthropicHeaders;
+use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup;
+use betterlite_bedrock::claude_invoke::request::{ClaudeInvokeRequest, TransformSources};
+use betterlite_bedrock::converse_request::{ConverseMessageSettings, ConverseSettings};
+use betterlite_bedrock::invoke_request::{
+    Call,
+    defaults::CohereDefaults,
+    families::{Defaults, Families},
+};
+use betterlite_bedrock::mantle_chat::request;
+use betterlite_bedrock::openai_invoke::{
+    Surface,
+    body::{TransformMode, transform_request},
+    params::with_max_completion_tokens,
+};
+use betterlite_bedrock::signing::request::AwsSignedRequest;
+use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_models::decisions::Json;
+use betterlite_models::full_model_metadata::error::ModelRecordError;
+use betterlite_models::full_model_metadata::record::ModelInfo;
+use betterlite_models::model_capability_predicates::CapabilityEnvironment;
+use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
+use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
+use betterlite_prompts::anthropic::assembly::PromptDeps;
+use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
+use betterlite_prompts::arguments::json::Object;
+use chrono::Utc;
+use indexmap::IndexMap;
+
+pub(super) type Environment<'a> = CapabilityEnvironment<'a, NoDynamicMetadata, NoHfConfig>;
+pub(crate) struct Inputs<'a> {
+    pub runtime: &'a BedrockRuntime,
+    pub index: usize,
+    pub chat: &'a ChatOperation,
+    pub call: &'a Completion,
+    pub drop: bool,
+}
+pub(crate) enum Payload {
+    Signed(AwsSignedRequest),
+    Body(Body),
+}
+pub(crate) struct Body {
+    pub data: IndexMap<String, Json>,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl ModelInfoLookup for AnthropicRuntime {
+    type Error = ModelRecordError;
+    async fn bedrock_model_info(&self, model: &str) -> Result<ModelInfo, Self::Error> {
+        let entry = self
+            .map
+            .entries
+            .get(model)
+            .or_else(|| self.map.entries.get(&format!("bedrock/{model}")));
+        match entry {
+            Some(raw) => ModelInfo::parse(raw),
+            None => Ok(ModelInfo {
+                fields: IndexMap::new(),
+            }),
+        }
+    }
+}
+
+pub(crate) async fn assemble<'env>(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+) -> Result<Payload, OperationError> {
+    let call = input.call;
+    let settings = ConverseSettings {
+        global_drop: input.drop,
+        messages: ConverseMessageSettings {
+            modify_params: shared.request_flags.modify_params,
+            neutralize_orphans: input.runtime.converse.resolve(input.index),
+        },
+        request_metadata: None,
+    };
+    let mut headers = call.headers.clone();
+    #[rustfmt::skip]
+    let data = match call.tag {
+        Tag::Converse => return converse::prepare(input, shared, env, catalogs, settings).await.map(Payload::Signed),
+        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(input, shared).await?,
+        Tag::Mantle if call.target.is_none() => openai(input, shared).await?,
+        Tag::ClaudePlatform => platform(input, shared, env, catalogs, &mut headers).await?,
+        Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
+            return Err(unavailable());
+        }
+        Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
+        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs | Tag::Qwen3 | Tag::Qwen2
+        | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).await?,
+    };
+    Ok(Payload::Body(Body { data, headers }))
+}
+
+fn content<'a>(input: &'a Inputs<'_>, options: &'a Object) -> ChatContent<'a> {
+    let call = input.call;
+    ChatContent {
+        model: &call.model,
+        messages: &input.chat.request.messages,
+        optional_params: options,
+        provider: Some("bedrock"),
+        api_base: call.api_base.as_deref(),
+        global_api_base: None,
+        openai_system_messages_first: false,
+        environment: &input.runtime.globals.environment,
+        downloads: &RefuseDownloads,
+    }
+}
+
+async fn openai(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+) -> Result<IndexMap<String, Json>, OperationError> {
+    let mut optional = input.call.optional.clone();
+    if input.call.tag == Tag::RuntimeChatCompletions {
+        optional = with_max_completion_tokens(optional);
+    }
+    let options = convert(optional)?;
+    let parent = content(input, &options);
+    let fetched = parent
+        .fetch_media(&shared.fetcher)
+        .await
+        .map_err(rejected)?;
+    let ready = ChatContent {
+        downloads: &fetched,
+        ..parent
+    };
+    if input.call.tag == Tag::Mantle {
+        return convert(
+            ready
+                .transform(Mode::AsyncSubclass)
+                .map_err(rejected)?
+                .to_body()
+                .map_err(rejected)?,
+        );
+    }
+    let surface = if input.call.tag == Tag::OpenAi {
+        Surface::Invoke
+    } else {
+        Surface::Runtime
+    };
+    let body = transform_request(surface, ready, TransformMode::Async, &shared.fetcher)
+        .await
+        .map_err(rejected)?;
+    convert(body)
+}
+
+pub(super) fn claude<'a>(
+    input: &'a Inputs<'_>,
+    shared: &'a AnthropicRuntime,
+) -> Result<ClaudeInvokeRequest<'a>, OperationError> {
+    let call = input.call;
+    Ok(ClaudeInvokeRequest {
+        model: &call.model,
+        messages: convert(&input.chat.request.messages)?,
+        optional_params: convert(&call.optional)?,
+        litellm_params: IndexMap::new(),
+        headers: AnthropicHeaders {
+            values: convert(&call.headers)?,
+        },
+        defaults: &shared.defaults,
+        catalog: &shared.catalog,
+        default_chat_max_tokens: shared.max_tokens,
+        modify_params: shared.request_flags.modify_params,
+        global_drop_params: input.drop,
+    })
+}
+
+async fn invoke<'env>(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+    settings: ConverseSettings<'_>,
+) -> Result<IndexMap<String, Json>, OperationError> {
+    let template = claude(input, shared)?;
+    let matrix = shared.beta.matrix().await;
+    let prompts = PromptDeps {
+        fetcher: &shared.fetcher,
+        blocks: &RemoteFileBlocks {
+            fetcher: &shared.fetcher,
+        },
+        new_id: &shared.new_id,
+    };
+    #[rustfmt::skip]
+    let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
+        matrix: &matrix, lookup: shared, packaged: &shared.catalog };
+    if input.call.tag == Tag::Mantle {
+        return convert(
+            request::transform_request(&template, &mut sources)
+                .await
+                .map_err(rejected)?,
+        );
+    }
+    let (mut call, cohere) = invoke_call(input, &template)?;
+    let classic = input.runtime.legacy.resolve(input.index, shared.max_tokens);
+    #[rustfmt::skip]
+    let defaults = Defaults { classic: &classic, cohere: &cohere, prompts: &shared.prompt_factory, now: Utc::now() };
+    let options = call.optional_params.clone();
+    let mut families = Families {
+        claude: &template,
+        sources,
+        nova_settings: settings,
+        model_cost: &input.call.price_map,
+        remote: &input.runtime.remote,
+        openai: &content(input, &options),
+    };
+    let result = families
+        .transform_request(&mut call, &defaults)
+        .await
+        .map_err(rejected)?;
+    convert(result)
+}
+
+fn invoke_call(
+    input: &Inputs<'_>,
+    template: &ClaudeInvokeRequest<'_>,
+) -> Result<(Call, CohereDefaults), OperationError> {
+    let mut call = Call {
+        model: input.call.model.clone(),
+        messages: convert(&input.chat.request.messages)?,
+        optional_params: convert(&input.call.optional)?,
+        litellm_params: convert(&template.litellm_params)?,
+        headers: input.call.headers.clone(),
+    };
+    let configured = input.runtime.invoke.resolve(input.index);
+    let mut cohere = CohereDefaults::default();
+    cohere.update(&configured.cohere).map_err(rejected)?;
+    if !configured.custom_prompt_dict.is_empty() {
+        call.litellm_params.insert(
+            "custom_prompt_dict".to_owned(),
+            convert(configured.custom_prompt_dict)?,
+        );
+    }
+    Ok((call, cohere))
+}

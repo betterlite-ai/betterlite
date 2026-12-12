@@ -1,5 +1,258 @@
+mod converse;
+use betterlite_bedrock::agentcore_stream::transport::Chunks;
+pub(crate) mod gateway;
+pub mod legacy;
+mod platform;
+mod reply;
+pub mod runtime;
+mod selection;
+mod tests;
+pub(crate) mod transform;
+mod wire;
+
+use crate::bedrock_dispatch_contract::{
+    BedrockDispatchError, BedrockOperation, BedrockPlanRequest, BedrockPrepared, dispatch,
+};
+use betterlite_bedrock::claude_platform::error::NativeHeaderError;
+use betterlite_bedrock::claude_platform::native::{
+    NativeHeaders, NativeHeadersRequest, validate_environment,
+};
+use betterlite_bedrock::mantle_settings::chat::MantleChatConfig;
+use betterlite_bedrock::mantle_settings::messages::MantleMessagesConfig;
+use betterlite_bedrock::messages::config::MessagesConfig;
+use betterlite_bedrock::model_routes::{self, BedrockRoute, ParamMap, has_route_prefix};
+use betterlite_bedrock::nova_chat::direct::DEFAULT_API_BASE;
+use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_context::bedrock_config_selection::messages::{
+    BedrockMessagesConfigTag as NativeTag, ExplicitRoute, select_bedrock_messages_config,
+};
+use betterlite_context::chat_config_selection::selection::ChatConfigError;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::Object;
+use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::fmt;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BedrockChatRequest;
-pub struct BedrockChatResult;
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BedrockChatPrepared;
+pub struct BedrockChatResult(pub Chunks);
+#[derive(Clone, Debug)]
+pub struct BedrockChatPrepared(Box<gateway::Prepared>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BedrockChat {
+    #[default]
+    Runtime,
+    Mantle,
+    Nova,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DispatchError {
+    #[error(transparent)]
+    Plan(#[from] BedrockDispatchError),
+    #[error(transparent)]
+    Config(#[from] ChatConfigError),
+    #[error("no Bedrock route is installed for 'agent'")]
+    Agent,
+    #[error("no Bedrock invoke config is installed for 'moonshot'")]
+    Moonshot,
+    #[error("Bedrock config unavailable")]
+    Selection,
+    #[error("invalid Bedrock config")]
+    Invalid(#[from] serde_json::Error),
+}
+
+#[derive(Clone, Default)]
+pub struct Call {
+    pub provider: BedrockChat,
+    pub plan: BedrockPlanRequest,
+    pub api_key: Option<SecretString>,
+    pub headers: BTreeMap<String, String>,
+    pub prompts: ParamMap,
+    pub optional: ParamMap,
+    pub stream: bool,
+}
+#[derive(Default)]
+pub struct Globals {
+    pub api_base: Option<String>,
+    pub api_key: Option<SecretString>,
+    pub nova_key: Option<SecretString>,
+    pub headers: BTreeMap<String, String>,
+    pub prompts: ParamMap,
+    pub environment: BTreeMap<String, String>,
+}
+
+#[derive(Clone)]
+pub struct Completion {
+    pub model: String,
+    pub route: BedrockRoute,
+    pub tag: Tag,
+    pub shared_session: bool,
+    pub explicit_config: bool,
+    pub headers: BTreeMap<String, String>,
+    pub prompts: ParamMap,
+    pub api_base: Option<String>,
+    pub api_key: Option<SecretString>,
+    pub optional: ParamMap,
+    pub stream: bool,
+    pub target: Option<BedrockPrepared>,
+    pub price_map: ParamMap,
+}
+
+impl fmt::Debug for Completion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Completion")
+            .field("route", &self.route)
+            .field("tag", &self.tag)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn compose(
+    mut input: Call,
+    globals: &Globals,
+    catalog: &CatalogCapabilities,
+) -> Result<Completion, DispatchError> {
+    let (route, tag, target) = resolve(&mut input, globals, catalog)?;
+    let mut model = input.plan.model;
+    if route == BedrockRoute::ClaudePlatform {
+        model = model_routes::get_claude_platform_model(&model);
+    } else if route == BedrockRoute::Converse {
+        model = model_routes::without_bedrock_route_prefix(&model);
+        if input.prompts.is_empty() {
+            input.prompts.clone_from(&globals.prompts);
+        }
+    } else if route == BedrockRoute::ConverseLike {
+        model = model.replace("converse_like/", "");
+    }
+    Ok(Completion {
+        model,
+        route,
+        tag,
+        target,
+        price_map: input.plan.price_map,
+        shared_session: input.provider == BedrockChat::Mantle
+            || route == BedrockRoute::ClaudePlatform,
+        explicit_config: route == BedrockRoute::ClaudePlatform,
+        headers: input.headers,
+        prompts: input.prompts,
+        api_base: input.plan.api_base,
+        api_key: input.api_key,
+        optional: input.optional,
+        stream: input.stream,
+    })
+}
+
+fn mantle(input: &mut Call, globals: &Globals) -> Result<(), DispatchError> {
+    input.plan.api_base = input
+        .plan
+        .api_base
+        .take()
+        .or_else(|| globals.api_base.clone())
+        .or_else(|| globals.environment.get("BEDROCK_MANTLE_API_BASE").cloned());
+    input.api_key = input
+        .api_key
+        .take()
+        .or_else(|| globals.api_key.clone())
+        .or_else(|| {
+            globals
+                .environment
+                .get("BEDROCK_MANTLE_API_KEY")
+                .cloned()
+                .map(SecretString::from)
+        });
+    if input.headers.is_empty() {
+        input.headers.clone_from(&globals.headers);
+    }
+    let defaults = MantleChatConfig::new(None).get_config();
+    for (name, value) in serde_json::from_slice::<ParamMap>(&serde_json::to_vec(&defaults)?)? {
+        input.optional.entry(name).or_insert(value);
+    }
+    Ok(())
+}
+fn nova(input: &mut Call, globals: &Globals) {
+    input.plan.api_base = input
+        .plan
+        .api_base
+        .take()
+        .or_else(|| globals.api_base.clone())
+        .or_else(|| globals.environment.get("AMAZON_NOVA_API_BASE").cloned())
+        .or_else(|| Some(DEFAULT_API_BASE.to_owned()));
+    input.api_key = input
+        .api_key
+        .take()
+        .or_else(|| globals.nova_key.clone())
+        .or_else(|| {
+            globals
+                .environment
+                .get("AMAZON_NOVA_API_KEY")
+                .cloned()
+                .map(SecretString::from)
+        })
+        .or_else(|| globals.api_key.clone());
+    input.headers.clear();
+}
+
+pub enum NativeAdapter {
+    ClaudePlatform(
+        for<'a> fn(&NativeHeadersRequest<'a>) -> Result<NativeHeaders, NativeHeaderError>,
+    ),
+    Mantle(MantleMessagesConfig),
+    Claude(MessagesConfig),
+}
+pub struct Messages {
+    pub tag: NativeTag,
+    pub adapter: NativeAdapter,
+}
+pub fn messages(model: &str) -> Result<Option<Messages>, DispatchError> {
+    let prefixes = [
+        (
+            model_routes::CLAUDE_PLATFORM_PREFIX,
+            ExplicitRoute::ClaudePlatform,
+        ),
+        (model_routes::CONVERSE_PREFIX, ExplicitRoute::Converse),
+        (model_routes::MANTLE_PREFIX, ExplicitRoute::Mantle),
+    ];
+    let explicit: Vec<_> = prefixes
+        .into_iter()
+        .filter_map(|(prefix, route)| has_route_prefix(model, prefix).then_some(route))
+        .collect();
+    let Some(tag) = select_bedrock_messages_config(model, &explicit) else {
+        return Ok(None);
+    };
+    let adapter = match tag {
+        NativeTag::ClaudePlatform => NativeAdapter::ClaudePlatform(validate_environment),
+        NativeTag::Mantle => NativeAdapter::Mantle(
+            MantleMessagesConfig::new(&Object::new(), None)
+                .map_err(|_| DispatchError::Selection)?,
+        ),
+        NativeTag::AnthropicClaude => NativeAdapter::Claude(MessagesConfig),
+    };
+    Ok(Some(Messages { tag, adapter }))
+}
+fn resolve(
+    input: &mut Call,
+    globals: &Globals,
+    catalog: &CatalogCapabilities,
+) -> Result<(BedrockRoute, Tag, Option<BedrockPrepared>), DispatchError> {
+    Ok(match input.provider {
+        BedrockChat::Mantle => {
+            mantle(input, globals)?;
+            (BedrockRoute::Mantle, Tag::Mantle, None)
+        }
+        BedrockChat::Nova => {
+            nova(input, globals);
+            (BedrockRoute::Invoke, Tag::Nova, None)
+        }
+        BedrockChat::Runtime => {
+            let prepared = dispatch(&BedrockOperation::Plan(Box::new(input.plan.clone())))?;
+            let route = match &prepared {
+                BedrockPrepared::Invoke { .. } => BedrockRoute::Invoke,
+                BedrockPrepared::Routed { operation, .. } => *operation,
+            };
+            let tag = selection::select(&input.plan.model, route, catalog)?;
+            (route, tag, Some(prepared))
+        }
+    })
+}

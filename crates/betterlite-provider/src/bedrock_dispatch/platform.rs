@@ -1,0 +1,86 @@
+use super::gateway::{rejected, unavailable};
+use super::transform::{Environment, Inputs, claude};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::operation::OperationError;
+use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_anthropic::headers::AnthropicHeaders;
+use betterlite_bedrock::claude_invoke::request::ClaudeInvokeRequest;
+use betterlite_bedrock::claude_platform::{WorkspaceSources, chat};
+use betterlite_models::decisions::Json;
+use betterlite_prompts::anthropic::assembly::PromptDeps;
+use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
+
+async fn validate<'env>(
+    input: &Inputs<'_>,
+    template: &ClaudeInvokeRequest<'_>,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+) -> Result<AnthropicHeaders, OperationError> {
+    let platform = &input.runtime.platform;
+    let workspace = WorkspaceSources {
+        deployment: platform
+            .deployments
+            .get(input.index)
+            .ok_or_else(unavailable)?,
+        global: &platform.litellm_settings,
+        environment: &platform.environment,
+    };
+    let request = chat::ChatHeadersRequest {
+        model: template.model,
+        messages: &template.messages,
+        optional_params: &template.optional_params,
+        caller_headers: &template.headers.values,
+        api_key: input.call.api_key.as_ref(),
+        workspace,
+    };
+    chat::validate_environment(
+        &request,
+        &mut chat::HeaderSources {
+            environment: env,
+            catalogs,
+        },
+    )
+    .await
+    .map_err(rejected)
+}
+pub(super) async fn platform<'env>(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+    headers: &mut BTreeMap<String, String>,
+) -> Result<IndexMap<String, Json>, OperationError> {
+    let template = claude(input, shared)?;
+    let validated = validate(input, &template, env, catalogs).await?;
+    let transform = chat::ChatRequest {
+        model: template.model,
+        messages: template.messages,
+        optional_params: template.optional_params,
+        litellm_params: template.litellm_params,
+        headers: validated,
+        defaults: template.defaults,
+        catalog: template.catalog,
+        default_chat_max_tokens: template.default_chat_max_tokens,
+        modify_params: template.modify_params,
+        global_drop_params: template.global_drop_params,
+    };
+    let prompts = PromptDeps {
+        fetcher: &shared.fetcher,
+        blocks: &RemoteFileBlocks {
+            fetcher: &shared.fetcher,
+        },
+        new_id: &shared.new_id,
+    };
+    let mut sources = chat::ChatSources {
+        environment: env,
+        catalogs,
+        prompts: &prompts,
+    };
+    let transformed = chat::transform_request(&transform, &mut sources)
+        .await
+        .map_err(rejected)?;
+    headers.extend(transformed.prepared.headers.values);
+    Ok(transformed.prepared.body)
+}
