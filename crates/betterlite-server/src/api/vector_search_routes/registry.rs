@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::sdk::Clients;
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::auth_prefetch::permission::lookup::{
@@ -24,6 +25,7 @@ use betterlite_core::api::managed_store_access::lookup::{
 use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError;
 use betterlite_core::api::vector_store_registry::store::VectorStoreCredentials;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
@@ -51,12 +53,15 @@ pub(crate) use credentials::ConfigCredentials;
 #[derive(Debug, Error)]
 pub(crate) enum RegistryError {
     #[error(transparent)]
+    Transport(#[from] ClientError),
+    #[error(transparent)]
     Configuration(#[from] VectorStoreRegistryError),
     #[error("could not initialize vector store access checks")]
     Access,
 }
 
 pub(crate) struct Stores {
+    pub(super) clients: Clients,
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
     pub(crate) credentials: Arc<ConfigCredentials>,
@@ -91,6 +96,7 @@ impl Stores {
         }
         Ok(Self {
             registry,
+            clients: Clients::prepare(state)?,
             database: db.map(PostgresVectorDatabase::new),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,

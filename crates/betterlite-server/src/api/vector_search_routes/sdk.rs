@@ -30,7 +30,7 @@ use betterlite_core::api::vector_store_search::service::{
     CreateCall, Entry, OptionalParamFilters, SdkDeps, SearchCall, VectorStoreConfigs,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::proxy::pool::ClientPool;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -59,30 +59,51 @@ pub(super) struct Arguments {
     pub(super) params: Params,
 }
 
+pub(super) struct Clients {
+    default: ProxiedClient,
+    verified: ProxiedClient,
+    unverified: ProxiedClient,
+}
+
+impl Clients {
+    pub(super) fn prepare(server: &ServerState) -> Result<Self, ClientError> {
+        let base = &server.shared.client;
+        let pool = ClientPool::new(2, base.limits);
+        let build = |verify| -> Result<ProxiedClient, ClientError> {
+            let policy =
+                TlsPolicy::resolve(&server.config, &server.shared.environment, Some(verify))?;
+            let mut client = pool.client(&policy, &base.policy)?;
+            client.tracker = base.tracker.clone();
+            client.network_mock = base.network_mock;
+            Ok(client)
+        };
+        Ok(Self {
+            default: base.clone(),
+            verified: build(true)?,
+            unverified: build(false)?,
+        })
+    }
+}
+
 struct Runtime<'config> {
     config: &'config Config,
-    environment: &'config BTreeMap<String, String>,
+    clients: &'config Clients,
     studio: FileSearch,
-    transport: Transport,
+    studio_create: Option<Vec<u8>>,
 }
 
 impl ClientSource for Runtime<'_> {
     type Client = Transport;
 
     fn client(&self, ssl_verify: Option<bool>) -> Result<Transport, ClientError> {
-        let client = if let Some(verify) = ssl_verify {
-            let tls = TlsPolicy::resolve(self.config, self.environment, Some(verify))?;
-            let mut client = ProxiedClient::outbound_with_tls(&self.transport.client.policy, &tls)
-                .map_err(|error| ClientError::Pool(PoolError::Client(error)))?;
-            client.tracker = self.transport.client.tracker.clone();
-            client.network_mock = self.transport.client.network_mock;
-            client
-        } else {
-            self.transport.client.clone()
+        let client = match ssl_verify {
+            Some(true) => &self.clients.verified,
+            Some(false) => &self.clients.unverified,
+            None => &self.clients.default,
         };
         Ok(Transport {
-            client,
-            studio_create: self.transport.studio_create.clone(),
+            client: client.clone(),
+            studio_create: self.studio_create.clone(),
         })
     }
 }
@@ -173,15 +194,12 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, SdkError> {
     let runtime = Runtime {
         config: &server.config,
-        environment: &server.shared.environment,
+        clients: &stores.clients,
         studio: FileSearch {
             settings: server.config.sections.studio_identity.clone(),
             local: LocalTimeContext { zone: TimeZone::UTC },
         },
-        transport: Transport {
-            client: server.shared.client.clone(),
-            studio_create: data.studio_payload(route)?,
-        },
+        studio_create: data.studio_payload(route)?,
     };
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
