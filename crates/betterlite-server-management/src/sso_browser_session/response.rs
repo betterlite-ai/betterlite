@@ -96,6 +96,7 @@ impl<E> BrowserSession<'_, E> {
         caches: LoginCodeCaches<'_, R, U>,
     ) -> Result<Response, SessionError>
     where
+        E: Sync,
         R: LoginCodeCache,
         U: LoginCodeCache,
     {

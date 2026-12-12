@@ -127,8 +127,8 @@ pub struct Callback<'login> {
 }
 
 impl fmt::Debug for Callback<'_> {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.debug_struct("Callback")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Callback")
             .field("secure", &self.secure)
             .finish_non_exhaustive()
     }

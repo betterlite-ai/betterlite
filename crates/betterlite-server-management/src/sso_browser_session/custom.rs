@@ -34,8 +34,8 @@ pub enum HookError {
 
 // Python exception messages and tracebacks may repeat the provider's raw claims.
 impl fmt::Debug for HookError {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, out)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 

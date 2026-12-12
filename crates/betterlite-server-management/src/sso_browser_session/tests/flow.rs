@@ -61,6 +61,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_postgres::NoTls;
@@ -114,9 +115,13 @@ impl DashboardKeys for LoginDb {
 
 #[async_trait]
 impl SsoUserLookup for LoginDb {
-    async fn find_user(&self, id: Option<&str>, email: Option<&str>) -> Option<LiteLLMUserTable> {
+    async fn find_user(
+        &self,
+        user_id: Option<&str>,
+        email: Option<&str>,
+    ) -> Option<LiteLLMUserTable> {
         self.events.lock().unwrap().push("lookup");
-        assert_eq!(id, Some("subject"));
+        assert_eq!(user_id, Some("subject"));
         assert_eq!(email, Some("user@example.org"));
         Some(
             serde_json::from_str(
@@ -145,14 +150,14 @@ impl SsoUserWrites for LoginDb {
 }
 
 impl InteractiveEnroller for LoginDb {
-    async fn enroll_interactive_human(
+    fn enroll_interactive_human(
         &self,
         _subject: &MicrosoftInteractiveSubject,
-        id: &str,
-    ) -> Result<(), AgentIdentityFailure> {
-        assert_eq!(id, "stored");
+        user_id: &str,
+    ) -> impl Future<Output = Result<(), AgentIdentityFailure>> + Send {
+        assert_eq!(user_id, "stored");
         self.events.lock().unwrap().push("enroll");
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -227,16 +232,12 @@ async fn dashboard_writes(#[case] scenario: Scenario) {
         fail_key: scenario == Scenario::KeyFailure,
     };
     let result = Box::pin(login(&db, scenario)).await;
-    let (keys, retained) = counts(&db).await;
+    let rows = counts(&db).await;
     pool.close();
     fixture.close_async().await.unwrap();
-    let written = matches!(
-        scenario,
-        Scenario::Denied | Scenario::Experimental | Scenario::Promoted | Scenario::NoMaster
-    );
-    assert_eq!(keys, usize::from(written));
     let events = db.events.into_inner().unwrap();
-    check_result(scenario, result, &events, retained);
+    check_effects(scenario, &events, rows);
+    check_result(scenario, result);
 }
 
 async fn counts(db: &LoginDb) -> (usize, usize) {
@@ -258,65 +259,66 @@ async fn counts(db: &LoginDb) -> (usize, usize) {
     (rows.len(), retained.len())
 }
 
-fn check_result(
-    scenario: Scenario,
-    result: Result<Response, SessionError>,
-    events: &[&str],
-    retained: usize,
-) {
+fn check_effects(scenario: Scenario, events: &[&str], rows: (usize, usize)) {
+    let expected: &[&str] = match scenario {
+        Scenario::NoDatabase | Scenario::Restricted | Scenario::NoIdentity => &[],
+        Scenario::Denied | Scenario::KeyFailure => &["lookup", "update", "map", "key"],
+        Scenario::Experimental | Scenario::NoMaster => {
+            &["lookup", "update", "map", "key", "enroll"]
+        }
+        Scenario::Promoted => &["lookup", "update", "map", "key", "promote", "enroll"],
+    };
+    assert_eq!(events, expected);
+    let expected_rows = match scenario {
+        Scenario::NoDatabase
+        | Scenario::Restricted
+        | Scenario::NoIdentity
+        | Scenario::KeyFailure => (0, 0),
+        Scenario::Denied => (1, 0),
+        Scenario::Experimental | Scenario::Promoted | Scenario::NoMaster => (1, 1),
+    };
+    assert_eq!(rows, expected_rows);
+}
+
+fn check_result(scenario: Scenario, result: Result<Response, SessionError>) {
     match scenario {
-        Scenario::Denied => {
-            assert_eq!(events, ["lookup", "update", "map", "key"]);
-            assert_eq!(retained, 0);
-            assert!(matches!(result, Err(SessionError::Denied(error)) if error.code == "401"));
-        }
-        Scenario::Restricted => {
-            assert!(events.is_empty());
-            assert!(
-                matches!(result, Err(SessionError::Denied(error)) if error.code == "403" && !error.message.contains("secret-marker"))
-            );
-        }
-        Scenario::NoDatabase => {
-            assert!(events.is_empty());
-            assert!(matches!(result, Err(SessionError::Denied(error)) if error.code == "500"));
-        }
+        Scenario::Denied => check_denial(&result, "401"),
+        Scenario::Restricted => check_denial(&result, "403"),
+        Scenario::NoDatabase => check_denial(&result, "500"),
         Scenario::NoIdentity => {
-            assert!(events.is_empty());
             assert!(matches!(result, Err(SessionError::NoValues)));
         }
         Scenario::KeyFailure => {
-            assert_eq!(events, ["lookup", "update", "map", "key"]);
-            assert_eq!(retained, 0);
             assert!(matches!(result, Err(SessionError::Credential(_))));
         }
         Scenario::NoMaster => {
-            assert_eq!(retained, 1);
             assert!(matches!(
                 result,
                 Err(SessionError::Signing(UiSessionTokenError::EmptyMasterKey))
             ));
         }
         Scenario::Experimental | Scenario::Promoted => {
-            assert_eq!(retained, 1);
-            check_success(scenario, &result.unwrap(), events);
+            check_success(scenario, &result.unwrap());
         }
     }
 }
 
-fn check_success(scenario: Scenario, response: &Response, events: &[&str]) {
+fn check_denial(result: &Result<Response, SessionError>, code: &str) {
+    assert!(matches!(
+        result,
+        Err(SessionError::Denied(denial)) if denial.code == code && !denial.message.contains("secret-marker")
+    ));
+}
+
+fn check_success(scenario: Scenario, response: &Response) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let location = response.headers().get(header::LOCATION).unwrap();
     let token = cookie(response);
     if scenario == Scenario::Promoted {
-        assert_eq!(
-            events,
-            ["lookup", "update", "map", "key", "promote", "enroll"]
-        );
         assert_eq!(token.user_role, "proxy_admin");
         assert_eq!(token.key.expose_secret(), "sk-session");
         assert_eq!(location, "/next");
     } else {
-        assert_eq!(events, ["lookup", "update", "map", "key", "enroll"]);
         assert_ne!(token.key.expose_secret(), "sk-session");
         assert_eq!(token.user_role, "internal_user");
         assert_eq!(location, "https://host/proxy/ui/?login=success");
