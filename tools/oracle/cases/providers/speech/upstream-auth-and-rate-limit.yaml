@@ -5,7 +5,7 @@ config: |-
     - model_name: transcript
       litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key, api_base: "{{upstream}}"}
   general_settings: {master_key: sk-test}
-  router_settings: {num_retries: 0}
+  router_settings: {num_retries: 0, disable_cooldowns: true}
 env: {ELEVENLABS_API_KEY: xi-key}
 steps:
   - name: unauthorized

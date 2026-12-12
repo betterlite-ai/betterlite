@@ -62,13 +62,24 @@ pub(super) fn dispatch_encode(error: &serde_json::Error) -> DispatchFailure {
 }
 
 pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailure {
-    // LiteLLM's UnsupportedParamsError carries no type or param of its own, so its proxy answer has null for both
-    if let TranscriptionError::Params(source) = error {
+    let exception_status = if let TranscriptionError::Params(source) = error {
+        Some(source.status_code())
+    } else if let TranscriptionError::Dispatch(source) = error {
+        source.status_code()
+    } else {
+        None
+    };
+    // These exceptions carry a null param, distinct from the fallback for a missing attribute.
+    if let Some(status) = exception_status {
+        let error_type = match status {
+            429 => "throttling_error",
+            _ => "None",
+        };
         return AudioFailure::Other(Box::new(ProxyException::new(ProxyExceptionInit {
             message: error.to_string(),
-            error_type: String::from("None"),
+            error_type: String::from(error_type),
             param: None,
-            code: ExceptionCode::Status(i64::from(source.status_code())),
+            code: ExceptionCode::Status(i64::from(status)),
             headers: BTreeMap::new(),
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
@@ -79,8 +90,6 @@ pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailu
         TranscriptionError::Resolution(_) | TranscriptionError::Audio(_)
     ) {
         400
-    } else if let TranscriptionError::Dispatch(source) = error {
-        source.status_code().unwrap_or(500)
     } else {
         500
     };

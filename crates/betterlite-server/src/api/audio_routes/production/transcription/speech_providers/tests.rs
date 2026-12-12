@@ -263,22 +263,63 @@ fn speech_providers_transcription_error_envelope() {
     assert!(untyped.param.is_none());
     assert_eq!(untyped.code, "400");
 
-    let limited: TranscriptionError<DispatchFailure> =
-        TranscriptionError::Dispatch(DispatchFailure::Provider {
-            status: Some(429),
-            message: String::from("rate limited"),
-        });
-    let AudioFailure::Other(wrapped) = failure(&limited) else {
-        panic!("a provider failure answers the proxy envelope");
-    };
-    assert_eq!(wrapped.error_type, "None");
-    assert_eq!(wrapped.param.as_deref(), Some("None"));
-    assert_eq!(wrapped.code, "429");
-
     let unbuilt: TranscriptionError<DispatchFailure> =
         TranscriptionError::Dispatch(DispatchFailure::Unsupported);
     let AudioFailure::Other(unready) = failure(&unbuilt) else {
         panic!("an unready target answers the proxy envelope");
     };
     assert_eq!(unready.code, "500");
+    assert_eq!(unready.param.as_deref(), Some("None"));
+}
+
+#[rstest]
+#[case::unauthorized(Some(401), 401, Json::Null, Json::Null)]
+#[case::rate_limited(
+    Some(429),
+    429,
+    Json::Text(String::from("throttling_error")),
+    Json::Null
+)]
+#[case::no_status(
+    None,
+    500,
+    Json::Text(String::from("None")),
+    Json::Text(String::from("None"))
+)]
+#[tokio::test]
+async fn transcription_provider_errors(
+    #[case] status: Option<u16>,
+    #[case] expected: u16,
+    #[case] error_type: Json,
+    #[case] param: Json,
+) {
+    use super::error::{DispatchFailure, failure};
+    use crate::api::audio_routes::calls::AudioCallType;
+    use crate::api::audio_routes::render;
+    use axum::body::to_bytes;
+    use betterlite_core::api::transcription_call::error::TranscriptionError;
+
+    let source = TranscriptionError::Dispatch(DispatchFailure::Provider {
+        status,
+        message: String::from("provider failed"),
+    });
+    let response = render::failure(
+        AudioCallType::Transcription,
+        failure(&source),
+        "call",
+        false,
+    );
+    assert_eq!(response.status().as_u16(), expected);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: JsonObject = serde_json::from_slice(&bytes).unwrap();
+    let Some(Json::Object(error)) = body.get("error") else {
+        panic!("expected a transcription error envelope");
+    };
+    assert_eq!(error.get("type"), Some(&error_type));
+    assert_eq!(error.get("param"), Some(&param));
+    assert_eq!(error.get("code"), Some(&Json::Text(expected.to_string())));
+    assert_eq!(
+        error.get("message"),
+        Some(&Json::Text(String::from("provider failed")))
+    );
 }
