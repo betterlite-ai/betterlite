@@ -1,10 +1,13 @@
 #![cfg(test)]
 use std::str::from_utf8;
 mod urls;
+use super::{admin, state::LoginState};
 use crate::routes::{
     router,
     tests::{empty_config, state_for},
 };
+use crate::state::audit_sink::Slot as AuditSinkSlot;
+use crate::state::auth_key_lookup::tests::shared_config;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -15,7 +18,20 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_redis_fixture::server::RedisFixture;
 use std::sync::{Arc, atomic::AtomicBool};
 use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+
+#[tokio::test]
+async fn admin_shares_audit_spawner() {
+    let server = state_for(&shared_config());
+    AuditSinkSlot::install(&server, &TaskTracker::new()).await;
+    let parts = AuditSinkSlot::parts(&server);
+    let login = LoginState::build(&server).unwrap();
+    let effects = admin::effects(&login).unwrap();
+    assert!(Arc::ptr_eq(&effects.audit_spawner, &parts.spawner));
+    assert!(effects.store.is_some());
+    assert!(effects.audit.is_none());
+}
 
 #[rstest::rstest]
 #[case::form("/login", 500, "master_key")]
