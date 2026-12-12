@@ -1,3 +1,4 @@
+mod events;
 use super::{
     ChatOperation, Deployment, Object, OperationError, PreparedChat, ProxiedClient, Upstream,
     chat_request_fields, convert, failed, success, unavailable,
@@ -46,6 +47,7 @@ struct Search<'call> {
     client: &'call ProxiedClient,
     chat: &'call PreparedChat,
     response: OnceLock<UpstreamResponse>,
+    connection: OnceLock<events::Connection>,
 }
 
 #[async_trait]
@@ -61,11 +63,12 @@ impl ResponsesExecution<ProxiedClient> for Search<'_> {
         body.insert("model".to_owned(), convert(model)?);
         xai_responses::map_openai_params(&mut body);
         outgoing.http.body = serde_json::to_vec(&body).map_err(failed)?;
-        let Upstream::Buffered(raw) = outgoing
-            .send(call.client.unwrap_or(self.client), false)
-            .await?
-        else {
-            return Err(unavailable());
+        let client = call.client.unwrap_or(self.client);
+        let streaming = call.params.stream == Some(Some(true));
+        let raw = match outgoing.send(client, streaming).await? {
+            Upstream::Buffered(raw) => raw,
+            Upstream::Streaming(stream) => return events::receive(stream, &self.connection),
+            Upstream::Anthropic(_) => return Err(unavailable()),
         };
         let mut response = success(raw)?;
         let mut reply = serde_json::from_slice(&response.body).map_err(failed)?;
@@ -100,6 +103,7 @@ pub(super) async fn execute(
         chat,
         client,
         response: OnceLock::new(),
+        connection: OnceLock::new(),
     };
     let runtime = deployment.anthropic.as_deref().ok_or_else(unavailable)?;
     let args = serde_json::from_slice(&chat.http.body).map_err(failed)?;
@@ -140,8 +144,10 @@ async fn deliver(
             DispatchError::Provider(original) => original,
             other => failed(other),
         })?;
-    let BridgeOutput::Response(reply) = output else {
-        return Err(unavailable());
+    let reply = match output {
+        BridgeOutput::Stream(stream) => return events::deliver(stream, search.connection),
+        BridgeOutput::Response(reply) => reply,
+        BridgeOutput::Chat(_) => return Err(unavailable()),
     };
     let mut upstream = search.response.into_inner().ok_or_else(unavailable)?;
     upstream.body = serde_json::to_vec(&reply).map_err(failed)?;

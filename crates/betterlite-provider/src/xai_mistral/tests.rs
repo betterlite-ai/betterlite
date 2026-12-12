@@ -6,7 +6,7 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::EmbeddingRequest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn listed(model: &str) -> Deployment {
     let fields = [
@@ -453,4 +453,53 @@ fn xai_model_discovery() {
         XaiMistral.prepare(&op, &listed("mistral/m"), &catalog()),
         Err(OperationError::UnavailableAdapter { .. })
     ));
+}
+
+#[tokio::test]
+async fn streams_the_search_bridge() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime =
+        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let wire = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\",\"output_index\":0,\"content_index\":0,\"item_id\":\"i\"}\n\ndata: [DONE]\n\n";
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream"), ("x-id", "stream")],
+            wire,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut deployment = listed("xai/responses/grok");
+    deployment.anthropic = Some(Arc::new(runtime));
+    deployment.api_base = format!("http://{}/v1", server.address);
+    deployment.endpoint = Url::parse(&format!("{}/chat/completions", deployment.api_base)).unwrap();
+    let operation=OperationRequest::Stream(Box::new(ChatOperation{
+        model:deployment.model.clone(),control:ControlOptions::default(),
+        request:ChatRequest::parse(br#"{"model":"alias","stream":true,"messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let answer = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    let OperationResult::Stream(stream) = XaiMistral.decode(&prepared, answer).unwrap() else {
+        panic!("missing stream")
+    };
+    assert_eq!(stream.response.headers().get("x-id").unwrap(), "stream");
+    let text = stream.response.text().await.unwrap();
+    assert!(text.contains(r#""content":"hello""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"));
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/responses "));
+    let fields: Object = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(fields.get("stream").unwrap(), true);
 }
