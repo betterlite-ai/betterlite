@@ -93,3 +93,75 @@ fn shared_adapter_keeps_the_qualified_model() {
         assert_eq!(call.litellm_model, format!("{slug}/org/m"));
     }
 }
+
+use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
+use crate::api::responses_create_http::config::{CreateConfig as _, CreateParams, Headers};
+use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
+use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
+use crate::api::responses_routes::configs::ResponsesConfigs;
+use crate::api::subscription_dispatch::SubscriptionRuntime;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::json_value::JsonValue;
+use std::collections::BTreeMap;
+
+#[tokio::test]
+async fn native_responses_use_xai_settings() {
+    let env = BTreeMap::from([
+        ("XAI_API_KEY".to_owned(), "key".to_owned()),
+        (
+            "XAI_API_BASE".to_owned(),
+            "https://example.test/grok/".to_owned(),
+        ),
+    ]);
+    let config: Config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    assert!(
+        !lookup
+            .responses_api_config("grok", "xai", None)
+            .unwrap()
+            .encrypted_agent_messages
+    );
+    let provider = lookup
+        .create_config(&ConfigRequest {
+            model: "grok",
+            provider: "xai",
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap();
+    assert_eq!(provider.name(), "xai");
+    let params = CreateParams::default();
+    assert_eq!(
+        provider.complete_url(&params).await.unwrap(),
+        "https://example.test/grok/responses"
+    );
+    let headers = provider
+        .validate_environment(Headers::new(), "grok", &params)
+        .await
+        .unwrap();
+    assert!(headers.values().any(|value| value == "Bearer key"));
+    let input = serde_json::from_str(
+        r#"{"metadata":{"x":"y"},"tools":[{"type":"web_search","search_context_size":"low"}]}"#,
+    )
+    .unwrap();
+    let mapped = provider.map_params(&input, "grok", false).unwrap();
+    assert_eq!(
+        serde_json::to_string(&mapped).unwrap(),
+        r#"{"tools":[{"type":"web_search"}]}"#
+    );
+}
