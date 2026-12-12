@@ -7,13 +7,13 @@ use http::Method;
 
 use super::{Config, Dispatch, Json, NativeError, Read, resource, send};
 
-pub fn xai_batches(
-    dispatch: &Dispatch,
+pub fn xai_batches<'dispatch>(
+    dispatch: &'dispatch Dispatch,
     id: &str,
     config: &Config,
     transport: ProxiedClient,
     limits: WireDecodeLimits,
-) -> Result<(XaiBatches<ProxiedClient>, CallContext<'_>), NativeError> {
+) -> Result<(XaiBatches<ProxiedClient>, CallContext<'dispatch>), NativeError> {
     let target = dispatch.deployment(id)?;
     if !target.litellm_model.starts_with("xai/") {
         return Err(NativeError::Unsupported);
