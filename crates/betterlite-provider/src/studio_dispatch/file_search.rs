@@ -75,8 +75,8 @@ impl FileSearch {
         model: Option<String>,
     ) -> Headers {
         let caller: BTreeMap<String, String> = headers
-            .iter()
-            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
             .collect();
         let credentials = RequestParams { api_key, model };
         validate_environment(&caller, Some(&credentials), &self.settings)
