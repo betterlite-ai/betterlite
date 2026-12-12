@@ -32,7 +32,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
-use error::ChatCallsError;
+use error::{ChatCallsError, promote_model_id_header};
 use logging_start::{SuccessInputsError, start_logging};
 use std::io;
 use std::sync::Arc;
@@ -290,14 +290,7 @@ pub(crate) fn failure(
         },
     };
     let mut headers = failure_headers(Some(error), None, call.id, deployment);
-    // create_response's first-chunk failure keeps the resolved model id as a header of its own.
-    if let (ChatError::Provider { response }, Some(picked)) = (error, deployment)
-        && let Some(value) = response.headers.get("x-litellm-model-id")
-        && value.as_bytes() == picked.model_id.as_bytes()
-    {
-        headers.remove("llm_provider-x-litellm-model-id");
-        headers.insert("x-litellm-model-id", value.clone());
-    }
+    promote_model_id_header(&mut headers, error, deployment);
     (status, headers, Json(body)).into_response()
 }
 

@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
+use axum::http::HeaderMap;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::RoutingStrategy;
 use betterlite_env::EnvError;
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::DeploymentError;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::RuntimeError;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntimeError;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntimeError;
@@ -92,4 +95,19 @@ pub enum ChatSetupError {
         #[from]
         source: RedactionError,
     },
+}
+
+// create_response's first-chunk failure keeps the resolved model id as a header of its own.
+pub(crate) fn promote_model_id_header(
+    headers: &mut HeaderMap,
+    error: &ChatError,
+    deployment: Option<&ChatDeployment>,
+) {
+    if let (ChatError::Provider { response }, Some(picked)) = (error, deployment)
+        && let Some(value) = response.headers.get("x-litellm-model-id")
+        && value.as_bytes() == picked.model_id.as_bytes()
+    {
+        headers.remove("llm_provider-x-litellm-model-id");
+        headers.insert("x-litellm-model-id", value.clone());
+    }
 }
