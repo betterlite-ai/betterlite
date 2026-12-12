@@ -1,0 +1,29 @@
+kind: helper
+name: sso-user-values-id-is-not-a-display-name
+call:
+  sso_user_values:
+    identity:
+      kind: plain
+      id: sso-1
+      email: sso@example.com
+      first_name: ' Sso '
+      last_name: 'User '
+      display_name: ' sso-1 '
+      provider: null
+      team_ids: []
+      user_role: null
+    user_email: null
+    user_info:
+      user_id: user-2
+      user_alias: null
+      user_role: null
+      models: []
+    user_defined_values:
+      models: []
+      user_id: placeholder
+      user_email: null
+      user_role: null
+      max_budget: null
+      budget_duration: null
+env: {}
+compare: {ignore: []}
