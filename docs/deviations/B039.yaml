@@ -1,58 +1,33 @@
 task: B039
 deviations:
   - what: >-
-      A Zai tool parameter whose regex `pattern` Python's re cannot compile is dropped from the
-      upstream request. LiteLLM keeps it for Zai because its tool sanitizer runs only when
-      custom_llm_provider is "openai", while ZaiChatConfig itself preserves cache_control.
+      A Zai tool parameter whose regex `pattern` Python's re cannot compile is dropped from the upstream request. LiteLLM keeps it for Zai because its tool sanitizer runs only when custom_llm_provider is "openai", while ZaiChatConfig itself preserves cache_control.
     why: >-
-      betterlite feeds the OpenAI provider name into ChatContent so its cache_control strip is
-      skipped, as ZaiChatConfig's override does; the same switch then runs the OpenAI tool
-      sanitizer. The request still carries cache_control, and only schemas the tool parser could
-      not compile lose their pattern.
+      betterlite feeds the OpenAI provider name into ChatContent so its cache_control strip is skipped, as ZaiChatConfig's override does; the same switch then runs the OpenAI tool sanitizer. The request still carries cache_control, and only schemas the tool parser could not compile lose their pattern.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L438-L465
   - what: >-
-      A Sail Responses request whose extra_body carries service_tier, or a metadata completion
-      window, fails with status 400 and type "invalid_request_error"; LiteLLM raises
-      UnsupportedParamsError for the same input, also with status 400.
+      A Sail Responses request whose extra_body carries service_tier, or a metadata completion window, fails with status 400 and type "invalid_request_error"; LiteLLM raises UnsupportedParamsError for the same input, also with status 400.
     why: >-
-      The extra_body transform runs before the SDK error classification, so its ConfigFailure is
-      reported as a provider error. The status, the message and the rejection itself match
-      LiteLLM; only the error type string differs.
+      The extra_body transform runs before the SDK error classification, so its ConfigFailure is reported as a provider error. The status, the message and the rejection itself match LiteLLM; only the error type string differs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/sail/common_utils.py#L31-L34
   - what: >-
-      A Maritalk deployment with no API key anywhere fails before transport with MissingApiKey,
-      which the proxy reports as 401. LiteLLM's openai_like base raises OpenAILikeError with
-      status 400 and "Missing API Key" for the same configuration.
+      A Maritalk deployment with no API key anywhere fails before transport with MissingApiKey, which the proxy reports as 401. LiteLLM's openai_like base raises OpenAILikeError with status 400 and "Missing API Key" for the same configuration.
     why: >-
-      A missing credential is a configuration error and no working setup relies on the exact
-      status; the local refusal sends no unauthenticated request and names the missing key.
+      A missing credential is a configuration error and no working setup relies on the exact status; the local refusal sends no unauthenticated request and names the missing key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/common_utils.py#L27-L31
   - what: >-
-      A streaming Maritalk request answers 200 with the upstream SSE chunks, where LiteLLM 1.105.1
-      answers 500 with APIConnectionError "'generator' object has no attribute '__aiter__'".
+      A streaming Maritalk request answers 200 with the upstream SSE chunks, where LiteLLM 1.105.1 answers 500 with APIConnectionError "'generator' object has no attribute '__aiter__'".
     why: >-
-      _complete_maritalk calls the openai_like handler without the acompletion flag, so the proxy's
-      async route wraps a sync HTTP iterator in CustomStreamWrapper and then iterates it with
-      async for. Every buffered field of the call still matches; betterlite streams the chunks the
-      provider sent.
+      _complete_maritalk calls the openai_like handler without the acompletion flag, so the proxy's async route wraps a sync HTTP iterator in CustomStreamWrapper and then iterates it with async for. Every buffered field of the call still matches; betterlite streams the chunks the provider sent.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3128-L3142
   - what: >-
-      A chat request body carrying extra_headers gets a 400 that names the key, so the gateway never
-      forwards Nadir's or OVHCloud's request-supplied context headers; the provider binding forwards
-      them and litellm.headers exactly as LiteLLM does.
+      A chat request body carrying extra_headers gets a 400 that names the key, so the gateway never forwards Nadir's or OVHCloud's request-supplied context headers; the provider binding forwards them and litellm.headers exactly as LiteLLM does.
     why: >-
-      B004 documents the 400 for LiteLLM's own request keys, extra_headers among them, and owns that
-      wire decision. B039 keeps the provider-level forwarding and proves it with its own tests, so
-      the oracle cases cover these hosts' auth and upstream contracts instead.
+      B004 documents the 400 for LiteLLM's own request keys, extra_headers among them, and owns that wire decision. B039 keeps the provider-level forwarding and proves it with its own tests, so the oracle cases cover these hosts' auth and upstream contracts instead.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3537
   - what: >-
-      A Novita chat request carries the extra upstream header X-Novita-Source: litellm, which
-      LiteLLM's proxy and SDK never send. NovitaConfig.validate_environment adds the header, but
-      their completion path for a provider in openai_compatible_providers reaches the OpenAI SDK
-      handler, and only the supported-params lookup reads the config.
+      A Novita chat request carries the extra upstream header X-Novita-Source: litellm, which LiteLLM's proxy and SDK never send. NovitaConfig.validate_environment adds the header, but their completion path for a provider in openai_compatible_providers reaches the OpenAI SDK handler, and only the supported-params lookup reads the config.
     why: >-
-      betterlite binds the leaf's validate_environment into the common chat path, so the request
-      follows B6410's NovitaConfig. The header leaves every request field unchanged, and no
-      working setup relies on its absence.
+      betterlite binds the leaf's validate_environment into the common chat path, so the request follows B6410's NovitaConfig. The header leaves every request field unchanged, and no working setup relies on its absence.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/novita/chat/transformation.py#L30
 kept_bugs: []
