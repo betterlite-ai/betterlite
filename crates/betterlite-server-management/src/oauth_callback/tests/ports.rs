@@ -6,6 +6,7 @@ use crate::password_login::error::LoginError;
 use crate::password_login::experimental::ExperimentalIssuer;
 use crate::proxy_request_contracts::user::NewUserRequest;
 use crate::scim_access_reconciliation::membership::proxy_admin;
+use crate::sso_browser_session::custom::CustomSso;
 use crate::sso_browser_session::{BrowserSession, DashboardKey, DashboardKeys, Issued};
 use crate::sso_identity_bridge::enrollment::InteractiveEnroller;
 use crate::sso_user_sync::identity::SsoUserUpdateData;
@@ -46,6 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 pub(super) struct Database {
+    pub(super) hook: Option<CustomSso>,
     pub(super) events: Mutex<Vec<String>>,
     pub(super) policy: Policy,
     pub(super) sync: Settings,
@@ -72,6 +74,7 @@ pub(super) fn database(config: &Config, env: &BTreeMap<String, String>) -> Datab
         diagnostics: TracingDiagnostics,
     };
     Database {
+        hook: None,
         events: Mutex::default(),
         policy: Policy::load(config, env).unwrap(),
         sync: Settings::default(),
@@ -112,7 +115,7 @@ impl Dashboard for Database {
                 cache: self,
                 team_adder: self,
             },
-            hook: None,
+            hook: self.hook.as_ref(),
             keys: Some(self),
             experimental: self,
             enroller: self,
