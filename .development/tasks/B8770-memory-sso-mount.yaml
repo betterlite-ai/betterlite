@@ -32,7 +32,7 @@ description: >-
   HTTP oracle cases through the booted proxy. The cases below moved here from B063, B1628 and B1615,
   whose tasks now test their handlers with tower's oneshot over their own routers only. Write each case from that
   task's text: the login entry cases from B1628's, the OAuth callback cases from B1615's, the composition cases
-  from B063's. B1613 and B1614 take the CLI cases and B1626 the SAML callback cases when they add their routers. Use
+  from B063's. B1613 lands the invalid CLI session case and this task runs it, since only this task's public mount reaches the login entry; B1614 lands two CLI cases (cli-then-browser-login, cli-code-and-browser-token-required) and this task runs them too and B1626 the SAML callback cases when they add their routers. Use
   the SSO fixtures B1630 provides; do not add another fixture. When a case shows a product bug, fix the owning task's module
   in a follow-up, not here.
 scope:
@@ -74,12 +74,14 @@ oracle_cases:
   - tools/oracle/cases/sso/services/route-auth-boundaries.yaml
   - tools/oracle/cases/sso/services/provider-precedence-with-saml-configured.yaml
   - tools/oracle/cases/sso/services/password-fallback-keeps-return-target.yaml
+  - tools/oracle/cases/sso/services/cli-then-browser-login.yaml
   - tools/oracle/cases/sso/login-entry/disabled-ui-before-configuration.yaml
   - tools/oracle/cases/sso/login-entry/local-password-form-return-cookie.yaml
   - tools/oracle/cases/sso/login-entry/generic-authorization-with-pkce.yaml
   - tools/oracle/cases/sso/login-entry/plain-oauth-preserves-pkce-cookie.yaml
   - tools/oracle/cases/sso/login-entry/microsoft-common-tenant-authorization.yaml
   - tools/oracle/cases/sso/login-entry/saml-only-provider.yaml
+  - tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml
   - tools/oracle/cases/sso/oauth-callback/oauth-error-before-db.yaml
   - tools/oracle/cases/sso/oauth-callback/database-before-master-key.yaml
   - tools/oracle/cases/sso/oauth-callback/empty-google-id-wins.yaml
@@ -87,6 +89,7 @@ oracle_cases:
   - tools/oracle/cases/sso/oauth-callback/pkce-cookie-mismatch.yaml
   - tools/oracle/cases/sso/oauth-callback/multiple-team-selection.yaml
   - tools/oracle/cases/sso/oauth-callback/restricted-group-denial.yaml
+  - tools/oracle/cases/sso/oauth-callback/cli-code-and-browser-token-required.yaml
 deviations: []
 out_of_scope:
   - "The memory router, its mount line and its cases: B8541. The SSO handlers: B1613, B1614, B1615, B1625, B1626, B1627 and B1628, and the routers and cases of B1613, B1614 and B1626. Their composition and service graph: B063."
