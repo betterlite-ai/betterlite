@@ -22,6 +22,7 @@ use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -110,6 +111,10 @@ async fn search_aliases_and_path_id(#[case] path: &str, #[case] expected: &str) 
     let (headers, body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(RESULT).unwrap());
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "track-vector");
+    assert_eq!(
+        headers.get("x-litellm-version").unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
     let wire = server.finish().unwrap();
     assert_eq!(
         wire.line,
@@ -641,4 +646,27 @@ async fn bad_input_never_reaches_sdk() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn registered_credential_snapshot() {
+    let config=ConfigLoader{lookup:BTreeMap::<String,String>::new()}.load(
+        "credential_list:\n  - credential_name: outer\n    credential_info: {}\n    credential_values: {api_key: sk-stored}"
+    ).unwrap();
+    let mut stores = Stores::new(&state_for(&config), None).unwrap();
+    let row =
+        serde_json::from_str(r#"{"vector_store_id":"vector","litellm_credential_name":"outer"}"#)
+            .unwrap();
+    stores.registry.add_store(row);
+    let params = stores.registry.credentials_for_vector_store("vector");
+    assert_eq!(
+        params.get("api_key"),
+        Some(&Json::Text("sk-stored".to_owned()))
+    );
+    assert!(
+        stores
+            .registry
+            .credentials_for_vector_store("unknown")
+            .is_empty()
+    );
 }
