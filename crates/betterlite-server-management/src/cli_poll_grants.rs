@@ -67,9 +67,9 @@ struct Poll {
 }
 
 impl NonceSource for SharedEntropy {
-    fn fill(&self, bytes: &mut [u8]) -> Result<(), SecretError> {
+    fn fill(&self, nonce: &mut [u8]) -> Result<(), SecretError> {
         self.0
-            .fill(bytes)
+            .fill(nonce)
             .map_err(|source| SecretError::Random { source })
     }
 }

@@ -21,7 +21,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use tower::ServiceExt as _;
 
 const ID: &str = "cli-123456789abc";
@@ -34,7 +34,10 @@ struct Draws(Mutex<Vec<usize>>);
 
 impl VerifierEntropy for Draws {
     fn fill(&self, bytes: &mut [u8]) -> Result<(), getrandom::Error> {
-        self.0.lock().unwrap().push(bytes.len());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(bytes.len());
         bytes.fill(7);
         Ok(())
     }
@@ -94,7 +97,7 @@ async fn get(router: &Router, path: &str, secret: Option<&str>, expected: u16) -
         .unwrap();
     assert_eq!(response.status().as_u16(), expected);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 

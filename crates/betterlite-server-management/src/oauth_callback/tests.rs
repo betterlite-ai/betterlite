@@ -643,7 +643,7 @@ async fn cli_preserves_claims_and_hashes() {
     let response = get(Some(&service), CLI_QUERY, "").await;
     assert_eq!(response.status(), StatusCode::OK);
     let page = String::from_utf8(
-        to_bytes(response.into_body(), 16_384)
+        to_bytes(response.into_body(), 0x4000)
             .await
             .unwrap()
             .to_vec(),

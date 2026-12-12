@@ -79,7 +79,7 @@ async fn callback(app: &App, router: &Router, login: &Start, status: u16) -> Str
     idp.profile.finish().unwrap();
     assert_eq!(response.status().as_u16(), status);
     assert!(!response.headers().contains_key(header::SET_COOKIE));
-    let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x4000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
