@@ -140,21 +140,10 @@ fn chat_deployments(
         let custom_llm_provider = identity.deployments.get(index).and_then(Option::as_deref);
         let mut chat =
             ChatDeployment::resolve_with(deployment, defaults, custom_llm_provider, resolution)?;
-        chat.drop_policy = config
-            .sections
-            .drop_params
-            .policy
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
-        chat.request_params = config
-            .sections
-            .deployment_request_params
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
+        let drop_policies = &config.sections.drop_params.policy.deployments;
+        chat.drop_policy = drop_policies.get(index).cloned().unwrap_or_default();
+        let request_parameters = &config.sections.deployment_request_params.deployments;
+        chat.request_params = request_parameters.get(index).cloned().unwrap_or_default();
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Legacy(legacy)) = &provider {

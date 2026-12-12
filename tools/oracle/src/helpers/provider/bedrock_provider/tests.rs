@@ -28,5 +28,6 @@ fn helper_seeds_select_bedrock_provider() {
 #[test]
 fn rejects_unknown_provider() {
     let unknown = r#"{"model":"test","provider":"bedrok","params":{},"drops":[]}"#;
-    assert!(serde_json::from_str::<Input>(unknown).is_err());
+    let error = serde_json::from_str::<Input>(unknown).unwrap_err();
+    assert_eq!(error.classify(), serde_json::error::Category::Data);
 }
