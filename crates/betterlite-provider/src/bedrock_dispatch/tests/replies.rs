@@ -190,10 +190,10 @@ async fn fake_stream() {
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
 
-// The native Invoke wrapper sends Ai21 to the buffered /invoke endpoint and simulates the stream from its answer.
+// The native Invoke wrapper sends Ai21 to the buffered /invoke endpoint and converts the Converse answer it gets.
 #[tokio::test]
 async fn ai21_stream_is_simulated() {
-    let body = r#"{"completions":[{"data":{"text":"answer"}}]}"#;
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
     let serving = serve(
         answer("200 OK", &[("content-type", "application/json")], body),
         Duration::ZERO,
@@ -223,6 +223,8 @@ async fn ai21_stream_is_simulated() {
     let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
     assert!(text.contains("answer"), "{text}");
     assert!(text.contains(r#""role":"assistant""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.contains(r#""total_tokens":5"#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
@@ -340,7 +342,7 @@ async fn llama_stream_identity() {
 #[case::provider(
     r#"{"error":{"message":"private-value","code":429}}"#,
     429,
-    "rate_limit_error",
+    "throttling_error",
     "Bedrock stream failed"
 )]
 #[case::auth(
@@ -517,7 +519,7 @@ async fn direct_mantle_stream() {
 // Converse maps response_format to json_mode, and the buffered converter turns the synthetic tool into content
 #[tokio::test]
 async fn converse_json_mode() {
-    let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"json_tool_call","input":{"properties":{"city":"Paris"}}}}]},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"json_tool_call","input":{"properties":{"city":"Paris"}}}}]},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}}"#;
     let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.model = "converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();

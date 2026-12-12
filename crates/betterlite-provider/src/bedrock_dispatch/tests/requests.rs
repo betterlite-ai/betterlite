@@ -381,14 +381,16 @@ async fn extra_body_merged(#[case] model: &str) {
         false,
     );
     let (_, _, body) = signed_call(&inputs, prepared).await;
-    assert!(!body.contains_key("dropped"));
+    // a flat drop name never reaches inside extra_body; only the nested path strips nested.a
     if model.starts_with("converse/") {
         // the Converse transform nests the whole extra_body under additionalModelRequestFields
         assert_eq!(
             body.get("additionalModelRequestFields"),
             Some(
-                &serde_json::from_str(r#"{"extra_body":{"custom_field":"kept","nested":{"b":2}}}"#)
-                    .unwrap()
+                &serde_json::from_str(
+                    r#"{"extra_body":{"custom_field":"kept","dropped":1,"nested":{"b":2}}}"#
+                )
+                .unwrap()
             )
         );
         assert!(!body.contains_key("custom_field"));
@@ -397,6 +399,10 @@ async fn extra_body_merged(#[case] model: &str) {
     assert_eq!(
         body.get("custom_field"),
         Some(&ParamValue::Text("kept".to_owned()))
+    );
+    assert_eq!(
+        body.get("dropped"),
+        Some(&ParamValue::Number(serde_json::Number::from(1_u8)))
     );
     assert!(!body.contains_key("extra_body"));
     assert_eq!(
@@ -440,7 +446,11 @@ async fn nova_params() {
     assert!(!body.contains_key("max_completion_tokens"));
     assert!(!body.contains_key("frequency_penalty"));
     assert_eq!(body.get("custom"), Some(&ParamValue::Bool(true)));
-    assert!(!body.contains_key("removed"));
+    // a flat additional_drop_params name drops a top-level parameter, never a key inside extra_body
+    assert_eq!(
+        body.get("removed"),
+        Some(&ParamValue::Number(serde_json::Number::from(1_u8)))
+    );
 }
 
 #[tokio::test]
@@ -463,13 +473,17 @@ async fn agentcore_params() {
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,
-        r#""max_tokens":4,"qualifier":"release","extra_body":{"context":{"custom":"kept"},"removed":1},"additional_drop_params":["extra_body.removed"]"#,
+        r#""max_tokens":4,"qualifier":"release","extra_body":{"max_tokens":9,"context":{"custom":"kept"},"removed":1},"additional_drop_params":["max_tokens","extra_body.removed"]"#,
         BedrockChat::Runtime,
         false,
     );
     let (url, _, body) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/invocations?qualifier=release"));
-    assert!(!body.contains_key("max_tokens"));
+    // the top-level max_tokens is dropped; the nested extra_body value survives and lands over the payload
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&ParamValue::Number(serde_json::Number::from(9_u8)))
+    );
     // the HTTP composition merges extra_body over the transformed AgentCore payload before signing
     assert_eq!(
         body.get("prompt"),
@@ -606,9 +620,27 @@ async fn imported_params() {
         model: inputs.model.clone(),
         control: ControlOptions::default(),
     };
-    let rejected =
-        BedrockChat::Runtime.prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog());
-    assert!(matches!(rejected, Err(OperationError::Parameters { .. })));
+    let prepared = BedrockChat::Runtime
+        .prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog())
+        .unwrap();
+    let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
+        panic!("missing imported request")
+    };
+    {
+        let (shared, runtime, index) = inputs.bedrock().unwrap();
+        let request = Inputs {
+            runtime,
+            index,
+            chat: &inner.chat,
+            call: &inner.completion,
+            deployment: &inputs,
+        };
+        // the imported OpenAI parameter list is checked when the body is mapped for signing, not at prepare
+        let Err(rejected) = wire::request(shared, &request).await else {
+            panic!("reasoning_effort must not map")
+        };
+        assert!(matches!(rejected, OperationError::Parameters { .. }));
+    }
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,

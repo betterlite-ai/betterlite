@@ -247,7 +247,8 @@ pub(super) async fn http_dispatch() {
     );
     let sent: ParamMap = serde_json::from_str(&request.body).unwrap();
     assert!(sent.contains_key("messages"));
-    assert!(!sent.contains_key("stream"));
+    // the native chat completions surface carries the effective stream flag even when the call is buffered
+    assert_eq!(sent.get("stream"), Some(&ParamValue::Bool(false)));
     assert!(!sent.contains_key("top_k"));
     assert!(sent.contains_key("max_completion_tokens"));
     let result = adapter.decode(&prepared, upstream).unwrap();
