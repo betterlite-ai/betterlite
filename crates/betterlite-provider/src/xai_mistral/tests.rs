@@ -284,3 +284,82 @@ async fn audio_uses_prepared_uploads_and_binary_speech() {
         }
     }
 }
+
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_openai::xai_login::listener::PREFERRED_PORT;
+use std::path::PathBuf;
+use tokio::sync::Mutex;
+
+#[test]
+fn login_keeps_the_injected_ports() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let oauth = XaiOauth {
+        settings: config.sections.xai_oauth_settings,
+        files: (),
+        clock: (),
+        transport: (),
+        deadline: Duration::from_secs(8),
+        auth_file: PathBuf::from("login.json"),
+        refresh_lock: Mutex::new(()),
+    };
+    let login = XaiMistral::auth(oauth, "browser", "output");
+    assert_eq!(login.browser, "browser");
+    assert_eq!(login.output, "output");
+    assert_eq!(login.callbacks.preferred_port, PREFERRED_PORT);
+    assert_eq!(login.oauth.auth_file, PathBuf::from("login.json"));
+}
+
+#[tokio::test]
+async fn executes_the_search_bridge() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime =
+        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let wire = r#"{"id":"resp-fixed","object":"response","created_at":42,"status":"completed","model":"grok","output":[{"type":"message","id":"msg-fixed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], wire),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut deployment = listed("xai/responses/grok");
+    deployment.anthropic = Some(Arc::new(runtime));
+    deployment.api_base = format!("http://{}/v1", server.address);
+    deployment.endpoint = Url::parse(&format!("{}/chat/completions", deployment.api_base)).unwrap();
+    let operation=OperationRequest::Chat(Box::new(ChatOperation{
+        model:deployment.model.clone(),control:ControlOptions::default(),
+        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let answer = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    let OperationResult::Chat(ChatCompletion::OpenAi(chat)) =
+        XaiMistral.decode(&prepared, answer).unwrap()
+    else {
+        panic!("expected a chat reply")
+    };
+    assert_eq!(chat.model, "alias");
+    assert_eq!(
+        chat.choices.first().unwrap().message.content.as_deref(),
+        Some("hello")
+    );
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/responses "));
+    assert!(sent.head.contains("Bearer secret"));
+    let fields: Object = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(fields.get("model").unwrap(), "grok");
+    assert!(fields.contains_key("input"));
+}
