@@ -1,0 +1,28 @@
+name: ui-keys-table-default-expand-user
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-table-default-expand-user}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-session, user_id: owner, role: proxy_admin, models: [gpt-4o], team_id: litellm-dashboard}
+      - {token: sk-target, user_id: owner, role: proxy_admin, models: [gpt-4o], metadata: {description: visible}}
+steps:
+  - request: {method: GET, path: "/key/list?page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: &session {authorization: Bearer sk-session, content-type: application/json}, body: null}
+    captures:
+      - {name: hash, source: {body: {pointer: /keys/0/token}}, secret: true}
+      - {name: email, source: {body: {pointer: /keys/0/user/user_email}}}
+    compare: &live {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/created_at, why: independent database clocks},
+      {pointer: /keys/0/user/updated_at, why: independent database clocks}]}
+  - request: {method: GET, path: "/key/list?key_hash={{capture:hash:query}}&page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    compare: *live
