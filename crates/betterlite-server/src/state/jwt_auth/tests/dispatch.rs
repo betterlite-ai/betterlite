@@ -313,6 +313,23 @@ async fn composition_without_a_database_installs_no_managed_agent_lookup() {
 }
 
 #[tokio::test]
+async fn mapping_without_a_database_checks_agent_bindings_before_fallback() {
+    let mut config = empty_config();
+    config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
+    config
+        .sections
+        .jwt_settings
+        .virtual_keys
+        .virtual_key_claim_field = Some(String::from("sub"));
+    let state = state_for(&config);
+    state.jwt_auth.install(&state).await.unwrap();
+    let ports = state.auth_backend_dispatch.ports();
+    let claims = verified_claims(r#"{"sub":"user","iss":"issuer","tid":"tenant","azp":"client"}"#);
+    let result = mapping::resolve(&claims, &ports).await.unwrap();
+    assert!(matches!(result, MappingOutcome::NoMapping));
+}
+
+#[tokio::test]
 async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
     let body = format!("{{\"keys\":[{}]}}", include_str!("../fixtures/key.json"));
     let jwks = serve(
@@ -357,7 +374,10 @@ async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
 
 use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
-use betterlite_auth::auth_backend_dispatch::ports::{AgentIdentity as _, AuthError};
+use betterlite_auth::auth_backend_dispatch::mapping;
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AgentIdentity as _, AuthError, MappingOutcome,
+};
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_db::postgres_store::session::PostgresStore;

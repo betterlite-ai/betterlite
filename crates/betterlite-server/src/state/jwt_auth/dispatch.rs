@@ -33,7 +33,8 @@ pub(super) fn complete(
     ports: &mut Ports,
 ) -> Result<(), Box<AuthFailure>> {
     let built = build(state)?;
-    if state.auth_backend_dispatch.database {
+    let dispatch = &state.auth_backend_dispatch;
+    if dispatch.database || dispatch.settings.mapping_configured {
         ports.agents.get_or_insert_with(|| {
             Arc::new(StoreAgentIdentity {
                 client: built.store.clone(),
