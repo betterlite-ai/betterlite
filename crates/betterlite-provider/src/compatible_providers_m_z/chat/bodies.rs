@@ -22,11 +22,14 @@ pub(super) fn transform(
     drop_params: bool,
 ) -> Result<Object, OperationError> {
     let provider = context.provider;
+    let model = &context.chat.model;
+    let messages = &context.chat.request.messages;
+    let base = &context.deployment.api_base;
     if provider == ProviderId::Ovhcloud {
         let environment = BTreeMap::<String, String>::new();
         return ovhcloud_request(&OvhCloudTransform {
-            model: &context.chat.model,
-            messages: &context.chat.request.messages,
+            model,
+            messages,
             optional_params: optional,
             environment: &environment,
             downloads: &RefuseDownloads,
@@ -38,17 +41,21 @@ pub(super) fn transform(
     }
     // Both hosts transform the messages but preserve the caller's tool schemas.
     if matches!(provider, ProviderId::Maritalk | ProviderId::Zai) {
-        let mut body = openai_body(
-            &context.chat.model,
-            &context.chat.request.messages,
-            &Object::new(),
-            "openai",
-            &context.deployment.api_base,
-        )?;
+        let mut body = openai_body(model, messages, &Object::new(), "openai", base)?;
         body.extend(optional.clone());
         return Ok(body);
     }
-    openai_transform(context, optional)
+    let flattened = (provider == ProviderId::Sambanova)
+        .then(|| sambanova_chat::transform_messages(messages))
+        .transpose()
+        .map_err(rejected)?;
+    openai_body(
+        model,
+        flattened.as_deref().unwrap_or(messages),
+        optional,
+        <&'static str>::from(provider),
+        base,
+    )
 }
 
 fn configured_transform(
@@ -86,19 +93,4 @@ fn configured_transform(
     sail_config(context.settings)
         .transform_request(&request, drop_params)
         .map_err(rejected)
-}
-
-fn openai_transform(context: &Context<'_>, optional: &Object) -> Result<Object, OperationError> {
-    let messages = if context.provider == ProviderId::Sambanova {
-        sambanova_chat::transform_messages(&context.chat.request.messages).map_err(rejected)?
-    } else {
-        context.chat.request.messages.clone()
-    };
-    openai_body(
-        &context.chat.model,
-        &messages,
-        optional,
-        <&'static str>::from(context.provider),
-        &context.deployment.api_base,
-    )
 }
