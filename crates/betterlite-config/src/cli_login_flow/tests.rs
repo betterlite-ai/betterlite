@@ -27,9 +27,31 @@ fn loads_flow_settings(#[case] general: &str, #[case] enabled: bool) {
     }
     .load(&format!("general_settings: {general}\n"))
     .unwrap();
+    assert_eq!(config.sections.cli_login_flow.complete_uri, enabled);
+    assert_eq!(config.sections.cli_login_flow.use_x_forwarded_for, enabled);
     let settings = Settings::load(&config, &store).unwrap();
     assert_eq!(settings.complete_uri, enabled);
     assert_eq!(settings.use_x_forwarded_for, enabled);
+}
+
+#[test]
+fn loads_flow_settings_yaml_wins() {
+    let mut store = SettingsStore::from(Section::GeneralSettings);
+    let key = "allow_cli_sso_verification_uri_complete";
+    store.apply_db_row(
+        DbRow::GeneralSettings,
+        BTreeMap::from([(key.to_owned(), JsonValue::Bool(true))]),
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!(
+        "general_settings: {{{key}: false, use_x_forwarded_for: true}}"
+    ))
+    .unwrap();
+    let settings = Settings::load(&config, &store).unwrap();
+    assert!(!settings.complete_uri);
+    assert!(settings.use_x_forwarded_for);
 }
 
 #[test]
@@ -58,4 +80,24 @@ fn loads_flow_settings_from_store() {
             .to_string()
             .contains(key)
     );
+}
+
+#[test]
+fn loads_flow_settings_forwarded() {
+    let mut store = SettingsStore::from(Section::GeneralSettings);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .unwrap();
+    store.load_yaml(BTreeMap::from([
+        ("use_x_forwarded_for".to_owned(), JsonValue::Bool(true)),
+        (
+            "allow_cli_sso_verification_uri_complete".to_owned(),
+            JsonValue::Null,
+        ),
+    ]));
+    let settings = Settings::load(&config, &store).unwrap();
+    assert!(settings.use_x_forwarded_for);
+    assert!(!settings.complete_uri);
 }

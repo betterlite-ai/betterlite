@@ -483,6 +483,7 @@ use crate::api::responses_hook_policy;
 use crate::api::responses_poll_state;
 use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
+use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::search_settings;
 use crate::sso_status_debug;
@@ -608,7 +609,7 @@ sections! {
     callback_settings, capability_classifier, capability_forecast, catalog_source, catalog_updates,
     cato_lifecycle, cato_projections, central_auth_checks, chatgpt_headers, chatgpt_token_store,
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
-    claude_gateway_policy, claude_platform_inputs, claude_skill_write, clickhouse_spend_logging,
+    claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
     cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings, cometapi_embedding_credentials,
     compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
