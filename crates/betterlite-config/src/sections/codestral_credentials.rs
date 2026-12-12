@@ -2,13 +2,11 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::sections::{Section, mistral_credentials::Globals};
+use crate::sections::{Section, resource_sdk_settings};
 
 #[derive(Debug, Default, Deserialize)]
-pub struct Raw {
-    #[serde(default)]
-    litellm_settings: Globals,
-}
+#[serde(transparent)]
+pub struct Raw(resource_sdk_settings::Raw);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -32,13 +30,13 @@ impl Default for Settings {
 impl Section for Raw {
     type Settings = Settings;
     fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
-        let (global_base, key) = self.litellm_settings.resolve(lookup)?;
+        let global = self.0.convert(lookup)?;
         let read = |name: &str| lookup.lookup(name).filter(|text| !text.is_empty());
         let chat_key = read("CODESTRAL_API_KEY").map(SecretString::from);
         Ok(Settings {
             chat_base: read("CODESTRAL_API_BASE").unwrap_or_else(|| Settings::default().chat_base),
-            fim_key: key.or_else(|| chat_key.clone()),
-            global_base,
+            fim_key: global.api_key.or_else(|| chat_key.clone()),
+            global_base: global.api_base,
             chat_key,
         })
     }

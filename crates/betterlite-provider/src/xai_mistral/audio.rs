@@ -24,7 +24,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
-use betterlite_openai::xai_stt::{self, FormText, error::XaiSttError};
+use betterlite_openai::xai_stt::{self, FormText, FormValue, error::XaiSttError};
 use betterlite_redact::secret::Redactor;
 use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
@@ -173,11 +173,8 @@ impl Audio<'_> {
             .transpose()?
             .unwrap_or_default();
         let form = xai_stt::transcription_form(model, file, &extra, &convert(options)?);
-        let pairs = form
-            .fields
-            .into_iter()
-            .map(|(name, value)| (name, value.form_text()));
-        let answer = self.send(&base, auth, multipart(pairs, form.file)).await?;
+        let body = multipart(form.fields, form.file);
+        let answer = self.send(&base, auth, body).await?;
         let limit = self.client.limits.body_bytes;
         let limits = WireDecodeLimits {
             max_json_bytes: limit,
@@ -208,7 +205,16 @@ impl Audio<'_> {
                     Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
                 );
                 let mapped = transcription::transcription_request(model, file, &options)?;
-                let body = voxtral_body(mapped);
+                let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
+                let body = multipart(
+                    fields,
+                    MultipartPart {
+                        name: "file".to_owned(),
+                        file_name: Some(mapped.file.filename),
+                        content_type: Some(mapped.file.content_type),
+                        data: mapped.file.file_content,
+                    },
+                );
                 let answer = self
                     .send(&url, header_map(&auth.into_iter().collect())?, body)
                     .await?;
@@ -228,40 +234,13 @@ impl Audio<'_> {
     }
 }
 
-fn voxtral_body(request: transcription::TranscriptionRequest) -> RequestBody {
-    let pairs = request.form.into_iter().map(|(name, value)| {
-        let text = if let Some(items) = value.as_array() {
-            FormText::Repeated(
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_owned))
-                    .collect(),
-            )
-        } else {
-            FormText::Scalar(
-                value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), str::to_owned),
-            )
-        };
-        (name, text)
-    });
-    let file = MultipartPart {
-        name: "file".to_owned(),
-        file_name: Some(request.file.filename),
-        content_type: Some(request.file.content_type),
-        data: request.file.file_content,
-    };
-    multipart(pairs, file)
-}
-
-fn multipart<P: Iterator<Item = (String, FormText)>>(
+fn multipart<P: IntoIterator<Item = (String, FormValue)>>(
     fields: P,
     file: MultipartPart,
 ) -> RequestBody {
     let mut parts = Vec::new();
     for (name, field) in fields {
-        let values = match field {
+        let values = match field.form_text() {
             FormText::Scalar(text) => vec![text],
             FormText::Repeated(values) => values,
         };

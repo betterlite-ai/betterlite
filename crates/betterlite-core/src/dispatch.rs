@@ -161,17 +161,12 @@ impl Dispatch {
         context: &CallContext<'_, Metadata, Client>,
     ) -> Result<ChatDeployment, DispatchError> {
         let mut bounded = self.deployment(model_id)?.clone();
-        // from_chat consumes the adapter prefix. This shared adapter also needs the
-        // provider-qualified name, even for custom upstream names such as org/model.
+        // from_chat strips the adapter prefix, leaving the shared adapter a qualified model.
         if let Provider::Unsupported { model } = &mut bounded.provider
             && let Some((slug, _)) = model.split_once('/')
-            && matches!(
-                slug,
-                "xai" | "mistral" | "codestral" | "text-completion-codestral"
-            )
+            && matches!(slug, "xai" | "mistral" | "codestral")
         {
-            let adapter = slug.strip_prefix("text-completion-").unwrap_or(slug);
-            *model = format!("{adapter}/{model}");
+            *model = format!("{slug}/{model}");
         }
         let state = context.view().state;
         let Some(deadline) = state.deadline else {

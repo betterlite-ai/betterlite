@@ -71,7 +71,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
 fn shared_adapter_keeps_the_qualified_model() {
-    for slug in ["mistral", "codestral", "xai", "text-completion-codestral"] {
+    for slug in ["mistral", "codestral", "xai"] {
         let mut target = deployment("id", Duration::from_secs(8));
         target.litellm_model = format!("{slug}/org/m");
         target.provider = Provider::Unsupported {
@@ -88,8 +88,7 @@ fn shared_adapter_keeps_the_qualified_model() {
         let Provider::Unsupported { model } = call.provider else {
             panic!("expected a custom deployment")
         };
-        let prefix = slug.strip_prefix("text-completion-").unwrap_or(slug);
-        assert_eq!(model, format!("{prefix}/{slug}/org/m"));
+        assert_eq!(model, format!("{slug}/{slug}/org/m"));
         assert_eq!(call.litellm_model, format!("{slug}/org/m"));
     }
 }

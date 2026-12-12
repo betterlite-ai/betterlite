@@ -3,36 +3,11 @@ use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::providers::mistral::resources;
-use crate::resolve::{resolve_secret, resolve_string};
-use crate::sections::Section;
+use crate::sections::{Section, resource_sdk_settings};
 
 #[derive(Debug, Default, Deserialize)]
-pub struct Raw {
-    #[serde(default)]
-    litellm_settings: Globals,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct Globals {
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
-}
-
-impl Globals {
-    pub(super) fn resolve(
-        self,
-        lookup: &dyn EnvironmentLookup,
-    ) -> Result<(Option<String>, Option<SecretString>), ConfigError> {
-        let base = self
-            .api_base
-            .map(|value| resolve_string(value, "litellm_settings.api_base", lookup))
-            .transpose()?;
-        Ok((
-            base,
-            resolve_secret(self.api_key, "litellm_settings.api_key", lookup)?,
-        ))
-    }
-}
+#[serde(transparent)]
+pub struct Raw(resource_sdk_settings::Raw);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -66,13 +41,14 @@ impl Settings {
 impl Section for Raw {
     type Settings = Settings;
     fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
-        let (base, key) = self.litellm_settings.resolve(lookup)?;
+        let global = self.0.convert(lookup)?;
         let env = resources::resolve(lookup)?;
         Ok(Settings {
-            api_base: base
+            api_base: global
+                .api_base
                 .or(env.api_base)
                 .unwrap_or_else(|| Settings::default().api_base),
-            api_key: key.or(env.api_key),
+            api_key: global.api_key.or(env.api_key),
         })
     }
 }

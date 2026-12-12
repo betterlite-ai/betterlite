@@ -6,6 +6,7 @@ use betterlite_openai::hosted_vllm_media::responses::{
 };
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_input::transform_responses_request;
+use betterlite_openai::xai_responses::restate_reply_usage;
 use betterlite_prompts::arguments::json::Object;
 
 use crate::api::copilot_responses::stream::StreamItemIds;
@@ -112,8 +113,12 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::Chatgpt => chatgpt_reply(reply, state, env),
             Kind::OpenAi | Kind::HostedVllm | Kind::GithubCopilot => {
-                transform_response(reply, env.now.timestamp(), state, env)
-                    .map_err(ConfigFailure::new)
+                let mut result = transform_response(reply, env.now.timestamp(), state, env)
+                    .map_err(ConfigFailure::new)?;
+                if self.json_provider == Some(ProviderId::Xai) {
+                    restate_reply_usage(&mut result);
+                }
+                Ok(result)
             }
         }
     }
