@@ -14,12 +14,12 @@ pub(crate) enum Mode {
 // The litellm_jwtauth fields the claim identity reads, as the helper case configures them.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct HandlerSettings {
-    #[serde(default)]
-    pub(crate) user_id_jwt_field: Option<String>,
-    #[serde(default)]
-    pub(crate) user_email_jwt_field: Option<String>,
-    #[serde(default)]
-    pub(crate) user_allowed_email_domain: Option<String>,
+    #[serde(default, rename = "user_id_jwt_field")]
+    pub(crate) id_jwt_field: Option<String>,
+    #[serde(default, rename = "user_email_jwt_field")]
+    pub(crate) email_jwt_field: Option<String>,
+    #[serde(default, rename = "user_allowed_email_domain")]
+    pub(crate) allowed_email_domain: Option<String>,
 }
 
 // The verified claims and handler settings both adapters compose from.

@@ -76,13 +76,13 @@ async fn resolved(input: &Input, warnings: &Warnings) -> HelperResult {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    outcome_value(outcome, &seen, warnings.entries())
+    outcome_value(outcome, &seen, &warnings.entries())
 }
 
 fn outcome_value(
     outcome: Result<ClaimIdentity, Box<AuthFailure>>,
     effects: &[&'static str],
-    warnings: Vec<String>,
+    warnings: &[String],
 ) -> Result<Value, Box<HelperError>> {
     let (identity, error) = match outcome {
         Ok(identity) => (

@@ -101,7 +101,7 @@ struct CompletionRequest {
 }
 
 impl CompletionRequest {
-    fn context(&self) -> RequestContext<'_> {
+    const fn context(&self) -> RequestContext<'_> {
         RequestContext {
             route: COMPLETION_ROUTE,
             method: Some("POST"),
