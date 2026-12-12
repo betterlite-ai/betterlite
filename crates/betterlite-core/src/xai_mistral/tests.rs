@@ -669,3 +669,137 @@ fn fim_keeps_rejecting_unknown_completion_fields() {
         CompletionRequest::parse(br#"{"prompt":"x","api_version":"test","suffix":"end"}"#).unwrap();
     assert_eq!(request.passthrough.get("suffix").unwrap(), "end");
 }
+
+use super::native::{Action, Reply, Runtime};
+use betterlite_openai::mistral_files::transformation::FileUploadRequest;
+use betterlite_prompts::media_metadata::{FileBody, FileData};
+
+#[tokio::test]
+async fn native_writes_and_typed_replies() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let runtime = Runtime {
+        client: &client,
+        config: &config,
+        limits: WireDecodeLimits {
+            max_json_bytes: 1024,
+            max_items: 128,
+            max_event_bytes: 64,
+        },
+    };
+    let file = FileUploadRequest {
+        file: FileData::Direct(FileBody::Bytes(b"content".to_vec())),
+        purpose: Some("user_data".to_owned()),
+    };
+    let create =
+        serde_json::from_str(r#"{"input_file_id":"f","endpoint":"/v1/chat/completions"}"#).unwrap();
+    let job = r#"{"id":"j","created_at":1,"endpoint":"/v1/chat/completions","status":"QUEUED"}"#;
+    let item = r#"{"id":"f"}"#;
+    let list = r#"{"data":[{"id":"f"}]}"#;
+    for (provider, action, path, wire) in [
+        ("xai", Action::Upload(&file), "POST /v1/files ", item),
+        ("mistral", Action::Upload(&file), "POST /v1/files ", item),
+        (
+            "mistral",
+            Action::Create(&create),
+            "POST /v1/batch/jobs ",
+            job,
+        ),
+        (
+            "mistral",
+            Action::Retrieve("j"),
+            "GET /v1/batch/jobs/j ",
+            job,
+        ),
+        ("xai", Action::Delete("f"), "DELETE /v1/files/f ", item),
+        ("mistral", Action::Delete("f"), "DELETE /v1/files/f ", item),
+        (
+            "mistral",
+            Action::Read(FilesTarget::Collection),
+            "GET /v1/files ",
+            list,
+        ),
+        (
+            "xai",
+            Action::Read(FilesTarget::Collection),
+            "GET /v1/files ",
+            list,
+        ),
+        (
+            "xai",
+            Action::Read(FilesTarget::Content("f")),
+            "GET /v1/files/f/content ",
+            "binary",
+        ),
+        (
+            "mistral",
+            Action::Read(FilesTarget::File("f")),
+            "GET /v1/files/f ",
+            item,
+        ),
+    ] {
+        let server = serve(reply("200 OK", &[("x-id", "fixed")], wire), Duration::ZERO).unwrap();
+        let mut target = deployment("id", Duration::from_secs(8));
+        target.litellm_model = format!("{provider}/up");
+        target.api_base = format!("http://{}/v1", server.address);
+        let dispatch = Dispatch::new(
+            vec![target],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let answer = dispatch.native("id", action, &runtime).await.unwrap();
+        assert_eq!(answer.headers.get("x-id").unwrap(), "fixed");
+        assert_eq!(answer.status, 200);
+        match (action, answer.body) {
+            (Action::Create(_) | Action::Retrieve(_), Reply::Batch(batch)) => {
+                assert_eq!(batch.id, "j")
+            }
+            (Action::Upload(_) | Action::Read(FilesTarget::File(_)), Reply::File(record)) => {
+                assert_eq!(record.id, "f")
+            }
+            (Action::Delete(_), Reply::Deleted(deleted)) => assert!(deleted.deleted),
+            (Action::Read(FilesTarget::Collection), Reply::List(records)) => {
+                assert_eq!(records.first().unwrap().id, "f")
+            }
+            (Action::Read(FilesTarget::Content(_)), Reply::Bytes(bytes)) => {
+                assert_eq!(bytes, b"binary")
+            }
+            _ => panic!("wrong reply"),
+        }
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer configured-key"));
+        assert!(sent.line.starts_with(path), "{}", sent.line);
+        if matches!(action, Action::Upload(_)) {
+            assert!(sent.head.contains("multipart/form-data"));
+            assert!(sent.body.contains("content"));
+            assert!(sent.body.contains(if provider == "xai" {
+                "user_data"
+            } else {
+                "ocr"
+            }));
+        } else if matches!(action, Action::Create(_)) {
+            let body: Object = serde_json::from_str(&sent.body).unwrap();
+            assert_eq!(body.get("model").unwrap(), "up");
+            assert_eq!(
+                body.get("input_files")
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .first()
+                    .unwrap(),
+                "f"
+            );
+        }
+    }
+    assert!(matches!(
+        gateway("codestral")
+            .native("id", Action::Upload(&file), &runtime)
+            .await,
+        Err(NativeError::Unsupported)
+    ));
+}

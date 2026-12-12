@@ -44,6 +44,7 @@ use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
 use std::{collections::BTreeMap, time::Instant};
 use uuid::Uuid;
+pub mod native;
 mod tests;
 
 pub struct Efforts<'catalog>(pub Option<&'catalog ModelCostMap>);
@@ -231,23 +232,32 @@ impl Dispatch {
         client: &ProxiedClient,
     ) -> Result<UpstreamResponse, NativeError> {
         let target = self.deployment(id)?;
-        let (url, mut headers) = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
-        if let Some(auth) = headers.get_mut("authorization") {
-            auth.set_sensitive(true);
-        }
-        let request = OutboundRequest {
-            method: Method::GET,
-            url: Url::parse(&url)?,
-            query: Vec::new(),
-            headers,
-            body: RequestBody::Empty,
-            deadline: target.timeout,
-        };
-        client
-            .send_buffered(request)
-            .await
-            .map_err(|source| NativeError::Request(Box::new(source)))
+        let address = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
+        send(target, client, address, Method::GET, RequestBody::Empty).await
     }
+}
+async fn send(
+    target: &ChatDeployment,
+    client: &ProxiedClient,
+    (url, mut headers): Address,
+    method: Method,
+    body: RequestBody,
+) -> Result<UpstreamResponse, NativeError> {
+    if let Some(auth) = headers.get_mut("authorization") {
+        auth.set_sensitive(true);
+    }
+    let request = OutboundRequest {
+        method,
+        url: Url::parse(&url)?,
+        query: Vec::new(),
+        headers,
+        body,
+        deadline: target.timeout,
+    };
+    client
+        .send_buffered(request)
+        .await
+        .map_err(|source| NativeError::Request(Box::new(source)))
 }
 
 type Address = (String, HeaderMap);
