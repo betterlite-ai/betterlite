@@ -68,6 +68,7 @@ where
         bridge: &'login SsoIdentityBridgeSettings,
     ) -> Prepared<'login, Effects, Enroller> {
         let db = &self.db;
+        let team_adder = db.team_adder.as_ref();
         let browser = BrowserSession {
             config,
             bridge,
@@ -79,47 +80,45 @@ where
                 lookup: db.lookup.as_ref(),
                 writes: db.writes.as_ref(),
                 cache: db.cache.as_ref(),
-                team_adder: db.team_adder.as_ref(),
+                team_adder,
             },
             keys: Some(db.keys.as_ref()),
             experimental: db.experimental.as_ref(),
             enroller: db.enroller.as_ref(),
             assertions: &self.assertions,
         };
-        (browser, db.creation(config, (self.clock)()))
+        let creation = CreateRun {
+            effects: db.effects.as_ref(),
+            duplicates: Some(db.duplicates.as_ref()),
+            team_rows: db.team_rows.as_ref(),
+            team_adder,
+            org_adder: db.org_adder.as_ref(),
+            auth: &db.auth,
+            caller: &db.caller,
+            settings: self.creation_settings(config),
+        };
+        (browser, creation)
     }
 }
 
-impl<Effects, Enroller> Database<Effects, Enroller> {
-    fn creation<'login>(
-        &'login self,
-        config: &'login Config,
-        now: DateTime<Utc>,
-    ) -> CreateRun<'login, Effects> {
+impl<Effects, Enroller> Session<Effects, Enroller> {
+    fn creation_settings<'login>(&'login self, config: &'login Config) -> CreateSettings<'login> {
+        let now = (self.clock)();
         let sections = &config.sections;
-        CreateRun {
-            effects: &self.effects,
-            duplicates: Some(self.duplicates.as_ref()),
-            team_rows: self.team_rows.as_ref(),
-            team_adder: self.team_adder.as_ref(),
-            org_adder: self.org_adder.as_ref(),
-            auth: &self.auth,
-            caller: &self.caller,
-            settings: CreateSettings {
-                fields: &sections.user_fields,
-                defaults: sections
-                    .auth_user_lookup
-                    .default_internal_user_params
-                    .as_ref(),
-                teams: &sections.default_user_teams,
-                reset: &sections.budget_reset,
-                clocks: ResetClocks {
-                    reset_now: now,
-                    calendar_now: now,
-                    calendar_timezone: None,
-                },
-                zones: &self.zones,
+        CreateSettings {
+            fields: &sections.user_fields,
+            defaults: sections
+                .auth_user_lookup
+                .default_internal_user_params
+                .as_ref(),
+            teams: &sections.default_user_teams,
+            reset: &sections.budget_reset,
+            clocks: ResetClocks {
+                reset_now: now,
+                calendar_now: now,
+                calendar_timezone: None,
             },
+            zones: &self.db.zones,
         }
     }
 }

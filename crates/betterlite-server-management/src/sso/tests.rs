@@ -2,10 +2,13 @@
 
 mod ports;
 
-use self::ports::{Data, database, ports};
+use self::ports::{Data, ports};
+use super::dashboard::Database;
 use super::{Generation, Services, public_routes, routes};
 use crate::config_override_support::environment::{EnvironmentBatch, RuntimeEnvironment};
+use crate::key_create_caller::CreateCaller;
 use crate::python_hooks::PythonHooks;
+use crate::scim_access_reconciliation::membership::proxy_admin;
 use crate::sso_pkce::verifier_cache::{PkceCacheKind, VerifierCache as _};
 use crate::sso_settings_routes::state::{SharedRuntimeEnvironment, SsoEnvironment as _};
 use axum::Router;
@@ -21,6 +24,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_server_base::auth_context::master_key_context;
 use futures_util::poll;
+use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
@@ -72,11 +76,27 @@ async fn setup_cache(connected: bool, redis: Option<Arc<Data>>) -> App {
     let general = SettingsStore::from(Section::GeneralSettings);
     let (boot, env) = generation(CONFIG, general, &PythonHooks::new(None)).await;
     let data = Arc::new(Data::default());
-    let mut dependencies = ports(&boot.config, &data);
-    dependencies.redis = redis;
-    if connected {
-        dependencies.database = Some(Arc::new(database(&data)));
-    }
+    let database = connected.then(|| {
+        let auth = proxy_admin().unwrap();
+        Arc::new(Database {
+            rows: Arc::<Data>::clone(&data),
+            effects: Arc::clone(&data),
+            lookup: Arc::<Data>::clone(&data),
+            writes: Arc::<Data>::clone(&data),
+            cache: Arc::<Data>::clone(&data),
+            duplicates: Arc::<Data>::clone(&data),
+            team_rows: Arc::<Data>::clone(&data),
+            team_adder: Arc::<Data>::clone(&data),
+            org_adder: Arc::<Data>::clone(&data),
+            enroller: Arc::clone(&data),
+            keys: Arc::<Data>::clone(&data),
+            experimental: Arc::<Data>::clone(&data),
+            zones: TimeZoneDatabase::from_env(),
+            caller: CreateCaller::from_auth(&auth).unwrap(),
+            auth,
+        })
+    });
+    let dependencies = ports(&boot.config, &data, redis, database);
     let (settings, current) = watch::channel(boot);
     App {
         services: dependencies.services(current),

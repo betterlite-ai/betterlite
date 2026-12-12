@@ -2,14 +2,12 @@
 
 use super::super::Ports;
 use super::super::dashboard::Database;
-use crate::key_create_caller::CreateCaller;
 use crate::microsoft_group_sync::error::GraphSyncError;
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::password_login::error::LoginError;
 use crate::password_login::experimental::ExperimentalIssuer;
 use crate::proxy_request_contracts::user::NewUserRequest;
 use crate::saml_entrypoints::fetch::ProxiedMetadataFetcher;
-use crate::scim_access_reconciliation::membership::proxy_admin;
 use crate::sso_browser_session::{DashboardKey, DashboardKeys, Issued};
 use crate::sso_identity_bridge::enrollment::InteractiveEnroller;
 use crate::sso_login_entry::state::{GoogleLogin, SharedEntropy};
@@ -49,7 +47,6 @@ use betterlite_mcp::sso_assertions::cache::SsoAssertionCache;
 use betterlite_mcp::sso_assertions::store::DbSsoAssertionStore;
 use betterlite_secrets::secret_codec::{OsNonces, diagnostics::TracingDiagnostics};
 use chrono::{DateTime, Utc};
-use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -70,7 +67,12 @@ pub(super) struct Data {
     pub(super) verifiers: Mutex<BTreeMap<String, SecretString>>,
 }
 
-pub(super) fn ports(config: &Config, data: &Arc<Data>) -> Ports<Data, Data, Data, Data> {
+pub(super) fn ports(
+    config: &Config,
+    data: &Arc<Data>,
+    redis: Option<Arc<Data>>,
+    database: Option<Arc<Database<Data, Data>>>,
+) -> Ports<Data, Data, Data, Data> {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let cache = SsoAssertionCache {
         ttl: Duration::from_secs(30),
@@ -90,37 +92,16 @@ pub(super) fn ports(config: &Config, data: &Arc<Data>) -> Ports<Data, Data, Data
             config_declares_id_jag: false,
         }),
 
-        database: None,
+        database,
         transport: Arc::new(ProxiedClient::outbound(&policy).unwrap()),
         fetcher: Arc::new(ProxiedMetadataFetcher::new(&policy).unwrap()),
         clock: Arc::new(|| DateTime::from_timestamp(1_796_000_000, 0).unwrap()),
         google: GoogleLogin::default(),
         entropy: SharedEntropy::default(),
-        redis: None,
+        redis,
         user: Arc::clone(data),
-        teams: Arc::new(Data::default()),
+        teams: Arc::<Data>::clone(data),
         row_count: Arc::new(|| 47),
-    }
-}
-
-pub(super) fn database(data: &Arc<Data>) -> Database<Data, Data> {
-    let auth = proxy_admin().unwrap();
-    Database {
-        rows: Arc::<Data>::clone(data),
-        effects: Arc::clone(data),
-        lookup: Arc::new(Data::default()),
-        writes: Arc::new(Data::default()),
-        cache: Arc::new(Data::default()),
-        duplicates: Arc::new(Data::default()),
-        team_rows: Arc::new(Data::default()),
-        team_adder: Arc::new(Data::default()),
-        org_adder: Arc::new(Data::default()),
-        enroller: Arc::clone(data),
-        keys: Arc::<Data>::clone(data),
-        experimental: Arc::new(Data::default()),
-        zones: TimeZoneDatabase::from_env(),
-        caller: CreateCaller::from_auth(&auth).unwrap(),
-        auth,
     }
 }
 
