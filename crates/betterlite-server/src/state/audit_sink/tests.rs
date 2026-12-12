@@ -71,7 +71,7 @@ fn the_pipeline_claims_no_callbacks() {
 async fn the_spawner_runs_on_the_server_tracker() {
     let state = state_for(&empty_config());
     let tracker = TaskTracker::new();
-    Slot::install(&state, tracker.clone()).await;
+    Slot::install(&state, &tracker).await;
     let parts = Slot::parts(&state);
     let (release, wait) = tokio::sync::oneshot::channel::<()>();
     let ran = Arc::new(AtomicUsize::new(0));
@@ -95,7 +95,8 @@ async fn the_spawner_runs_on_the_server_tracker() {
 #[tokio::test]
 async fn install_builds_the_pipeline_once() {
     let state = state_for(&empty_config());
-    Slot::install(&state, TaskTracker::new()).await;
+    let tracker = TaskTracker::new();
+    Slot::install(&state, &tracker).await;
     let first = Slot::parts(&state);
     let second = Slot::parts(&state);
     assert!(Arc::ptr_eq(&first, &second));

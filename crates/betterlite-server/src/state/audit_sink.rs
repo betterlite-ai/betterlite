@@ -161,7 +161,7 @@ impl Slot {
 
     // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn install(state: &Arc<ServerState>, tasks: TaskTracker) {
+    pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {
         *state
             .audit_sink
             .tasks

@@ -207,7 +207,7 @@ pub(crate) async fn application(
     let executor = Arc::new(installed);
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
-    audit_sink::Slot::install(&state, tasks.clone()).await;
+    audit_sink::Slot::install(&state, tasks).await;
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
