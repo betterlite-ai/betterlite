@@ -148,6 +148,38 @@ async fn studio_wire_transport() {
 }
 
 #[test]
+fn explicit_content_type_survives_authentication_headers() {
+    let config = FileSearch {
+        settings: Settings::default(),
+        local: LocalTimeContext {
+            zone: TimeZone::UTC,
+        },
+    };
+    let mut caller = Headers::new();
+    caller.insert(
+        "content-type".to_owned(),
+        SecretString::from("application/vnd.custom+json"),
+    );
+    let headers = config.headers(
+        caller,
+        Some(SecretString::from("key")),
+        Some("gemini/custom".to_owned()),
+    );
+    assert_eq!(
+        headers
+            .get("content-type")
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("application/vnd.custom+json")
+    );
+    assert_eq!(
+        headers
+            .get("x-goog-api-key")
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("key")
+    );
+}
+
+#[test]
 fn rejects_studio_path_override() {
     let config = FileSearch {
         settings: Settings::default(),

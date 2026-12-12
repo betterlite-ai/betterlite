@@ -32,7 +32,7 @@ use betterlite_vertex::studio_file_search::request::{
 };
 use betterlite_vertex::studio_identity::API_VERSION;
 use http::Response;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 mod tests;
@@ -70,17 +70,16 @@ fn options(fields: &Params) -> Result<Options, SearchError> {
 impl FileSearch {
     fn headers(
         &self,
-        mut headers: Headers,
+        headers: Headers,
         api_key: Option<SecretString>,
         model: Option<String>,
     ) -> Headers {
+        let caller: BTreeMap<String, String> = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect();
         let credentials = RequestParams { api_key, model };
-        headers.extend(validate_environment(
-            &BTreeMap::new(),
-            Some(&credentials),
-            &self.settings,
-        ));
-        headers
+        validate_environment(&caller, Some(&credentials), &self.settings)
     }
 }
 
