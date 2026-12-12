@@ -26,7 +26,7 @@ use super::identity::{
     use_role_from_sso_response,
 };
 use super::insert::SsoInsertError;
-use super::membership::add_missing_team_member;
+use super::membership::{add_missing_team_member, add_user_to_sso_teams};
 use super::service::{SsoSync, SsoUserLookup};
 use super::values::{SsoValuesError, apply_user_info_values, insert_values};
 use support::{
@@ -92,6 +92,13 @@ async fn lookup_impl_reads_the_cached_user() {
     let lookup = support::user_lookup(Some(row("sso-1")));
     let found = SsoUserLookup::find_user(&lookup, Some("sso-1"), None).await;
     assert_eq!(found.expect("the cached user").user_id, "sso-1");
+}
+
+#[tokio::test]
+async fn lookup_impl_treats_a_missing_database_as_no_user() {
+    let lookup = support::user_lookup(None);
+    let found = SsoUserLookup::find_user(&lookup, Some("sso-1"), None).await;
+    assert!(found.is_none());
 }
 
 #[tokio::test]
@@ -201,6 +208,49 @@ async fn update_failure_keeps_the_stored_user() {
     )
     .await;
     assert!(found.user.is_some());
+    assert_eq!(*effects.generate_calls.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn insert_failure_keeps_the_values_and_skips_membership() {
+    let settings = Settings {
+        default_internal_user_params: Some(params(vec![(
+            "models",
+            JsonData::String("gpt-4o".to_owned()),
+        )])),
+        max_internal_user_budget: None,
+        internal_user_budget_duration: None,
+        proxy_admin_id: None,
+    };
+    let lookup = FakeLookup::default();
+    let writes = FakeWrites::default();
+    let cache = FakeCache::default();
+    let adder = FakeAdder::default();
+    let sync = SsoSync {
+        settings: &settings,
+        jwt: None,
+        lookup: &lookup,
+        writes: &writes,
+        cache: &cache,
+        team_adder: &adder,
+    };
+    let effects = TestRun::default();
+    let identity = openid(Some(UserRole::InternalUser), &["team-a"]);
+    let carried = values(Some("internal_user"), Some(decimal("5")));
+    let found = user_info(
+        &sync,
+        &effects,
+        SsoUserIdentity::Custom(&identity),
+        None,
+        Some(carried),
+    )
+    .await;
+    assert!(found.user.is_none());
+    let kept = found.values.expect("the values survive the failed insert");
+    assert_eq!(kept.user_role.as_deref(), Some("internal_user"));
+    assert_eq!(kept.max_budget, Some(decimal("5")));
+    assert!(writes.calls.lock().unwrap().is_empty());
+    assert!(adder.calls.lock().unwrap().is_empty());
     assert_eq!(*effects.generate_calls.lock().unwrap(), 0);
 }
 
@@ -438,6 +488,16 @@ fn apply_falls_back_to_db_role_then_viewer() {
     assert_eq!(viewer.user_role.as_deref(), Some("internal_user_viewer"));
     assert_eq!(viewer.user_id, "sso-1");
     assert!(apply_user_info_values(None, None).is_none());
+}
+
+#[tokio::test]
+async fn membership_ignores_plain_and_absent_users() {
+    let adder = FakeAdder::default();
+    let stored = row("sso-1");
+    let identity = openid(None, &["team-a"]);
+    add_user_to_sso_teams(&adder, SsoUserIdentity::Plain(&identity), Some(&stored)).await;
+    add_user_to_sso_teams(&adder, SsoUserIdentity::Custom(&identity), None).await;
+    assert!(adder.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
