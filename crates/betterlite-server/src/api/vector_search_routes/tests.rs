@@ -680,7 +680,7 @@ fn registered_credential_snapshot() {
     );
     assert_eq!(
         params.get("max_num_results"),
-        Some(&Json::Number(serde_json::Number::from(3)))
+        Some(&Json::Number(serde_json::Number::from(3_i32)))
     );
     assert!(
         stores
