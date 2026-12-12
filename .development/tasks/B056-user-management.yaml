@@ -49,6 +49,13 @@ description: >-
   B1100 registers routes/user_management.rs as a stub, so fill only crates/betterlite-server/src/routes/user_management.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/tests.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs"
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/routes/embeddings/tests.rs"
+    - "crates/betterlite-server/src/auth/jwt_permissions/tests.rs"
+    - "crates/betterlite-server/src/auth/auth_route_policy/tests.rs"
+    - "crates/betterlite-server/src/routes/team_member_writes.rs"
     - crates/betterlite-server-management/src/user_management.rs
     - crates/betterlite-server-management/src/user_management/**
     - crates/betterlite-server/Cargo.toml

@@ -6,6 +6,7 @@ use self::ports::Ports;
 use crate::prompt_cache_routes::fixtures::{Mode, routes as prompt_cache_routes};
 
 use super::{ParentRoutes, SettingsState};
+use crate::cyberark_config_routes::tests::fixtures::Fixture as CyberArkFixture;
 use crate::search_settings_routes::state::SearchState;
 use crate::vault_config_routes::tests::fixtures::Fixture as VaultFixture;
 use crate::{
@@ -44,13 +45,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     let (allowed_ips, sso) = access(&ports);
     SettingsState {
         prompt_cache: prompt_cache_routes(Mode::Ready),
-        parent: ParentRoutes {
-            estimates: Router::new().route("/cost/estimate", post(|| async { "estimates" })),
-            compliance: Router::new()
-                .route("/compliance/gdpr", post(|| async { "compliance" }))
-                .route("/compliance/eu-ai-act", post(|| async { "compliance" })),
-            releases: Router::new().route("/get/latest_release_info", get(|| async { "releases" })),
-        },
+        parent: parent_routes(),
         cost: Arc::<Ports>::clone(&ports),
         coordination: CoordinationRedisRoutesState {
             settings: Arc::<Ports>::clone(&ports),
@@ -78,6 +73,17 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(10))),
         banner,
         vault: VaultFixture::new().state,
+        cyberark: CyberArkFixture::new().state,
+    }
+}
+
+fn parent_routes() -> ParentRoutes {
+    ParentRoutes {
+        estimates: Router::new().route("/cost/estimate", post(|| async { "estimates" })),
+        compliance: Router::new()
+            .route("/compliance/gdpr", post(|| async { "compliance" }))
+            .route("/compliance/eu-ai-act", post(|| async { "compliance" })),
+        releases: Router::new().route("/get/latest_release_info", get(|| async { "releases" })),
     }
 }
 
