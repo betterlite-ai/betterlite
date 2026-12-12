@@ -170,3 +170,23 @@ fn rejects_missing_header_references() {
     assert!(error.to_string().contains("headers"));
     assert!(error.to_string().contains("MISSING"));
 }
+
+#[rstest]
+#[case::polling(
+    "responses:\n    background_mode:\n      polling_via_cache: all\n      unsupported: true",
+    "litellm_settings.responses.?.background_mode.?.unsupported"
+)]
+#[case::catalog(
+    "anthropic_capability_catalog_unrelated_key: 1",
+    "litellm_settings.anthropic_capability_catalog_unrelated_key"
+)]
+fn shared_settings_keep_other_sections_unknown_paths(#[case] sibling: &str, #[case] path: &str) {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let source =
+        format!("model_list: []\nlitellm_settings:\n  ovhcloud_key: test-key\n  {sibling}\n");
+    assert!(
+        matches!(loader.load(&source), Err(ConfigError::Unsupported { paths }) if paths == [path])
+    );
+}
