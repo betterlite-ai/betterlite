@@ -98,7 +98,10 @@ where
         .transpose()
 }
 
-fn environment<L: EnvironmentLookup>(lookup: &L) -> BTreeMap<String, SecretString> {
+fn environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
+where
+    L: EnvironmentLookup,
+{
     let prefixes = [
         "MARITALK",
         "OVHCLOUD",

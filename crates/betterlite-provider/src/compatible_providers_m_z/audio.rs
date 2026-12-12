@@ -52,12 +52,15 @@ pub enum AudioError {
     Url(#[from] url::ParseError),
 }
 
-pub async fn transcribe<Transport: TranscriptionTransport>(
+pub async fn transcribe<Transport>(
     tag: Tag,
     deployment: &Deployment,
     call: &AudioCall<'_>,
     transport: &Transport,
-) -> Result<(TranscriptionReply, Object), AudioError> {
+) -> Result<(TranscriptionReply, Object), AudioError>
+where
+    Transport: TranscriptionTransport,
+{
     let (url, auth, parts) = form(tag, deployment, call)?;
     let request = OutboundRequest {
         method: Method::POST,
@@ -153,13 +156,16 @@ pub fn select(model: &str, catalog: &ModelCatalog) -> Option<Tag> {
     select_transcription_config(bare, provider, catalog, catalog)
 }
 
-pub async fn dispatch<Transport: TranscriptionTransport>(
+pub async fn dispatch<Transport>(
     tag: Tag,
     deployment: &Deployment,
     data: &JsonObject,
     file: &ProcessedAudioFile,
     transport: &Transport,
-) -> Result<TranscriptionAnswer, Box<ProxyException>> {
+) -> Result<TranscriptionAnswer, Box<ProxyException>>
+where
+    Transport: TranscriptionTransport,
+{
     let call = AudioCall {
         file,
         params: convert(data).map_err(|error| exception(&AudioError::Operation(error)))?,
