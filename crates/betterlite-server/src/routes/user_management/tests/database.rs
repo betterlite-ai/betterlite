@@ -3,6 +3,7 @@
 use super::assembly;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
@@ -60,6 +61,7 @@ impl Database {
         .unwrap();
         let state = state_for(&config);
         let tasks = TaskTracker::new();
+        AuditSinkSlot::install(&state, &tasks).await;
         let router = assembly::creation_test_router(&state)
             .await
             .unwrap()
