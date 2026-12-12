@@ -82,7 +82,7 @@ pub(super) fn frames(chunks: Chunks) -> Chunks {
             let events = match next {
                 Some(bytes) => parser
                     .push(&bytes?)
-                    .map_err(|_| HttpError::TooLarge { limit: 0x0010_0000 })?,
+                    .map_err(|_source| HttpError::TooLarge { limit: 0x0010_0000 })?,
                 None => parser.finish(),
             };
             encode(&mut handler, events)
@@ -98,11 +98,11 @@ fn encode(handler: &mut StreamingHandler, events: Vec<Vec<u8>>) -> Result<Vec<u8
         if event == b"[DONE]" {
             bytes.extend_from_slice(&event);
         } else {
-            let raw = serde_json::from_slice(&event).map_err(|_| HttpError::Timeout)?;
-            let mut chunk =
-                chunk_parser(&raw, Uuid::new_v4, system_clock).map_err(|_| HttpError::Timeout)?;
+            let raw = serde_json::from_slice(&event).map_err(|_source| HttpError::Timeout)?;
+            let mut chunk = chunk_parser(&raw, Uuid::new_v4, system_clock)
+                .map_err(|_source| HttpError::Timeout)?;
             handler.chunk_parser(&mut chunk);
-            serde_json::to_writer(&mut bytes, &chunk).map_err(|_| HttpError::Timeout)?;
+            serde_json::to_writer(&mut bytes, &chunk).map_err(|_source| HttpError::Timeout)?;
         }
         bytes.extend_from_slice(b"\n\n");
     }

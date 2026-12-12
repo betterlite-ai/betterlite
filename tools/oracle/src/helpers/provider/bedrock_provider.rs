@@ -46,7 +46,7 @@ impl Helper for Op {
         }
         let extra = result.route == BedrockRoute::Converse;
         Ok(json!({
-            "model":result.model,"shared":result.shared_session,"config":result.explicit_config,
+            "model":result.model,"shared":result.shared_session.0,"config":result.explicit_config.0,
             "extra":extra,"headers":!extra && !result.headers.is_empty(),"base":result.api_base,
             "access":settings.access_key_id.as_ref().map(ExposeSecret::expose_secret),
             "secret":settings.secret_access_key.as_ref().map(ExposeSecret::expose_secret),

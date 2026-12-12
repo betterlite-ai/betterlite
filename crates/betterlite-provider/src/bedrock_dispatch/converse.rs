@@ -32,7 +32,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_prompts::arguments::json::Object;
 use futures_util::FutureExt as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
@@ -50,12 +50,12 @@ impl CredentialSource for Identity<'_> {
 // B610 keeps its CallPlan private. Retain the signed wire at the signing boundary for B010's send.
 struct Gateway<'runtime> {
     client: &'runtime ProxiedClient,
-    signed: OnceLock<AwsSignedRequest>,
+    signed: Mutex<Option<AwsSignedRequest>>,
 }
 impl ConverseSigner for Gateway<'_> {
     fn sign(&self, request: RequestHeaders<'_>) -> Result<AwsSignedRequest, SigningError> {
         let signed = request_headers(request)?;
-        self.signed.get_or_init(|| AwsSignedRequest {
+        *self.signed.lock().unwrap_or_else(PoisonError::into_inner) = Some(AwsSignedRequest {
             method: signed.method.clone(),
             url: signed.url.clone(),
             headers: signed.headers.clone(),
@@ -122,10 +122,8 @@ pub(super) async fn prepare<'env>(
 ) -> Result<AwsSignedRequest, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
-    let endpoints = &runtime.endpoints;
-    let now = SystemTime::now();
-    let gateway = Gateway { client: &runtime.remote.client, signed: OnceLock::new() };
-    let betas = shared.beta.matrix().await;
+    let endpoints = &runtime.endpoints; let now = SystemTime::now();
+    let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
         credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(UuidV4),
@@ -133,18 +131,17 @@ pub(super) async fn prepare<'env>(
         redactor: &shared.redactor, betas: &betas, now,
     };
     let call = input.call;
-    let model = &call.model;
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let mut params = Object::new();
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut request = ConverseCall {
-        model, messages: &convert::<_, Vec<_>>(&input.chat.request.messages)?,
+        model: &call.model, messages: &convert::<_, Vec<_>>(&input.chat.request.messages)?,
         optional_params: call.optional.clone(), litellm_params: params,
         extra_headers: Some(&headers),
         api_base: call.api_base.as_deref(), api_key: call.api_key.as_ref(), timeout: None,
         acompletion: true, control: input.chat.control, skip_pre_call_logging: false, settings, now,
         model_response: ModelResponse {
-            id: (shared.new_id)(), created: system_clock(), model: model.clone(),
+            id: (shared.new_id)(), created: system_clock(), model: call.model.clone(),
             object: "chat.completion".to_owned(), system_fingerprint: None, choices: Vec::new(),
             usage: None, service_tier: None, trace: None,
         },
@@ -159,5 +156,5 @@ pub(super) async fn prepare<'env>(
         media: ConverseMedia { remote: &runtime.remote, new_id: &shared.new_id },
     };
     converse_call(&mut request, &deps, assembly).await.map_err(rejected)?;
-    gateway.signed.into_inner().ok_or_else(unavailable)
+    gateway.signed.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or_else(unavailable)
 }

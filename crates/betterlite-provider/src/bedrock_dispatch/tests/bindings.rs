@@ -104,7 +104,7 @@ fn filtered_params() {
     };
     let call = &inner.completion;
     assert_eq!(call.route, BedrockRoute::Converse);
-    assert_eq!(call.headers.get("x-merge").unwrap(), "new");
+    assert_eq!(call.headers.get("x-merge").map(String::as_str), Some("new"));
     assert!(call.prompts.contains_key("name"));
     assert!(call.optional.contains_key("top_k"));
     assert!(!call.optional.contains_key("aws_access_key_id"));

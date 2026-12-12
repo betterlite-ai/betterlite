@@ -89,14 +89,10 @@ pub(super) async fn request(
             body: serde_json::to_vec(&payload.data).map_err(rejected)?,
         });
     }
-    let service = if platform {
-        ServiceName::AwsExternalAnthropic
-    } else {
-        ServiceName::Bedrock
-    };
     #[rustfmt::skip]
     let request = ServiceRequest {
-        service, headers: &pairs(&payload.headers), optional_params: &BTreeMap::new(),
+        service: if platform { ServiceName::AwsExternalAnthropic } else { ServiceName::Bedrock },
+        headers: &pairs(&payload.headers), optional_params: &BTreeMap::new(),
         request_data: &payload.data, api_base: &url, model: Some(&call.model),
         api_key: call.api_key.as_ref(), configured_bearer: settings.bearer_token.as_ref(), region_inputs, now: SystemTime::now(),
     };
@@ -166,7 +162,7 @@ fn destination(
     let api_base = call.api_base.as_deref();
     let model = &call.model;
     let optional_params = &Params::new();
-    let stream = call.stream;
+    let stream = call.stream.0;
     let environment = InvokeEnvironment {
         region_name: regions.environment_region_name,
         region: regions.environment_region,

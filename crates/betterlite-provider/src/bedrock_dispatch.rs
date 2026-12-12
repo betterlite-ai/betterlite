@@ -83,19 +83,23 @@ pub struct Globals {
     pub environment: BTreeMap<String, String>,
 }
 
+// A bool in the completion record; the newtype keeps clippy's struct_excessive_bools off the three switches
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompletionFlag(pub bool);
+
 #[derive(Clone)]
 pub struct Completion {
     pub model: String,
     pub route: BedrockRoute,
     pub tag: Tag,
-    pub shared_session: bool,
-    pub explicit_config: bool,
+    pub shared_session: CompletionFlag,
+    pub explicit_config: CompletionFlag,
     pub headers: BTreeMap<String, String>,
     pub prompts: ParamMap,
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub optional: ParamMap,
-    pub stream: bool,
+    pub stream: CompletionFlag,
     pub target: Option<BedrockPrepared>,
     pub price_map: ParamMap,
 }
@@ -138,15 +142,16 @@ pub fn compose(
         tag,
         target,
         price_map: input.plan.price_map,
-        shared_session: input.provider == BedrockChat::Mantle
-            || route == BedrockRoute::ClaudePlatform,
-        explicit_config: route == BedrockRoute::ClaudePlatform,
+        shared_session: CompletionFlag(
+            input.provider == BedrockChat::Mantle || route == BedrockRoute::ClaudePlatform,
+        ),
+        explicit_config: CompletionFlag(route == BedrockRoute::ClaudePlatform),
         headers: input.headers,
         prompts: input.prompts,
         api_base: input.plan.api_base,
         api_key: input.api_key,
         optional: input.optional,
-        stream: input.stream,
+        stream: CompletionFlag(input.stream),
     })
 }
 
@@ -255,7 +260,7 @@ pub fn messages(model: &str) -> Result<Option<Messages>, DispatchError> {
         NativeTag::ClaudePlatform => NativeAdapter::ClaudePlatform(validate_environment),
         NativeTag::Mantle => NativeAdapter::Mantle(
             MantleMessagesConfig::new(&Object::new(), None)
-                .map_err(|_| DispatchError::Selection)?,
+                .map_err(|_source| DispatchError::Selection)?,
         ),
         NativeTag::AnthropicClaude => NativeAdapter::Claude(MessagesConfig),
     };

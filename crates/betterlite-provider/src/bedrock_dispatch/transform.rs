@@ -38,6 +38,7 @@ use chrono::Utc;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 
 pub(super) type Environment<'call> = CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>;
 pub(crate) struct Inputs<'call> {
@@ -58,18 +59,18 @@ pub(crate) struct Body {
 
 impl ModelInfoLookup for AnthropicRuntime {
     type Error = ModelRecordError;
-    async fn bedrock_model_info(&self, model: &str) -> Result<ModelInfo, Self::Error> {
+    fn bedrock_model_info(
+        &self,
+        model: &str,
+    ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
         let entry = self
             .map
             .entries
             .get(model)
-            .or_else(|| self.map.entries.get(&format!("bedrock/{model}")));
-        match entry {
-            Some(raw) => ModelInfo::parse(raw),
-            None => Ok(ModelInfo {
-                fields: IndexMap::new(),
-            }),
-        }
+            .or_else(|| self.map.entries.get(&format!("bedrock/{model}")))
+            .map(Box::as_ref);
+        let empty = IndexMap::new();
+        ready(entry.map_or(Ok(ModelInfo { fields: empty }), ModelInfo::parse))
     }
 }
 

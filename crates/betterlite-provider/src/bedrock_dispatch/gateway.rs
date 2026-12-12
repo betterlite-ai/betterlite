@@ -118,7 +118,7 @@ impl Adapter for BedrockChat {
         };
         let signed = wire::request(shared, &inputs).await?;
         let request = wire::http(signed, deployment.timeout)?;
-        request.send(client, inner.completion.stream).await
+        request.send(client, inner.completion.stream.0).await
     }
 
     fn decode(
@@ -241,13 +241,10 @@ fn configure(
         session_region: endpoints.session_region.clone(),
         aws_bedrock_runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.clone(),
     };
-    input.plan.aws_region_name = runtime
-        .settings
-        .deployments
-        .get(index)
-        .ok_or_else(unavailable)?
-        .region_name
-        .clone();
+    let deployments = &runtime.settings.deployments;
+    let deployment = deployments.get(index).ok_or_else(unavailable)?;
+    let region = &mut input.plan.aws_region_name;
+    region.clone_from(&deployment.region_name);
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }

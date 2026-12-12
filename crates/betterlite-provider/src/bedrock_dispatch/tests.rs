@@ -72,8 +72,8 @@ fn invoke() {
     let direct = compose(call("invoke/foo"), &globals, &catalog()).unwrap();
     assert_eq!(direct.model, "invoke/foo");
     assert!(direct.prompts.is_empty());
-    assert!(!direct.shared_session);
-    assert!(!direct.explicit_config);
+    assert!(!direct.shared_session.0);
+    assert!(!direct.explicit_config.0);
     let nested = compose(
         call("converse_like/x/converse_like/y"),
         &globals,
@@ -81,8 +81,8 @@ fn invoke() {
     )
     .unwrap();
     assert_eq!(nested.model, "x/y");
-    assert!(!nested.shared_session);
-    assert!(!nested.explicit_config);
+    assert!(!nested.shared_session.0);
+    assert!(!nested.explicit_config.0);
 }
 fn runtime() {
     let direct = call("openai/openai.gpt-oss-20b");
@@ -132,7 +132,7 @@ fn mantle() {
     let out = compose(input.clone(), &globals, &catalog()).unwrap();
     assert_eq!(out.api_base, globals.api_base);
     assert_eq!(out.headers, globals.headers);
-    assert!(out.shared_session);
+    assert!(out.shared_session.0);
     assert_eq!(out.api_key.unwrap().expose_secret(), "global");
     input.plan.api_base = Some("explicit".to_owned());
     input
@@ -185,7 +185,7 @@ fn agent() {
         "no Bedrock route is installed for 'agent'"
     );
     let out = compose(call("claude_platform/test"), &globals, &catalog()).unwrap();
-    assert!(out.explicit_config && out.shared_session);
+    assert!(out.explicit_config.0 && out.shared_session.0);
     assert_eq!(out.model, "test");
     assert_eq!(out.tag, Tag::ClaudePlatform);
 }
