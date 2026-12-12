@@ -125,16 +125,22 @@ async fn failed_redis_write_is_a_server_error() {
     // past maxmemory SET fails with OOM while GET works, and the cache swallows the failed SET as None
     let client = Client::open(server.as_ref()).unwrap();
     let mut connection = client.get_multiplexed_async_connection().await.unwrap();
-    for (name, value) in [("maxmemory-policy", "noeviction"), ("maxmemory", "1")] {
-        let reply: String = cmd("CONFIG")
-            .arg("SET")
-            .arg(name)
-            .arg(value)
-            .query_async(&mut connection)
-            .await
-            .unwrap();
-        assert_eq!(reply, "OK");
-    }
+    let policy: String = cmd("CONFIG")
+        .arg("SET")
+        .arg("maxmemory-policy")
+        .arg("noeviction")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(policy, "OK");
+    let memory: String = cmd("CONFIG")
+        .arg("SET")
+        .arg("maxmemory")
+        .arg("1")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(memory, "OK");
     assert!(matches!(
         shared.write(&key, "{}".to_owned(), 600).await,
         Err(LoginError::Unavailable)
