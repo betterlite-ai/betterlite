@@ -103,18 +103,6 @@ fn request_case(
     Ok(json!({"body": body, "call": state, "delegated": delegated_state}))
 }
 
-macro_rules! transform_sources {
-    ($fixture:expr, $environment:expr, $catalogs:expr, $deps:expr) => {
-        TransformSources {
-            environment: $environment,
-            catalogs: $catalogs,
-            prompts: $deps,
-            matrix: &$fixture.matrix,
-            lookup: &$fixture.lookup,
-            packaged: $fixture.packaged.as_ref(),
-        }
-    };
-}
 async fn assemble(
     fixture: &Fixture,
     media: &RemoteImage<Refusing>,
@@ -129,7 +117,6 @@ async fn assemble(
     let mut environment = fixture.capability_environment(&resolution, &mut keys, &dynamic);
     let option_defaults = OptionDefaults::default();
     let claude = claude_request(fixture, &option_defaults);
-    let sources = transform_sources!(fixture, &mut environment, &catalogs, deps);
     let chat_messages: Vec<ChatMessage> = Vec::new();
     let chat_options = Object::new();
     let chat_environment = BTreeMap::<String, String>::new();
@@ -138,7 +125,14 @@ async fn assemble(
     let model_cost = ParamMap::new();
     let mut families = Families {
         claude: &claude,
-        sources,
+        sources: TransformSources {
+            environment: &mut environment,
+            catalogs: &catalogs,
+            prompts: deps,
+            matrix: &fixture.matrix,
+            lookup: &fixture.lookup,
+            packaged: fixture.packaged.as_ref(),
+        },
         nova_settings: ConverseSettings {
             global_drop: false,
             messages: ConverseMessageSettings {

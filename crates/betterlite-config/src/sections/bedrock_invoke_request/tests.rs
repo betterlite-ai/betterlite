@@ -213,3 +213,44 @@ fn rejects_unrelated_keys() {
         .unwrap_err();
     assert!(matches!(error, ConfigError::Unsupported { .. }));
 }
+
+#[rstest]
+#[case::temperature("temperature", "true")]
+#[case::max_tokens("max_tokens", "true")]
+#[case::presence_penalty("presence_penalty", "[0.5]")]
+#[case::frequency_penalty("frequency_penalty", "[0.25]")]
+#[case::seed_flag("seed", "true")]
+#[case::seed_fraction("seed", "1.5")]
+#[case::templates("custom_prompt_dict", "[]")]
+fn rejects_malformed_deployment_values(#[case] key: &str, #[case] value: &str) {
+    let source = format!(
+        "model_list:
+- model_name: first
+  litellm_params: {{model: bedrock/unit}}
+- model_name: second
+  litellm_params: {{model: bedrock/unit, {key}: {value}}}
+"
+    );
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let error = loader.load(&source).unwrap_err();
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected an invalid scalar for {key}, got {error:?}");
+    };
+    assert_eq!(path, format!("model_list.1.litellm_params.{key}"));
+}
+
+#[test]
+fn malformed_global_documents_name_the_setting() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let error = loader
+        .load("litellm_settings: {documents: {text: invalid}}")
+        .unwrap_err();
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected an invalid documents list, got {error:?}");
+    };
+    assert_eq!(path, "litellm_settings.documents");
+}

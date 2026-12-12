@@ -1,6 +1,6 @@
 #![allow(clippy::min_ident_chars, reason = "p and k are Cohere field names")]
 use crate::loader::{ConfigError, EnvironmentLookup};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::collections::BTreeMap;
@@ -35,6 +35,8 @@ pub struct Values {
 enum Input<T> {
     Text(String),
     Value(T),
+    // Conversion knows the deployment index and can report the full field path.
+    Invalid(IgnoredAny),
 }
 
 macro_rules! fields {
@@ -100,6 +102,10 @@ where
     match input {
         None => Ok(None),
         Some(Input::Value(inline)) => Ok(Some(inline)),
+        Some(Input::Invalid(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        }),
         Some(Input::Text(text)) => {
             let Some(name) = text.strip_prefix("os.environ/") else {
                 return parse_value(&text, path);
