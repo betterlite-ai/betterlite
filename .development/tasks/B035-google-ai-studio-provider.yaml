@@ -105,5 +105,5 @@ out_of_scope:
 pitfalls:
   - GOOGLE_API_KEY can authenticate chat while image generation still requires its separate explicit or GEMINI_API_KEY source.
   - A Studio embedding request must not inherit Vertex project options merely because both implementations share a crate.
-budget: {max_changed_lines: 2250, max_new_expects: 0}
+budget: {max_changed_lines: 2500, max_new_expects: 0}
 review_level: security
