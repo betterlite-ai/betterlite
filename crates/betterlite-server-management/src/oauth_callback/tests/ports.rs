@@ -85,12 +85,12 @@ pub(super) fn database(config: &Config, env: &BTreeMap<String, String>) -> Datab
 impl Dashboard for Database {
     type Effects = Self;
     type Enroller = Self;
-    fn browser<'login>(
+    fn prepare<'login>(
         &'login self,
         config: &'login Config,
         bridge: &'login SsoIdentityBridgeSettings,
-    ) -> BrowserSession<'login, Self> {
-        BrowserSession {
+    ) -> (BrowserSession<'login, Self>, CreateRun<'login, Self>) {
+        let session = BrowserSession {
             config,
             bridge,
             policy: &self.policy,
@@ -107,11 +107,8 @@ impl Dashboard for Database {
             experimental: self,
             enroller: self,
             assertions: &self.assertions,
-        }
-    }
-    fn create_run<'login>(&'login self, config: &'login Config) -> CreateRun<'login, Self> {
-        let now = DateTime::<Utc>::UNIX_EPOCH;
-        CreateRun {
+        };
+        let run = CreateRun {
             effects: self,
             duplicates: None,
             team_rows: self,
@@ -125,13 +122,14 @@ impl Dashboard for Database {
                 teams: &config.sections.default_user_teams,
                 reset: &config.sections.budget_reset,
                 clocks: ResetClocks {
-                    reset_now: now,
-                    calendar_now: now,
+                    reset_now: DateTime::<Utc>::UNIX_EPOCH,
+                    calendar_now: DateTime::<Utc>::UNIX_EPOCH,
                     calendar_timezone: None,
                 },
                 zones: &self.zones,
             },
-        }
+        };
+        (session, run)
     }
 }
 

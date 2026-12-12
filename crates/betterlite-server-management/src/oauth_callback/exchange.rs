@@ -43,7 +43,26 @@ where
     let identity = match provider {
         LoginProvider::Google => google(&backend.login, context).await?,
         LoginProvider::Microsoft => microsoft_login(backend, context, &mut microsoft).await?,
-        LoginProvider::Generic => return generic(backend, context, groups).await,
+        LoginProvider::Generic => {
+            let config = context.generic_config(backend, groups)?;
+            let callback = GenericSsoCallback {
+                url: &context.url,
+                sso_state_cookie: context.state_cookie.as_deref(),
+            };
+            let caches = PkceCaches {
+                redis: backend.redis.as_ref(),
+                user: &backend.user,
+            };
+            let result = get_generic_sso_response(
+                &backend.login.transport,
+                &callback,
+                &config,
+                &backend.rows,
+                &caches,
+            )
+            .await?;
+            return Ok(Verified::from(result));
+        }
     };
     Ok(Verified {
         identity,
@@ -121,48 +140,29 @@ where
     }
 }
 
-async fn generic<Rows, Redis, User>(
-    backend: &Backend<Rows, Redis, User>,
-    context: &Context,
-    groups: Option<&JwtHandler>,
-) -> Result<Verified, CallbackError>
-where
-    Rows: SsoSettingsRows,
-    Redis: VerifierCache,
-    User: VerifierCache,
-{
-    let settings = &backend.login.settings;
-    let config = GenericSsoConfig {
-        client_id: settings
+impl Context {
+    fn generic_config<'login, Rows, Redis, User>(
+        &'login self,
+        backend: &'login Backend<Rows, Redis, User>,
+        groups: Option<&'login JwtHandler>,
+    ) -> Result<GenericSsoConfig<'login>, CallbackError> {
+        let settings = &backend.login.settings;
+        let client_id = settings
             .providers
             .generic_client_id
             .as_deref()
-            .ok_or(CallbackError::NoIdentity)?,
-        sources: &settings.mappings,
-        pkce: &settings.pkce,
-        redirect_url: &context.redirect,
-        callback_settings: &backend.callback_settings,
-        jwt_handler: &backend.jwt,
-        sso_jwt_handler: groups,
-        attributes: &backend.attributes,
-    };
-    let callback = GenericSsoCallback {
-        url: &context.url,
-        sso_state_cookie: context.state_cookie.as_deref(),
-    };
-    let caches = PkceCaches {
-        redis: backend.redis.as_ref(),
-        user: &backend.user,
-    };
-    let result = get_generic_sso_response(
-        &backend.login.transport,
-        &callback,
-        &config,
-        &backend.rows,
-        &caches,
-    )
-    .await?;
-    Ok(Verified::from(result))
+            .ok_or(CallbackError::NoIdentity)?;
+        Ok(GenericSsoConfig {
+            client_id,
+            sources: &settings.mappings,
+            pkce: &settings.pkce,
+            redirect_url: &self.redirect,
+            callback_settings: &backend.callback_settings,
+            jwt_handler: &backend.jwt,
+            sso_jwt_handler: groups,
+            attributes: &backend.attributes,
+        })
+    }
 }
 
 impl From<SsoExchangeResult> for Verified {

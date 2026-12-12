@@ -37,13 +37,14 @@ pub trait Dashboard: Send + Sync {
     type Effects: CreateEffects;
     type Enroller: InteractiveEnroller + Sync;
 
-    fn browser<'login>(
+    fn prepare<'login>(
         &'login self,
         config: &'login Config,
         bridge: &'login SsoIdentityBridgeSettings,
-    ) -> BrowserSession<'login, Self::Enroller>;
-    fn create_run<'login>(&'login self, config: &'login Config)
-    -> CreateRun<'login, Self::Effects>;
+    ) -> (
+        BrowserSession<'login, Self::Enroller>,
+        CreateRun<'login, Self::Effects>,
+    );
 }
 
 pub struct Services<Rows, Redis, User, Sessions> {
@@ -135,8 +136,7 @@ where
         provider: LoginProvider,
     ) -> Result<Response, CallbackError> {
         let settings = &self.providers.login.settings;
-        let browser = self.dashboard.browser(&self.config, &settings.providers);
-        let run = self.dashboard.create_run(&self.config);
+        let (browser, run) = self.dashboard.prepare(&self.config, &settings.providers);
         let input = Callback {
             result: match provider {
                 LoginProvider::Google => ProviderResult::Plain(&verified.identity),
