@@ -61,10 +61,10 @@ pub(super) fn malformed<E: Cause + Send + Sync + 'static>(error: E) -> Operation
         source: serde_json::Error::io(Error::other(Invalid(error))),
     }
 }
-pub(super) fn classified<E>(status: Option<u16>, error: E) -> OperationError
-where
-    E: Cause + Send + Sync + 'static,
-{
+pub(super) fn classified<E: Cause + Send + Sync + 'static>(
+    status: Option<u16>,
+    error: E,
+) -> OperationError {
     match status {
         Some(401) => OperationError::MissingApiKey,
         Some(408) => OperationError::Timeout,
