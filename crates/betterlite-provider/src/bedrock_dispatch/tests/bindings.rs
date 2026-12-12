@@ -88,11 +88,13 @@ fn filtered_params() {
     let source = br#"{
         "messages":[],"top_k":3,"custom_prompt_dict":{"name":{}},
         "aws_access_key_id":"untrusted","drop_params":true,"other":null,
-        "headers":{"x-merge":"old"},"extra_headers":{"x-merge":"new"}
+        "headers":{"x-merge":"old"}
     }"#;
     let inputs = deployment();
+    let mut request=ChatRequest::parse(source).unwrap();
+    request.passthrough.insert("extra_headers".to_owned(),serde_json::json!({"x-merge":"new"}));
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        request: ChatRequest::parse(source).unwrap(),
+        request,
         model: inputs.model.clone(),
         control: ControlOptions::default(),
     }));
@@ -261,7 +263,7 @@ async fn invoke_prompt() {
     let source = br#"{"messages":[{"role":"user","content":"hello"}],
         "custom_prompt_dict":{"ai21.j2":{"roles":{"user":{"pre_message":"[","post_message":"]"}}}}}"#;
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        request: ChatRequest::parse(source).unwrap(),
+        request,
         model: inputs.model.clone(),
         control: ControlOptions::default(),
     }));

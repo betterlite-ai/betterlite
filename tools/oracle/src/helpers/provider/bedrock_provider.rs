@@ -14,11 +14,22 @@ use std::collections::BTreeSet;
 
 pub(crate) struct Op;
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Provider {
+    Bedrock,
+    BedrockMantle,
+    AmazonNova,
+    Config,
+    Legacy,
+    Messages,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
     model: String,
-    provider: String,
+    provider: Provider,
     params: ParamMap,
     drops: Vec<String>,
 }
@@ -26,12 +37,12 @@ pub(crate) struct Input {
 impl Helper for Op {
     type Input = Input;
     fn run(input: &Self::Input) -> HelperResult {
-        if input.provider == "messages" {
+        if input.provider == Provider::Messages {
             let native = messages(&input.model).or_value_error()?;
             return Ok(json!(native.map(|binding| binding.tag.class_name())));
         }
         let mut settings = AwsSettings::default();
-        let mut client = (input.provider == "legacy").then_some(|| Ok(frozen()));
+        let mut client = (input.provider == Provider::Legacy).then_some(|| Ok(frozen()));
         if client.is_some() {
             settings.secret_access_key = Some(SecretString::from("prior"));
         }
@@ -41,7 +52,7 @@ impl Helper for Op {
             text_models: BTreeSet::new(),
         };
         let result = compose(request(input), &Globals::default(), &catalog).or_value_error()?;
-        if input.provider == "config" {
+        if input.provider == Provider::Config {
             return Ok(json!(result.tag.class_name()));
         }
         let extra = result.route == BedrockRoute::Converse;
@@ -68,10 +79,12 @@ fn request(input: &Input) -> Call {
     let mut call = Call::default();
     call.headers
         .insert("x-merged".to_owned(), "value".to_owned());
-    call.provider = match input.provider.as_str() {
-        "amazon_nova" => BedrockChat::Nova,
-        "bedrock_mantle" => BedrockChat::Mantle,
-        _ => BedrockChat::Runtime,
+    call.provider = match input.provider {
+        Provider::AmazonNova => BedrockChat::Nova,
+        Provider::BedrockMantle => BedrockChat::Mantle,
+        Provider::Config | Provider::Bedrock | Provider::Legacy | Provider::Messages => {
+            BedrockChat::Runtime
+        }
     };
     call.plan.model.clone_from(&input.model);
     call.plan.request_params.clone_from(&input.params);

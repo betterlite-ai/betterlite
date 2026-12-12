@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::Input;
+use super::{Input, Provider};
 use betterlite_oracle_runner::case::helper::parse_helper_case;
 use betterlite_oracle_runner::helpers::ORACLE_DIR;
 use std::fs;
@@ -22,5 +22,11 @@ fn helper_seeds_select_bedrock_provider() {
         );
         input.provider
     });
-    assert_eq!(providers, ["legacy", "messages"]);
+    assert_eq!(providers, [Provider::Legacy, Provider::Messages]);
+}
+
+#[test]
+fn rejects_unknown_provider() {
+    let unknown = r#"{"model":"test","provider":"bedrok","params":{},"drops":[]}"#;
+    assert!(serde_json::from_str::<Input>(unknown).is_err());
 }

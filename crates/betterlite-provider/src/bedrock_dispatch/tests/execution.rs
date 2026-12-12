@@ -43,7 +43,7 @@ model_list:
       aws_secret_access_key: secret-one
       aws_session_token: first-token
       aws_region_name: us-east-1
-  - model_name: second
+  - model_name: first
     litellm_params:
       model: bedrock/chat_completions/test
       aws_access_key_id: second-access
@@ -116,8 +116,9 @@ fn install(
 }
 
 pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
-    let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"extra_headers":{"x-test":"kept"},"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
-    let request = ChatRequest::parse(source).unwrap();
+    let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
+    let mut request = ChatRequest::parse(source).unwrap();
+    request.passthrough.insert("extra_headers".to_owned(),serde_json::json!({"x-test":"kept"}));
     let chat = Box::new(ChatOperation {
         request,
         model: inputs.model.clone(),
