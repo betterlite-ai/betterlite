@@ -1,9 +1,5 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::error::Error as StdError;
-use std::sync::Mutex;
+use std::{collections::BTreeMap, convert::Infallible, error::Error as StdError, sync::Mutex};
 
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_bedrock::aws_endpoints::provider::{
@@ -17,7 +13,6 @@ use betterlite_bedrock::invoke_request::error::{InvokeError, PreparationError};
 use betterlite_bedrock::invoke_request::families::{Defaults, Families};
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_config::sections::bedrock_legacy_models::families::{AnthropicValues, Resolved};
-use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_openai::chat::ChatMessage;
@@ -29,13 +24,13 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::bedrock_images::remote::RemoteImage;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::{Hub, builtin_entries};
-use chrono::{TimeZone as _, Utc};
+use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 
 use super::failure;
-use super::fixture::{Fixture, NoHfTransport, NoLookup};
+use super::fixture::Fixture;
 use super::input::{Classic, Request, Transform};
 use super::stubs::{NoFileBlocks, Refusing, RefusingFetcher, remote};
 
@@ -50,13 +45,11 @@ pub(super) fn transform_case(case: &Transform) -> HelperResult {
     };
     let classic = resolved(&case.classic);
     let mut cohere = CohereDefaults::default();
-    for values in &case.cohere_defaults {
-        cohere.update(values).map_err(failure)?;
-    }
-    let now = Utc
-        .with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
-        .single()
-        .ok_or_else(|| failure("the fixed clock is invalid"))?;
+    case.cohere_defaults
+        .iter()
+        .try_for_each(|values| cohere.update(values))
+        .map_err(failure)?;
+    let now = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).ok_or_else(|| failure("clock"))?;
     let defaults = Defaults {
         classic: &classic,
         cohere: &cohere,
@@ -67,16 +60,14 @@ pub(super) fn transform_case(case: &Transform) -> HelperResult {
         .enable_all()
         .build()
         .map_err(failure)?;
-    let mut results = Vec::with_capacity(case.requests.len());
-    for request in &case.requests {
-        results.push(request_case(
-            &runtime, &fixture, &media, &defaults, request,
-        )?);
-    }
+    let results = case
+        .requests
+        .iter()
+        .map(|request| request_case(&runtime, &fixture, &media, &defaults, request))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"requests": results}))
 }
 
-// Each request reports the body and the call state the family transform received and could mutate.
 fn request_case(
     runtime: &Runtime,
     fixture: &Fixture,
@@ -91,9 +82,17 @@ fn request_case(
         litellm_params: request.litellm_params.clone(),
         headers: request.headers.clone(),
     };
+    let blocks = NoFileBlocks;
+    let fetcher = RefusingFetcher;
+    let new_id: fn() -> String = || "generated".to_owned();
+    let deps = PromptDeps {
+        fetcher: &fetcher,
+        blocks: &blocks,
+        new_id: &new_id,
+    };
     let assembled = runtime
-        .block_on(assemble(fixture, media, defaults, &mut call))
-        .map_err(|error| invoke_failure(&error))?;
+        .block_on(assemble(fixture, media, defaults, &deps, &mut call))
+        .map_err(invoke_failure)?;
     let delegated = matches!(
         invoke_provider(&call.model),
         Some(Provider::Anthropic | Provider::Nova | Provider::Twelvelabs | Provider::Openai)
@@ -101,17 +100,14 @@ fn request_case(
     let state = serde_json::to_value(&call).map_err(failure)?;
     let body = serde_json::to_value(assembled).map_err(failure)?;
     let delegated_state = delegated.then(|| state.clone());
-    Ok(json!({
-        "body": body,
-        "call": state,
-        "delegated": delegated_state,
-    }))
+    Ok(json!({"body": body, "call": state, "delegated": delegated_state}))
 }
 
 async fn assemble(
     fixture: &Fixture,
     media: &RemoteImage<Refusing>,
     defaults: &Defaults<'_>,
+    deps: &FixtureDeps<'_>,
     call: &mut Call,
 ) -> Result<Object, InvokeError<Infallible>> {
     let mut keys = ModelCostKeys::default();
@@ -119,13 +115,9 @@ async fn assemble(
     let resolution = fixture.resolution();
     let catalogs = fixture.catalogs();
     let mut environment = fixture.capability_environment(&resolution, &mut keys, &dynamic);
-    let blocks = NoFileBlocks;
-    let fetcher = RefusingFetcher;
-    let new_id: fn() -> String = || "generated".to_owned();
-    let deps = prompt_deps(&fetcher, &blocks, &new_id);
     let option_defaults = OptionDefaults::default();
     let claude = claude_request(fixture, &option_defaults);
-    let sources = transform_sources(fixture, &mut environment, &catalogs, &deps);
+    let sources = transform_sources!(fixture, &mut environment, &catalogs, deps);
     let chat_messages: Vec<ChatMessage> = Vec::new();
     let chat_options = Object::new();
     let chat_environment = BTreeMap::<String, String>::new();
@@ -135,7 +127,14 @@ async fn assemble(
     let mut families = Families {
         claude: &claude,
         sources,
-        nova_settings: nova_settings(),
+        nova_settings: ConverseSettings {
+            global_drop: false,
+            messages: ConverseMessageSettings {
+                modify_params: false,
+                neutralize_orphans: false,
+            },
+            request_metadata: None,
+        },
         model_cost: &model_cost,
         remote: media,
         openai: &openai,
@@ -143,49 +142,20 @@ async fn assemble(
     families.transform_request(call, defaults).await
 }
 
-type FixtureSources<'context, 'environment> = TransformSources<
-    'context,
-    'environment,
-    NoDynamicMetadata,
-    NoHfTransport,
-    RefusingFetcher,
-    NoFileBlocks,
-    fn() -> String,
-    NoLookup,
->;
+type FixtureDeps<'deps> = PromptDeps<'deps, RefusingFetcher, NoFileBlocks, fn() -> String>;
 
-fn prompt_deps<'deps>(
-    fetcher: &'deps RefusingFetcher,
-    blocks: &'deps NoFileBlocks,
-    new_id: &'deps (fn() -> String),
-) -> PromptDeps<'deps, RefusingFetcher, NoFileBlocks, fn() -> String> {
-    PromptDeps {
-        fetcher,
-        blocks,
-        new_id,
-    }
+macro_rules! transform_sources {
+    ($fixture:expr, $environment:expr, $catalogs:expr, $deps:expr) => {
+        TransformSources {
+            environment: $environment,
+            catalogs: $catalogs,
+            prompts: $deps,
+            matrix: &$fixture.matrix,
+            lookup: &$fixture.lookup,
+            packaged: $fixture.packaged.as_ref(),
+        }
+    };
 }
-
-fn transform_sources<'context, 'environment>(
-    fixture: &'context Fixture,
-    environment: &'context mut CapabilityEnvironment<
-        'environment,
-        NoDynamicMetadata,
-        NoHfTransport,
-    >,
-    catalogs: &'context CatalogSources<'environment>,
-    deps: &'context PromptDeps<'context, RefusingFetcher, NoFileBlocks, fn() -> String>,
-) -> FixtureSources<'context, 'environment> {
-    TransformSources {
-        environment,
-        catalogs,
-        prompts: deps,
-        matrix: &fixture.matrix,
-        lookup: &fixture.lookup,
-        packaged: fixture.packaged.as_ref(),
-    }
-}
-
 fn claude_request<'request>(
     fixture: &'request Fixture,
     defaults: &'request OptionDefaults,
@@ -205,7 +175,6 @@ fn claude_request<'request>(
         global_drop_params: false,
     }
 }
-
 fn openai_content<'request>(
     messages: &'request [ChatMessage],
     options: &'request Object,
@@ -224,18 +193,6 @@ fn openai_content<'request>(
         downloads,
     }
 }
-
-fn nova_settings() -> ConverseSettings<'static> {
-    ConverseSettings {
-        global_drop: false,
-        messages: ConverseMessageSettings {
-            modify_params: false,
-            neutralize_orphans: false,
-        },
-        request_metadata: None,
-    }
-}
-
 fn resolved(classic: &Classic) -> Resolved {
     Resolved {
         ai21: classic.ai21.clone(),
@@ -247,7 +204,6 @@ fn resolved(classic: &Classic) -> Resolved {
     }
 }
 
-// The wire envelope keeps only the status of the unknown-provider BedrockError, as dispatch.py does.
 fn invoke_failure<Failure>(error: &InvokeError<Failure>) -> Box<HelperError>
 where
     Failure: StdError + Send + Sync + 'static,
