@@ -7,13 +7,13 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
-use super::{Failure, Memory, app, setup};
+use super::{Failure, Memory, app, failure, setup};
 use crate::onboarding_routes::input::decode_claim;
 
 #[rstest]
 fn replays_the_onboarding_claim_corpus(#[files("fuzz/corpus/onboarding_claim/*")] path: PathBuf) {
     let bytes = fs::read(&path).unwrap();
-    let result = decode_claim(&bytes);
+    let result = decode_claim(None, &bytes);
     match path.file_name().unwrap().to_str().unwrap() {
         "valid" => {
             let claim = result.unwrap();
@@ -36,17 +36,40 @@ fn replays_the_onboarding_claim_corpus(#[files("fuzz/corpus/onboarding_claim/*")
 }
 
 #[rstest]
-#[case::vendor("application/vnd.test+json; charset=utf-8", StatusCode::UNAUTHORIZED)]
-#[case::text("text/json", StatusCode::UNPROCESSABLE_ENTITY)]
-#[case::form("application/x-www-form-urlencoded", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::vendor(
+    Some("Application/Vnd.Test+JSON; charset=utf-8"),
+    StatusCode::UNAUTHORIZED
+)]
+#[case::text(Some("text/json"), StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::form(
+    Some("application/x-www-form-urlencoded"),
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::absent(None, StatusCode::UNAUTHORIZED)]
+#[case::empty(Some(""), StatusCode::UNAUTHORIZED)]
+#[case::malformed(Some("json"), StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::non_ascii(
+    Some("application/json; charset=\u{e9}"),
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
 #[tokio::test]
-async fn claim_content_type(#[case] media: &str, #[case] status: StatusCode) {
+async fn claim_content_type(#[case] media: Option<&str>, #[case] status: StatusCode) {
     let bytes = include_bytes!("../../../fuzz/corpus/onboarding_claim/valid");
-    let request = Request::post("/onboarding/claim_token")
-        .header(header::CONTENT_TYPE, media)
-        .body(Body::from(bytes.as_slice()))
-        .unwrap();
+    let mut builder = Request::post("/onboarding/claim_token");
+    if let Some(value) = media {
+        builder = builder.header(header::CONTENT_TYPE, value);
+    }
+    let request = builder.body(Body::from(bytes.as_slice())).unwrap();
     let router = app(setup(Memory::new(Failure::None)).0);
     let response = router.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), status);
+    if status == StatusCode::UNAUTHORIZED {
+        failure(
+            response,
+            status,
+            "Missing onboarding session for invitation link.",
+        )
+        .await;
+    } else {
+        assert_eq!(response.status(), status);
+    }
 }

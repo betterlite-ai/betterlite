@@ -1,14 +1,14 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use mime::{APPLICATION, JSON, Mime};
 use secrecy::SecretString;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use super::error::Detail;
+use crate::proxy_request_contracts::reads_as_json;
 
 #[derive(Deserialize)]
 pub(super) struct Invite {
@@ -65,8 +65,11 @@ pub struct Claim {
 }
 
 // Serde accepts positional arrays for structs, but InvitationClaim requires a JSON object.
-pub fn decode_claim(bytes: &[u8]) -> Result<Claim, DecodeError> {
-    if !bytes.trim_ascii_start().starts_with(b"{") {
+pub fn decode_claim(
+    content_type: Option<&HeaderValue>,
+    bytes: &[u8],
+) -> Result<Claim, DecodeError> {
+    if !reads_as_json(content_type) || !bytes.trim_ascii_start().starts_with(b"{") {
         return Err(DecodeError::Object);
     }
     let fields: Fields = serde_json::from_slice(bytes)?;
@@ -111,20 +114,11 @@ impl IntoResponse for DecodeError {
 impl<S: Send + Sync> FromRequest<S> for Claim {
     type Rejection = Response;
 
-    async fn from_request(req: Request, state: &S) -> Result<Self, Response> {
-        let media = req
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|text| text.parse::<Mime>().ok());
-        if !media.is_some_and(|kind| {
-            kind.type_() == APPLICATION && (kind.subtype() == JSON || kind.suffix() == Some(JSON))
-        }) {
-            return Err(DecodeError::Object.into_response());
-        }
+    async fn from_request(mut req: Request, state: &S) -> Result<Self, Response> {
+        let content_type = req.headers_mut().remove(header::CONTENT_TYPE);
         let bytes = Bytes::from_request(req, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        decode_claim(&bytes).map_err(IntoResponse::into_response)
+        decode_claim(content_type.as_ref(), &bytes).map_err(IntoResponse::into_response)
     }
 }

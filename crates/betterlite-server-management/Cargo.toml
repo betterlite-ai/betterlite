@@ -64,7 +64,6 @@ indexmap = { version = "2.14.2", features = ["serde"] }
 ipnet = "2.12.2"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
-mime = "0.3.17"
 mutants = "0.0.4"
 num-traits = "0.2.19"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
