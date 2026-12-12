@@ -1,0 +1,423 @@
+#![cfg(test)]
+
+mod ports;
+mod providers;
+
+use self::ports::{Database, database};
+use self::providers::{Ports, endpoint, provider, providers};
+use super::{Services, routes};
+use axum::body::{Body, to_bytes};
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::response::Response;
+use betterlite_auth::sso_types::identity::{LoginMethod, ReturnedUiTokenObject};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::jwt_settings::records::{RoleMap, UserRole};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::sso_assertion_rows::{AssertionRows as _, PostgresAssertionRows};
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio_postgres::NoTls;
+use tower::ServiceExt as _;
+
+type TestServices = Services<Ports, Ports, Ports, Database>;
+const MASTER: &str = "general_settings: {master_key: master}";
+const GROUP: &str = "general_settings:
+  master_key: master
+  ui_access_mode:
+    type: restricted_sso_group
+    restricted_sso_group: staff
+    sso_group_jwt_field: groups";
+const OPAQUE: &str = r#"{"access_token":"opaque"}"#;
+
+fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
+    let loader = ConfigLoader {
+        lookup: env.clone(),
+    };
+    let mut config = loader.load(source).unwrap();
+    let jwt = &mut config.sections.jwt_settings;
+    jwt.sync.sync_user_role_and_teams = true;
+    jwt.sync.jwt_litellm_role_map = Some(vec![RoleMap {
+        jwt_role: "staff".to_owned(),
+        litellm_role: UserRole::InternalUser,
+    }]);
+    jwt.rbac.roles_jwt_field = Some("roles".to_owned());
+    Services {
+        dashboard: database(&config, env),
+        providers: Arc::new(providers(&config, env)),
+        config: Arc::new(config),
+    }
+}
+
+async fn get(service: Option<&Arc<TestServices>>, query: &str, cookies: &str) -> Response {
+    let snapshot = service.cloned();
+    let router = routes(move || snapshot.as_ref().map(Arc::clone));
+    let request = Request::builder()
+        .uri(format!("https://app.test/sso/callback?{query}"))
+        .extension(RequestRootPath("/proxy".to_owned()))
+        .header(header::COOKIE, cookies)
+        .body(Body::empty())
+        .unwrap();
+    router.oneshot(request).await.unwrap()
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    detail: String,
+}
+#[derive(Deserialize)]
+struct Envelope {
+    error: Failure,
+}
+#[derive(Deserialize)]
+struct Failure {
+    #[serde(rename = "type")]
+    kind: String,
+    param: String,
+    code: String,
+}
+
+async fn check_detail(response: Response, status: StatusCode, expected: &str) {
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    assert!(!response.headers().contains_key(header::LOCATION));
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Detail>(&body).unwrap().detail,
+        expected
+    );
+}
+
+async fn check_error(response: Response, status: StatusCode, param: &str) {
+    assert_eq!(response.status(), status);
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let failure = serde_json::from_slice::<Envelope>(&body).unwrap().error;
+    assert_eq!(failure.kind, "auth_error");
+    assert_eq!(failure.param, param);
+    assert_eq!(failure.code, status.as_str());
+}
+
+#[rstest]
+#[case::description(
+    "error=first&error=access_denied&error_description=bad+user%2Bname&state=litellm-session-token:x",
+    "OAuth error: access_denied, error_description: bad user+name"
+)]
+#[case::empty_description("error=blocked&error_description=", "OAuth error: blocked")]
+#[case::no_description("error=0", "OAuth error: 0")]
+#[tokio::test]
+async fn oauth_error_first(#[case] query: &str, #[case] expected: &str) {
+    check_detail(
+        get(None, query, "").await,
+        StatusCode::UNAUTHORIZED,
+        expected,
+    )
+    .await;
+}
+
+#[rstest]
+#[case::empty_error("error=old&error=&error_description=ignored")]
+#[case::missing_error("state=litellm-session-token:")]
+#[tokio::test]
+async fn database_before_key(#[case] query: &str) {
+    check_detail(
+        get(None, query, "").await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        CommonProxyErrors::DbNotConnectedError.as_str(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn key_before_provider() {
+    let service = Arc::new(services("general_settings: {}", &BTreeMap::new()));
+    check_error(
+        get(Some(&service), "", "").await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "master_key",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn no_provider_before_cli() {
+    let service = Arc::new(services(MASTER, &BTreeMap::new()));
+    let response = get(Some(&service), "state=litellm-session-token:x", "").await;
+    check_detail(
+        response,
+        StatusCode::UNAUTHORIZED,
+        "Result not returned by SSO provider.",
+    )
+    .await;
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::google("GOOGLE", "GOOGLE_CLIENT_SECRET")]
+#[case::microsoft("MICROSOFT", "MICROSOFT_CLIENT_SECRET")]
+#[case::generic("GENERIC", "GENERIC_CLIENT_SECRET")]
+#[tokio::test]
+async fn empty_id_selects_provider(#[case] prefix: &str, #[case] expected: &str) {
+    let mut env = BTreeMap::from([("GENERIC_CLIENT_ID".to_owned(), "fallback".to_owned())]);
+    if prefix == "GOOGLE" {
+        env.insert("MICROSOFT_CLIENT_ID".to_owned(), "other".to_owned());
+    }
+    env.insert(format!("{prefix}_CLIENT_ID"), String::new());
+    let service = Arc::new(services(MASTER, &env));
+    check_error(
+        get(Some(&service), "code=x", "").await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        expected,
+    )
+    .await;
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+fn check_session(response: &Response, location: &str, role: &str) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], location);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.ends_with("; Path=/; SameSite=lax; Secure"));
+    let jwt = cookie
+        .strip_prefix("token=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let mut rules = Validation::new(Algorithm::HS256);
+    rules.validate_exp = false;
+    let claims = decode::<ReturnedUiTokenObject>(jwt, &DecodingKey::from_secret(b"master"), &rules)
+        .unwrap()
+        .claims;
+    assert_eq!(claims.user_id, "local");
+    assert_eq!(claims.user_role, role);
+    assert_eq!(claims.user_email.as_deref(), Some("user@example.org"));
+    assert_eq!(claims.login_method, LoginMethod::Sso);
+    assert_eq!(claims.key.expose_secret(), "session-key");
+}
+
+#[tokio::test]
+async fn google_wins_with_ui_disabled() {
+    let mut idp = provider("GOOGLE", OPAQUE);
+    let discovery = endpoint(&format!(
+        r#"{{"authorization_endpoint":"https://idp.test/authorize","token_endpoint":"http://{}/token","userinfo_endpoint":"http://{}/profile"}}"#,
+        idp.token.address, idp.profile.address
+    ));
+    idp.env
+        .insert("GOOGLE_CLIENT_ID".to_owned(), "first".to_owned());
+    idp.env
+        .insert("MICROSOFT_CLIENT_ID".to_owned(), "second".to_owned());
+    idp.env.insert(
+        "TEST_DISCOVERY".to_owned(),
+        format!("http://{}", discovery.address),
+    );
+    idp.env.insert(
+        "PROXY_BASE_URL".to_owned(),
+        "https://public.test".to_owned(),
+    );
+    let service = Arc::new(services(MASTER, &idp.env));
+    assert!(service.providers.login.settings.disable_admin_ui);
+    let query = "code=one%2Btwo&state=litellm-session-token";
+    let response = get(Some(&service), query, "sso_state=litellm-session-token").await;
+    check_session(
+        &response,
+        "https://public.test/proxy/ui/?login=success",
+        "internal_user_viewer",
+    );
+    discovery.finish().unwrap();
+    idp.profile.finish().unwrap();
+    let token = idp.token.finish().unwrap();
+    assert!(token.body.contains("client_id=first&code=one%2Btwo&redirect_uri=https%3A%2F%2Fpublic.test%2Fproxy%2Fsso%2Fcallback"));
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        ["google", "profile", "litellm-dashboard"]
+    );
+}
+
+#[tokio::test]
+async fn microsoft_before_generic() {
+    let mut idp = provider("MICROSOFT", OPAQUE);
+    let graph = endpoint(r#"{"value":[{"id":"staff"}]}"#);
+    idp.env
+        .insert("MICROSOFT_CLIENT_ID".to_owned(), "middle".to_owned());
+    idp.env.insert(
+        "MICROSOFT_GRAPH_ENDPOINT".to_owned(),
+        format!("http://{}", graph.address),
+    );
+    let service = Arc::new(services(GROUP, &idp.env));
+    let response = get(Some(&service), "code=ms", "").await;
+    check_session(
+        &response,
+        "https://app.test/proxy/ui/?login=success",
+        "internal_user_viewer",
+    );
+    assert!(graph.finish().unwrap().line.contains("/me/memberOf"));
+    assert!(
+        idp.token
+            .finish()
+            .unwrap()
+            .body
+            .contains("client_id=middle")
+    );
+    idp.profile.finish().unwrap();
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        ["ms", "profile", "staff", "litellm-dashboard"]
+    );
+}
+
+#[rstest]
+#[case::empty_suffix("litellm-session-token:")]
+#[case::encoded("litellm-session-token%3Aid%3Acode")]
+#[tokio::test]
+async fn cli_only_after_exchange(#[case] state: &str) {
+    let idp = provider("GENERIC", OPAQUE);
+    let service = Arc::new(services(GROUP, &idp.env));
+    let query = format!("code=x&state=browser&state={state}");
+    let response = get(Some(&service), &query, "litellm_cp_return_to=/go").await;
+    check_detail(
+        response,
+        StatusCode::NOT_IMPLEMENTED,
+        "the CLI SSO login is not installed",
+    )
+    .await;
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::ordinary(
+    "false",
+    "sso_state=wrong; litellm_oauth_state=bound",
+    StatusCode::UNAUTHORIZED
+)]
+#[case::pkce(
+    "true",
+    "sso_state=bound; litellm_oauth_state=wrong",
+    StatusCode::BAD_REQUEST
+)]
+#[tokio::test]
+async fn state_cookie_guard(#[case] pkce: &str, #[case] cookies: &str, #[case] status: StatusCode) {
+    let mut idp = provider("GENERIC", OPAQUE);
+    idp.env
+        .insert("GENERIC_CLIENT_USE_PKCE".to_owned(), pkce.to_owned());
+    let service = Arc::new(services(GROUP, &idp.env));
+    let response = get(Some(&service), "state=bound&code=abc", cookies).await;
+    check_error(response, status, "state").await;
+    assert!(idp.profile.finish().is_err());
+    assert!(idp.token.finish().is_err());
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn group_denial_before_writes() {
+    let idp = provider("GENERIC", OPAQUE);
+    let service = Arc::new(services(&GROUP.replace("staff", "other"), &idp.env));
+    let response = get(Some(&service), "code=abc", "").await;
+    check_error(response, StatusCode::FORBIDDEN, "restricted_sso_group").await;
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn userinfo_and_group_claims() {
+    let idp = provider("GENERIC", OPAQUE);
+    let service = Arc::new(services(GROUP, &idp.env));
+    let cookie = r#"sso_state=bad; sso_state="a\054b"; litellm_cp_return_to=/bad; litellm_cp_return_to="/next?q=a\054b%20c"; token=/unrelated"#;
+    let response = get(
+        Some(&service),
+        "code=x&state=litellm-session-token:old&state=a%2Cb",
+        cookie,
+    )
+    .await;
+    check_session(&response, "/next?q=a,b%20c", "internal_user");
+    let clear = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .nth(1)
+        .unwrap();
+    assert!(
+        clear
+            .to_str()
+            .unwrap()
+            .starts_with("litellm_cp_return_to=\"\";")
+    );
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        [
+            "oidc",
+            "profile",
+            "ops",
+            "staff",
+            "internal_user",
+            "cached",
+            "litellm-dashboard"
+        ]
+    );
+    let request = idp.token.finish().unwrap();
+    assert!(request.body.contains(
+        "client_id=lower&code=x&redirect_uri=https%3A%2F%2Fapp.test%2Fproxy%2Fsso%2Fcallback"
+    ));
+    idp.profile.finish().unwrap();
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+#[tokio::test]
+async fn token_claims_and_assertion() {
+    let url = Environment::parse_from(["oauth"])
+        .url
+        .map(SecretString::from);
+    let schema = pinned_schema::statements().await.unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), schema)
+        .resolve()
+        .await
+        .unwrap();
+    let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
+    let pool = Pool::builder(manager).build().unwrap();
+    let idp = provider(
+        "GENERIC",
+        r#"{"access_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvdGhlciJdfQ.","id_token":"eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAifQ."}"#,
+    );
+    let mut snapshot = services(MASTER, &idp.env);
+    snapshot.dashboard.assertions.rows = Some(PostgresAssertionRows {
+        store: PostgresStore {
+            pool: Some(pool.clone()),
+        },
+    });
+    let service = Arc::new(snapshot);
+    let response = get(Some(&service), "code=abc&error=", "").await;
+    let rows = service.dashboard.assertions.rows.as_ref().unwrap();
+    let retained = rows.find("local").await.unwrap();
+    pool.close();
+    fixture.close_async().await.unwrap();
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+    check_session(
+        &response,
+        "https://app.test/proxy/ui/?login=success",
+        "internal_user_viewer",
+    );
+    assert!(retained.is_some());
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        ["oidc", "profile", "ops", "litellm-dashboard"]
+    );
+}
