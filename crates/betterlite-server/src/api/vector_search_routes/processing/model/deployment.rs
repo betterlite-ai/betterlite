@@ -19,10 +19,14 @@ pub(super) fn merge_deployment(
     data: &mut Object,
 ) -> Result<(), ProviderFailure> {
     let Some(deployment) = server.executor.deployments.get(index) else {
-        return Err(deployment_failure(data));
+        return Err(ProviderFailure::deployment(
+            data.get("model").and_then(JsonValue::as_str),
+        ));
     };
     if server.config.model_list.get(index).is_none() {
-        return Err(deployment_failure(data));
+        return Err(ProviderFailure::deployment(
+            data.get("model").and_then(JsonValue::as_str),
+        ));
     }
     data.insert(
         "model".to_owned(),
@@ -32,10 +36,6 @@ pub(super) fn merge_deployment(
     merge_credentials(server, index, data);
     merge_provider(server, index, deployment, data);
     Ok(())
-}
-
-fn deployment_failure(data: &Object) -> ProviderFailure {
-    ProviderFailure::deployment(data.get("model").and_then(JsonValue::as_str))
 }
 
 fn merge_mock_response(
