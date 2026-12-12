@@ -1,3 +1,4 @@
+pub mod audio;
 use crate::provider::Adapter;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
