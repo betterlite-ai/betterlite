@@ -1,9 +1,11 @@
+use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::team_delete::archive::{DeletedTeam, deleted_records};
+use crate::team_list_query::TeamListQueryError;
 
 use super::*;
 
@@ -18,30 +20,8 @@ async fn deleted_page_reads_archive() {
         }"#,
     )
     .unwrap();
-    let records = deleted_records(&[DeletedTeam {
-        team: &team,
-        deleted_at: DateTime::<Utc>::UNIX_EPOCH,
-        deleted_by: Some("owner"),
-        deleted_by_api_key: None,
-        litellm_changed_by: None,
-    }])
-    .unwrap();
     let fixture = database("").await;
-    let payload = serde_json::to_string(&records[0]).unwrap();
-    fixture
-        .store
-        .session()
-        .await
-        .unwrap()
-        .execute(
-            r#"INSERT INTO "LiteLLM_DeletedTeamTable"
-               SELECT * FROM jsonb_populate_record(NULL::"LiteLLM_DeletedTeamTable",
-                   $1::text::jsonb || '{"id":"archive-id"}'::jsonb)"#,
-            &[&payload],
-        )
-        .await
-        .unwrap();
-
+    archive_team(&fixture, &team).await;
     let users = user_lookup(&fixture.store);
     let mut params = v2_params();
     params.status = Some("deleted".to_owned());
@@ -67,6 +47,53 @@ async fn deleted_page_reads_archive() {
         fields.base.router_settings,
         team.fields.base.router_settings
     );
+    fixture.close().await;
+}
+
+async fn archive_team(fixture: &Fixture, team: &LiteLLMTeamTable) {
+    let records = deleted_records(&[DeletedTeam {
+        team,
+        deleted_at: DateTime::<Utc>::UNIX_EPOCH,
+        deleted_by: Some("owner"),
+        deleted_by_api_key: None,
+        litellm_changed_by: None,
+    }])
+    .unwrap();
+    let payload = serde_json::to_string(&records[0]).unwrap();
+    fixture
+        .store
+        .session()
+        .await
+        .unwrap()
+        .execute(
+            r#"INSERT INTO "LiteLLM_DeletedTeamTable"
+               SELECT * FROM jsonb_populate_record(NULL::"LiteLLM_DeletedTeamTable",
+                   $1::text::jsonb || '{"id":"archive-id"}'::jsonb)"#,
+            &[&payload],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn malformed_archive_names_field() {
+    let fixture = database(
+        r#"INSERT INTO "LiteLLM_DeletedTeamTable" (id, team_id, model_spend)
+           VALUES ('archive-id', 'retired', to_jsonb('bad'::text))"#,
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    let mut params = v2_params();
+    params.status = Some("deleted".to_owned());
+    let error = list_team_v2(&users, &admin(), fixture.client(), &params)
+        .await
+        .unwrap_err();
+    let TeamListError::Query(TeamListQueryError::Record(TeamRecordError::Field { field, .. })) =
+        error
+    else {
+        panic!("expected an invalid stored field");
+    };
+    assert_eq!(field, "model_spend");
     fixture.close().await;
 }
 
