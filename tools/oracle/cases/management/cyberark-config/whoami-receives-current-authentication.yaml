@@ -1,0 +1,10 @@
+kind: helper
+name: cyberark-config-whoami-receives-current-authentication
+call:
+  b1648:
+    steps:
+      - {method: POST, role: admin, body: '{"cyberark_api_base":"https://conjur.example","cyberark_api_key":"api-key","client_cert":"/etc/conjur/cert.pem","client_key":"/etc/conjur/key.pem","ssl_verify":"false","refresh_interval":"300"}'}
+      - {method: POST, probe: true, role: admin}
+      - {method: POST, probe: true, role: admin}
+env: {}
+compare: {ignore: []}

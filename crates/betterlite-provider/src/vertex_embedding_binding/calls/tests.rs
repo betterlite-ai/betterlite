@@ -7,6 +7,7 @@ use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
@@ -236,6 +237,7 @@ fn deployment(litellm_model: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

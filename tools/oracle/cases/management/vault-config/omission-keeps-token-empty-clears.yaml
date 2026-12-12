@@ -1,0 +1,17 @@
+name: omission-keeps-token-empty-clears
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-omission-keeps-token-empty-clears
+env: {}
+database:
+  seed:
+    users: []
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-omission-keeps-token-empty-clears", "content-type": "application/json"}, "body": {"vault_addr": "https://vault.example", "vault_token": "secret-token", "vault_namespace": "root"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-omission-keeps-token-empty-clears", "content-type": "application/json"}, "body": {"vault_token": null, "vault_namespace": ""}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "GET", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-omission-keeps-token-empty-clears", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}

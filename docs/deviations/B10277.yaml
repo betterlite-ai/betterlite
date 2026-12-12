@@ -1,0 +1,15 @@
+task: B10277
+deviations:
+  - what: >-
+      A deployment that sets litellm_params.reasoning_effort answers a different
+      x-litellm-model-id from a LiteLLM proxy's: betterlite hashes the fixed
+      litellm_params fields its model carries, so the effort never enters the
+      hash, where LiteLLM's generate_model_id joins the model group with every
+      litellm_params key and value in file order.
+    why: >-
+      The loader keeps typed litellm_params without the file order of their keys,
+      so betterlite hashes the fields it names in a fixed order instead of
+      LiteLLM's concatenation, the same deviation B10273 records for mock_timeout.
+      The oracle cases leave x-litellm-model-id out of compare for this reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8797
+kept_bugs: []

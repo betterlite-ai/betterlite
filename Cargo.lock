@@ -4949,6 +4949,7 @@ dependencies = [
  "caseless",
  "chrono",
  "clap",
+ "cookie",
  "deadpool-postgres",
  "form_urlencoded",
  "futures-util",
@@ -5265,6 +5266,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "http 1.5.0",
+ "httpdate",
  "icu_properties",
  "indexmap 2.14.2",
  "ipnet",
@@ -5300,6 +5302,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-util",
  "tower",
+ "tower-http",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -5424,6 +5427,7 @@ dependencies = [
  "aws-credential-types",
  "axum",
  "base64 0.23.1",
+ "betterlite-anthropic",
  "betterlite-auth",
  "betterlite-azure",
  "betterlite-cache",
@@ -5485,6 +5489,7 @@ dependencies = [
  "serde_with",
  "sha2 0.11.1",
  "soft-canonicalize",
+ "speedate",
  "strum",
  "subtle",
  "temp-env",
@@ -8186,6 +8191,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-range-header"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8561,6 +8572,7 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -12455,6 +12467,11 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
+ "http-range-header",
+ "httpdate",
+ "mime",
+ "mime_guess",
+ "percent-encoding",
  "pin-project-lite",
  "tokio",
  "tokio-util",

@@ -1,5 +1,5 @@
-import { milestoneOrder, PATHS } from "../backlog.ts";
-import { number, percent, sum } from "../format.ts";
+import { milestoneOrder, PATHS, type Finish } from "../backlog.ts";
+import { number, oneDecimal, percent, shortDate, sum } from "../format.ts";
 import { Figure, ProgressBar } from "../parts.tsx";
 import type { Config } from "../schema.ts";
 import type { Site } from "../site.ts";
@@ -40,8 +40,27 @@ function Figures({ site }: { site: Site }) {
       <Figure value={percent(ported, files)} small={`of ${number.format(files)} files`} label="LiteLLM's Python ported" />
       <Figure value={number.format(site.lastWeek)} small={`${(site.lastWeek / 7).toFixed(1)} a day`} label="Merged in the last 7 days" />
       <Figure value={number.format(site.paths[0].chain.length)} small="tasks" label={`Longest open chain: ${PATHS[0].name}`} />
+      <Figure value={finishRange(site.finish)} small={`${number.format(site.finish.open)} open`} label={finishLabel(site.finish)} />
     </div>
   );
+}
+
+function finishRange(finish: Finish): string {
+  const dates = [finish.byRate, finish.byChain].filter((date) => date !== null).sort((a, b) => a - b);
+  if (dates.length === 0) {
+    return "not known";
+  }
+  const early = new Date(dates[0]);
+  const late = new Date(dates[dates.length - 1]);
+  if (shortDate.format(early) === shortDate.format(late)) {
+    return shortDate.format(late);
+  }
+  return early.getMonth() === late.getMonth() ? `${shortDate.format(early)} to ${late.getDate()}` : `${shortDate.format(early)} to ${shortDate.format(late)}`;
+}
+
+function finishLabel(finish: Finish): string {
+  const rate = `Estimated finish: ${oneDecimal.format(finish.perDay)} merges a day`;
+  return finish.linkHours === null ? rate : `${rate}, ${number.format(finish.chain)} tasks in a row at ${oneDecimal.format(finish.linkHours)} h each`;
 }
 
 function MilestoneTable({ site }: { site: Site }) {

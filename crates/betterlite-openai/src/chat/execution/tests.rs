@@ -29,6 +29,7 @@ use tracing::subscriber::set_default;
 use uuid::Uuid;
 
 use super::{ChatError, ChatExecutor};
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
@@ -101,7 +102,18 @@ fn resolved_deployments(entries: &str) -> Vec<ChatDeployment> {
     config
         .model_list
         .iter()
-        .map(|deployment| ChatDeployment::resolve(deployment, &defaults).unwrap())
+        .enumerate()
+        .map(|(index, deployment)| {
+            let mut resolved = ChatDeployment::resolve(deployment, &defaults).unwrap();
+            resolved.request_params = config
+                .sections
+                .deployment_request_params
+                .deployments
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            resolved
+        })
         .collect()
 }
 
@@ -209,6 +221,101 @@ async fn sends_the_mapped_body_and_answers_with_the_requested_model() {
 }
 
 #[rstest]
+#[case::the_deployments_effort_fills_an_absent_one(Some("low"), None, Some("low"))]
+#[case::the_requests_effort_wins(Some("high"), Some("low"), Some("low"))]
+#[case::a_deployment_without_an_effort_sends_none(None, None, None)]
+#[tokio::test]
+async fn a_deployment_effort_reaches_the_upstream_body(
+    #[case] declared: Option<&str>,
+    #[case] requested: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let (listener, base) = listen().await;
+    let effort_param =
+        declared.map_or_else(String::new, |value| format!(", reasoning_effort: {value}"));
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{effort_param}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let body = requested.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    let upstream: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let observed = upstream.get("reasoning_effort").and_then(Value::as_str);
+    assert_eq!(observed, expected);
+}
+
+async fn sent_with_deployment_params(params: &str, body: &str) -> Value {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{params}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_deployments_temperature_and_max_tokens_reach_the_upstream_body() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[]}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.2,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+#[tokio::test]
+async fn the_requests_temperature_wins_and_the_deployments_max_tokens_still_applies() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[],"temperature":0.9}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.9,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+fn merged_with_thinking(effort: Option<&str>) -> ChatRequest {
+    let entries = "[{model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, thinking: {type: enabled, budget_tokens: 1024}}}]";
+    let deployments = resolved_deployments(entries);
+    let body = effort.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    merged_request(&deployments[0], &request)
+}
+
+#[test]
+fn a_request_effort_drops_the_deployments_thinking() {
+    let merged = merged_with_thinking(Some("high"));
+    assert_eq!(merged.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(merged.passthrough.get("thinking"), None);
+}
+
+#[test]
+fn without_a_request_effort_the_deployments_thinking_is_merged() {
+    let merged = merged_with_thinking(None);
+    let expected =
+        serde_json::from_str::<Value>(r#"{"type":"enabled","budget_tokens":1024}"#).unwrap();
+    assert_eq!(merged.passthrough.get("thinking"), Some(&expected));
+}
+
+#[rstest]
 #[case::provider_error(400, ANSWER, Duration::ZERO, "status 400")]
 #[case::not_a_completion(200, "[]", Duration::ZERO, "not a chat completion")]
 #[case::slower_than_the_timeout(
@@ -288,9 +395,16 @@ async fn refuses_calls_it_cannot_make(
 )]
 #[case::buffered(r#"{"messages":[]}"#, None)]
 fn stream_options_preserve_caller(#[case] input: &str, #[case] usage: Option<bool>) {
-    let chat = executor("[]", 1, None, MockPermission::default());
+    let chat = executor(
+        "[{model_name: g, litellm_params: {model: openai/up, api_key: k}}]",
+        1,
+        None,
+        MockPermission::default(),
+    );
     let request = ChatRequest::parse(input.as_bytes()).unwrap();
-    let body = chat.body(&request, "up").unwrap();
+    let body = chat
+        .body(chat.deployments.first().unwrap(), &request, "up")
+        .unwrap();
     assert_eq!(
         body.get("stream"),
         request.stream.then_some(&Value::Bool(true))

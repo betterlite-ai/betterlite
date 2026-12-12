@@ -1,0 +1,2 @@
+litellm_settings:
+  mcp_semantic_tool_filter: {enabled: true, top_k: 100, similarity_threshold: 1}

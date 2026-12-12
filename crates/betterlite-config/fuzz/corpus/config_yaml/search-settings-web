@@ -1,0 +1,2 @@
+litellm_settings:
+  websearch_interception_params: {enabled: false, max_agentic_loops: 1}

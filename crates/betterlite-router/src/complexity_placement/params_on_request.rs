@@ -1,4 +1,5 @@
 use betterlite_config::sections::complexity_placement as section;
+use betterlite_context::reasoning_override::pop_effort_from_nested_carrier;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
@@ -19,7 +20,6 @@ const LITELLM_METADATA: &str = "litellm_metadata";
 const RAW_MODEL_NAME_KEY: &str = "_complexity_router_return_raw_model_name";
 const REASONING_EFFORT: &str = "reasoning_effort";
 const THINKING: &str = "thinking";
-const EFFORT: &str = "effort";
 const EFFORT_CARRIERS: [&str; 2] = ["output_config", "reasoning"];
 
 // the model list and provider capabilities a tier's params are filtered against
@@ -173,21 +173,5 @@ fn stamp_client_ceiling(request_kwargs: &mut JsonMap) {
     }
     for carrier in CEILING {
         drop(request_kwargs.shift_remove(carrier));
-    }
-}
-
-fn pop_effort_from_nested_carrier(request_kwargs: &mut JsonMap, carrier: &str) {
-    let Some(Json::Object(nested)) = request_kwargs.get(carrier).cloned() else {
-        return;
-    };
-    let sanitized: JsonMap = nested
-        .iter()
-        .filter(|(key, _)| key.as_str() != EFFORT)
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    if sanitized.is_empty() {
-        drop(request_kwargs.shift_remove(carrier));
-    } else {
-        request_kwargs.insert(carrier.to_owned(), Json::Object(sanitized));
     }
 }

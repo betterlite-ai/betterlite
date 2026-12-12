@@ -1,10 +1,14 @@
-use crate::management::spend_facets;
+use crate::management::{
+    budget_list::{self, BudgetListState},
+    member_actions, spend_facets,
+};
 use crate::state::ServerState;
-use axum::Router;
+use axum::{Router, extract::DefaultBodyLimit};
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    // B067 adds the rest of the management v1 surface here; the spend-log facets are B1705's routes
-    spend_facets::routes(state)
+    budget_list::router(BudgetListState::for_server(state))
+        .merge(spend_facets::routes(state))
+        .merge(member_actions::routes(state))
+        .layer(DefaultBodyLimit::max(0x0010_0000))
 }

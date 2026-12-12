@@ -1,0 +1,21 @@
+kind: helper
+name: studio-transcription-language
+call:
+  b035:
+    op: transcription
+    environment: {google_api_key: studio-key, gemini_api_base: "https://studio.example"}
+    model: gemini-2.5-flash
+    filename: clip.wav
+    content_type: audio/wav
+    audio: "617564696f"
+    options: {language: en, response_format: json}
+calls:
+  - b035:
+      op: transcription
+      environment: {google_api_key: google-key, gemini_api_key: gemini-key, gemini_api_base: "https://studio.example"}
+      model: gemini/gemini-2.5-flash
+      filename: clip.wav
+      content_type: audio/wav
+      audio: "617564696f"
+env: {}
+compare: {ignore: []}

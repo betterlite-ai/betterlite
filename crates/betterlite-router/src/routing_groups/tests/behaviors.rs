@@ -16,8 +16,7 @@ use crate::router_predicates::JsonMap;
 use crate::routing_groups::group::{RoutingGroup, parse_routing_groups};
 use crate::routing_groups::index::RoutingGroupIndex;
 use crate::routing_groups::params::{
-    drop_classifier_effort, is_classifier_internal_call, params_with_reasoning_override,
-    tier_params_the_target_accepts,
+    drop_classifier_effort, is_classifier_internal_call, tier_params_the_target_accepts,
 };
 use crate::routing_groups::priority::{group_row, prioritized};
 use crate::static_eligibility::request::RequestFacts;
@@ -276,52 +275,6 @@ fn alternatives_count_member_deployments() {
     assert!(index.has_alternatives("cheap", &|_member| 2));
     assert!(!index.has_alternatives("cheap", &|member| usize::from(member == "a")));
     assert!(!index.has_alternatives("unknown", &|_member| 2));
-}
-
-fn a_request_effort_drops_every_native_carrier() {
-    let deployment_params = info(&[
-        ("thinking", object(&[("type", text("enabled"))])),
-        (
-            "output_config",
-            object(&[("effort", text("low")), ("other", Json::Bool(true))]),
-        ),
-        ("reasoning", object(&[("effort", text("low"))])),
-        (
-            "extra_body",
-            object(&[
-                ("reasoning_effort", text("low")),
-                ("thinking", object(&[("type", text("enabled"))])),
-                ("temperature", number(1)),
-                ("output_config", object(&[("effort", text("low"))])),
-            ]),
-        ),
-    ]);
-    let request = info(&[("reasoning_effort", text("high"))]);
-    assert_eq!(
-        params_with_reasoning_override(&deployment_params, &request),
-        info(&[
-            ("output_config", object(&[("other", Json::Bool(true))])),
-            ("extra_body", object(&[("temperature", number(1))])),
-        ])
-    );
-}
-
-fn without_a_request_effort_every_carrier_stays() {
-    let deployment_params = info(&[
-        ("thinking", object(&[("type", text("enabled"))])),
-        ("extra_body", object(&[("reasoning_effort", text("low"))])),
-    ]);
-    assert_eq!(
-        params_with_reasoning_override(&deployment_params, &JsonMap::new()),
-        deployment_params
-    );
-    assert_eq!(
-        params_with_reasoning_override(
-            &deployment_params,
-            &info(&[("reasoning_effort", Json::Null)])
-        ),
-        deployment_params
-    );
 }
 
 fn classifier_detection_reads_both_metadata_keys() {
@@ -596,12 +549,6 @@ async fn the_stage_leaves_a_specific_deployment_call_alone() {
     a_groups_selector_takes_the_arguments_its_owner_decoded
 ))]
 #[case::alternatives_count_member_deployments(settled(alternatives_count_member_deployments))]
-#[case::a_request_effort_drops_every_native_carrier(settled(
-    a_request_effort_drops_every_native_carrier
-))]
-#[case::without_a_request_effort_every_carrier_stays(settled(
-    without_a_request_effort_every_carrier_stays
-))]
 #[case::classifier_detection_reads_both_metadata_keys(settled(
     classifier_detection_reads_both_metadata_keys
 ))]

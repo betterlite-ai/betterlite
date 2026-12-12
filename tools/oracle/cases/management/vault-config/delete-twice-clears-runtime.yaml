@@ -1,0 +1,21 @@
+name: delete-twice-clears-runtime
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-delete-twice-clears-runtime
+env: {}
+database:
+  seed:
+    users: []
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-delete-twice-clears-runtime", "content-type": "application/json"}, "body": {"vault_addr": "https://vault.example", "vault_token": "secret-token"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "DELETE", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-delete-twice-clears-runtime", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "DELETE", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-delete-twice-clears-runtime", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "GET", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-delete-twice-clears-runtime", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault/test_connection", "headers": {"Authorization": "Bearer oracle-delete-twice-clears-runtime", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": ["x-vault-token", "x-vault-namespace"], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}

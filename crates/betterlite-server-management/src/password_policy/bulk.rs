@@ -35,16 +35,21 @@ pub async fn validate_passwords_bulk(
             error: strength::validate(password, settings).err(),
         })
         .collect();
-    let screened: Vec<&mut Verdict> = verdicts
-        .iter_mut()
+    // Each future owns its password, so the closure does not borrow the stream item.
+    let pending: Vec<SecretString> = verdicts
+        .iter()
         .filter(|verdict| verdict.error.is_none())
+        .map(|verdict| verdict.password.clone())
         .collect();
-    let breached: Vec<bool> = stream::iter(screened.iter())
-        .map(|verdict| checker.is_breached(&verdict.password))
+    let breached: Vec<bool> = stream::iter(pending)
+        .map(|password| async move { checker.is_breached(&password).await })
         .buffered(MAX_CONCURRENT_LOOKUPS)
         .collect()
         .await;
-    for (verdict, is_breached) in screened.into_iter().zip(breached) {
+    let screened = verdicts
+        .iter_mut()
+        .filter(|verdict| verdict.error.is_none());
+    for (verdict, is_breached) in screened.zip(breached) {
         if is_breached {
             verdict.error = Some(PasswordError::Breached);
         }

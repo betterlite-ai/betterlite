@@ -1,0 +1,48 @@
+{
+  "name": "alias-validation",
+  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test\nlitellm_settings:\n  enable_key_alias_format_validation: true",
+  "env": {
+    "ORACLE_CASE_GROUP": "alias-validation"
+  },
+  "upstream": [],
+  "database": {
+    "seed": {
+      "users": [
+        {
+          "user_id": "owner"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/key/update",
+    "headers": {
+      "authorization": "Bearer sk-test",
+      "content-type": "application/json"
+    },
+    "body": {
+      "key": "sk-target",
+      "key_alias": "bad alias"
+    }
+  },
+  "compare": {
+    "headers": [
+      "content-type"
+    ],
+    "headers_present": [],
+    "upstream_headers": [],
+    "ignore": [
+      {
+        "pointer": "/error/message",
+        "why": "implementation-owned error text"
+      }
+    ]
+  }
+}

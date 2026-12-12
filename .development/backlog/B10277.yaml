@@ -1,13 +1,13 @@
 id: B10277
 milestone: R2 bug fixes
 title: A deployment's reasoning_effort reaches the gateway chat call
-status: todo
+status: done
 depends_on: []
 file: tasks/B10277-deployment-reasoning-effort.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3997

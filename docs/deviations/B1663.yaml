@@ -1,0 +1,31 @@
+task: B1663
+deviations:
+  - what: >-
+      A PATCH body above 1 MiB answers 413 from the router's body limit, and a stored settings
+      block above 1 MiB answers the unhandled 500 from the shared decoder. LiteLLM parses a body
+      or stored block of any length.
+    why: >-
+      Rule bounded-inputs caps every inbound body, and the decoder's own bound guards the fuzz
+      target; these settings hold a handful of fields and a working admin UI stays far below it.
+    link: ""
+  - what: >-
+      A rejected body answers 422 with detail issues that carry only type, loc and msg, and
+      betterlite's own message; FastAPI's detail also carries the rejected input, the issue's url
+      and, for bound violations, a ctx naming the compared bound, and words the message after
+      pydantic's template.
+    why: >-
+      Rule errors-match-litellm keeps the status, issue type and loc a client branches on while the
+      message stays betterlite's own; the rejected value is already in the request the caller sent.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1497-L1505
+kept_bugs:
+  - what: >-
+      A PATCH publishes the new settings block to the runtime before the config save, so a save
+      that fails leaves the in-memory value changed for the next request while the stored row keeps
+      the old one.
+    why: >-
+      _update_litellm_setting sets the attribute before save_config and never restores it; a
+      working setup serves the new value immediately, and the task's replacement test requires the
+      published value to survive.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1034-L1052

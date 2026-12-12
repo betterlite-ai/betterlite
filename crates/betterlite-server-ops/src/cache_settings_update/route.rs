@@ -23,13 +23,13 @@ use betterlite_server_base::error_body::unauthenticated;
 
 use self::pipeline::UpdateError;
 use self::pipeline::update;
+use crate::settings_api::audit_header::changed_by_header;
 
 mod pipeline;
 mod tests;
 mod validation;
 
 const ADMIN_REQUIRED: &str = "Admin access required to update cache settings";
-const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 const NO_DATABASE: &str = "Database not connected. Please connect a database.";
 const STORE_MODEL_IN_DB_REQUIRED: &str =
     "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
@@ -93,14 +93,7 @@ async fn update_cache_settings(
     if !state.store_model_in_db.store_model_in_db() {
         return configuration_failure(STORE_MODEL_IN_DB_REQUIRED);
     }
-    let changed_by = headers.get(CHANGED_BY_HEADER).map(|value| {
-        value
-            .as_bytes()
-            .iter()
-            .copied()
-            .map(char::from)
-            .collect::<String>()
-    });
+    let changed_by = changed_by_header(&headers);
     match update(
         &state,
         repository,

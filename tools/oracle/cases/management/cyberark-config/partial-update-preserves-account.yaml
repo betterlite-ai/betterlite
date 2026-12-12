@@ -1,0 +1,21 @@
+kind: helper
+name: cyberark-config-partial-update-preserves-account
+call:
+  b1648:
+    environment:
+      CYBERARK_API_BASE: "https://boot.example"
+      CYBERARK_ACCOUNT: "boot-account"
+      CYBERARK_USERNAME: "boot-user"
+      CYBERARK_API_KEY: "boot-secret"
+    stored:
+      config_value:
+        cyberark_api_base: "https://stored.example"
+        cyberark_account: "stored-account"
+        cyberark_username: "stored-user"
+        cyberark_api_key: "stored-secret"
+    steps:
+      - {method: POST, role: admin, body: '{"cyberark_username":"rotated-user"}'}
+      - {method: GET, role: viewer}
+      - {method: POST, probe: true, role: admin}
+env: {}
+compare: {ignore: []}

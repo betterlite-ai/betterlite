@@ -1,0 +1,318 @@
+kind: http_scenario
+name: json-registry-chat-slugs
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: publicai
+      litellm_params: {"model": "publicai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: helicone
+      litellm_params: {"model": "helicone/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: veniceai
+      litellm_params: {"model": "veniceai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: xiaomi_mimo
+      litellm_params: {"model": "xiaomi_mimo/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: scaleway
+      litellm_params: {"model": "scaleway/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: synthetic
+      litellm_params: {"model": "synthetic/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: apertis
+      litellm_params: {"model": "apertis/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: nano-gpt
+      litellm_params: {"model": "nano-gpt/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: poe
+      litellm_params: {"model": "poe/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: chutes
+      litellm_params: {"model": "chutes/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: abliteration
+      litellm_params: {"model": "abliteration/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: llamagate
+      litellm_params: {"model": "llamagate/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: gmi
+      litellm_params: {"model": "gmi/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: sarvam
+      litellm_params: {"model": "sarvam/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: assemblyai
+      litellm_params: {"model": "assemblyai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: charity_engine
+      litellm_params: {"model": "charity_engine/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: aihubmix
+      litellm_params: {"model": "aihubmix/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: crusoe
+      litellm_params: {"model": "crusoe/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: darkbloom
+      litellm_params: {"model": "darkbloom/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: neosantara
+      litellm_params: {"model": "neosantara/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: tensormesh
+      litellm_params: {"model": "tensormesh/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: parasail
+      litellm_params: {"model": "parasail/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: libertai
+      litellm_params: {"model": "libertai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: empiriolabs
+      litellm_params: {"model": "empiriolabs/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: meta
+      litellm_params: {"model": "meta/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: cognition
+      litellm_params: {"model": "cognition/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: cortecs
+      litellm_params: {"model": "cortecs/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: pinstripes
+      litellm_params: {"model": "pinstripes/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: scx-ai
+      litellm_params: {"model": "scx-ai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: prism
+      litellm_params: {"model": "prism/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: sail
+      litellm_params: {"model": "sail/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+env: {}
+steps:
+  - name: publicai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "publicai", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: helicone
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "helicone", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: veniceai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "veniceai", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: xiaomi_mimo
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "xiaomi_mimo", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: scaleway
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "scaleway", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: synthetic
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "synthetic", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: apertis
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "apertis", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: nano-gpt
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nano-gpt", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: poe
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "poe", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: chutes
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "chutes", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: abliteration
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "abliteration", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: llamagate
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "llamagate", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: gmi
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "gmi", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: sarvam
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sarvam", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: assemblyai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "assemblyai", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: charity_engine
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "charity_engine", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: aihubmix
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "aihubmix", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: crusoe
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "crusoe", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: darkbloom
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "darkbloom", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: neosantara
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "neosantara", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: tensormesh
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "tensormesh", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: parasail
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "parasail", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: libertai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "libertai", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: empiriolabs
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "empiriolabs", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: meta
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "meta", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: cognition
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "cognition", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: cortecs
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "cortecs", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: pinstripes
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "pinstripes", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: scx-ai
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "scx-ai", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: prism
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "prism", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: sail
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sail", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 16, "temperature": 0.2}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison

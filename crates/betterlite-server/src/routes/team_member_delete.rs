@@ -1,4 +1,4 @@
-mod engine;
+pub(crate) mod engine;
 mod respond;
 mod tests;
 
@@ -222,5 +222,38 @@ fn service_for<'deps>(
             settings: &engine.labels,
             end_user_settings: EndUserCostTrackingSettings::default(),
         },
+    }
+}
+
+impl Engine {
+    pub(crate) async fn remove_member(
+        &self,
+        input: &MemberDeleteInput,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(), MemberDeleteError> {
+        let store = self
+            .store
+            .as_deref()
+            .ok_or(MemberDeleteRejection::NoDatabase)?;
+        let wiring = Wiring {
+            store,
+            access: self.access.as_ref().ok_or(MemberDeleteError::MissingRow)?,
+            jwt: self
+                .jwt
+                .as_deref()
+                .ok_or(MemberDeleteRejection::NoDatabase)?,
+            invalidation: self
+                .invalidation
+                .as_deref()
+                .ok_or(MemberDeleteError::MissingRow)?,
+            audit: self.audit.as_ref().ok_or(MemberDeleteError::MissingRow)?,
+        };
+        let prepared = PreparedCall {
+            input: input.clone(),
+            auth: auth.clone(),
+            source_key: Some(auth.clone()),
+        };
+        call_service(self, wiring, &prepared).await?;
+        Ok(())
     }
 }

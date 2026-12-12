@@ -1,0 +1,108 @@
+{
+  "name": "user-creation-team-default-empty-and-legacy-precedence",
+  "config": "general_settings:\n  master_key: oracle-user-master\nlitellm_settings:\n  default_internal_user_params:\n    teams: [default-team]\n",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "teams": [
+        {
+          "team_id": "default-team",
+          "team_alias": "Default"
+        },
+        {
+          "team_id": "legacy",
+          "team_alias": "Legacy"
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "default-team",
+            "members_with_roles": []
+          },
+          {
+            "team_id": "legacy",
+            "members_with_roles": []
+          }
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "defaulted",
+          "auto_create_key": false
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "suppressed",
+          "auto_create_key": false,
+          "teams": []
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "legacy-user",
+          "auto_create_key": false,
+          "team_id": "legacy",
+          "teams": [
+            "default-team"
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    }
+  ]
+}

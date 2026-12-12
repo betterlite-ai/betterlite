@@ -8,6 +8,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -23,6 +24,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
 use std::sync::Arc;
@@ -98,11 +100,12 @@ async fn provider_chat(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let merged = merged_request(deployment, request);
+    let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Chat(Box::new(ChatOperation {
             model: inputs.model.clone(),
-            request: request.clone(),
+            request: merged,
             control,
         })),
     };
@@ -176,7 +179,8 @@ fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
 pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
     match vertex_slug(deployment)? {
         "vertex_ai" => Some(VertexEntry::Normal),
-        "vertex_ai_beta" => Some(VertexEntry::Beta),
+        // Gemini chat is B031's beta entry with provider=gemini, selected in the dispatch by the model prefix
+        "vertex_ai_beta" | "gemini" => Some(VertexEntry::Beta),
         _ => None,
     }
 }
@@ -189,9 +193,15 @@ pub(crate) fn vertex_operation(
     model: String,
 ) -> Option<OperationRequest> {
     let entry = vertex_entry(deployment)?;
+    // the dispatch tells a Studio deployment by the prefix LiteLLM's get_llm_provider strips
+    let dispatched_model = if vertex_slug(deployment) == Some("gemini") {
+        format!("{MODEL_PREFIX}{model}")
+    } else {
+        model
+    };
     let call = VertexChatRequest {
         entry,
-        model,
+        model: dispatched_model,
         request: request.clone(),
         project: deployment.vertex_project.clone(),
         location: deployment.vertex_location.clone(),

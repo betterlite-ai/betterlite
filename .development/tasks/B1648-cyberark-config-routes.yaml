@@ -35,6 +35,8 @@ description: >-
   Mounting. B066's settings_api composition does not mount this task's routes, so add this router to settings_api's keyed or public router yourself, keeping its public or authenticated side, and extend B066's construction test so a duplicate or missing registration fails.
 scope:
   paths:
+    - crates/betterlite-secret-managers/src/cyberark/tests.rs
+    - crates/betterlite-secret-managers/src/cyberark.rs
     - crates/betterlite-server-ops/Cargo.toml
     - crates/betterlite-server-ops/src/cyberark_config_routes.rs
     - crates/betterlite-server-ops/src/cyberark_config_routes/**

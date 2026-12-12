@@ -30,6 +30,11 @@ use super::super::spend::{KeySpend, KeySpendError, WindowSpendRequest};
 pub(super) const KEY_TEAM: &str =
     r#"{"team_id":"team-1","members_with_roles":[{"user_id":"member-1","role":"user"}]}"#;
 
+pub(super) const PERMISSION_DUMP: &str = r#"{
+    "id":"perm-1","agents_table":null,"end_users":null,"organizations":null,
+    "projects":null,"teams":null,"users":null,"verification_tokens":null
+}"#;
+
 pub(super) fn json(text: &str) -> JsonData {
     serde_json::from_str(text).unwrap()
 }

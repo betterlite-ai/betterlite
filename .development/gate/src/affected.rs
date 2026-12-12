@@ -27,7 +27,7 @@ pub(crate) struct Shard {
         long = "shard",
         requires = "count",
         value_name = "I",
-        help = "Print only shard I: the packages split over the --shards count by the test seconds in .config/test-seconds.toml, largest first onto the lightest shard"
+        help = "Print only shard I: the packages split over the --shards count by the test seconds in .config/test-seconds.toml, largest first onto the lightest shard; with --edited, a package over an even share puts every package on every shard and nextest's --partition splits the tests"
     )]
     pub(crate) index: Option<u16>,
     #[arg(
@@ -62,26 +62,32 @@ pub(crate) fn affected(
     } else {
         packages(root, &resolve_base(root)?, &graph, only_edited)?
     };
+    let members = workspace.iter().len();
     let Some((index, count)) = split else {
         return Ok(arguments(
-            workspace.iter().len(),
+            members,
             names.iter().map(String::as_str).collect(),
         ));
     };
+    Ok(shard_arguments(
+        members,
+        &names,
+        &test_seconds(root)?,
+        (index, count),
+        only_edited,
+    ))
+}
+
+fn test_seconds(root: &Path) -> Result<BTreeMap<String, u64>, GateError> {
     let path = root.join(SECONDS);
     let text = fs::read_to_string(&path).map_err(|source| GateError::Read {
         path: path.clone(),
         source,
     })?;
-    let seconds: BTreeMap<String, u64> =
-        toml::from_str(&text).map_err(|source| GateError::Toml {
-            path,
-            source: Box::new(source),
-        })?;
-    Ok(arguments(
-        workspace.iter().len(),
-        share(&names, &seconds, usize::from(index), usize::from(count)),
-    ))
+    toml::from_str(&text).map_err(|source| GateError::Toml {
+        path,
+        source: Box::new(source),
+    })
 }
 
 fn packages(
@@ -132,21 +138,7 @@ fn packages(
 }
 
 // each shard computes the split on its own, so ties go by name
-pub(crate) fn share<'names>(
-    names: &'names [String],
-    seconds: &BTreeMap<String, u64>,
-    index: usize,
-    count: usize,
-) -> Vec<&'names str> {
-    let mut weighted: Vec<(u64, &str)> = names
-        .iter()
-        .map(|name| {
-            (
-                seconds.get(name).copied().unwrap_or(1).max(1),
-                name.as_str(),
-            )
-        })
-        .collect();
+fn share(mut weighted: Vec<(u64, &str)>, index: usize, count: usize) -> Vec<&str> {
     weighted.sort_unstable_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1)));
     let mut loads = vec![0_u64; count];
     let mut mine = Vec::new();
@@ -160,6 +152,40 @@ pub(crate) fn share<'names>(
         }
     }
     mine
+}
+
+// packing cannot balance a package heavier than an even share, and the queue stops an edited run at 60 minutes (#4007 on 12-11), so there every shard takes every package and nextest splits the tests
+pub(crate) fn shard_arguments(
+    members: usize,
+    names: &[String],
+    seconds: &BTreeMap<String, u64>,
+    (index, count): (u16, u16),
+    only_edited: bool,
+) -> Vec<String> {
+    let weighted: Vec<(u64, &str)> = names
+        .iter()
+        .map(|name| {
+            (
+                seconds.get(name).copied().unwrap_or(1).max(1),
+                name.as_str(),
+            )
+        })
+        .collect();
+    let total = weighted
+        .iter()
+        .map(|entry| entry.0)
+        .fold(0, u64::saturating_add);
+    let heaviest = weighted.iter().map(|entry| entry.0).max();
+    if !only_edited || heaviest.unwrap_or(0).saturating_mul(u64::from(count)) <= total {
+        return arguments(
+            members,
+            share(weighted, usize::from(index), usize::from(count)),
+        );
+    }
+    arguments(members, names.iter().map(String::as_str).collect())
+        .into_iter()
+        .map(|flags| format!("{flags} --partition count:{index}/{count}"))
+        .collect()
 }
 
 pub(crate) fn arguments(members: usize, mut names: Vec<&str>) -> Vec<String> {

@@ -180,6 +180,8 @@ fn alias_answer(
     let settings = Settings {
         alias_format_validation: enabled,
         alias_pattern: compiled,
+        update_hook: None,
+        policy_hook: None,
     };
     validate_key_alias_format(alias, settings.alias_rule().as_ref()).map_err(|error| *error)?;
     Ok(None)

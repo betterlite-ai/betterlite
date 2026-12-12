@@ -1,0 +1,48 @@
+{
+  "description": "Configuration for server-side web search interception",
+  "properties": {
+    "enabled": {
+      "default": false,
+      "description": "Serve web search tool calls from a configured search tool instead of passing them upstream",
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "enabled_providers": {
+      "description": "LLM providers to intercept for (e.g. 'bedrock', 'vertex_ai'). Empty intercepts Bedrock only.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Enabled Providers",
+      "type": "array"
+    },
+    "search_tool_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of the configured search tool to run searches through. Empty uses the first one available.",
+      "title": "Search Tool Name"
+    },
+    "max_agentic_loops": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How many follow-up model calls one intercepted request may chain. Empty applies the default of 3.",
+      "title": "Max Agentic Loops"
+    }
+  },
+  "title": "WebSearchInterceptionSettings",
+  "type": "object"
+}

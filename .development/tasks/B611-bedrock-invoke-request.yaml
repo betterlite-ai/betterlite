@@ -90,6 +90,10 @@ description: >-
   wiring lines; 665 planned, 675 maximum changed lines.
 scope:
   paths:
+  - "tools/oracle/helpers/b3125/fixtures/runtime.py"
+  - "tools/oracle/helpers/b1648/fixtures/world.py"
+  - "tools/oracle/helpers/b1648/fixtures/transport.py"
+  - "tools/oracle/helpers/b1648/fixtures/proxy.py"
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-bedrock/src/invoke_request.rs
   - crates/betterlite-bedrock/src/invoke_request/**

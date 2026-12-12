@@ -6,7 +6,9 @@ use std::path::Path;
 
 use determinator::rules::DeterminatorRules;
 
-use crate::affected::{RULES, Shard, affected, arguments, package_graph, packages, share};
+use crate::affected::{
+    RULES, Shard, affected, arguments, package_graph, packages, shard_arguments,
+};
 use crate::error::GateError;
 use crate::git::git;
 
@@ -132,9 +134,18 @@ fn shards_take_the_largest_package_first_onto_the_lightest_shard() {
         ("d".to_owned(), 4),
         ("unused".to_owned(), 50),
     ]);
-    assert_eq!(share(&names, &seconds, 1, 2), vec!["a", "d"]);
-    assert_eq!(share(&names, &seconds, 2, 2), vec!["b", "c", "e"]);
-    assert_eq!(share(&names, &seconds, 3, 3), vec!["c", "d"]);
+    assert_eq!(
+        shard_arguments(9, &names, &seconds, (1, 2), false),
+        vec!["-p a -p d"]
+    );
+    assert_eq!(
+        shard_arguments(9, &names, &seconds, (2, 2), false),
+        vec!["-p b -p c -p e"]
+    );
+    assert_eq!(
+        shard_arguments(9, &names, &seconds, (3, 3), false),
+        vec!["-p c -p d"]
+    );
 }
 
 #[test]
@@ -146,16 +157,59 @@ fn equal_shares_go_by_name_whatever_order_the_packages_come_in() {
     ]);
     for names in [["x", "y", "z"], ["z", "y", "x"]] {
         let owned: Vec<String> = names.map(str::to_owned).to_vec();
-        assert_eq!(share(&owned, &seconds, 1, 2), vec!["x", "z"]);
-        assert_eq!(share(&owned, &seconds, 2, 2), vec!["y"]);
+        assert_eq!(
+            shard_arguments(9, &owned, &seconds, (1, 2), false),
+            vec!["-p x -p z"]
+        );
+        assert_eq!(
+            shard_arguments(9, &owned, &seconds, (2, 2), false),
+            vec!["-p y"]
+        );
     }
+}
+
+#[test]
+fn an_edited_package_over_an_even_share_runs_on_every_shard_split_by_nextest() {
+    let names: Vec<String> = ["light", "heavy"].map(str::to_owned).to_vec();
+    let seconds = BTreeMap::from([("heavy".to_owned(), 90), ("light".to_owned(), 10)]);
+    assert_eq!(
+        shard_arguments(5, &names, &seconds, (2, 2), true),
+        vec!["-p heavy -p light --partition count:2/2"]
+    );
+    assert_eq!(
+        shard_arguments(5, &names, &seconds, (2, 2), false),
+        vec!["-p light"]
+    );
+    assert_eq!(
+        shard_arguments(5, &names, &seconds, (1, 1), true),
+        vec!["-p heavy -p light"]
+    );
+}
+
+#[test]
+fn edited_packages_that_pack_evenly_stay_whole() {
+    let names: Vec<String> = ["a", "b", "heavy"].map(str::to_owned).to_vec();
+    let seconds = BTreeMap::from([
+        ("a".to_owned(), 30),
+        ("b".to_owned(), 20),
+        ("heavy".to_owned(), 50),
+    ]);
+    assert_eq!(
+        shard_arguments(5, &names, &seconds, (1, 2), true),
+        vec!["-p heavy"]
+    );
+    assert_eq!(
+        shard_arguments(5, &names, &seconds, (2, 2), true),
+        vec!["-p a -p b"]
+    );
+    assert!(shard_arguments(5, &[], &seconds, (1, 2), true).is_empty());
 }
 
 #[test]
 fn a_shard_is_one_of_n() {
     assert_eq!(
-        share(&["only".to_owned()], &BTreeMap::new(), 6, 6),
-        Vec::<&str>::new()
+        shard_arguments(9, &["only".to_owned()], &BTreeMap::new(), (6, 6), false),
+        Vec::<String>::new()
     );
     for (index, count) in [(0, 6), (7, 6), (1, 0)] {
         let shard = Shard {

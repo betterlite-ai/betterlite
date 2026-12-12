@@ -9,7 +9,8 @@ use betterlite_config::types::Config;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
-use self::compose::{Composed, compose};
+pub(crate) use self::compose::Composed;
+use self::compose::compose;
 use crate::management_effects::eviction::ManagementCacheEviction;
 use crate::state::ServerState;
 use crate::state::shared::Shared;

@@ -148,6 +148,13 @@ fn chat_deployments(
             .get(index)
             .cloned()
             .unwrap_or_default();
+        chat.request_params = config
+            .sections
+            .deployment_request_params
+            .deployments
+            .get(index)
+            .cloned()
+            .unwrap_or_default();
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Legacy(legacy)) = &provider {

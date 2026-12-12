@@ -474,7 +474,7 @@ fn process_starts_waits_and_stops_gateways() {
     let mut exited = gateway_fixture("exited", "exit 3", 1);
     assert!(matches!(
         exited.wait_ready(&client().unwrap()),
-        Err(OracleError::ProcessExited(_))
+        Err(OracleError::ProcessExited { .. })
     ));
     exited.stop().unwrap();
     fs::remove_file(&exited.log_path).unwrap();

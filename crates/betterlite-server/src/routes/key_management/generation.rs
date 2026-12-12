@@ -4,9 +4,7 @@ use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
-use betterlite_db::key_user_writes::retry::{
-    FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
-};
+use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -42,6 +40,7 @@ use crate::key_create_caller::CreateCaller;
 use crate::key_events::types::{GeneratedEvent, KeyEventCaller};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
+use crate::routes::key_update::support::LoggedFailure;
 use crate::state::ServerState;
 
 // The per-call collaborators: the writer, the pinned settings, the retry ports and the team and limit reads.
@@ -237,22 +236,6 @@ fn create_settings<'settings>(
         minimum_custom_key_length: sections.auth_context_sources.minimum_custom_key_length,
         admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
         alias_rule: sections.key_policy_fields.alias_rule(),
-    }
-}
-
-// the write retry's failure_handler: a failed key write is logged and never retried past its budget
-struct LoggedFailure;
-
-impl FailureSink for LoggedFailure {
-    fn record(&self, event: FailureEvent<'_>) -> FailureFuture<'_> {
-        tracing::error!(
-            call_type = event.call_type.as_str(),
-            traceback = %event.traceback,
-            duration = ?event.duration,
-            "LiteLLM Prisma Client Exception: {}",
-            event.error
-        );
-        Box::pin(async {})
     }
 }
 

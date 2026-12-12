@@ -1,0 +1,56 @@
+{
+  "name": "soft-budget-null",
+  "config": "model_list: []\ngeneral_settings:\n  master_key: sk-test",
+  "env": {
+    "ORACLE_CASE_GROUP": "soft-budget-null"
+  },
+  "upstream": [],
+  "database": {
+    "seed": {
+      "users": [
+        {
+          "user_id": "owner"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/key/update",
+    "headers": {
+      "authorization": "Bearer sk-test",
+      "content-type": "application/json"
+    },
+    "body": {
+      "key": "sk-target",
+      "soft_budget": null
+    }
+  },
+  "compare": {
+    "headers": [
+      "content-type"
+    ],
+    "headers_present": [],
+    "upstream_headers": [],
+    "ignore": [
+      {
+        "pointer": "/created_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      },
+      {
+        "pointer": "/updated_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      },
+      {
+        "pointer": "/settings_updated_at",
+        "why": "Each independently initialized database uses its own timestamps."
+      }
+    ]
+  }
+}

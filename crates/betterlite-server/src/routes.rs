@@ -1,3 +1,9 @@
+use crate::admission_control::in_flight::InFlightRequests;
+use crate::admission_control::{AdmissionControl, AdmissionStack};
+use crate::app::inference::native_compaction;
+use crate::middleware::request_root_paths::RootPaths;
+use betterlite_config::types::Config;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
 mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
@@ -94,15 +100,15 @@ mod tag_reads;
 mod tag_writes;
 mod team_activity;
 mod team_callbacks;
-mod team_create;
+pub(crate) mod team_create;
 mod team_delete;
 mod team_info;
 mod team_lists;
 mod team_logging_controls;
 mod team_member_bulk;
-mod team_member_delete;
+pub(crate) mod team_member_delete;
 mod team_member_resets;
-mod team_member_writes;
+pub(crate) mod team_member_writes;
 mod team_merge_patch;
 pub(crate) mod team_models;
 mod team_state;
@@ -248,7 +254,6 @@ macro_rules! stub_router {
             .merge(file_read::routes($state))
             .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
-            .merge(login::routes($state))
             .merge(model_group_budget::routes($state))
             .merge(model_info_v2::routes($state))
             .merge(model_public_settings::routes($state))
@@ -305,6 +310,7 @@ pub(crate) fn router(
         .layer(Extension(state))
         .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &public_state));
+    router = router.merge(login::routes(&public_state));
     app::wrap(router, &public_state)
 }
 
@@ -364,4 +370,21 @@ struct ReadinessBody {
 #[derive(Serialize)]
 struct NotFoundBody {
     detail: &'static str,
+}
+
+pub(crate) fn guarded(stacked: Router, config: &Config) -> Router {
+    let registry = Arc::new(CollectorRegistry::default());
+    let admission =
+        AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
+    let stack = AdmissionStack {
+        admission: Arc::new(admission),
+        in_flight: Arc::new(InFlightRequests::new(registry)),
+    };
+    let admitted = stack.wrap(stacked);
+    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
+    };
+    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
+    native_compaction::install(root_wrapped, scalar_root)
 }

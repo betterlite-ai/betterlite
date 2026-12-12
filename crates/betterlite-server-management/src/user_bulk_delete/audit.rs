@@ -126,16 +126,21 @@ pub async fn bounded_user_audits(
     caller: &CallerIdentity,
     change: &ChangeContext<'_>,
 ) -> Vec<Result<(), UserAuditFailure>> {
-    let mut outcomes: Vec<(usize, Result<(), UserAuditFailure>)> =
-        stream::iter(users.iter().enumerate().map(|(index, user)| async move {
-            let outcome = audit
-                .create_deleted_user_audit(user, caller, change.admin_name, change.changed_by)
-                .await;
-            (index, outcome)
-        }))
-        .buffer_unordered(AUDIT_LOG_CONCURRENCY)
-        .collect()
-        .await;
+    let mut outcomes: Vec<(usize, Result<(), UserAuditFailure>)> = stream::iter(
+        users
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, user)| async move {
+                let outcome = audit
+                    .create_deleted_user_audit(&user, caller, change.admin_name, change.changed_by)
+                    .await;
+                (index, outcome)
+            }),
+    )
+    .buffer_unordered(AUDIT_LOG_CONCURRENCY)
+    .collect()
+    .await;
     outcomes.sort_by_key(|(index, _)| *index);
     outcomes.into_iter().map(|(_, outcome)| outcome).collect()
 }

@@ -1,0 +1,35 @@
+# The bearer sk-fixture-missing is in no seed row, so both gateways refuse it before /user/new
+# runs. They answer the same status, error type, param and code; LiteLLM names the key's hash
+# where betterlite abbreviates the presented key, so the message is not compared.
+name: postgres-fixture-unknown-key-rejected
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /user/new
+  headers:
+    authorization: Bearer sk-fixture-missing
+    content-type: application/json
+  body:
+    user_id: fixture-unknown
+    user_role: internal_user
+    auto_create_key: false
+database:
+  seed:
+    users:
+      - {user_id: fixture-admin}
+      - {user_id: fixture-internal}
+      - {user_id: fixture-seeded}
+    keys:
+      - {token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}
+      - {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite abbreviates the presented key where LiteLLM prints its SHA256 hash.
