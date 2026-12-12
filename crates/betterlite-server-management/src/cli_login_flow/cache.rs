@@ -8,6 +8,7 @@ use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use chrono::{DateTime, Utc};
 use num_traits::ToPrimitive as _;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[async_trait]
@@ -165,18 +166,31 @@ impl Store for Shared {
     }
 }
 
-fn cached_json(value: CachedValue) -> Json {
+const NUMBER_KEY: &str = "$serde_json::private::Number";
+
+pub(super) fn cached_json(value: CachedValue) -> Json {
     match value {
         CachedValue::Null => Json::Null,
         CachedValue::Boolean(flag) => Json::Bool(flag),
         CachedValue::Number(number) => Json::Number(number),
         CachedValue::Text(text) => Json::Text(text),
         CachedValue::Array(items) => Json::List(items.into_iter().map(cached_json).collect()),
-        CachedValue::Object(fields) => Json::Object(
-            fields
-                .into_iter()
-                .map(|(name, item)| (name, cached_json(item)))
-                .collect(),
-        ),
+        CachedValue::Object(fields) => cached_object(fields),
     }
+}
+
+// arbitrary precision encodes a JSON number as a one-key object holding its digits
+fn cached_object(fields: BTreeMap<String, CachedValue>) -> Json {
+    if let Some(CachedValue::Text(digits)) = fields.get(NUMBER_KEY)
+        && fields.len() == 1
+        && let Ok(number) = digits.parse()
+    {
+        return Json::Number(number);
+    }
+    Json::Object(
+        fields
+            .into_iter()
+            .map(|(name, item)| (name, cached_json(item)))
+            .collect(),
+    )
 }
