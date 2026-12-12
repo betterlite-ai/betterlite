@@ -44,7 +44,8 @@ steps:
       {pointer: /keys/1/created_at, why: independent database clocks},
       {pointer: /keys/1/updated_at, why: independent database clocks},
       {pointer: /keys/1/user/created_at, why: independent database clocks},
-      {pointer: /keys/1/user/updated_at, why: independent database clocks}]}
+      {pointer: /keys/1/user/updated_at, why: independent database clocks},
+      {pointer: /keys/1/user/password, why: betterlite never returns the stored password hash}]}
   - request: {method: GET, path: "/key/list?user_id=anna&page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: *session, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
