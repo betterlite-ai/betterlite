@@ -3,18 +3,37 @@ use std::time::Duration;
 use betterlite_config::sections::studio_identity::DEFAULT_API_BASE;
 use betterlite_models::decisions::Json as WireJson;
 use betterlite_vertex::credential_sources::getters::VertexParams;
-use betterlite_vertex::google_token_counter::counter::CountTokensCall;
+use betterlite_vertex::google_token_counter::counter::{CountTokensCall, StudioTokenCounter};
 use betterlite_vertex::google_token_counter::deployment::DeploymentParams;
+use betterlite_vertex::studio_identity::models::get_models;
 use betterlite_vertex::studio_interactions::credentials::StudioParams;
 use betterlite_vertex::studio_interactions::request::{InteractionOptions, Target};
 use betterlite_vertex::studio_interactions::urls::Lifecycle;
 use indexmap::IndexMap;
 
 use super::super::native::interactions::{GeminiInteractions, InteractionCreate, LifecycleRequest};
-use super::super::native::metadata::{StudioTokenCounter, get_models};
 use super::{
     Capture, RequestBody, StudioSettings, assert_studio_headers, secret, transcription_settings,
 };
+
+const STUDIO_INTERACTIONS_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/interactions";
+const STUDIO_INTERACTIONS_STREAM_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse";
+const STUDIO_CANCEL_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/interactions/int_1:cancel";
+
+fn interaction_request<'call>(
+    options: &'call InteractionOptions,
+    input: Option<&'call WireJson>,
+) -> InteractionCreate<'call> {
+    InteractionCreate {
+        model: Some("gemini/gemini-2.5-flash"),
+        agent: None,
+        input,
+        options,
+    }
+}
 
 fn wire_json(text: &str) -> WireJson {
     serde_json::from_str(text).unwrap()
@@ -22,9 +41,8 @@ fn wire_json(text: &str) -> WireJson {
 
 #[test]
 fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
-    let adapter = GeminiInteractions {
-        settings: transcription_settings(),
-    };
+    let settings = transcription_settings();
+    let adapter = GeminiInteractions { settings };
     let params = StudioParams {
         api_key: Some(secret("studio-key")),
     };
@@ -42,17 +60,9 @@ fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
         response_mime_type: None,
         generation_config: None,
     };
-    let request = InteractionCreate {
-        model: Some("gemini/gemini-2.5-flash"),
-        agent: None,
-        input: None,
-        options: &options,
-    };
+    let request = interaction_request(&options, None);
     let create = adapter.create(&request, &caller, None, &params).unwrap();
-    assert_eq!(
-        create.url,
-        "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
-    );
+    assert_eq!(create.url, STUDIO_INTERACTIONS_STREAM_URL);
     assert_studio_headers(&create.headers);
     let cancel = adapter
         .lifecycle(&LifecycleRequest {
@@ -63,10 +73,7 @@ fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
             params: &params,
         })
         .unwrap();
-    assert_eq!(
-        cancel.url,
-        "https://generativelanguage.googleapis.com/v1beta/interactions/int_1:cancel"
-    );
+    assert_eq!(cancel.url, STUDIO_CANCEL_URL);
 }
 
 #[test]
@@ -74,12 +81,7 @@ fn interactions_without_a_key_answer_the_studio_missing_key_error() {
     let adapter = GeminiInteractions::default();
     let caller = IndexMap::new();
     let options = InteractionOptions::default();
-    let request = InteractionCreate {
-        model: Some("gemini/gemini-2.5-flash"),
-        agent: None,
-        input: None,
-        options: &options,
-    };
+    let request = interaction_request(&options, None);
     let error = adapter
         .create(&request, &caller, None, &StudioParams::default())
         .unwrap_err();
@@ -112,39 +114,50 @@ fn interactions_create_composes_the_transformed_request() {
         generation_config: Some(generation_config),
     };
     let input = wire_json(r#""draw a cat""#);
-    let request = InteractionCreate {
-        model: Some("gemini/gemini-2.5-flash"),
-        agent: None,
-        input: Some(&input),
-        options: &options,
+    let request = interaction_request(&options, Some(&input));
+    let params = StudioParams {
+        api_key: Some(secret("studio-key")),
     };
     let call = adapter
-        .create(
-            &request,
-            &IndexMap::new(),
-            None,
-            &StudioParams {
-                api_key: Some(secret("studio-key")),
-            },
-        )
+        .create(&request, &IndexMap::new(), None, &params)
         .unwrap();
-    assert_eq!(
-        call.body.target,
-        Target::Model {
-            model: String::from("gemini-2.5-flash")
-        }
-    );
+    let expected = Target::Model {
+        model: String::from("gemini-2.5-flash"),
+    };
+    assert_eq!(call.body.target, expected);
     assert_eq!(call.body.input, Some(input));
     assert_eq!(call.body.options.generation_config, None);
     assert_eq!(
         call.body.options.response_format,
         Some(wire_json(r#"{"type":"image","aspect_ratio":"1:1"}"#))
     );
-    // the request stream flag decides alt=sse; the default body carries no stream
-    assert_eq!(
-        call.url,
-        "https://generativelanguage.googleapis.com/v1beta/interactions"
-    );
+}
+
+// the request stream flag decides alt=sse; the default body carries no stream
+#[test]
+fn interactions_create_leaves_streaming_out_of_the_default_url() {
+    let adapter = GeminiInteractions::default();
+    let options = InteractionOptions {
+        tools: None,
+        system_instruction: None,
+        stream: None,
+        store: None,
+        background: None,
+        environment: None,
+        response_modalities: None,
+        previous_interaction_id: None,
+        response_format: None,
+        response_mime_type: None,
+        generation_config: None,
+    };
+    let request = interaction_request(&options, None);
+    let params = StudioParams {
+        api_key: Some(secret("studio-key")),
+    };
+    let call = adapter
+        .create(&request, &IndexMap::new(), None, &params)
+        .unwrap();
+    assert_eq!(call.url, STUDIO_INTERACTIONS_URL);
 }
 
 #[test]

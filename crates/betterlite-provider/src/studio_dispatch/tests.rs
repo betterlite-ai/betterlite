@@ -1,8 +1,4 @@
 #![cfg(test)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "each named behavior test states one LiteLLM Studio scenario end to end"
-)]
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -10,7 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_core::api::studio_bindings::error::StudioBindingError;
+use betterlite_core::api::studio_bindings::error::{StudioBindingError, UnbuiltOperation};
 use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,
@@ -31,25 +27,25 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonO
 use betterlite_prompts::arguments::json::{Json, Object as StudioObject};
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
 use betterlite_vertex::google_count_tokens::transport::CountTransport;
+use betterlite_vertex::google_genai_guardrail::CALL_TYPES;
+use betterlite_vertex::google_native_content::capabilities::SUPPORTED_OPTIONS;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
+use betterlite_vertex::studio_agents::request::AgentParams;
+use betterlite_vertex::studio_agents::urls::collection_target;
 use betterlite_vertex::studio_identity::models::ModelsTransport;
 use betterlite_vertex::studio_image_generation::settings::{
     DEFAULT_API_BASE, Settings as ImageSettings,
 };
 use betterlite_vertex::studio_interactions::credentials::RequestHeaders;
+use betterlite_vertex::studio_veo_request::SUPPORTED_OPENAI_PARAMS;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::embedding;
-use super::native::agents;
-use super::native::content;
-use super::native::guardrails;
 use super::native::image::GeminiImages;
 use super::native::transcription::{GeminiTranscription, TranscriptionCall, TranscriptionRequest};
-use super::native::unbuilt::UnbuiltOperation;
-use super::native::video;
 use super::{Gemini, GeminiRequest};
 
 mod media;
@@ -889,13 +885,13 @@ fn transcription_lists_litellms_supported_params_and_subtitle_support() {
     const { assert!(GeminiTranscription::SUPPORTS_SUBTITLE_SYNTHESIS) };
 }
 
-// The native families are exported for later tasks; this reads one public item from each.
+// The native family leaves stay public for the later API tasks; this reads one item from each.
 #[test]
 fn the_native_capability_families_stay_reachable() {
-    assert_eq!(guardrails::CALL_TYPES.len(), 4);
-    assert_eq!(video::studio_veo_request::SUPPORTED_OPENAI_PARAMS.len(), 5);
-    assert_eq!(content::capabilities::SUPPORTED_OPTIONS.len(), 30);
-    let params = agents::request::AgentParams {
+    assert_eq!(CALL_TYPES.len(), 4);
+    assert_eq!(SUPPORTED_OPENAI_PARAMS.len(), 5);
+    assert_eq!(SUPPORTED_OPTIONS.len(), 30);
+    let params = AgentParams {
         api_key: None,
         api_base: None,
         base_agent: None,
@@ -904,7 +900,7 @@ fn the_native_capability_families_stay_reachable() {
         page_size: None,
         page_token: None,
     };
-    let target = agents::urls::collection_target(&params, &StudioSettings::default());
+    let target = collection_target(&params, &StudioSettings::default());
     assert_eq!(
         target.url,
         "https://generativelanguage.googleapis.com/v1beta/agents"

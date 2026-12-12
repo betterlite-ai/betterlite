@@ -41,4 +41,16 @@ deviations:
       transcription case compares the status, the code and the upstream headers and ignores the two
       fields.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12794-L12803
+  - what: >-
+      The native Studio capability leaves stay at their defining module paths in betterlite_vertex and
+      betterlite_core, such as betterlite_vertex::google_token_counter::counter::StudioTokenCounter for
+      B1330's counter and betterlite_vertex::studio_identity::models::get_models for B1331, instead of
+      being re-exported from a studio_dispatch::native module per capability family.
+    why: >-
+      LiteLLM keeps these handlers in concrete litellm/llms/gemini submodules whose package __init__
+      files are empty, so it offers no package-level alias either. A Rust pub use shim would expose the
+      same items a second time and needs clippy::pub_use, which the workspace denies and this task's
+      max_new_expects of 0 cannot cover. The later API tasks reach the same public items by their leaf
+      paths, and the native reachability test reads one item from each family.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/count_tokens/handler.py#L1-L20
 kept_bugs: []
