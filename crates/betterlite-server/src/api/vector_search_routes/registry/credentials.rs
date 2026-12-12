@@ -1,7 +1,6 @@
 use betterlite_config::credentials::CredentialItem;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_registry::store::VectorStoreCredentials;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use thiserror::Error;
@@ -24,10 +23,13 @@ impl ConfigCredentials {
         };
         let Some(item) = self.0.iter().find(|item| item.credential_name == name) else { return Ok(Some(name)); };
         for (key, value) in &item.credential_values.0 {
-            if !credential_field_supported(key) {
+            if !CREDENTIAL_FIELDS.contains(&key.as_str()) {
                 return Err(CredentialFieldError::Unsupported { field: key.clone() });
             }
-            if !data.contains_key(key) { data.insert(key.clone(), credential_json(value.expose_json())); }
+            if !data.contains_key(key) {
+                let field = serde_json::to_value(value.expose_json()).map_err(|_error| CredentialFieldError::Invalid { field: key.clone() })?;
+                data.insert(key.clone(), field);
+            }
         }
         Ok(None)
     }
@@ -39,50 +41,18 @@ pub(crate) enum CredentialFieldError {
     NameType,
     #[error("unsupported vector store credential field: {field}")]
     Unsupported { field: String },
-}
-
-fn credential_field_supported(field: &str) -> bool {
-    matches!(
-        field,
-        "api_key"
-            | "api_base"
-            | "api_version"
-            | "organization"
-            | "organization_id"
-            | "organization_name"
-            | "custom_llm_provider"
-            | "ssl_verify"
-            | "timeout"
-            | "request_timeout"
-            | "extra_headers"
-            | "mock_response"
-            | "mock_tool_calls"
-            | "name"
-            | "file_ids"
-            | "expires_after"
-            | "metadata"
-            | "chunking_strategy"
-            | "attributes"
-            | "max_num_results"
-            | "filters"
-            | "ranking_options"
-            | "rewrite_query"
-            | "vector_store_id"
-            | "query"
-            | "user"
-            | "tags"
-    )
+    #[error("invalid vector store credential field: {field}")]
+    Invalid { field: String },
 }
 
 #[rustfmt::skip]
-fn credential_json(value: JsonData) -> JsonValue {
-    match value {
-        JsonData::String(text) => JsonValue::String(text), JsonData::Null => JsonValue::Null,
-        JsonData::Bool(flag) => JsonValue::Bool(flag), JsonData::Number(number) => JsonValue::Number(number),
-        JsonData::Array(items) => JsonValue::Array(items.into_iter().map(credential_json).collect()),
-        JsonData::Object(fields) => JsonValue::Object(fields.into_iter().map(|(key, item)| (key, credential_json(item))).collect()),
-    }
-}
+const CREDENTIAL_FIELDS: &[&str] = &[
+    "api_key", "api_base", "api_version", "organization", "organization_id", "organization_name",
+    "custom_llm_provider", "ssl_verify", "timeout", "request_timeout", "extra_headers",
+    "mock_response", "mock_tool_calls", "name", "file_ids", "expires_after", "metadata",
+    "chunking_strategy", "attributes", "max_num_results", "filters", "ranking_options",
+    "rewrite_query", "vector_store_id", "query", "user", "tags",
+];
 
 impl VectorStoreCredentials for ConfigCredentials {
     fn credential_values(&self, credential_name: &str) -> JsonObject {
