@@ -1,12 +1,12 @@
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use super::{Memory, now};
+use super::{Failure, Memory, now};
 use crate::onboarding_routes::error::OnboardingError;
 use crate::onboarding_routes::store::Accounts as _;
 
@@ -39,8 +39,7 @@ async fn check_link(store: &PostgresStore, accepted: bool) {
     assert_eq!(row.get::<_, String>(3), "alice");
 }
 
-#[tokio::test]
-async fn atomic_password_claim() {
+async fn provision() -> (PostgresFixture, Pool, PostgresStore) {
     let env = Environment::parse_from(["onboarding"]);
     let fixture = PostgresFixture::provision_with_statements(
         env.url.map(SecretString::from).as_ref(),
@@ -54,7 +53,13 @@ async fn atomic_password_claim() {
     let store = PostgresStore {
         pool: Some(pool.clone()),
     };
-    let link = Memory::default().link.unwrap();
+    (fixture, pool, store)
+}
+
+#[tokio::test]
+async fn atomic_password_claim() {
+    let (fixture, pool, store) = provision().await;
+    let link = Memory::new(Failure::None).link.unwrap();
     assert!(matches!(
         store.user("alice").await,
         Err(OnboardingError::NoUser)
@@ -73,15 +78,18 @@ async fn atomic_password_claim() {
         store.accept(&link, "hash", now),
         store.accept(&link, "hash", now)
     );
-    let user = match (left, right) {
-        (Ok(user), Err(OnboardingError::Used)) | (Err(OnboardingError::Used), Ok(user)) => user,
-        _ => panic!("exactly one claim must commit"),
+    let ((Ok(user), Err(OnboardingError::Used)) | (Err(OnboardingError::Used), Ok(user))) =
+        (left, right)
+    else {
+        panic!("exactly one claim must commit");
     };
     assert_eq!(user.user_id, "alice");
     assert!(!user.password_reset_required.unwrap().0);
     assert!(user.last_breach_check_at.is_none());
     check_link(&store, true).await;
     store.release(&link, now()).await.unwrap();
+    check_link(&store, false).await;
+    store.release(&link, DateTime::UNIX_EPOCH).await.unwrap();
     check_link(&store, false).await;
     let stored = store.user("alice").await.unwrap();
     assert_eq!(stored.password.unwrap().expose_secret(), "hash");

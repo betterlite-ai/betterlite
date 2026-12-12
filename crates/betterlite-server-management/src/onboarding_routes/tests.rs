@@ -2,9 +2,16 @@
 
 mod postgres;
 
+use betterlite_config::ui_theme::UIThemeEnvironment;
 use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use tempfile::{NamedTempFile, tempdir};
+use tracing::Level;
+use tracing::subscriber::set_default;
+use tracing_subscriber::fmt;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -52,9 +59,7 @@ fn now() -> DateTime<Utc> {
     "2026-03-04T12:00:00Z".parse().unwrap()
 }
 
-#[derive(Default)]
 enum Failure {
-    #[default]
     None,
     Breach,
     NoUser,
@@ -71,8 +76,8 @@ struct Memory {
     hash: Mutex<Option<String>>,
 }
 
-impl Default for Memory {
-    fn default() -> Self {
+impl Memory {
+    fn new(failure: Failure) -> Self {
         Self {
             link: Some(InvitationRecord {
                 id: "invite".to_owned(),
@@ -85,7 +90,7 @@ impl Default for Memory {
                 updated_at: now(),
                 updated_by: "admin".to_owned(),
             }),
-            failure: Failure::None,
+            failure,
             calls: Mutex::default(),
             hash: Mutex::default(),
         }
@@ -244,8 +249,19 @@ fn setup(memory: Memory) -> (TestState, Arc<Memory>) {
     (state, shared)
 }
 
+fn assets_at(root: &Path) -> Assets {
+    Assets {
+        theme: UIThemeEnvironment::default(),
+        home: Some(root.to_path_buf()),
+        non_root: false,
+        directory: None,
+        bundled: root.to_path_buf(),
+        dashboard: root.join("ui"),
+    }
+}
+
 fn app(state: TestState) -> Router {
-    routes(state, Assets::default())
+    routes(state, assets_at(Path::new("unused")))
 }
 
 async fn get(router: Router, path: &str) -> Response {
@@ -303,7 +319,7 @@ async fn proxy(response: Response, status: StatusCode, kind: &str, param: &str) 
 
 #[tokio::test]
 async fn master_and_database_order() {
-    let (mut state, _) = setup(Memory::default());
+    let (mut state, _) = setup(Memory::new(Failure::None));
     state.master_key = None;
     let router = app(state);
     let response = router
@@ -319,25 +335,27 @@ async fn master_and_database_order() {
     .await;
     assert!(message.contains("Master Key not set for Proxy."));
     assert!(message.ends_with("use `--detailed_debug` to debug issue."));
-    let (mut missing, _) = setup(Memory::default());
+    check_disconnected(&message).await;
+}
+
+async fn check_disconnected(message: &str) {
+    let (mut missing, _) = setup(Memory::new(Failure::None));
     missing.database = None;
     missing.master_key = None;
     let both = app(missing);
     let read = get(both.clone(), GET).await;
-    assert_eq!(
-        proxy(
-            read,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "auth_error",
-            "master_key"
-        )
-        .await,
-        message
-    );
+    let also_missing = proxy(
+        read,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "auth_error",
+        "master_key",
+    )
+    .await;
+    assert_eq!(message, also_missing);
     let write = both.oneshot(claim(None, "alice", PASSWORD)).await.unwrap();
     let db = CommonProxyErrors::DbNotConnectedError.as_str();
     failure(write, StatusCode::INTERNAL_SERVER_ERROR, db).await;
-    let (mut available, _) = setup(Memory::default());
+    let (mut available, _) = setup(Memory::new(Failure::None));
     available.database = None;
     failure(
         get(app(available), GET).await,
@@ -354,7 +372,7 @@ async fn master_and_database_order() {
 #[case::stamped("stamp", USED)]
 #[tokio::test]
 async fn both_check_invitation(#[case] condition: &str, #[case] message: &str) {
-    let mut memory = Memory::default();
+    let mut memory = Memory::new(Failure::None);
     let link = memory.link.as_mut().unwrap();
     match condition {
         "expired" => {
@@ -383,7 +401,7 @@ async fn both_check_invitation(#[case] condition: &str, #[case] message: &str) {
 
 #[tokio::test]
 async fn wrong_user_precedes_header() {
-    let (state, _) = setup(Memory::default());
+    let (state, _) = setup(Memory::new(Failure::None));
     let router = app(state);
     let wrong = router
         .clone()
@@ -418,6 +436,10 @@ struct Session {
     invitation_link: String,
     user_id: String,
     exp: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nbf: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    iat: Option<i64>,
 }
 
 fn signed(session: &Session, master: &str) -> String {
@@ -435,6 +457,8 @@ fn valid() -> Session {
         invitation_link: "invite".to_owned(),
         user_id: "alice".to_owned(),
         exp: now().timestamp().checked_add(1).unwrap(),
+        iat: Some(now().timestamp()),
+        nbf: Some(now().timestamp()),
     }
 }
 
@@ -469,9 +493,22 @@ fn verify_ui(answer: &Answer, auth: &str) -> SecretString {
     token.key
 }
 
+async fn require_custom_header(router: Router, inner: &SecretString) {
+    let ignored = router
+        .oneshot(claim(Some(inner.expose_secret()), "alice", PASSWORD))
+        .await
+        .unwrap();
+    failure(
+        ignored,
+        StatusCode::UNAUTHORIZED,
+        "Missing onboarding session for invitation link.",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn same_day_token_and_claim() {
-    let (mut state, shared) = setup(Memory::default());
+    let (mut state, shared) = setup(Memory::new(Failure::None));
     Arc::make_mut(&mut state.sections)
         .password_login
         .auth_header = Some("X-Invite".to_owned());
@@ -491,17 +528,21 @@ async fn same_day_token_and_claim() {
     assert_eq!(session.user_id, "alice");
     assert_eq!(session.invitation_link, "invite");
     assert_eq!(session.exp, now().timestamp().checked_add(900).unwrap());
-    let ignored = router
-        .clone()
-        .oneshot(claim(Some(inner.expose_secret()), "alice", PASSWORD))
-        .await
-        .unwrap();
-    failure(
-        ignored,
-        StatusCode::UNAUTHORIZED,
-        "Missing onboarding session for invitation link.",
-    )
-    .await;
+    require_custom_header(router.clone(), &inner).await;
+    let request = custom_claim(&inner);
+    let result: Answer = body(router.oneshot(request).await.unwrap(), StatusCode::OK).await;
+    assert_eq!(
+        result.login_url,
+        "http://gateway.test/other/ui?login=success"
+    );
+    assert_eq!(verify_ui(&result, "X-Invite").expose_secret(), "new-key");
+    let user = result.user.unwrap();
+    assert!(user.password.is_none());
+    assert_eq!(user.user_alias.as_deref(), Some("Ali"));
+    verify_password_change(&shared).await;
+}
+
+fn custom_claim(inner: &SecretString) -> Request<Body> {
     let mut request = claim(None, "alice", PASSWORD);
     request.headers_mut().insert(
         "x-invite",
@@ -513,15 +554,10 @@ async fn same_day_token_and_claim() {
     request
         .headers_mut()
         .insert(header::HOST, "gateway.test".parse().unwrap());
-    let result: Answer = body(router.oneshot(request).await.unwrap(), StatusCode::OK).await;
-    assert_eq!(
-        result.login_url,
-        "http://gateway.test/other/ui?login=success"
-    );
-    assert_eq!(verify_ui(&result, "X-Invite").expose_secret(), "new-key");
-    let user = result.user.unwrap();
-    assert!(user.password.is_none());
-    assert_eq!(user.user_alias.as_deref(), Some("Ali"));
+    request
+}
+
+async fn verify_password_change(shared: &Memory) {
     assert_eq!(
         *shared.calls.lock().unwrap(),
         ["screen", "commit", "revoke", "mint"]
@@ -541,13 +577,19 @@ async fn same_day_token_and_claim() {
 #[case::link("link")]
 #[case::user("user")]
 #[case::format("format")]
+#[case::scheme("scheme")]
+#[case::timeless("timeless")]
+#[case::not_yet("nbf")]
+#[case::future("iat")]
 #[tokio::test]
 async fn rejects_invalid_sessions(#[case] fault: &str) {
-    let (state, shared) = setup(Memory::default());
+    let (state, shared) = setup(Memory::new(Failure::None));
     let mut session = valid();
     match fault {
         "expired" => session.exp = now().timestamp(),
         "type" => session.token_type.clear(),
+        "iat" => session.iat = Some(session.exp),
+        "nbf" => session.nbf = Some(session.exp),
         "link" => session.invitation_link.clear(),
         "user" => session.user_id.clear(),
         _ => {}
@@ -555,6 +597,20 @@ async fn rejects_invalid_sessions(#[case] fault: &str) {
     let token = match fault {
         "signature" => signed(&session, "wrong key"),
         "format" => "Bearer invalid".to_owned(),
+        "scheme" => format!("Basic {}", signed(&session, MASTER)),
+        "timeless" => {
+            let claims = BTreeMap::from([
+                ("token_type", "litellm_onboarding"),
+                ("invitation_link", "invite"),
+                ("user_id", "alice"),
+            ]);
+            encode(
+                &Header::new(Algorithm::HS256),
+                &claims,
+                &EncodingKey::from_secret(MASTER.as_bytes()),
+            )
+            .unwrap()
+        }
         _ => signed(&session, MASTER),
     };
     let reply = app(state)
@@ -580,9 +636,11 @@ async fn submit(router: Router, password: &str) -> Response {
 
 #[tokio::test]
 async fn policy_before_screening() {
-    let mut memory = Memory::default();
-    memory.failure = Failure::Breach;
+    let memory = Memory::new(Failure::Breach);
     let (mut state, shared) = setup(memory);
+    Arc::make_mut(&mut state.sections)
+        .password_login
+        .auth_header = None;
     state.urls.proxy_base_url = Some("https://custom.test///".to_owned());
     let router = app(state);
     let response: Answer = body(get(router.clone(), GET).await, StatusCode::OK).await;
@@ -622,8 +680,7 @@ async fn policy_before_screening() {
 #[case::concurrent(Failure::Race, USED)]
 #[tokio::test]
 async fn failed_claim_stops_mint(#[case] fault: Failure, #[case] message: &str) {
-    let mut memory = Memory::default();
-    memory.failure = fault;
+    let memory = Memory::new(fault);
     let (state, shared) = setup(memory);
     let router = app(state);
     if message == MISSING {
@@ -657,10 +714,17 @@ async fn releases_after_mint_failure(
     #[case] status: StatusCode,
     #[case] message: &str,
 ) {
-    let mut memory = Memory::default();
-    memory.failure = fault;
+    let memory = Memory::new(fault);
     let (state, shared) = setup(memory);
+    let log = NamedTempFile::new().unwrap();
+    let logger = fmt().with_writer(Arc::new(log.reopen().unwrap())).finish();
+    let _guard = set_default(logger);
     let response = submit(app(state), PASSWORD).await;
+    let logs = fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        logs.contains("Failed to roll back onboarding invitation"),
+        status == StatusCode::INTERNAL_SERVER_ERROR
+    );
     if status == StatusCode::CONFLICT {
         let detail: Detail<String> = body(response, status).await;
         assert_eq!(detail.detail, message);
@@ -686,9 +750,9 @@ struct Logo {
 #[case::unset("", "")]
 #[tokio::test]
 async fn exposes_only_urls(#[case] value: &str, #[case] expected: &str) {
-    let mut assets = Assets::default();
+    let mut assets = assets_at(Path::new("unused"));
     assets.theme.logo_url = Some(value.to_owned());
-    let router = routes(setup(Memory::default()).0, assets);
+    let router = routes(setup(Memory::new(Failure::None)).0, assets);
     let response: Logo = body(get(router, "/get_logo_url").await, StatusCode::OK).await;
     assert_eq!(response.logo_url, expected);
 }
@@ -699,42 +763,46 @@ async fn exposes_only_urls(#[case] value: &str, #[case] expected: &str) {
 #[case::icon("/get_favicon", "https://icon")]
 #[tokio::test]
 async fn redirects(#[case] path: &str, #[case] location: &str) {
-    let directory = tempfile::tempdir().unwrap();
-    let mut assets = Assets::default();
+    let directory = tempdir().unwrap();
+    let mut assets = assets_at(directory.path());
     assets.theme.logo_url = Some(" http://light ".to_owned());
     assets.theme.logo_url_dark = Some(" https://dark ".to_owned());
     assets.theme.favicon_url = Some("https://icon".to_owned());
     let cache = directory.path().join("assets");
     assets.directory = Some(cache.clone());
-    let response = get(routes(setup(Memory::default()).0, assets), path).await;
+    let response = get(routes(setup(Memory::new(Failure::None)).0, assets), path).await;
     assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(response.headers()[header::LOCATION], location);
     assert_eq!(cache.exists(), path != "/get_favicon");
 }
 
 async fn image(assets: Assets, path: &str, mime: &str, bytes: &[u8]) {
-    let response = get(routes(setup(Memory::default()).0, assets), path).await;
+    let response = get(routes(setup(Memory::new(Failure::None)).0, assets), path).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
     assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), bytes);
 }
 
-#[tokio::test]
-async fn validated_files_and_defaults() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let mut assets = Assets::default();
-    assets.bundled = root.to_path_buf();
-    assets.home = Some(root.to_path_buf());
+fn custom_images(root: &Path) -> Assets {
+    let mut assets = assets_at(root);
+    fs::create_dir(&assets.dashboard).unwrap();
     assets.theme.logo_url_dark = Some("~/bad".to_owned());
     assets.theme.logo_url = Some(" ~/image ".to_owned());
     assets.theme.favicon_url = Some("~/image".to_owned());
-    std::fs::write(root.join("image"), b"GIF89a").unwrap();
-    std::fs::write(root.join("bad"), b"<svg/>").unwrap();
-    std::fs::write(root.join("favicon.ico"), b"icon").unwrap();
-    std::fs::write(root.join("logo.png"), b"GIF87a").unwrap();
-    std::fs::write(root.join("logo_dark.png"), b"GIF89a-dark").unwrap();
-    std::fs::write(root.join("logo_monogram.png"), b"GIF89a-mono").unwrap();
+    fs::write(root.join("image"), b"GIF89a").unwrap();
+    fs::write(root.join("bad"), b"<svg/>").unwrap();
+    fs::write(assets.dashboard.join("favicon.ico"), b"icon").unwrap();
+    fs::write(root.join("logo.png"), b"GIF87a").unwrap();
+    fs::write(root.join("logo_dark.png"), b"GIF89a-dark").unwrap();
+    fs::write(root.join("logo_monogram.png"), b"GIF89a-mono").unwrap();
+    assets
+}
+
+#[tokio::test]
+async fn validated_files_and_defaults() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let mut assets = custom_images(root);
     let dark = "/get_image?theme=dark";
     image(assets.clone(), dark, "image/gif", b"GIF89a").await;
     image(assets.clone(), "/get_favicon", "image/gif", b"GIF89a").await;
@@ -753,9 +821,9 @@ async fn validated_files_and_defaults() {
         b"GIF89a-mono",
     )
     .await;
-    std::fs::write(root.join("cache/logo_dark.png"), b"GIF89a-cache").unwrap();
+    fs::write(root.join("cache/logo_dark.png"), b"GIF89a-cache").unwrap();
     image(assets.clone(), dark, "image/gif", b"GIF89a-cache").await;
-    std::fs::write(root.join("cache/logo_dark.png"), b"bad").unwrap();
+    fs::write(root.join("cache/logo_dark.png"), b"bad").unwrap();
     image(assets.clone(), dark, "image/png", b"GIF87a").await;
     image(
         assets,
@@ -772,11 +840,10 @@ async fn validated_files_and_defaults() {
 #[case::invalid("/get_favicon", "invalid", "Favicon not found")]
 #[tokio::test]
 async fn missing_assets(#[case] path: &str, #[case] icon: &str, #[case] message: &str) {
-    let temp = tempfile::tempdir().unwrap();
-    let mut assets = Assets::default();
+    let temp = tempdir().unwrap();
+    let mut assets = assets_at(temp.path());
     assets.theme.favicon_url = Some(icon.to_owned());
-    assets.bundled = temp.path().to_path_buf();
-    let response = get(routes(setup(Memory::default()).0, assets), path).await;
+    let response = get(routes(setup(Memory::new(Failure::None)).0, assets), path).await;
     let result: Detail<String> = body(response, StatusCode::NOT_FOUND).await;
     assert_eq!(result.detail, message);
 }
@@ -787,6 +854,76 @@ async fn missing_assets(#[case] path: &str, #[case] icon: &str, #[case] message:
 #[case::invite("/onboarding/get_token")]
 #[tokio::test]
 async fn invalid_query(#[case] path: &str) {
-    let response = get(app(setup(Memory::default()).0), path).await;
+    let response = get(app(setup(Memory::new(Failure::None)).0), path).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn asset_selection_and_warnings() {
+    let temp = tempdir().unwrap();
+    let mut assets = assets_at(temp.path());
+    assert_eq!(assets.assets_directory(), temp.path());
+    assets.non_root = true;
+    assert_eq!(
+        assets.assets_directory(),
+        Path::new("/var/lib/litellm/assets")
+    );
+    assets.directory = Some(temp.path().join("created"));
+    assets.theme.favicon_url = Some("~/bad".to_owned());
+    assets.theme.logo_url = Some("~/bad".to_owned());
+    fs::write(temp.path().join("bad"), b"<svg/>").unwrap();
+    let log = NamedTempFile::new().unwrap();
+    let logger = fmt()
+        .with_max_level(Level::DEBUG)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let _guard = set_default(logger);
+    let router = routes(setup(Memory::new(Failure::None)).0, assets);
+    assert_eq!(
+        get(router.clone(), "/get_image").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(router, "/get_favicon").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let logs = fs::read_to_string(log.path()).unwrap();
+    assert!(logs.contains("Created assets directory at"));
+    assert!(logs.contains("Local asset"));
+    assert!(logs.contains("Custom UI logo"));
+    assert!(logs.contains("falling back to default favicon"));
+}
+
+#[rstest]
+#[case::malformed("{", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::limit(&"a".repeat(2_100_000),StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::invalid(
+    r#"{"invitation_link":42,"user_id":"alice","password":null}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::missing("{}", StatusCode::UNPROCESSABLE_ENTITY)]
+#[tokio::test]
+async fn invalid_body(#[case] input: &str, #[case] expected: StatusCode) {
+    let request = Request::post("/onboarding/claim_token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(input.to_owned()))
+        .unwrap();
+    let router = app(setup(Memory::new(Failure::None)).0);
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+#[tokio::test]
+async fn empty_master_refuses_signing() {
+    let (mut state, _) = setup(Memory::new(Failure::None));
+    state.master_key = Some(SecretString::from(""));
+    let response = get(app(state), GET).await;
+    let message = proxy(
+        response,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "auth_error",
+        "master_key",
+    )
+    .await;
+    assert!(message.contains("Master Key not set"));
 }
