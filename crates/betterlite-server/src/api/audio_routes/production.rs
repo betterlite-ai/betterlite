@@ -35,6 +35,8 @@ use betterlite_openai::transcription::logging::{
 };
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_provider::compatible_providers_m_z::audio;
+use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -84,6 +86,15 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
+        }
+        if let Some(tag) = audio::select(&deployment.litellm_model, &executor.bundled_catalog) {
+            let mut target = Deployment::from_chat(deployment);
+            target.regional =
+                state.and_then(|server| server.regional_runtime.runtime.as_ref().ok().cloned());
+            let answer = audio::dispatch(tag, &target, call.data, call.upload, &executor.client)
+                .await
+                .map_err(AudioFailure::Other)?;
+            return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
             return openai_transcription(executor, deployment, model, call).await;

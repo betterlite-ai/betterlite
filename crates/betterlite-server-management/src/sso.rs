@@ -1,12 +1,13 @@
 pub mod dashboard;
 pub mod settings;
 mod storage;
-mod tests;
+pub(crate) mod tests;
 
 use self::dashboard::{Database, Session};
 use self::settings::Generation;
 use self::storage::Mappings;
 use crate::admin_setup::ProxyAvailability;
+use crate::cli_login_flow::{self, Login, cache::Local};
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::oauth_callback;
 use crate::saml_entrypoints::{
@@ -19,11 +20,7 @@ use crate::sso_login_entry::verifier::{VerifierStore, VerifierStores};
 use crate::sso_pkce::verifier_cache::VerifierCache;
 use crate::sso_return_targets::login_code::LoginCodeCache;
 use crate::sso_settings_routes::state::SsoEnvironment as _;
-use crate::sso_status_debug::{
-    self, DebugFlow,
-    backend::Backend,
-    diagnostic::{Capture, CaptureDiagnostic},
-};
+use crate::sso_status_debug::{self, backend::Backend, diagnostic::Capture};
 use crate::user_management::CreateEffects;
 use axum::Router;
 use axum::extract::Request;
@@ -72,13 +69,11 @@ pub struct Ports<Redis, User, Effects, Enroller> {
 }
 
 struct Exchange {
+    cli: Login,
     login: SsoLoginEntryState,
     saml: SamlEntrypointsState,
     callback: Router,
-    config: Arc<Config>,
-    diagnostic: Arc<dyn CaptureDiagnostic>,
-    flow: Arc<dyn DebugFlow>,
-    row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    status: sso_status_debug::State,
 }
 
 type Providers<Redis, User> = Backend<Mappings, Arc<Redis>, Arc<User>>;
@@ -87,18 +82,14 @@ pub struct Services(Arc<dyn Fn() -> Result<Exchange, ConfigError> + Send + Sync>
 
 pub fn routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
-        sso_status_debug::routes(sso_status_debug::State {
-            config: exchange.config,
-            diagnostic: exchange.diagnostic,
-            flow: exchange.flow,
-            row_count: exchange.row_count,
-        })
+        sso_status_debug::routes(exchange.status)
     })
 }
 
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
-        sso_login_entry::routes(exchange.login)
+        sso_login_entry::routes(exchange.login, exchange.cli.clone())
+            .merge(cli_login_flow::routes(exchange.cli))
             .merge(saml_routes(exchange.saml))
             .merge(exchange.callback)
     })
@@ -136,13 +127,18 @@ where
 {
     #[must_use]
     pub fn services(self, current: watch::Receiver<Arc<Generation>>) -> Services {
+        let local = Local::from_clock(Arc::clone(&self.clock));
         Services(Arc::new(move || {
             let generation = Arc::clone(&current.borrow());
-            self.assemble(&generation)
+            self.assemble(&generation, local.as_ref())
         }))
     }
 
-    fn assemble(&self, generation: &Generation) -> Result<Exchange, ConfigError> {
+    fn assemble(
+        &self,
+        generation: &Generation,
+        local: Option<&Arc<Local>>,
+    ) -> Result<Exchange, ConfigError> {
         let mut environment = generation.environment.snapshot();
         let view = Snapshot::load(&generation.config, &generation.general, &environment)?;
         let config = view.config;
@@ -161,15 +157,18 @@ where
             environment: environment.values,
         };
         Ok(Exchange {
-            diagnostic: Arc::new(Capture {
-                providers: login_state.settings.providers.clone(),
-                retention: Arc::clone(&self.assertions),
-            }),
-            config,
+            cli: Login::load(&login_state, &config, &generation.general, local)?,
+            status: sso_status_debug::State {
+                config,
+                diagnostic: Arc::new(Capture {
+                    providers: login_state.settings.providers.clone(),
+                    retention: Arc::clone(&self.assertions),
+                }),
+                flow: providers,
+                row_count: Arc::clone(&self.row_count),
+            },
             login: login_state,
             saml: entrypoints,
-            flow: providers,
-            row_count: Arc::clone(&self.row_count),
             callback,
         })
     }

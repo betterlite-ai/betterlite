@@ -9,6 +9,7 @@ use crate::config_override_support::environment::{EnvironmentBatch, RuntimeEnvir
 use crate::key_create_caller::CreateCaller;
 use crate::python_hooks::PythonHooks;
 use crate::scim_access_reconciliation::membership::proxy_admin;
+use crate::sso_login_entry::verifier::VerifierStore as _;
 use crate::sso_pkce::verifier_cache::{PkceCacheKind, VerifierCache as _};
 use crate::sso_settings_routes::state::{SharedRuntimeEnvironment, SsoEnvironment as _};
 use axum::Router;
@@ -27,6 +28,7 @@ use futures_util::poll;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::pin::pin;
@@ -40,8 +42,8 @@ const CONFIG: &str = "general_settings: {master_key: test-master}";
 const LOGIN: &str = "/sso/key/generate";
 const CALLBACK: &str = "/sso/callback?state=xyz&code=ok";
 
-struct App {
-    services: Services,
+pub(crate) struct App {
+    pub(crate) services: Services,
     data: Arc<Data>,
     settings: watch::Sender<Arc<Generation>>,
     env: Arc<SharedRuntimeEnvironment>,
@@ -68,7 +70,7 @@ async fn generation(
         .unwrap()
 }
 
-async fn setup(connected: bool) -> App {
+pub(crate) async fn setup(connected: bool) -> App {
     setup_cache(connected, None).await
 }
 
@@ -190,9 +192,38 @@ async fn status_and_debug_gates(#[case] path: &str, #[case] initial: u16, #[case
     );
 }
 
+#[derive(Deserialize)]
+struct Started {
+    login_id: String,
+}
+
+#[tokio::test]
+async fn public_cli_login() {
+    let app = setup(true).await;
+    let public = public_routes(&app.services).unwrap();
+    let response = send(&public, Method::POST, "/sso/cli/start", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let started: Started = serde_json::from_str(&text(response).await).unwrap();
+    let path = format!("/sso/cli/complete/{}", started.login_id);
+    let pending = send(&public, Method::POST, &path, false).await;
+    assert_eq!(pending.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(pending).await,
+        r#"{"detail":"CLI login is not ready"}"#
+    );
+    let invalid = send(&public, Method::POST, "/sso/cli/complete/handle", false).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(invalid).await,
+        r#"{"detail":"Invalid CLI login session id"}"#
+    );
+    let entry = format!("{LOGIN}?source=litellm-cli&key={}", started.login_id);
+    let form = send(&public, Method::GET, &entry, false).await;
+    assert_eq!(form.status(), StatusCode::OK);
+    assert!(text(form).await.contains("<form"));
+}
+
 #[rstest]
-#[case::start(Method::POST, "/sso/cli/start")]
-#[case::complete(Method::POST, "/sso/cli/complete/handle")]
 #[case::poll(Method::GET, "/sso/cli/poll/handle")]
 #[case::acs(Method::POST, "/sso/saml/callback")]
 #[case::alias(Method::GET, "/google-login/key/generate")]
@@ -477,6 +508,7 @@ async fn saml_endpoints(public: &Router) {
 #[tokio::test]
 async fn shared_cache_login_code() {
     let redis = Arc::new(Data::default());
+    assert!(redis.shared_cache().is_none());
     let app = setup_cache(true, Some(Arc::clone(&redis))).await;
     let general = SettingsStore::from(Section::GeneralSettings);
     let source =
