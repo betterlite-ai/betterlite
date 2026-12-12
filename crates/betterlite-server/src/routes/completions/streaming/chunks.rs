@@ -6,13 +6,18 @@ use axum::http::HeaderMap;
 use betterlite_core::operation::text_completion::TextCompletionFailure;
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::StreamResponse;
+use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_stream::decode_chat_events;
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
+use betterlite_provider::operation::OperationResult;
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 
 use super::pump::{FrameSource, Pump, next_frame};
+use crate::server::chat_setup::provider_call::CallError;
 
 // which reader each upstream frame set goes through: the shared chat chunk reader, or the Anthropic adapter's own chunks
 #[derive(Clone, Copy)]
@@ -57,6 +62,57 @@ pub(crate) fn chat_stream_answer(
     frames_answer(chunks, headers, time)
 }
 
+// Only an object under "error" ends a relay: a provider's null error rides inside a normal chunk, other keys are dropped.
+pub(crate) fn error_event(event: &[u8]) -> Option<Json> {
+    let Json::Object(mut fields) = serde_json::from_slice(event).ok()? else {
+        return None;
+    };
+    let Json::Object(mut error) = fields.shift_remove("error")? else {
+        return None;
+    };
+    error.retain(|name, _| matches!(name.as_str(), "message" | "type" | "param" | "code"));
+    let projected = JsonObject::from([(String::from("error"), Json::Object(error))]);
+    Some(Json::Object(projected))
+}
+
+fn error_status(event: &Json) -> Option<u16> {
+    let Json::Object(fields) = event else {
+        return None;
+    };
+    let Json::Object(error) = fields.get("error")? else {
+        return None;
+    };
+    #[rustfmt::skip]
+    let code = match error.get("code")? { Json::Number(number) => number.as_u64()?, Json::Text(text) => text.parse().ok()?, Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => return None };
+    u16::try_from(code)
+        .ok()
+        .filter(|status| (100..=599).contains(status))
+}
+
+// LiteLLM's create_response answers a stream whose first frame is an error as JSON with that frame's status.
+#[rustfmt::skip]
+pub(super) async fn committed(result: OperationResult) -> Result<OperationResult, CallError<ChatError>> {
+    let mut frames = match result {
+        OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) => frames,
+        other => return Ok(other),
+    };
+    let first = frames.next().await;
+    if let Some(Ok(frame)) = &first
+        && let Some(bytes) = frame.strip_prefix(b"data: ")
+        && let Some(event) = bytes.strip_suffix(b"\n\n")
+        && let Some(error) = error_event(event)
+        && let Some(status) = error_status(&error)
+    {
+        #[rustfmt::skip]
+        let body = serde_json::to_vec(&error).map_err(|source| CallError::Route(ChatError::Encode { source }))?;
+        #[rustfmt::skip]
+        return Err(CallError::Route(ChatError::Provider { response: Box::new(UpstreamResponse { status, headers: HeaderMap::new(), body }) }));
+    }
+    let frames = stream::iter(first).chain(frames).boxed();
+    let passed = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
+    Ok(passed)
+}
+
 #[async_trait]
 impl FrameSource<TextCompletionFailure> for ChatChunks {
     type Item = Json;
@@ -70,10 +126,8 @@ impl FrameSource<TextCompletionFailure> for ChatChunks {
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
         for event in parsed {
-            if let Ok(Json::Object(fields)) = serde_json::from_slice(&event)
-                && fields.contains_key("error")
-            {
-                pending.push_back(Json::Object(fields));
+            if let Some(error) = error_event(&event) {
+                pending.push_back(error);
                 ended = true;
                 break;
             }

@@ -587,6 +587,26 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
     assert!(!written.contains("[DONE]"), "{written}");
 }
 
+// a null error is not an error event: a direct Nova chunk keeps its choices and the stream its [DONE]
+#[tokio::test]
+async fn relay_bytes_keeps_a_null_error_chunk() {
+    let chunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"error\":null}\n\ndata: [DONE]\n\n";
+    let written = relayed("", chunk).await;
+    assert!(written.contains(r#""content":"kept""#), "{written}");
+    assert!(written.ends_with("data: [DONE]\n\n"), "{written}");
+}
+
+// a raw provider error event reaches the client with only the permitted OpenAI error fields
+#[tokio::test]
+async fn relay_bytes_projects_a_provider_error_event() {
+    let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
+    let written = relayed("", failure).await;
+    assert!(written.contains(r#""message":"boom""#), "{written}");
+    assert!(!written.contains("provider_details"), "{written}");
+    assert!(!written.contains("private-value"), "{written}");
+    assert!(!written.contains("[DONE]"), "{written}");
+}
+
 // the client chat text answered_result writes for one client stream_options value, over a text usage chunk
 async fn answered_text(executor: &ChatExecutor, stream_options: &str) -> String {
     let body = format!(
@@ -637,6 +657,12 @@ struct ProviderFields {
 }
 
 async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
+    let (status, text) = bedrock_reply(model, response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    text
+}
+
+async fn bedrock_reply(model: &str, response: Vec<u8>) -> (StatusCode, String) {
     let serving = serve(response, Duration::ZERO).unwrap();
     let config = format!(
         "model_list:\n  - model_name: gateway-model\n    litellm_params:\n      model: {model}\n      api_key: trusted\n      api_base: 'http://{}'\n      aws_region_name: us-east-1\n",
@@ -647,10 +673,8 @@ async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
         r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .await;
-    let text = String::from_utf8(body).unwrap();
-    assert_eq!(status, StatusCode::OK, "{text}");
     serving.finish().unwrap();
-    text
+    (status, String::from_utf8(body).unwrap())
 }
 
 #[rstest]
@@ -686,7 +710,20 @@ async fn bedrock_relay_failure() {
     let text = bedrock_stream("bedrock/chat_completions/test", response).await;
     assert!(text.contains(r#""content":"hello""#), "{text}");
     assert!(text.contains(r#""type":"rate_limit_error""#), "{text}");
-    assert!(text.contains(r#""code":429"#), "{text}");
+    assert!(text.contains(r#""code":"429""#), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+}
+
+// LiteLLM's create_response answers a first-frame error as JSON with that frame's status, not as a 200 stream.
+#[tokio::test]
+async fn bedrock_initial_failure_is_json() {
+    let events = "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n";
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let (status, text) = bedrock_reply("bedrock/chat_completions/test", response).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
+    assert!(text.contains(r#""code":"429""#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
 }

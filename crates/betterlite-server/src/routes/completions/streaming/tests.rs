@@ -386,6 +386,30 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
     assert!(!text.contains("[DONE]"));
 }
 
+// A null error rides inside a normal chunk, and a provider failure loses every field LiteLLM never forwards.
+#[tokio::test]
+async fn chat_stream_answer_projects_a_provider_error_event() {
+    let events = concat!(
+        "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"error\":null}\n\n",
+        "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (status, _, body, _) = streamed_answer(
+        r#"{"model":"chat-model","prompt":"hi","stream":true}"#,
+        events,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(body).unwrap();
+    let output = frames(&text);
+    assert_eq!(output.len(), 2, "{text}");
+    assert!(output[0].contains("kept"));
+    assert!(output[1].contains(r#""message":"upstream failed""#));
+    assert!(!text.contains("provider_details"), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("[DONE]"));
+}
+
 fn text_field<'json>(body: &'json Json, name: &str) -> Option<&'json str> {
     let Json::Object(fields) = body else {
         return None;

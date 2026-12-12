@@ -157,7 +157,12 @@ fn chat_deployments(
         }
         if matches!(provider, Ok(Provider::BedrockChat(_))) && deployment.model_info.id.is_none() {
             let aws = config.sections.bedrock_settings.deployments.get(index);
-            chat.model_id = deployment_id(&chat.model_id, aws);
+            let platform = config
+                .sections
+                .claude_platform_inputs
+                .deployments
+                .get(index);
+            chat.model_id = deployment_id(&chat.model_id, aws, platform);
         }
         resolved.push(chat);
     }

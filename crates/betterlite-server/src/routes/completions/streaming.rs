@@ -42,7 +42,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
-use self::chunks::{ChatChunks, ChunkUsage, chat_stream_answer, frames_answer};
+use self::chunks::{ChatChunks, ChunkUsage, chat_stream_answer, committed, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
@@ -113,6 +113,7 @@ pub(crate) async fn provider_stream(
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
     let result = provider.decode(&prepared, answer).map_err(chat_error)?;
+    let result = committed(result).await?;
     Ok((result, upstream_headers))
 }
 
