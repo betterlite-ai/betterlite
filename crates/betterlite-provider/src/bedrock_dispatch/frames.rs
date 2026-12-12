@@ -108,8 +108,8 @@ pub(super) fn reasoning(chunks: Chunks, clock: DecoderClock) -> Chunks {
         let mut handler=response.handler;
         let mut input=response.input.stream;
         while let Some(item)=input.next().await{
-            let bytes=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
-            let raw=match serde_json::from_slice(&bytes){Ok(raw)=>raw,Err(error)=>{yield Err(Failure::Decode(error));return;}};
+            let payload=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
+            let raw=match serde_json::from_slice(&payload){Ok(raw)=>raw,Err(error)=>{yield Err(Failure::Decode(error));return;}};
             let mut chunk=match chunk_parser(&raw,clock.next_id,clock.now){Ok(chunk)=>chunk,Err(error)=>{yield Err(Failure::Chunk(error));return;}};
             handler.chunk_parser(&mut chunk);
             match encode(&chunk){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
@@ -139,8 +139,8 @@ pub(super) fn stream(inner:&Prepared,head:StreamHead)->Result<Chunks,OperationEr
         let mut iterator=get_model_response_iterator(events(head.chunks),flags,counter,&sources,shared.max_event_bytes);
         return Ok(relay(async_stream::stream!{
             while let Some(item)=iterator.source.next().await{
-                let bytes=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
-                let decoded=match decode_anthropic_event(&mut iterator.converter,&bytes,iterator.max_event_bytes,&mut iterator.accumulated_bytes){
+                let payload=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
+                let decoded=match decode_anthropic_event(&mut iterator.converter,&payload,iterator.max_event_bytes,&mut iterator.accumulated_bytes){
                     Ok(decoded)=>decoded,
                     Err(error)=>{yield Err(Failure::Claude(error));return;}
                 };
@@ -151,6 +151,15 @@ pub(super) fn stream(inner:&Prepared,head:StreamHead)->Result<Chunks,OperationEr
             yield Ok(DONE.to_vec());
         }.boxed()));
     }
+    invoke(inner,head,json_mode)
+}
+
+#[rustfmt::skip]
+fn invoke(inner:&Prepared,head:StreamHead,json_mode:Option<bool>)->Result<Chunks,OperationError>{
+    let call=&inner.completion;
+    let shared=Arc::clone(&inner.shared);
+    let sources=shared.bedrock.as_ref().ok_or_else(unavailable)?.sources;
+    let model=call.model.clone();
     let provider=if call.tag==Tag::Converse{None}else{invoke_provider(&model).map(BedrockInvokeProvider::name)};
     let client=shared.bedrock.as_ref().ok_or_else(unavailable)?.remote.client.clone();
     Ok(relay(async_stream::stream!{
