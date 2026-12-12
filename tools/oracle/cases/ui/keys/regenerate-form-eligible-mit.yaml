@@ -1,0 +1,76 @@
+name: ui-keys-regenerate-form-eligible-mit
+# The unmodified MIT proxy rejects per-model key budgets and virtual rotation at license checks.
+native_feature_eligibility: true
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-regenerate-form-eligible-mit}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+steps:
+  - request: {method: POST, path: /key/generate,
+      headers: &session {authorization: Bearer sk-test, content-type: application/json},
+      body: {user_id: owner, key_alias: ops, models: [gpt-4o],
+        model_max_budget: {gpt-4o: {budget_limit: 2.5, time_period: 30d, rpm_limit: 4}}}}
+    captures:
+      - {name: initial-secret, source: {body: {pointer: /key}}, secret: true}
+      - {name: initial-hash, source: {body: {pointer: /token_id}}, secret: true}
+      - {name: initial-name, source: {body: {pointer: /key_name}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: derived from the secret minted by each proxy}
+        - {pointer: /token, why: derived from the secret minted by each proxy}
+        - {pointer: /token_id, why: derived from the secret minted by each proxy}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+      expected_difference: &router
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  - request: {method: GET, path: "/key/info?key={{capture:initial-hash:query}}",
+      headers: *session, body: null}
+    captures: [{name: period, source: {body: {pointer: /info/model_max_budget/gpt-4o/time_period}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /key, why: derived from the secret minted by each proxy},
+      {pointer: /info/key_name, why: derived from the secret minted by each proxy},
+      {pointer: /info/created_at, why: independent database clocks},
+      {pointer: /info/updated_at, why: independent database clocks}]}
+  - request: {method: POST, path: "/key/{{capture:initial-hash:query}}/regenerate",
+      headers: *session, body: {key_alias: ops, max_budget: 12.5, tpm_limit: 1000, rpm_limit: 20, duration: 7d, grace_period: 24h}}
+    captures:
+      - {name: new-secret, source: {body: {pointer: /key}}, secret: true}
+      - {name: new-hash, source: {body: {pointer: /token_id}}, secret: true}
+      - {name: expiry, source: {body: {pointer: /expires}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /key, why: derived from the secret minted by each proxy},
+      {pointer: /key_name, why: derived from the secret minted by each proxy},
+      {pointer: /token_id, why: derived from the secret minted by each proxy},
+      {pointer: /expires, why: independent database clocks},
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks}],
+      expected_difference: *router}
+  - request: {method: GET, path: "/key/info?key={{capture:new-hash:query}}",
+      headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /key, why: derived from the secret minted by each proxy},
+      {pointer: /info/key_name, why: derived from the secret minted by each proxy},
+      {pointer: /info/created_at, why: independent database clocks},
+      {pointer: /info/updated_at, why: independent database clocks},
+      {pointer: /info/expires, why: independent database clocks},
+      {pointer: /info/settings_updated_at, why: independent database clocks}],
+      expected_difference: [{pointer: /info/key_alias, reference: ops, rust: ops,
+        why: Both proxies must return the submitted alias when reading the replacement hash,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5609-L5612"}]}

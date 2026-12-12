@@ -254,3 +254,10 @@ path = "fuzz_targets/user_list_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "login_routes"
+path = "fuzz_targets/login_routes.rs"
+test = false
+doc = false
+bench = false

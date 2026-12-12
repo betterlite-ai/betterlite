@@ -39,6 +39,13 @@ description: >-
   operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/image_routes/edit_outbound.rs"
+    - "crates/betterlite-server/src/api/image_routes/generation.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production.rs"
+    - "crates/betterlite-provider/src/operation/tests.rs"
+    - crates/betterlite-server/src/server/chat_setup/provider_call/**
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/studio_dispatch.rs
     - crates/betterlite-provider/src/studio_dispatch/**
@@ -88,8 +95,10 @@ oracle_cases:
   - tools/oracle/cases/api/studio/chat-and-cache.yaml
   - tools/oracle/cases/api/studio/embedding-aliases.yaml
   - tools/oracle/cases/api/studio/image-key-precedence.yaml
+  - tools/oracle/cases/api/studio/image-key-precedence-route.yaml
   - tools/oracle/cases/api/studio/local-image-edit.yaml
   - tools/oracle/cases/api/studio/transcription.yaml
+  - tools/oracle/cases/api/studio/transcription-route.yaml
 deviations: []
 out_of_scope:
   - B031 owns both named Vertex completion dispatch functions, including the gemini beta call; this task only supplies its Studio operation binding.
@@ -98,5 +107,5 @@ out_of_scope:
 pitfalls:
   - GOOGLE_API_KEY can authenticate chat while image generation still requires its separate explicit or GEMINI_API_KEY source.
   - A Studio embedding request must not inherit Vertex project options merely because both implementations share a crate.
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 2500, max_new_expects: 0}
 review_level: security

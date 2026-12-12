@@ -1,5 +1,6 @@
 pub(crate) mod provider_error;
 mod speech;
+mod studio;
 mod support;
 mod transcription;
 
@@ -35,6 +36,7 @@ use betterlite_openai::transcription::logging::{
 };
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -56,8 +58,8 @@ pub(crate) struct ProductionCalls {
 #[async_trait]
 impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let (deployment, openai_model) = route(&self.executor, call.model, SPEECH_PROVIDERS)?;
-        if let Some(model) = openai_model {
+        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        if let Some(model) = openai_model(deployment, SPEECH_PROVIDERS)? {
             let request = SpeechRequest {
                 model,
                 input: call.input,
@@ -79,9 +81,11 @@ impl AudioCalls for ProductionCalls {
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let (deployment, openai_model) =
-            route(&self.executor, call.model, TRANSCRIPTION_PROVIDERS)?;
-        match openai_model {
+        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
+            return studio::transcription(&self.executor, deployment, model, &call).await;
+        }
+        match openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
             None => transcription::transcription(self.state.as_ref(), call, deployment).await,
             Some(model) => openai_transcription(&self.executor, deployment, model, call).await,
         }
@@ -113,22 +117,20 @@ async fn openai_transcription(
         deployment,
     )
 }
-fn route<'executor>(
-    executor: &'executor ChatExecutor,
-    model: &str,
+fn openai_model<'deployment>(
+    deployment: &'deployment ChatDeployment,
     providers: &[&str],
-) -> Result<(&'executor ChatDeployment, Option<&'executor str>), AudioFailure> {
-    let deployment = pick_deployment(executor, model).map_err(call_failure)?;
+) -> Result<Option<&'deployment str>, AudioFailure> {
     if let Provider::OpenAi {
         model: provider_model,
     } = &deployment.provider
     {
-        return Ok((deployment, Some(provider_model.as_str())));
+        return Ok(Some(provider_model.as_str()));
     }
     if !has_slug(&deployment.litellm_model, providers) {
         return Err(unsupported(deployment));
     }
-    Ok((deployment, None))
+    Ok(None)
 }
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
