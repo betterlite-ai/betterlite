@@ -124,13 +124,13 @@ async fn tracked_event_dispatches_updated_audit() {
 #[test]
 fn configured_event_settings() {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
-        .load("general_settings:\n  key_management_settings:\n    store_virtual_keys: true\n    prefix_for_stored_virtual_keys: custom/\n")
+        .load("general_settings:\n  key_management_settings:\n    store_virtual_keys: true\n    prefix_for_stored_virtual_keys: custom/\nlitellm_settings:\n  store_audit_logs: false\n")
         .unwrap();
     let state = state_for(&config);
     let delivery = configured(&state);
     assert!(delivery.settings.store_virtual_keys);
     assert_eq!(delivery.settings.prefix_for_stored_virtual_keys, "custom/");
-    assert!(delivery.audit.settings.is_audit_logging_enabled(None));
+    assert!(!delivery.audit.settings.is_audit_logging_enabled(None));
     let parts = AuditSinkSlot::parts(&state);
     assert!(Arc::ptr_eq(&delivery.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&delivery.audit.scheduler, &parts.scheduler));
