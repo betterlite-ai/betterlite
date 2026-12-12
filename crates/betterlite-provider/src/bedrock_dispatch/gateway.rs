@@ -181,7 +181,7 @@ impl Adapter for BedrockChat {
             return Err(unsupported());
         };
         let (shared, runtime, index) = deployment.bedrock()?;
-        if inner.index != index || !ptr::eq(shared, inner.shared.as_ref()) {
+        if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) {
             return Err(unavailable());
         }
         let inputs = Inputs {

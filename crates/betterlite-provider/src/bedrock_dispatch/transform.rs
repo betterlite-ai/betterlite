@@ -84,58 +84,58 @@ pub(crate) async fn assemble<'env>(
     env: &mut Environment<'env>,
     catalogs: &'env CatalogSources<'env>,
 ) -> Result<Payload, OperationError> {
-    let mut mapped = mapping::parameters(input, shared, env, catalogs)
+    let mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;
     let effective = Inputs {
         call: &mapped,
         ..*input
     };
-    match assemble_mapped(&effective, shared, env, catalogs)
-        .boxed()
-        .await?
+    let mut payload = effective.transform(shared, env, catalogs).boxed().await?;
+
+    // Converse merges extra_body inside its own signing path.
+    if let Payload::Body(body) = &mut payload
+        && let Some(extra) = mapped.extra_body
     {
-        Payload::Signed(signed) => Ok(Payload::Signed(signed)),
-        Payload::Body(mut body) => {
-            // transform_extra_body merges the handler's extra_body over the transformed request before it is signed.
-            if let Some(extra) = mapped.extra_body.take() {
-                body.data
-                    .extend(convert::<_, IndexMap<String, Json>>(extra)?);
-            }
-            body.json_mode = mapped.json_mode;
-            Ok(Payload::Body(body))
-        }
+        let fields: IndexMap<String, Json> = convert(extra)?;
+        body.data.extend(fields);
     }
+    Ok(payload)
 }
 
-async fn assemble_mapped<'env>(
-    input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>,
-) -> Result<Payload, OperationError> {
-    let call = input.call;
-    let settings = call_settings(input, shared);
-    let mut headers = call.headers.clone();
-    #[rustfmt::skip]
-    let data = match call.tag {
-        Tag::Converse => return converse::prepare(input, shared, env, catalogs, settings).boxed().await.map(Payload::Signed),
-        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(input, shared).boxed().await?,
-        Tag::Mantle if call.target.is_none() => openai(input, shared).boxed().await?,
-        Tag::ClaudePlatform => platform(input, shared, env, catalogs, &mut headers).boxed().await?,
-        Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
-            return Err(unavailable());
-        }
-        Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(input)?,
-        Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
-        | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
-        | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).boxed().await?,
-    };
-    Ok(Payload::Body(Body {
-        data,
-        headers,
-        json_mode: None,
-    }))
+impl Inputs<'_> {
+    async fn transform<'env>(
+        &self,
+        shared: &AnthropicRuntime,
+        env: &mut Environment<'env>,
+        catalogs: &CatalogSources<'env>,
+    ) -> Result<Payload, OperationError> {
+        let call = self.call;
+        let settings = call_settings(self, shared);
+        let mut headers = call.headers.clone();
+        #[rustfmt::skip]
+        let data = match call.tag {
+            Tag::OpenAi | Tag::RuntimeChatCompletions => openai(self, shared).boxed().await?,
+            Tag::Mantle if call.target.is_none() => openai(self, shared).boxed().await?,
+            Tag::ClaudePlatform => platform(self, shared, env, catalogs, &mut headers).boxed().await?,
+            Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(self)?,
+            Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
+            | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs
+            | Tag::Nova | Tag::Invoke => invoke(self, shared, env, catalogs, settings).boxed().await?,
+            Tag::Converse => {
+                return converse::prepare(self, shared, env, catalogs, settings)
+                    .boxed().await.map(Payload::Signed);
+            }
+            Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
+                return Err(unavailable());
+            }
+        };
+        Ok(Payload::Body(Body {
+            data,
+            headers,
+            json_mode: call.json_mode,
+        }))
+    }
 }
 
 fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatContent<'call> {
