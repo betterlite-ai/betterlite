@@ -1,7 +1,119 @@
+use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::team_delete::archive::{DeletedTeam, deleted_records};
+use crate::team_list_query::TeamListQueryError;
+
 use super::*;
+
+#[tokio::test]
+async fn deleted_page_reads_archive() {
+    let team: LiteLLMTeamTable = serde_json::from_str(
+        r#"{
+            "team_id":"retired", "team_alias":"Retired", "spend":4,
+            "members_with_roles":[{"user_id":"ann","role":"user"}],
+            "metadata":{"cost_center":"ops"}, "model_spend":{"gpt-4o":4},
+            "model_max_budget":{"gpt-4o":10}, "router_settings":{"num_retries":2}
+        }"#,
+    )
+    .unwrap();
+    let fixture = database("").await;
+    archive_team(&fixture, &team).await;
+    let users = user_lookup(&fixture.store);
+    let mut params = v2_params();
+    params.status = Some("deleted".to_owned());
+    let response = list_team_v2(&users, &admin(), fixture.client(), &params)
+        .await
+        .unwrap();
+    let [TeamListEntry::Deleted(row)] = response.teams.as_slice() else {
+        panic!("one archived row is expected");
+    };
+    assert_eq!(row.audit.id.as_deref(), Some("archive-id"));
+    assert_eq!(row.audit.deleted_by.as_deref(), Some("owner"));
+    assert!(row.audit.deleted_at.is_some());
+    let fields = &row.team.fields;
+    assert_eq!(fields.base.team_id, team.fields.base.team_id);
+    assert_eq!(
+        fields.base.members_with_roles,
+        team.fields.base.members_with_roles
+    );
+    assert_eq!(fields.base.metadata, team.fields.base.metadata);
+    assert_eq!(fields.model_spend, team.fields.model_spend);
+    assert_eq!(fields.model_max_budget, team.fields.model_max_budget);
+    assert_eq!(
+        fields.base.router_settings,
+        team.fields.base.router_settings
+    );
+    fixture.close().await;
+}
+
+async fn archive_team(fixture: &Fixture, team: &LiteLLMTeamTable) {
+    let records = deleted_records(&[DeletedTeam {
+        team,
+        deleted_at: DateTime::<Utc>::UNIX_EPOCH,
+        deleted_by: Some("owner"),
+        deleted_by_api_key: None,
+        litellm_changed_by: None,
+    }])
+    .unwrap();
+    let payload = serde_json::to_string(&records[0]).unwrap();
+    fixture
+        .store
+        .session()
+        .await
+        .unwrap()
+        .execute(
+            r#"INSERT INTO "LiteLLM_DeletedTeamTable"
+               SELECT * FROM jsonb_populate_record(NULL::"LiteLLM_DeletedTeamTable",
+                   $1::text::jsonb || '{"id":"archive-id"}'::jsonb)"#,
+            &[&payload],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn malformed_archive_names_field() {
+    let fixture = database(
+        r#"INSERT INTO "LiteLLM_DeletedTeamTable" (id, team_id, model_spend)
+           VALUES ('archive-id', 'retired', to_jsonb('bad'::text))"#,
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    let mut params = v2_params();
+    params.status = Some("deleted".to_owned());
+    let error = list_team_v2(&users, &admin(), fixture.client(), &params)
+        .await
+        .unwrap_err();
+    let TeamListError::Query(TeamListQueryError::Record(TeamRecordError::Field { field, .. })) =
+        error
+    else {
+        panic!("expected an invalid stored field");
+    };
+    assert_eq!(field, "model_spend");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn live_page_counts_json_roster() {
+    let fixture = database(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles, model_spend)
+           VALUES ('live', to_jsonb('[{"user_id":"ann","role":"user"}]'::text), to_jsonb('{}'::text))"#,
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    let response = list_team_v2(&users, &admin(), fixture.client(), &v2_params())
+        .await
+        .unwrap();
+    let entry = item(&response.teams[0]);
+    assert_eq!(entry.members_count, 1);
+    let roster = &entry.team.fields.base.members_with_roles;
+    assert_eq!(roster[0].base.user_id.as_deref(), Some("ann"));
+    fixture.close().await;
+}
 
 #[tokio::test]
 async fn null_required_lists_read_as_empty() {
