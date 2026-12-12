@@ -95,29 +95,34 @@ steps:
           rust: [/key/generate]
           why: The form omits permissions and inherits the configured grant.
           link: *defaults
-  - request: {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
+  # Reload the legacy team array used by the dashboard. The edit flow separately reads /team/info.
+  - request: {method: GET, path: "/team/list?team_id={{capture:team:query}}", headers: *admin, body: null}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore:
-        - {pointer: /team_id, why: *id}
-        - {pointer: /team_info/team_id, why: *id}
-        - {pointer: /team_info/created_at, why: *clock}
-        - {pointer: /team_info/updated_at, why: *clock}
-        - {pointer: /team_info/budget_reset_at, why: *clock}
+        - {pointer: /0/team_id, why: *id}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/budget_reset_at, why: *clock}
       expected_difference:
-        - pointer: /team_info/metadata/cost_center
+        - pointer: /0/team_alias
+          reference: Operations
+          rust: Operations
+          why: The new team appears in the admin's team selector.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L1164
+        - pointer: /0/metadata/cost_center
           reference: Ops
           rust: Ops
-          why: Team detail retains the value under the declared key.
+          why: The saved team retains the value under the declared key.
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5239
-        - pointer: /team_info/budget_duration
+        - pointer: /0/budget_duration
           reference: 7d
           rust: 7d
-          why: The team detail view reads the persisted reset interval.
+          why: The team row retains the default reset interval.
           link: *defaults
-        - pointer: /team_info/team_member_permissions
+        - pointer: /0/team_member_permissions
           reference: [/key/generate]
           rust: [/key/generate]
           why: Only the inherited grant should survive the reload.
