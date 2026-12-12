@@ -13,6 +13,4 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore:
-        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
-        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
+      ignore: []

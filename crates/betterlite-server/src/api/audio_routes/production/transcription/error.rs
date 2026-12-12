@@ -62,19 +62,18 @@ pub(super) fn dispatch_encode(error: &serde_json::Error) -> DispatchFailure {
 }
 
 pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailure {
-    let exception_status = if let TranscriptionError::Params(source) = error {
-        Some(source.status_code())
+    let exception = if let TranscriptionError::Params(source) = error {
+        Some((source.status_code(), "None"))
     } else if let TranscriptionError::Dispatch(source) = error {
-        source.status_code()
+        source.status_code().map(|status| match status {
+            429 => (status, "throttling_error"),
+            _ => (status, ""),
+        })
     } else {
         None
     };
     // These exceptions carry a null param, distinct from the fallback for a missing attribute.
-    if let Some(status) = exception_status {
-        let error_type = match status {
-            429 => "throttling_error",
-            _ => "None",
-        };
+    if let Some((status, error_type)) = exception {
         return AudioFailure::Other(Box::new(ProxyException::new(ProxyExceptionInit {
             message: error.to_string(),
             error_type: String::from(error_type),

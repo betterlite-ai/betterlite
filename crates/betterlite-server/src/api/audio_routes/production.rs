@@ -1,3 +1,4 @@
+pub(crate) mod provider_error;
 mod speech;
 mod support;
 mod transcription;

@@ -280,6 +280,7 @@ fn speech_providers_transcription_error_envelope() {
     Json::Text(String::from("throttling_error")),
     Json::Null
 )]
+#[case::bad_request(Some(400), 400, Json::Null, Json::Null)]
 #[case::no_status(
     None,
     500,
@@ -295,6 +296,7 @@ async fn transcription_provider_errors(
 ) {
     use super::error::{DispatchFailure, failure};
     use crate::api::audio_routes::calls::AudioCallType;
+    use crate::api::audio_routes::production::provider_error::nullable_type;
     use crate::api::audio_routes::render;
     use axum::body::to_bytes;
     use betterlite_core::api::transcription_call::error::TranscriptionError;
@@ -303,13 +305,10 @@ async fn transcription_provider_errors(
         status,
         message: String::from("provider failed"),
     });
-    let response = render::failure(
-        AudioCallType::Transcription,
-        failure(&source),
-        "call",
-        false,
-    );
+    let rendered = render::failure(AudioCallType::Transcription, failure(&source), "call", true);
+    let response = nullable_type(rendered).await;
     assert_eq!(response.status().as_u16(), expected);
+    assert_eq!(response.headers().get("x-litellm-call-id").unwrap(), "call");
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body: JsonObject = serde_json::from_slice(&bytes).unwrap();
     let Some(Json::Object(error)) = body.get("error") else {
@@ -319,7 +318,69 @@ async fn transcription_provider_errors(
     assert_eq!(error.get("param"), Some(&param));
     assert_eq!(error.get("code"), Some(&Json::Text(expected.to_string())));
     assert_eq!(
+        error.get("litellm_call_id"),
+        Some(&Json::Text(String::from("call")))
+    );
+    assert_eq!(
         error.get("message"),
         Some(&Json::Text(String::from("provider failed")))
     );
+}
+
+#[rstest]
+#[case::success(
+    200,
+    r#"{"error":{"message":"ok","type":"","param":null,"code":"200"}}"#
+)]
+#[case::detail(422, r#"{"detail":"missing file"}"#)]
+#[case::unsupported(
+    400,
+    r#"{"error":{"message":"bad","type":"None","param":null,"code":"400"}}"#
+)]
+#[case::named_param(
+    400,
+    r#"{"error":{"message":"bad","type":"","param":"file","code":"400"}}"#
+)]
+#[case::extra_fields(
+    401,
+    r#"{"error":{"message":"bad","type":"","param":null,"code":"401","extra":1}}"#
+)]
+#[tokio::test]
+async fn other_audio_responses(#[case] status: u16, #[case] body: &'static str) {
+    use crate::api::audio_routes::production::provider_error::nullable_type;
+    use axum::body::{Body, to_bytes};
+    use axum::response::Response;
+
+    let rendered = Response::builder()
+        .status(status)
+        .body(Body::from(body))
+        .unwrap();
+    let response = nullable_type(rendered).await;
+    assert_eq!(response.status().as_u16(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(bytes.as_ref(), body.as_bytes());
+}
+
+#[tokio::test]
+async fn null_type_without_call_id() {
+    use crate::api::audio_routes::production::provider_error::nullable_type;
+    use axum::body::{Body, to_bytes};
+    use axum::response::Response;
+    use http::header::CONTENT_LENGTH;
+
+    let raw = r#"{"error":{"message":"denied","type":"","param":null,"code":"401"}}"#;
+    let rendered = Response::builder()
+        .status(401_u16)
+        .header(CONTENT_LENGTH, raw.len())
+        .body(Body::from(raw))
+        .unwrap();
+    let response = nullable_type(rendered).await;
+    assert!(!response.headers().contains_key(CONTENT_LENGTH));
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: JsonObject = serde_json::from_slice(&bytes).unwrap();
+    let Some(Json::Object(error)) = body.get("error") else {
+        panic!("expected a transcription error envelope");
+    };
+    assert_eq!(error.get("type"), Some(&Json::Null));
+    assert!(!error.contains_key("litellm_call_id"));
 }
