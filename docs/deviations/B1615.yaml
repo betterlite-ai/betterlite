@@ -1,0 +1,9 @@
+task: B1615
+deviations:
+  - what: Verified CLI callback states return 501 without issuing a dashboard session.
+    why: B1614 installs CLI completion and its browser verification flow. Issuing dashboard credentials before then would bypass that step.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2116-L2130
+  - what: The callback logs the start of authentication and any OAuth refusal without copying state, callback URLs or provider error text.
+    why: State may carry a CLI code, and request or provider text may contain credentials. Keeping these fields out of logs protects them from disclosure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2023-L2030
+kept_bugs: []

@@ -3,10 +3,8 @@
 use crate::admin_setup::ProxyAvailability;
 use crate::microsoft_group_sync::error::GraphSyncError;
 use crate::microsoft_group_sync::teams::SsoTeamService;
-use crate::sso_login_entry::state::SamlLogin;
-use crate::sso_login_entry::state::{GoogleLogin, SharedEntropy, SsoLoginEntryState};
-use crate::sso_login_entry::verifier::VerifierStores;
-use crate::sso_login_entry::verifier::{VerifierStore, VerifierStoreError};
+use crate::sso_login_entry::state::{GoogleLogin, SamlLogin, SharedEntropy, SsoLoginEntryState};
+use crate::sso_login_entry::verifier::{VerifierStore, VerifierStoreError, VerifierStores};
 use crate::sso_pkce::verifier_cache::{CacheRead, PkceCacheEntry, PkceCacheKind, VerifierCache};
 use crate::sso_return_targets::login_code::{CacheWriteError, LoginCode, LoginCodeCache};
 use crate::sso_status_debug::backend::Backend;
@@ -165,7 +163,7 @@ pub(super) struct Provider {
 pub(super) fn provider(prefix: &str, token_body: &str) -> Provider {
     let token = endpoint(token_body);
     let profile = endpoint(
-        r#"{"id":"ms","sub":"google","preferred_username":"oidc","email":"User@example.org","userPrincipalName":"User@example.org","email_verified":true,"groups":["staff"],"teams":["ops"],"roles":["staff"]}"#,
+        r#"{"id":"ms","sub":"google","preferred_username":"oidc","email":"User@example.org","userPrincipalName":"User@example.org","email_verified":true,"given_name":"internal_user","groups":["staff"],"teams":["ops"],"roles":["staff"]}"#,
     );
     let env = BTreeMap::from([
         ("DISABLE_ADMIN_UI".to_owned(), "true".to_owned()),

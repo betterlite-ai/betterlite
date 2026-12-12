@@ -5,17 +5,23 @@ mod providers;
 
 use self::ports::{Database, database};
 use self::providers::{Ports, endpoint, provider, providers};
+use super::error::CallbackError;
 use super::{Services, routes};
+use crate::password_login::error::{LoginError, rejection};
+use crate::sso_browser_session::SessionError;
+use crate::sso_return_targets::SsoReturnTargetError;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::agent_identity::error::AgentIdentityError;
 use betterlite_auth::sso_types::identity::{LoginMethod, ReturnedUiTokenObject};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::jwt_settings::records::{RoleMap, UserRole};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::sso_assertion_rows::{AssertionRows as _, PostgresAssertionRows};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use clap::Parser;
@@ -26,8 +32,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tempfile::NamedTempFile;
+use tokio::fs;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
 type TestServices = Services<Ports, Ports, Ports, Database>;
 const MASTER: &str = "general_settings: {master_key: master}";
@@ -59,14 +68,15 @@ fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
 }
 
 async fn get(service: Option<&Arc<TestServices>>, query: &str, cookies: &str) -> Response {
-    let snapshot = service.cloned();
-    let router = routes(move || snapshot.as_ref().map(Arc::clone));
-    let request = Request::builder()
+    let snapshot = service.map(Arc::clone);
+    let router = routes(move || snapshot.clone());
+    let mut builder = Request::builder()
         .uri(format!("https://app.test/sso/callback?{query}"))
-        .extension(RequestRootPath("/proxy".to_owned()))
-        .header(header::COOKIE, cookies)
-        .body(Body::empty())
-        .unwrap();
+        .extension(RequestRootPath("/proxy".to_owned()));
+    if !cookies.is_empty() {
+        builder = builder.header(header::COOKIE, cookies);
+    }
+    let request = builder.body(Body::empty()).unwrap();
     router.oneshot(request).await.unwrap()
 }
 
@@ -225,6 +235,10 @@ async fn google_wins_with_ui_disabled() {
         "PROXY_BASE_URL".to_owned(),
         "https://public.test".to_owned(),
     );
+    idp.env.insert(
+        "GENERIC_USER_ROLE_ATTRIBUTE".to_owned(),
+        "first_name".to_owned(),
+    );
     let service = Arc::new(services(MASTER, &idp.env));
     assert!(service.providers.login.settings.disable_admin_ui);
     let query = "code=one%2Btwo&state=litellm-session-token";
@@ -232,7 +246,7 @@ async fn google_wins_with_ui_disabled() {
     check_session(
         &response,
         "https://public.test/proxy/ui/?login=success",
-        "internal_user_viewer",
+        "internal_user",
     );
     discovery.finish().unwrap();
     idp.profile.finish().unwrap();
@@ -315,8 +329,8 @@ async fn state_cookie_guard(#[case] pkce: &str, #[case] cookies: &str, #[case] s
     let service = Arc::new(services(GROUP, &idp.env));
     let response = get(Some(&service), "state=bound&code=abc", cookies).await;
     check_error(response, status, "state").await;
-    assert!(idp.profile.finish().is_err());
-    assert!(idp.token.finish().is_err());
+    assert!(matches!(idp.profile.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(idp.token.finish(), Err(FixtureError::NoRequest)));
     assert!(service.dashboard.events.lock().unwrap().is_empty());
 }
 
@@ -420,4 +434,122 @@ async fn token_claims_and_assertion() {
         *service.dashboard.events.lock().unwrap(),
         ["oidc", "profile", "ops", "litellm-dashboard"]
     );
+}
+
+#[rstest]
+#[case::head("HEAD")]
+#[case::post("POST")]
+#[tokio::test]
+async fn only_get_can_sign_in(#[case] method: &str) {
+    let router = routes(|| -> Option<Arc<TestServices>> { panic!("unexpected exchange") });
+    let request = Request::builder()
+        .method(method)
+        .uri("/sso/callback?code=x")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET");
+}
+
+#[tokio::test]
+async fn safe_callback_logs() {
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let guard = set_default(subscriber);
+    let response = get(
+        None,
+        "state=private-state&error=private-error&error_description=private-text",
+        "",
+    )
+    .await;
+    drop(guard);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let output = fs::read_to_string(log.path()).await.unwrap();
+    assert!(output.contains("Starting SSO callback"));
+    assert!(output.contains("SSO provider returned an OAuth error"));
+    assert!(!output.contains("private-"));
+}
+
+#[tokio::test]
+async fn reject_foreign_return_cookie() {
+    let idp = provider("GENERIC", OPAQUE);
+    let source =
+        "general_settings: {master_key: master, control_plane_url: 'https://control.test'}";
+    let service = Arc::new(services(source, &idp.env));
+    let response = get(
+        Some(&service),
+        "code=x",
+        "litellm_cp_return_to=https://other.test/ui",
+    )
+    .await;
+    check_detail(response, StatusCode::BAD_REQUEST, "Invalid return target").await;
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+}
+
+#[tokio::test]
+async fn redirect_failure_is_internal() {
+    let failure = SessionError::Redirect(SsoReturnTargetError::Header(
+        HeaderValue::from_bytes(b"\n").unwrap_err(),
+    ));
+    let response = CallbackError::Session(failure).into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!response.headers().contains_key(header::LOCATION));
+}
+
+#[rstest]
+#[case::google("GOOGLE")]
+#[case::microsoft("MICROSOFT")]
+#[tokio::test]
+async fn provider_error_before_cli(#[case] prefix: &str) {
+    let mut idp = provider(prefix, OPAQUE);
+    idp.env
+        .insert(format!("{prefix}_CLIENT_ID"), "selected".to_owned());
+    idp.env.insert(
+        "TEST_DISCOVERY".to_owned(),
+        format!("http://{}", idp.profile.address),
+    );
+    idp.env
+        .insert("GENERIC_CLIENT_USE_PKCE".to_owned(), "true".to_owned());
+    let service = Arc::new(services(MASTER, &idp.env));
+    let response = get(
+        Some(&service),
+        "state=litellm-session-token:login&code=auth",
+        "sso_state=other; litellm_oauth_state=litellm-session-token:login",
+    )
+    .await;
+    check_error(response, StatusCode::UNAUTHORIZED, "state").await;
+    assert!(matches!(idp.profile.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(idp.token.finish(), Err(FixtureError::NoRequest)));
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dashboard_key_refusal() {
+    let error = LoginError::from(rejection(403, "key", "denied"));
+    let failure = SessionError::Credential(Box::new(error));
+    check_error(
+        CallbackError::Session(failure).into_response(),
+        StatusCode::FORBIDDEN,
+        "key",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn enrollment_failure_status() {
+    let failure = SessionError::Enrollment(AgentIdentityError {
+        status: 503,
+        message: "unavailable".to_owned(),
+    });
+    check_detail(
+        CallbackError::Session(failure).into_response(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+    )
+    .await;
 }
