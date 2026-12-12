@@ -186,10 +186,10 @@ fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
                 info.team_public_model_name.as_ref(),
             ),
         ] {
-            if let Some(value) = value {
+            if let Some(model_info_value) = value {
                 entry
                     .model_info
-                    .insert(name.to_owned(), Field::Text(value.clone()));
+                    .insert(name.to_owned(), Field::Text(model_info_value.clone()));
             }
         }
         if let Some(name) = &info.litellm_credential_name {

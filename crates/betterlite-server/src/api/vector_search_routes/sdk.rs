@@ -69,8 +69,8 @@ struct Runtime<'config> {
 impl ClientSource for Runtime<'_> {
     type Client = Transport;
 
-    fn client(&self, verify: Option<bool>) -> Result<Transport, ClientError> {
-        let client = if let Some(verify) = verify {
+    fn client(&self, ssl_verify: Option<bool>) -> Result<Transport, ClientError> {
+        let client = if let Some(verify) = ssl_verify {
             let tls = TlsPolicy::resolve(self.config, self.environment, Some(verify))?;
             let mut client = ProxiedClient::outbound_with_tls(&self.transport.client.policy, &tls)
                 .map_err(|error| ClientError::Pool(PoolError::Client(error)))?;
