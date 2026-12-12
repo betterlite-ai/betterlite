@@ -33,6 +33,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CONFIG: &str = r"
+litellm_settings:
+  user_url_allowed_hosts: ['127.0.0.1']
 model_list:
   - model_name: first
     litellm_params:

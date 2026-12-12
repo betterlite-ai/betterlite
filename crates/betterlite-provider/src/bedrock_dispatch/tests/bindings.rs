@@ -225,3 +225,52 @@ async fn mantle_surfaces() {
     assert!(!direct.contains_key("anthropic_version"));
     assert_eq!(direct.get("model"), Some(&ParamValue::Text(inputs.model)));
 }
+
+#[tokio::test]
+async fn file_media() {
+    let serving = serve(
+        reply("200 OK", &[("content-type", "application/pdf")], "%PDF-"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.model = "openai/test".to_owned();
+    let source = r#"{"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"http://HOST/report.pdf"}}]}]}"#.replace("HOST",&serving.address.to_string());
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        request: ChatRequest::parse(source.as_bytes()).unwrap(),
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    }));
+    let prepared = BedrockChat::Runtime
+        .prepare(&operation, &inputs, &catalog())
+        .unwrap();
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(serving.finish().unwrap().line, "GET /report.pdf HTTP/1.1");
+    assert!(
+        serde_json::to_string(&body)
+            .unwrap()
+            .contains("data:application/pdf;base64,JVBERi0=")
+    );
+}
+
+#[tokio::test]
+async fn invoke_prompt() {
+    let mut inputs = deployment();
+    inputs.model = "ai21.j2".to_owned();
+    let source = br#"{"messages":[{"role":"user","content":"hello"}],
+        "custom_prompt_dict":{"ai21.j2":{"roles":{"user":{"pre_message":"[","post_message":"]"}}}}}"#;
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        request: ChatRequest::parse(source).unwrap(),
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    }));
+    let prepared = BedrockChat::Runtime
+        .prepare(&operation, &inputs, &catalog())
+        .unwrap();
+    let (url, _, body) = signed_call(&inputs, prepared).await;
+    assert!(url.ends_with("/model/ai21.j2/invoke"));
+    assert_eq!(
+        body.get("prompt"),
+        Some(&ParamValue::Text("[hello]".to_owned()))
+    );
+}
