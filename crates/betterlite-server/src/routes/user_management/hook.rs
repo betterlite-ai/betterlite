@@ -7,7 +7,6 @@ use betterlite_logging::budget_email::event::WebhookEvent;
 use betterlite_logging::budget_email::sender::EmailSender;
 use betterlite_logging::key_invitation_email::KeyInvitationEmailer;
 use betterlite_logging::smtp_send::{SendEmailError, send_email};
-use betterlite_server_base::audit_events::callbacks::TrackerSpawner;
 use betterlite_server_base::key_fields::base::GenerateRequestBase;
 use betterlite_server_base::key_fields::decode::decode_group;
 use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
@@ -19,6 +18,8 @@ use betterlite_server_management::user_invitation::InvitationLinks;
 use betterlite_server_management::user_management::fields::Fields;
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
+
+use crate::state::audit_sink;
 
 pub(super) fn schedule(
     engine: &Arc<Engine>,
@@ -62,11 +63,10 @@ async fn deliver(
         return Ok(());
     };
     let directory = PostgresCreatedUserDirectory { store };
+    let parts = audit_sink::Slot::parts(&engine.server);
     let audit = SinkUserAudit {
         sink: Arc::clone(sink),
-        spawner: Arc::new(TrackerSpawner {
-            tasks: tasks.clone(),
-        }),
+        spawner: Arc::clone(&parts.spawner),
         litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
     };
     UserCreatedHook {
