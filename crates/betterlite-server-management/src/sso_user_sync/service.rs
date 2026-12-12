@@ -14,7 +14,7 @@ use betterlite_db::key_user_writes::KeyUserWriteError;
 use crate::user_fields::membership::TeamMemberAdder;
 use crate::user_management::{CreateEffects, CreateRun};
 
-use super::identity::{SsoUserIdentity, build_sso_user_update_data, normalize_email, role_update};
+use super::identity::{SsoUserIdentity, build_sso_user_update_data, role_update};
 use super::insert::insert_sso_user;
 use super::membership::add_user_to_sso_teams;
 use super::values::SsoUserDefinedValues;
@@ -79,15 +79,6 @@ pub struct SsoSync<'deps> {
 }
 
 impl SsoSync<'_> {
-    // get_existing_user_info_from_db
-    pub async fn existing_user(
-        &self,
-        user_id: Option<&str>,
-        email: Option<&str>,
-    ) -> Option<LiteLLMUserTable> {
-        self.lookup.find_user(user_id, email).await
-    }
-
     // get_user_info_from_db: the alternate id first, then the identity's id, both with the identity's email.
     pub async fn get_user_info<Effects>(
         &self,
@@ -99,9 +90,13 @@ impl SsoSync<'_> {
     where
         Effects: CreateEffects,
     {
-        let email = normalize_email(identity.email());
+        let email = identity
+            .openid()
+            .and_then(|openid| openid.email.as_deref())
+            .map(str::to_lowercase);
+        let identity_id = identity.openid().and_then(|openid| openid.id.as_deref());
         let user = self
-            .lookup_candidates(alternate_user_id, identity.id(), email.as_deref())
+            .lookup_candidates(alternate_user_id, identity_id, email.as_deref())
             .await;
         tracing::debug!(
             ?user,
@@ -111,7 +106,7 @@ impl SsoSync<'_> {
         let info = self
             .upsert_user(run, identity, email.as_deref(), values, user)
             .await;
-        self.add_user_to_teams(identity, info.user.as_ref()).await;
+        add_user_to_sso_teams(self.team_adder, identity, info.user.as_ref()).await;
         info
     }
 
@@ -130,7 +125,7 @@ impl SsoSync<'_> {
         }
         let mut user = None;
         for candidate in candidates {
-            user = self.existing_user(Some(candidate), email).await;
+            user = self.lookup.find_user(Some(candidate), email).await;
             if user.is_some() {
                 break;
             }
@@ -150,16 +145,28 @@ impl SsoSync<'_> {
     where
         Effects: CreateEffects,
     {
-        if let Some(user) = user_info {
-            let data = build_sso_user_update_data(identity, user_email, user.user_alias.as_deref());
-            if let Err(error) = self.writes.write_update(&user.user_id, &data).await {
-                tracing::error!("Error upserting SSO user into LiteLLM DB: {error}");
-            }
-            return SsoUserInfo {
-                user: Some(user),
-                values,
-            };
+        let Some(user) = user_info else {
+            return self.insert_user(run, identity, values).await;
+        };
+        let data = build_sso_user_update_data(identity, user_email, user.user_alias.as_deref());
+        if let Err(error) = self.writes.write_update(&user.user_id, &data).await {
+            tracing::error!("Error upserting SSO user into LiteLLM DB: {error}");
         }
+        SsoUserInfo {
+            user: Some(user),
+            values,
+        }
+    }
+
+    async fn insert_user<Effects>(
+        &self,
+        run: &CreateRun<'_, Effects>,
+        identity: SsoUserIdentity<'_>,
+        values: Option<SsoUserDefinedValues>,
+    ) -> SsoUserInfo
+    where
+        Effects: CreateEffects,
+    {
         tracing::info!("user not in DB, inserting user into LiteLLM DB");
         match insert_sso_user(run, identity, values.as_ref(), self.settings).await {
             Ok(outcome) => SsoUserInfo {
@@ -177,15 +184,6 @@ impl SsoSync<'_> {
                 }
             }
         }
-    }
-
-    // add_user_to_teams_from_sso_response
-    pub async fn add_user_to_teams(
-        &self,
-        identity: SsoUserIdentity<'_>,
-        user: Option<&LiteLLMUserTable>,
-    ) {
-        add_user_to_sso_teams(self.team_adder, identity, user).await;
     }
 
     // _sync_user_role_from_jwt_role_map: values first, then only a changed DB role, then B733's user cache.

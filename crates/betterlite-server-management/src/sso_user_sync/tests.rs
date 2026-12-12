@@ -21,10 +21,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use serde_json::Number;
 use tokio::sync::Barrier;
 
-use super::identity::{
-    SsoUserIdentity, build_sso_user_update_data, role_update, sso_user_alias,
-    use_role_from_sso_response,
-};
+use super::identity::{SsoUserIdentity, build_sso_user_update_data, role_update, sso_user_alias};
 use super::insert::SsoInsertError;
 use super::membership::{add_missing_team_member, add_user_to_sso_teams};
 use super::service::{SsoSync, SsoUserLookup};
@@ -65,10 +62,6 @@ fn alias_and_role_projection() {
     let plain_data =
         build_sso_user_update_data(SsoUserIdentity::Plain(&plain), Some("a@b.c"), None);
     assert_eq!(plain_data.user_role, None);
-
-    assert!(use_role_from_sso_response(Some("internal_user")));
-    assert!(!use_role_from_sso_response(Some("agency_admin")));
-    assert!(!use_role_from_sso_response(None));
 }
 
 #[test]

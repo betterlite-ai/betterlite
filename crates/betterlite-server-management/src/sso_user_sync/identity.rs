@@ -20,16 +20,6 @@ impl<'identity> SsoUserIdentity<'identity> {
     }
 
     #[must_use]
-    pub fn id(self) -> Option<&'identity str> {
-        self.openid().and_then(|identity| identity.id.as_deref())
-    }
-
-    #[must_use]
-    pub fn email(self) -> Option<&'identity str> {
-        self.openid().and_then(|identity| identity.email.as_deref())
-    }
-
-    #[must_use]
     pub fn provider(self) -> Option<&'identity str> {
         self.openid()
             .and_then(|identity| identity.provider.as_deref())
@@ -43,12 +33,6 @@ impl<'identity> SsoUserIdentity<'identity> {
             Self::Custom(identity) => &identity.team_ids,
         }
     }
-}
-
-// _should_use_role_from_sso_response
-#[must_use]
-pub fn use_role_from_sso_response(role: Option<&str>) -> bool {
-    role.is_some_and(is_valid_litellm_user_role)
 }
 
 // _build_sso_user_update_data's dict, where an absent field and a null field are different writes
@@ -80,12 +64,6 @@ pub fn role_update(role: &str) -> SsoUserUpdateData {
     }
 }
 
-// normalize_email: None stays None and text is lowercased
-#[must_use]
-pub fn normalize_email(email: Option<&str>) -> Option<String> {
-    email.map(str::to_lowercase)
-}
-
 // _build_sso_user_update_data: the email is recomputed from the identity, an established alias is kept, and only CustomOpenID has a role.
 #[must_use]
 pub fn build_sso_user_update_data(
@@ -101,7 +79,7 @@ pub fn build_sso_user_update_data(
     };
     let role = sso_role(identity).filter(|role| is_valid_litellm_user_role(role));
     SsoUserUpdateData {
-        user_email: Some(normalize_email(user_email)),
+        user_email: Some(user_email.map(str::to_lowercase)),
         user_alias: alias.map(Some),
         user_role: role.map(Some),
     }

@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 from logging import getLogger
 from typing import Final, Literal, TypedDict
 
@@ -13,20 +12,6 @@ from litellm.proxy.management_endpoints.ui_sso import (
 )
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
-
-UPSERT: Final[
-    Callable[
-        [
-            CustomOpenID | dict[str, JsonValue] | None,
-            LiteLLM_UserTable,
-            str | None,
-            SSOUserDefinedValues | None,
-            PrismaClient,
-        ],
-        Awaitable[LiteLLM_UserTable | None],
-    ]
-] = SSOAuthenticationHandler.upsert_sso_user
-
 
 class IdentityInput(TypedDict):
     kind: Literal["custom", "plain"]
@@ -102,15 +87,6 @@ def sso_result(identity: IdentityInput) -> CustomOpenID | dict[str, JsonValue]:
     return plain
 
 
-async def upsert_result(
-    result: CustomOpenID | dict[str, JsonValue] | None,
-    info: LiteLLM_UserTable,
-    email: str | None,
-    client: PrismaClient,
-) -> None:
-    await UPSERT(result, info, email, None, client)
-
-
 def run(input_value: JsonValue) -> JsonValue:
     record = INPUT.validate_python(input_value)
     identity = record["identity"]
@@ -125,7 +101,7 @@ def run(input_value: JsonValue) -> JsonValue:
     try:
         if info is not None:
             client = FakePrismaClient(FakeDatabase(table))
-            asyncio.run(upsert_result(result, info, record["user_email"], client))
+            asyncio.run(SSOAuthenticationHandler.upsert_sso_user(result, info, record["user_email"], None, client))  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3264-L3277
         values = apply_user_info_values_to_sso_user_defined_values(
             info, record["user_defined_values"]
         )

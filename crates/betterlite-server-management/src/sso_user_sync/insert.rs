@@ -16,7 +16,7 @@ use crate::scim_access_reconciliation::membership::proxy_admin;
 use crate::user_management::fields::Fields;
 use crate::user_management::{CreateEffects, CreateRun, CreateSettings, new_user};
 
-use super::identity::{SsoUserIdentity, normalize_email, sso_user_alias};
+use super::identity::{SsoUserIdentity, sso_user_alias};
 use super::values::{SsoUserDefinedValues, SsoValuesError, insert_values};
 
 const USER_KEYS: [&str; 9] = [
@@ -74,24 +74,41 @@ where
     Effects: CreateEffects,
 {
     if identity.openid().is_none() {
-        return Err(failure(SsoInsertError::MissingIdentity, values.cloned()));
+        return Err(SsoInsertFailure {
+            error: SsoInsertError::MissingIdentity,
+            values: values.cloned(),
+        });
     }
     let Some(values) = values else {
-        return Err(failure(SsoInsertError::MissingValues, None));
+        return Err(SsoInsertFailure {
+            error: SsoInsertError::MissingValues,
+            values: None,
+        });
     };
     let merged = match insert_values(values, settings) {
         Ok(merged) => merged,
-        Err(error) => return Err(failure(SsoInsertError::Values(error), Some(values.clone()))),
+        Err(error) => {
+            return Err(SsoInsertFailure {
+                error: SsoInsertError::Values(error),
+                values: Some(values.clone()),
+            });
+        }
     };
     let Some(role) = accepted_role(merged.user_role.as_deref()) else {
         let role = merged.user_role.clone().unwrap_or_default();
-        return Err(failure(SsoInsertError::Role { role }, Some(merged)));
+        return Err(SsoInsertFailure {
+            error: SsoInsertError::Role { role },
+            values: Some(merged),
+        });
     };
     let request = new_user_request(identity, &merged, role);
     let defaults = settings.default_internal_user_params.as_ref();
     match run_new_user(run, &request, defaults).await {
         Ok(fields) => created_outcome(&fields, merged),
-        Err(error) => Err(failure(error, Some(merged))),
+        Err(error) => Err(SsoInsertFailure {
+            error,
+            values: Some(merged),
+        }),
     }
 }
 
@@ -104,7 +121,10 @@ fn created_outcome(
             user: Some(user),
             values: Some(values),
         }),
-        Err(error) => Err(failure(SsoInsertError::Decode(error), Some(values))),
+        Err(error) => Err(SsoInsertFailure {
+            error: SsoInsertError::Decode(error),
+            values: Some(values),
+        }),
     }
 }
 
@@ -153,7 +173,7 @@ fn new_user_request(
     NewUserRequest {
         base,
         max_budget: values.max_budget.map(Amount),
-        user_email: normalize_email(values.user_email.as_deref()),
+        user_email: values.user_email.as_deref().map(str::to_lowercase),
         user_alias: sso_user_alias(identity),
         user_role: Some(role),
         teams: None,
@@ -225,8 +245,4 @@ fn created_user(fields: &Fields) -> Result<LiteLLMUserTable, serde_json::Error> 
         .filter_map(|key| fields.get(*key).map(|value| (*key, value)))
         .collect();
     serde_json::from_value(serde_json::to_value(selected)?)
-}
-
-fn failure(error: SsoInsertError, values: Option<SsoUserDefinedValues>) -> SsoInsertFailure {
-    SsoInsertFailure { error, values }
 }

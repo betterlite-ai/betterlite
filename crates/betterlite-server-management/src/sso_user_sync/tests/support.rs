@@ -103,14 +103,17 @@ pub(super) fn row(user_id: &str) -> LiteLLMUserTable {
 
 #[must_use]
 pub(super) fn values(role: Option<&str>, budget: Option<Decimal>) -> SsoUserDefinedValues {
-    SsoUserDefinedValues {
+    let mut values = SsoUserDefinedValues {
         models: Vec::new(),
         user_id: "sso-1".to_owned(),
         user_email: Some("SSO@Example.COM".to_owned()),
-        user_role: role.map(str::to_owned),
-        max_budget: budget,
+        user_role: None,
+        max_budget: None,
         budget_duration: None,
-    }
+    };
+    values.user_role = role.map(str::to_owned);
+    values.max_budget = budget;
+    values
 }
 
 #[must_use]
@@ -144,16 +147,16 @@ pub(super) fn number_field(fields: &Fields, key: &str) -> Option<f64> {
 
 #[must_use]
 pub(super) fn string_field<'fields>(fields: &'fields Fields, key: &str) -> Option<&'fields str> {
-    match fields.get(key) {
-        Some(JsonData::String(text)) => Some(text.as_str()),
-        None
-        | Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        ) => None,
+    let Some(value) = fields.get(key) else {
+        return None;
+    };
+    match value {
+        JsonData::String(text) => Some(text.as_str()),
+        JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_) => None,
     }
 }
 
@@ -243,12 +246,13 @@ impl BudgetResetCalculator for NoReset {
 
 #[must_use]
 pub(super) fn user_lookup(cached: Option<LiteLLMUserTable>) -> UserLookup {
+    let cache = FakeCache {
+        cached,
+        writes: Mutex::new(Vec::new()),
+        order: Arc::new(Mutex::new(Vec::new())),
+    };
     UserLookup {
-        cache: Arc::new(FakeCache {
-            cached,
-            writes: Mutex::new(Vec::new()),
-            order: Arc::new(Mutex::new(Vec::new())),
-        }),
+        cache: Arc::new(cache),
         store: None,
         cadence: Arc::new(Cadence::new(8, Arc::new(WallClock))),
         db_cache_expiry: 60,
@@ -356,41 +360,66 @@ impl OrganizationMemberAdder for TestRun {
     }
 }
 
+pub(super) struct Fixture {
+    fields: user_fields::Settings,
+    teams: default_user_teams::Settings,
+    reset: BudgetResetSettings,
+    zones: TimeZoneDatabase,
+    auth: UserAPIKeyAuth,
+    caller: CreateCaller,
+}
+
+impl Fixture {
+    pub(super) fn build() -> Self {
+        let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
+        let caller = CreateCaller::from_auth(&auth).unwrap();
+        Self {
+            fields: user_fields::Settings::default(),
+            teams: default_user_teams::Settings::default(),
+            reset: BudgetResetSettings::default(),
+            zones: TimeZoneDatabase::from_env(),
+            auth,
+            caller,
+        }
+    }
+
+    pub(super) fn run<'fixture>(
+        &'fixture self,
+        harness: &'fixture TestRun,
+    ) -> CreateRun<'fixture, TestRun> {
+        let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+        CreateRun {
+            effects: harness,
+            duplicates: Some(harness),
+            team_rows: harness,
+            team_adder: harness,
+            org_adder: harness,
+            auth: &self.auth,
+            caller: &self.caller,
+            settings: CreateSettings {
+                fields: &self.fields,
+                defaults: None,
+                teams: &self.teams,
+                reset: &self.reset,
+                clocks: ResetClocks {
+                    reset_now: now,
+                    calendar_now: now,
+                    calendar_timezone: None,
+                },
+                zones: &self.zones,
+            },
+        }
+    }
+}
+
 pub(super) async fn insert(
     harness: &TestRun,
     identity: SsoUserIdentity<'_>,
     values: Option<&SsoUserDefinedValues>,
     settings: &Settings,
 ) -> Result<SsoInsertOutcome, SsoInsertFailure> {
-    let fields = user_fields::Settings::default();
-    let teams = default_user_teams::Settings::default();
-    let reset = BudgetResetSettings::default();
-    let zones = TimeZoneDatabase::from_env();
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
-    let caller = CreateCaller::from_auth(&auth).unwrap();
-    let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
-    let run = CreateRun {
-        effects: harness,
-        duplicates: Some(harness),
-        team_rows: harness,
-        team_adder: harness,
-        org_adder: harness,
-        auth: &auth,
-        caller: &caller,
-        settings: CreateSettings {
-            fields: &fields,
-            defaults: None,
-            teams: &teams,
-            reset: &reset,
-            clocks: ResetClocks {
-                reset_now: now,
-                calendar_now: now,
-                calendar_timezone: None,
-            },
-            zones: &zones,
-        },
-    };
-    insert_sso_user(&run, identity, values, settings).await
+    let fixture = Fixture::build();
+    insert_sso_user(&fixture.run(harness), identity, values, settings).await
 }
 
 pub(super) async fn user_info(
@@ -400,34 +429,7 @@ pub(super) async fn user_info(
     alternate_user_id: Option<&str>,
     values: Option<SsoUserDefinedValues>,
 ) -> SsoUserInfo {
-    let fields = user_fields::Settings::default();
-    let teams = default_user_teams::Settings::default();
-    let reset = BudgetResetSettings::default();
-    let zones = TimeZoneDatabase::from_env();
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
-    let caller = CreateCaller::from_auth(&auth).unwrap();
-    let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
-    let run = CreateRun {
-        effects: harness,
-        duplicates: Some(harness),
-        team_rows: harness,
-        team_adder: harness,
-        org_adder: harness,
-        auth: &auth,
-        caller: &caller,
-        settings: CreateSettings {
-            fields: &fields,
-            defaults: None,
-            teams: &teams,
-            reset: &reset,
-            clocks: ResetClocks {
-                reset_now: now,
-                calendar_now: now,
-                calendar_timezone: None,
-            },
-            zones: &zones,
-        },
-    };
-    sync.get_user_info(&run, identity, alternate_user_id, values)
+    let fixture = Fixture::build();
+    sync.get_user_info(&fixture.run(harness), identity, alternate_user_id, values)
         .await
 }

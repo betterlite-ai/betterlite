@@ -7,8 +7,6 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
-use super::identity::use_role_from_sso_response;
-
 pub const INTERNAL_USER_ROLE: &str = "internal_user";
 pub const INTERNAL_USER_VIEWER_ROLE: &str = "internal_user_viewer";
 
@@ -48,7 +46,11 @@ pub fn apply_user_info_values(
     if let Some(user) = user_info {
         values.user_id = user.user_id.clone();
     }
-    if !use_role_from_sso_response(values.user_role.as_deref()) {
+    if !values
+        .user_role
+        .as_deref()
+        .is_some_and(is_valid_litellm_user_role)
+    {
         match user_info.and_then(|user| user.user_role.as_deref()) {
             Some(role) => values.user_role = Some(role.to_owned()),
             None => values.user_role = Some(INTERNAL_USER_VIEWER_ROLE.to_owned()),
