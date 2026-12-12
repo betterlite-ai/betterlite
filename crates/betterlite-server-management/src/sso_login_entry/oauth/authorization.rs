@@ -18,12 +18,11 @@ pub(super) fn authorization_redirect(
     cli_state: Option<&str>,
 ) -> Result<Response, Box<Response>> {
     let generated;
-    let state_value = match cli_state {
-        Some(cli) => cli,
-        None => {
-            generated = random_state(entropy)?;
-            &generated
-        }
+    let state_value = if let Some(cli) = cli_state {
+        cli
+    } else {
+        generated = random_state(entropy)?;
+        &generated
     };
     let url = authorization_url_for(client, endpoint, state_value)?;
     let cookie = state_cookie(
