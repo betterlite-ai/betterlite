@@ -519,11 +519,12 @@ async fn nested_mantle_params() {
     inputs.global_drop_params = true;
     let prepared = with_params(
         &inputs,
-        r#""frequency_penalty":0.5,"stop":"END""#,
+        r#""frequency_penalty":0.5,"stop":"END","aws_bedrock_project_id":"project""#,
         BedrockChat::Runtime,
         false,
     );
-    let (_, _, body) = signed_call(&inputs, prepared).await;
+    let (_, headers, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(headers.get("anthropic-workspace").unwrap(), "project");
     assert!(!body.contains_key("frequency_penalty"));
     assert!(body.contains_key("stop_sequences"));
 }

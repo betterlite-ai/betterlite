@@ -721,3 +721,12 @@ async fn invoke_relay() {
     assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
+
+#[test]
+fn bedrock_explicit_id() {
+    let config = config_for(
+        "model_list:\n  - model_name: named\n    model_info: {id: fixed-id}\n    litellm_params: {model: bedrock/chat_completions/test, api_key: trusted}\n",
+    );
+    let executor = executor_for(&config);
+    assert_eq!(executor.deployments.first().unwrap().model_id, "fixed-id");
+}

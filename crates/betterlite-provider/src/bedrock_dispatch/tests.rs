@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::gateway::service_failure;
+use super::gateway::{classified, service_failure};
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
@@ -285,6 +285,7 @@ fn signing_failures() {
     let absent = auth_failure(AuthError::Signing(SigningError::NoCredentials));
     let failure = service_failure(&absent).unwrap();
     assert_eq!(failure.status, 401);
+    assert!(format!("{failure:?}").contains("401"));
     let response = failure.response();
     assert_eq!(response.status, 401);
     let body = String::from_utf8(response.body).unwrap();
@@ -305,6 +306,27 @@ fn signing_failures() {
     assert_eq!(service_failure(&region).unwrap().status, 400);
     let rejected = mantle_failure(MantleSettingsError::Field { field: "api_base" });
     assert!(matches!(rejected, OperationError::Parameters { .. }));
+}
+
+#[test]
+fn timeout_cause() {
+    let source = MantleSettingsError::Field {
+        field: "private-value",
+    };
+    let error = classified(Some(408), source);
+    let failure = service_failure(&error).unwrap();
+    assert_eq!(failure.response().status, 408);
+    assert!(!format!("{failure:?} {error}").contains("private-value"));
+    assert!(matches!(
+        failure
+            .cause
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<MantleSettingsError>(),
+        Some(MantleSettingsError::Field {
+            field: "private-value"
+        })
+    ));
 }
 
 mod bindings;
