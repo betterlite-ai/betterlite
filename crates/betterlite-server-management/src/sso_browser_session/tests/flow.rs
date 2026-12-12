@@ -400,11 +400,11 @@ async fn login(db: &LoginDb, scenario: Scenario) -> Result<Response, SessionErro
         assertions: &store,
         bridge: &SsoIdentityBridgeSettings::default(),
     };
-    let caches = LoginCodeCaches {
-        redis: None,
-        user: &cache,
-    };
-    let response = Box::pin(complete(db, &service, scenario, caches)).await?;
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
+    let caller = CreateCaller::from_auth(&auth).unwrap();
+    let zones = TimeZoneDatabase::from_env();
+    let run = create_run(db, &config, &auth, &caller, &zones);
+    let response = Box::pin(invoke(&service, &run, &cache, scenario)).await?;
     if scenario == Scenario::Experimental {
         check_experimental(&codec, &response);
     }
@@ -499,23 +499,24 @@ fn cipher(config: &Config) -> DbCipher {
         diagnostics: TracingDiagnostics,
     }
 }
-async fn complete<C: LoginCodeCache>(
-    db: &LoginDb,
-    service: &BrowserSession<'_, LoginDb>,
-    scenario: Scenario,
-    caches: LoginCodeCaches<'_, C, C>,
-) -> Result<Response, SessionError> {
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::new())).unwrap();
+
+fn create_run<'run>(
+    db: &'run LoginDb,
+    config: &'run Config,
+    auth: &'run UserAPIKeyAuth,
+    caller: &'run CreateCaller,
+    zones: &'run TimeZoneDatabase,
+) -> CreateRun<'run, LoginDb> {
     let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
-    let sections = &service.config.sections;
-    let run = CreateRun {
+    let sections = &config.sections;
+    CreateRun {
         effects: db,
         duplicates: None,
         team_rows: db,
         team_adder: db,
         org_adder: db,
-        auth: &auth,
-        caller: &CreateCaller::from_auth(&auth).unwrap(),
+        auth,
+        caller,
         settings: CreateSettings {
             fields: &sections.user_fields,
             defaults: None,
@@ -526,18 +527,16 @@ async fn complete<C: LoginCodeCache>(
                 calendar_now: now,
                 calendar_timezone: None,
             },
-            zones: &TimeZoneDatabase::from_env(),
+            zones,
         },
-    };
-    invoke(service, &run, caches, scenario, now).await
+    }
 }
 
 async fn invoke<C: LoginCodeCache>(
     service: &BrowserSession<'_, LoginDb>,
     run: &CreateRun<'_, LoginDb>,
-    caches: LoginCodeCaches<'_, C, C>,
+    cache: &C,
     scenario: Scenario,
-    now: DateTime<Utc>,
 ) -> Result<Response, SessionError> {
     let raw = r#"{"id":"subject","email":"User@Example.ORG","team_ids":[],"extra_fields":{"access_token":"secret-marker"}}"#;
     let identity = serde_json::from_str(raw).unwrap();
@@ -567,10 +566,14 @@ async fn invoke<C: LoginCodeCache>(
         secure: true,
         return_to: (scenario == Scenario::Promoted).then_some("/next"),
         control_plane_url: None,
-        now,
+        now: run.settings.clocks.reset_now,
     };
     assert!(format!("{input:?}").contains("secure: true"));
     assert!(!format!("{input:?}").contains("secret-marker"));
+    let caches = LoginCodeCaches {
+        redis: None::<&C>,
+        user: cache,
+    };
     service.issue(run, &input, caches).await
 }
 
