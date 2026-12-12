@@ -52,12 +52,11 @@ fn add_field(
     column: UserColumn,
     value: Option<&Option<String>>,
 ) {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return;
     };
-    let token = match value {
-        Some(text) => TokenValue::Text(text.clone()),
-        None => TokenValue::Null,
-    };
+    let token = present
+        .as_ref()
+        .map_or(TokenValue::Null, |text| TokenValue::Text(text.clone()));
     fields.insert(column, token);
 }

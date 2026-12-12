@@ -42,26 +42,26 @@ pub fn apply_user_info_values(
     user_info: Option<&LiteLLMUserTable>,
     values: Option<SsoUserDefinedValues>,
 ) -> Option<SsoUserDefinedValues> {
-    let mut values = values?;
+    let mut merged = values?;
     if let Some(user) = user_info {
-        values.user_id = user.user_id.clone();
+        merged.user_id.clone_from(&user.user_id);
     }
-    if !values
+    if !merged
         .user_role
         .as_deref()
         .is_some_and(is_valid_litellm_user_role)
     {
         match user_info.and_then(|user| user.user_role.as_deref()) {
-            Some(role) => values.user_role = Some(role.to_owned()),
-            None => values.user_role = Some(INTERNAL_USER_VIEWER_ROLE.to_owned()),
+            Some(role) => merged.user_role = Some(role.to_owned()),
+            None => merged.user_role = Some(INTERNAL_USER_VIEWER_ROLE.to_owned()),
         }
     }
     if let Some(user) = user_info
         && !user.models.is_empty()
     {
-        values.models = user.models.clone();
+        merged.models.clone_from(&user.models);
     }
-    Some(values)
+    Some(merged)
 }
 
 // insert_sso_user's in-place update of user_defined_values, returned instead of mutating the caller's value.
@@ -147,7 +147,9 @@ fn fill_internal_user_budget(
         values.max_budget = Some(number_decimal(amount, "max_internal_user_budget")?);
     }
     if values.budget_duration.is_none() {
-        values.budget_duration = settings.internal_user_budget_duration.clone();
+        values
+            .budget_duration
+            .clone_from(&settings.internal_user_budget_duration);
     }
     Ok(())
 }

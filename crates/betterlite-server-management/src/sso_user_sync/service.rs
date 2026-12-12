@@ -104,7 +104,12 @@ impl SsoSync<'_> {
             "user_info"
         );
         let info = self
-            .upsert_user(run, identity, email.as_deref(), values, user)
+            .upsert_user(
+                run,
+                identity,
+                email.as_deref(),
+                SsoUserInfo { user, values },
+            )
             .await;
         add_user_to_sso_teams(self.team_adder, identity, info.user.as_ref()).await;
         info
@@ -120,8 +125,8 @@ impl SsoSync<'_> {
         if let Some(alternate) = alternate_user_id {
             candidates.push(alternate);
         }
-        if let Some(identity_id) = identity_id {
-            candidates.push(identity_id);
+        if let Some(identity) = identity_id {
+            candidates.push(identity);
         }
         let mut user = None;
         for candidate in candidates {
@@ -139,21 +144,21 @@ impl SsoSync<'_> {
         run: &CreateRun<'_, Effects>,
         identity: SsoUserIdentity<'_>,
         user_email: Option<&str>,
-        values: Option<SsoUserDefinedValues>,
-        user_info: Option<LiteLLMUserTable>,
+        info: SsoUserInfo,
     ) -> SsoUserInfo
     where
         Effects: CreateEffects,
     {
-        let Some(user) = user_info else {
+        let SsoUserInfo { user, values } = info;
+        let Some(stored) = user else {
             return self.insert_user(run, identity, values).await;
         };
-        let data = build_sso_user_update_data(identity, user_email, user.user_alias.as_deref());
-        if let Err(error) = self.writes.write_update(&user.user_id, &data).await {
+        let data = build_sso_user_update_data(identity, user_email, stored.user_alias.as_deref());
+        if let Err(error) = self.writes.write_update(&stored.user_id, &data).await {
             tracing::error!("Error upserting SSO user into LiteLLM DB: {error}");
         }
         SsoUserInfo {
-            user: Some(user),
+            user: Some(stored),
             values,
         }
     }
@@ -193,10 +198,7 @@ impl SsoSync<'_> {
         user: Option<&mut LiteLLMUserTable>,
         values: Option<&mut SsoUserDefinedValues>,
     ) -> Result<(), SsoJwtError> {
-        let Some(jwt) = self.jwt else {
-            return Ok(());
-        };
-        let Some(claims) = claims else {
+        let (Some(jwt), Some(jwt_claims)) = (self.jwt, claims) else {
             return Ok(());
         };
         if !jwt.sync.sync_user_role_and_teams {
@@ -210,26 +212,26 @@ impl SsoSync<'_> {
         {
             return Ok(());
         }
-        let Some(mapped) = litellm_role(claims, jwt)? else {
+        let Some(mapped) = litellm_role(jwt_claims, jwt)? else {
             return Ok(());
         };
         let role = role_text(mapped);
         tracing::info!("SSO jwt_litellm_role_map matched role: {role}");
-        if let Some(values) = values {
-            values.user_role = Some(role.to_owned());
+        if let Some(carried) = values {
+            carried.user_role = Some(role.to_owned());
         }
-        let Some(user) = user else {
+        let Some(stored) = user else {
             return Ok(());
         };
-        if user.user_role.as_deref() == Some(role) {
+        if stored.user_role.as_deref() == Some(role) {
             return Ok(());
         }
         self.writes
-            .write_update(&user.user_id, &role_update(role))
+            .write_update(&stored.user_id, &role_update(role))
             .await?;
-        user.user_role = Some(role.to_owned());
+        stored.user_role = Some(role.to_owned());
         self.cache
-            .write(&user.user_id, user, self.cache.management_ttl())
+            .write(&stored.user_id, stored, self.cache.management_ttl())
             .await?;
         Ok(())
     }

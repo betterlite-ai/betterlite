@@ -98,9 +98,9 @@ impl Helper for Op {
     fn run(input: &Input) -> HelperResult {
         let openid = input.identity.as_ref().map(IdentityInput::openid);
         let identity = match (&openid, input.identity.as_ref()) {
-            (Some(openid), Some(value)) => match &value.kind {
-                IdentityKind::Custom => SsoUserIdentity::Custom(openid),
-                IdentityKind::Plain => SsoUserIdentity::Plain(openid),
+            (Some(parsed), Some(value)) => match &value.kind {
+                IdentityKind::Custom => SsoUserIdentity::Custom(parsed),
+                IdentityKind::Plain => SsoUserIdentity::Plain(parsed),
             },
             (None, None) => SsoUserIdentity::Absent,
             (Some(_openid), None) | (None, Some(_value)) => {

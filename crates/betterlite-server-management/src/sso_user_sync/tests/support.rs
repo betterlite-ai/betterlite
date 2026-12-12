@@ -147,9 +147,7 @@ pub(super) fn number_field(fields: &Fields, key: &str) -> Option<f64> {
 
 #[must_use]
 pub(super) fn string_field<'fields>(fields: &'fields Fields, key: &str) -> Option<&'fields str> {
-    let Some(value) = fields.get(key) else {
-        return None;
-    };
+    let value = fields.get(key)?;
     match value {
         JsonData::String(text) => Some(text.as_str()),
         JsonData::Null
@@ -177,7 +175,7 @@ impl SsoUserLookup for FakeLookup {
             .lock()
             .unwrap()
             .push((user_id.map(str::to_owned), email.map(str::to_owned)));
-        user_id.and_then(|user_id| self.users.get(user_id).cloned())
+        user_id.and_then(|id| self.users.get(id).cloned())
     }
 }
 
@@ -314,7 +312,8 @@ impl CreateEffects for TestRun {
     }
 
     async fn generate_user(&self, fields: &Fields) -> Result<Fields, TestFailure> {
-        *self.generate_calls.lock().unwrap() += 1;
+        let mut calls = self.generate_calls.lock().unwrap();
+        *calls = calls.saturating_add(1);
         *self.sent.lock().unwrap() = fields.clone();
         Ok(Fields::from([
             (
@@ -417,7 +416,7 @@ pub(super) async fn insert(
     identity: SsoUserIdentity<'_>,
     values: Option<&SsoUserDefinedValues>,
     settings: &Settings,
-) -> Result<SsoInsertOutcome, SsoInsertFailure> {
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>> {
     let fixture = Fixture::build();
     insert_sso_user(&fixture.run(harness), identity, values, settings).await
 }
@@ -430,6 +429,5 @@ pub(super) async fn user_info(
     values: Option<SsoUserDefinedValues>,
 ) -> SsoUserInfo {
     let fixture = Fixture::build();
-    sync.get_user_info(&fixture.run(harness), identity, alternate_user_id, values)
-        .await
+    Box::pin(sync.get_user_info(&fixture.run(harness), identity, alternate_user_id, values)).await
 }

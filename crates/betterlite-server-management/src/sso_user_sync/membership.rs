@@ -59,11 +59,11 @@ pub async fn add_user_to_sso_teams(
     identity: SsoUserIdentity<'_>,
     user: Option<&LiteLLMUserTable>,
 ) {
-    let Some(user) = user else {
+    let Some(stored) = user else {
         tracing::debug!("User not found in LiteLLM DB, skipping team member addition");
         return;
     };
-    add_missing_team_member(adder, &user.user_id, &user.teams, identity.team_ids()).await;
+    add_missing_team_member(adder, &stored.user_id, &stored.teams, identity.team_ids()).await;
 }
 
 fn member_request(user_id: &str, team_id: &str) -> TeamMemberAddRequest {

@@ -69,62 +69,62 @@ pub async fn insert_sso_user<Effects>(
     identity: SsoUserIdentity<'_>,
     values: Option<&SsoUserDefinedValues>,
     settings: &Settings,
-) -> Result<SsoInsertOutcome, SsoInsertFailure>
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>>
 where
     Effects: CreateEffects,
 {
     if identity.openid().is_none() {
-        return Err(SsoInsertFailure {
+        return Err(Box::new(SsoInsertFailure {
             error: SsoInsertError::MissingIdentity,
             values: values.cloned(),
-        });
+        }));
     }
-    let Some(values) = values else {
-        return Err(SsoInsertFailure {
+    let Some(carried) = values else {
+        return Err(Box::new(SsoInsertFailure {
             error: SsoInsertError::MissingValues,
             values: None,
-        });
+        }));
     };
-    let merged = match insert_values(values, settings) {
+    let merged = match insert_values(carried, settings) {
         Ok(merged) => merged,
         Err(error) => {
-            return Err(SsoInsertFailure {
+            return Err(Box::new(SsoInsertFailure {
                 error: SsoInsertError::Values(error),
-                values: Some(values.clone()),
-            });
+                values: Some(carried.clone()),
+            }));
         }
     };
     let Some(role) = accepted_role(merged.user_role.as_deref()) else {
         let role = merged.user_role.clone().unwrap_or_default();
-        return Err(SsoInsertFailure {
+        return Err(Box::new(SsoInsertFailure {
             error: SsoInsertError::Role { role },
             values: Some(merged),
-        });
+        }));
     };
     let request = new_user_request(identity, &merged, role);
     let defaults = settings.default_internal_user_params.as_ref();
     match run_new_user(run, &request, defaults).await {
         Ok(fields) => created_outcome(&fields, merged),
-        Err(error) => Err(SsoInsertFailure {
+        Err(error) => Err(Box::new(SsoInsertFailure {
             error,
             values: Some(merged),
-        }),
+        })),
     }
 }
 
 fn created_outcome(
     fields: &Fields,
     values: SsoUserDefinedValues,
-) -> Result<SsoInsertOutcome, SsoInsertFailure> {
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>> {
     match created_user(fields) {
         Ok(user) => Ok(SsoInsertOutcome {
             user: Some(user),
             values: Some(values),
         }),
-        Err(error) => Err(SsoInsertFailure {
+        Err(error) => Err(Box::new(SsoInsertFailure {
             error: SsoInsertError::Decode(error),
             values: Some(values),
-        }),
+        })),
     }
 }
 
@@ -233,9 +233,7 @@ fn request_base(user_id: &str, provider: Option<&str>) -> GenerateRequestBase {
 
 // new_user_request.metadata = {"auth_provider": result_openid.provider}, null when the identity has no provider.
 fn auth_metadata(provider: Option<&str>) -> Payload {
-    let value = provider.map_or(JsonData::Null, |provider| {
-        JsonData::String(provider.to_owned())
-    });
+    let value = provider.map_or(JsonData::Null, |text| JsonData::String(text.to_owned()));
     Payload(BTreeMap::from([(String::from("auth_provider"), value)]))
 }
 

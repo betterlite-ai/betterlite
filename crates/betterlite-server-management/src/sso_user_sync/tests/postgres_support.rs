@@ -16,7 +16,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::{Config, NoTls};
 
 use crate::sso_user_sync::identity::SsoUserUpdateData;
-use crate::sso_user_sync::writes::SsoUserWrites;
+use crate::sso_user_sync::writes::SsoUserWrites as _;
 
 const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "user_alias", "user_role", "models", "teams") VALUES ($1, $2, $3, $4, $5, $6)"#;
 const SELECT_USER: &str =

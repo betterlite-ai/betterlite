@@ -12,7 +12,7 @@ pub enum SsoUserIdentity<'identity> {
 
 impl<'identity> SsoUserIdentity<'identity> {
     #[must_use]
-    pub fn openid(self) -> Option<&'identity OpenIdIdentity> {
+    pub const fn openid(self) -> Option<&'identity OpenIdIdentity> {
         match self {
             Self::Absent => None,
             Self::Custom(identity) | Self::Plain(identity) => Some(identity),
@@ -21,8 +21,8 @@ impl<'identity> SsoUserIdentity<'identity> {
 
     #[must_use]
     pub fn provider(self) -> Option<&'identity str> {
-        self.openid()
-            .and_then(|identity| identity.provider.as_deref())
+        let identity = self.openid()?;
+        identity.provider.as_deref()
     }
 
     // only a CustomOpenID carries the teams litellm computed for this SSO login
@@ -88,9 +88,7 @@ pub fn build_sso_user_update_data(
 // _get_sso_user_alias: the trimmed display name unless it repeats the id, then the joined first and last name.
 #[must_use]
 pub fn sso_user_alias(identity: SsoUserIdentity<'_>) -> Option<String> {
-    let Some(openid) = identity.openid() else {
-        return None;
-    };
+    let openid = identity.openid()?;
     let user_id = trimmed(openid.id.as_deref());
     let display_name = trimmed(openid.display_name.as_deref());
     if let Some(name) = display_name
@@ -105,7 +103,7 @@ fn joined_names(openid: &OpenIdIdentity) -> Option<String> {
     let first = trimmed(openid.first_name.as_deref());
     let last = trimmed(openid.last_name.as_deref());
     match (first, last) {
-        (Some(first), Some(last)) => Some(format!("{first} {last}")),
+        (Some(first_name), Some(last_name)) => Some(format!("{first_name} {last_name}")),
         (Some(name), None) | (None, Some(name)) => Some(name),
         (None, None) => None,
     }

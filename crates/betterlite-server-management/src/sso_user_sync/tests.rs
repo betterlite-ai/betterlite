@@ -20,6 +20,7 @@ use betterlite_config::sso_user_sync::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use serde_json::Number;
 use tokio::sync::Barrier;
+use tokio::time::timeout;
 
 use super::identity::{SsoUserIdentity, build_sso_user_update_data, role_update, sso_user_alias};
 use super::insert::SsoInsertError;
@@ -131,19 +132,20 @@ async fn lookup_order_uses_alternate_then_identity_id() {
             Some("sso@example.com".to_owned())
         )]
     );
-    let calls = writes.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "alternate-user");
-    assert_eq!(
-        calls[0].1.user_email,
-        Some(Some("sso@example.com".to_owned()))
-    );
-    assert_eq!(calls[0].1.user_alias, None);
-    assert_eq!(
-        calls[0].1.user_role,
-        Some(Some("internal_user_viewer".to_owned()))
-    );
-    drop(calls);
+    {
+        let calls = writes.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "alternate-user");
+        assert_eq!(
+            calls[0].1.user_email,
+            Some(Some("sso@example.com".to_owned()))
+        );
+        assert_eq!(calls[0].1.user_alias, None);
+        assert_eq!(
+            calls[0].1.user_role,
+            Some(Some("internal_user_viewer".to_owned()))
+        );
+    }
     let stored = found.user.expect("the stored user");
     assert_eq!(stored.user_role.as_deref(), Some("internal_user"));
     assert_eq!(
@@ -178,8 +180,11 @@ async fn update_failure_keeps_the_stored_user() {
     let settings = Settings::default();
     let mut lookup = FakeLookup::default();
     lookup.users.insert("sso-1".to_owned(), row("sso-1"));
-    let mut writes = FakeWrites::default();
-    writes.fail = true;
+    let writes = FakeWrites {
+        calls: Mutex::new(Vec::new()),
+        fail: true,
+        order: Arc::new(Mutex::new(Vec::new())),
+    };
     let cache = FakeCache::default();
     let adder = FakeAdder::default();
     let sync = SsoSync {
@@ -374,11 +379,12 @@ async fn insert_internal_user_inherits_budget_and_viewer_fallback() {
     )
     .await
     .expect("the internal user");
-    let sent = effects.sent.lock().unwrap();
-    assert_eq!(string_field(&sent, "user_role"), Some("internal_user"));
-    assert_eq!(number_field(&sent, "max_budget"), Some(12.5_f64));
-    assert_eq!(string_field(&sent, "budget_duration"), Some("1d"));
-    drop(sent);
+    {
+        let sent = effects.sent.lock().unwrap();
+        assert_eq!(string_field(&sent, "user_role"), Some("internal_user"));
+        assert_eq!(number_field(&sent, "max_budget"), Some(12.5_f64));
+        assert_eq!(string_field(&sent, "budget_duration"), Some("1d"));
+    }
 
     let fallback = TestRun::default();
     support::insert(
@@ -453,7 +459,7 @@ async fn insert_reports_missing_or_rejected_values() {
     .await
     .expect_err("the malformed defaults");
     assert!(matches!(
-        invalid.error,
+        &invalid.error,
         SsoInsertError::Values(SsoValuesError::NotModels { .. })
     ));
     assert!(invalid.values.is_some());
@@ -466,10 +472,11 @@ async fn insert_reports_missing_or_rejected_values() {
     )
     .await
     .expect_err("the rejected role");
-    assert!(matches!(rejected.error, SsoInsertError::Role { .. }));
+    assert!(matches!(&rejected.error, SsoInsertError::Role { .. }));
     assert_eq!(
         rejected
             .values
+            .as_ref()
             .expect("the carried values")
             .user_role
             .as_deref(),
@@ -484,7 +491,7 @@ async fn insert_reports_missing_or_rejected_values() {
     )
     .await
     .expect_err("the missing values");
-    assert!(matches!(missing.error, SsoInsertError::MissingValues));
+    assert!(matches!(&missing.error, SsoInsertError::MissingValues));
 
     let absent = support::insert(
         &effects,
@@ -494,7 +501,7 @@ async fn insert_reports_missing_or_rejected_values() {
     )
     .await
     .expect_err("the absent identity");
-    assert!(matches!(absent.error, SsoInsertError::MissingIdentity));
+    assert!(matches!(&absent.error, SsoInsertError::MissingIdentity));
     assert_eq!(*effects.generate_calls.lock().unwrap(), 0);
 }
 
@@ -540,15 +547,18 @@ async fn membership_ignores_plain_and_absent_users() {
 
 #[tokio::test]
 async fn membership_adds_missing_teams_concurrently() {
-    let mut adder = FakeAdder::default();
-    adder.barrier = Some(Arc::new(Barrier::new(2)));
+    let adder = FakeAdder {
+        calls: Mutex::new(Vec::new()),
+        failing: BTreeSet::new(),
+        barrier: Some(Arc::new(Barrier::new(2))),
+    };
     let teams = vec!["team-a".to_owned(), "team-b".to_owned()];
-    let joined = tokio::time::timeout(
+    let joined = timeout(
         Duration::from_secs(5),
         add_missing_team_member(&adder, "sso-1", &[], &teams),
     )
     .await;
-    assert!(joined.is_ok());
+    joined.expect("both team additions finish");
     let called: BTreeSet<String> = adder
         .calls
         .lock()
@@ -564,8 +574,11 @@ async fn membership_adds_missing_teams_concurrently() {
 
 #[tokio::test]
 async fn membership_failure_does_not_stop_other_teams() {
-    let mut adder = FakeAdder::default();
-    adder.failing = BTreeSet::from(["team-b".to_owned()]);
+    let adder = FakeAdder {
+        calls: Mutex::new(Vec::new()),
+        failing: BTreeSet::from(["team-b".to_owned()]),
+        barrier: None,
+    };
     let present = vec!["team-a".to_owned()];
     let sso = vec![
         "team-a".to_owned(),
@@ -607,10 +620,16 @@ async fn jwt_role_map_updates_values_then_db_then_cache() {
     let jwt = jwt_settings_with(true, Some(role_map()));
     let lookup = FakeLookup::default();
     let order = Arc::new(Mutex::new(Vec::new()));
-    let mut writes = FakeWrites::default();
-    writes.order = Arc::clone(&order);
-    let mut cache = FakeCache::default();
-    cache.order = Arc::clone(&order);
+    let writes = FakeWrites {
+        calls: Mutex::new(Vec::new()),
+        fail: false,
+        order: Arc::clone(&order),
+    };
+    let cache = FakeCache {
+        cached: None,
+        writes: Mutex::new(Vec::new()),
+        order: Arc::clone(&order),
+    };
     let adder = FakeAdder::default();
     let sync = SsoSync {
         settings: &settings,
