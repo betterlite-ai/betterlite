@@ -17,8 +17,6 @@ use betterlite_auth::auth_resource_grants::rows::ManagedVectorStoreTable;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::credentials::CredentialItem;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::managed_store_access::assertion::assert_can_access_vector_store;
 use betterlite_core::api::managed_store_access::lookup::{
     ManagedStoreLookup, get_managed_vector_store,
@@ -27,13 +25,11 @@ use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError;
-use betterlite_core::api::vector_store_registry::store::{
-    VectorStoreCredentials, VectorStoreRegistry,
-};
-use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
+use betterlite_core::api::vector_store_registry::store::VectorStoreCredentials;
+use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
 use chrono::{DateTime, Utc};
@@ -43,12 +39,14 @@ use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
-use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::build::stores::permission_store;
 use crate::state::central_auth_checks::build::{GatewayCache, tracker};
 use crate::state::end_user_identity::{production_cache, user_lookup};
+
+mod credentials;
+pub(crate) use credentials::{ConfigCredentials, CredentialFieldError};
 
 #[derive(Debug, Error)]
 pub(crate) enum RegistryError {
@@ -56,97 +54,6 @@ pub(crate) enum RegistryError {
     Configuration(#[from] VectorStoreRegistryError),
     #[error("could not initialize vector store access checks")]
     Access,
-}
-
-// The configured credential_list, every value type kept secret until a request names one
-pub(crate) struct ConfigCredentials(Vec<CredentialItem>);
-
-impl ConfigCredentials {
-    // load_credentials_from_list over the request: the named credential fills only the fields the caller left unset
-    #[rustfmt::skip]
-    pub(super) fn fill_missing(&self, data: &mut Object) -> Result<Option<String>, CredentialFieldError> {
-        let name = match data.get("litellm_credential_name") {
-            None | Some(JsonValue::Null) => return Ok(None),
-            Some(JsonValue::String(name)) => name.clone(),
-            Some(JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) => {
-                return Err(CredentialFieldError::NameType);
-            }
-        };
-        let Some(item) = self.0.iter().find(|item| item.credential_name == name) else { return Ok(Some(name)); };
-        for (key, value) in &item.credential_values.0 {
-            if !credential_field_supported(key) {
-                return Err(CredentialFieldError::Unsupported { field: key.clone() });
-            }
-            if !data.contains_key(key) { data.insert(key.clone(), credential_json(value.expose_json())); }
-        }
-        Ok(None)
-    }
-}
-
-#[derive(Debug, Error)]
-pub(super) enum CredentialFieldError {
-    #[error("the litellm_credential_name value must be a string")]
-    NameType,
-    #[error("unsupported vector store credential field: {field}")]
-    Unsupported { field: String },
-}
-
-fn credential_field_supported(field: &str) -> bool {
-    matches!(
-        field,
-        "api_key"
-            | "api_base"
-            | "api_version"
-            | "organization"
-            | "organization_id"
-            | "organization_name"
-            | "custom_llm_provider"
-            | "ssl_verify"
-            | "timeout"
-            | "request_timeout"
-            | "extra_headers"
-            | "mock_response"
-            | "mock_tool_calls"
-            | "name"
-            | "file_ids"
-            | "expires_after"
-            | "metadata"
-            | "chunking_strategy"
-            | "attributes"
-            | "max_num_results"
-            | "filters"
-            | "ranking_options"
-            | "rewrite_query"
-            | "vector_store_id"
-            | "query"
-            | "user"
-            | "tags"
-    )
-}
-
-#[rustfmt::skip]
-fn credential_json(value: JsonData) -> JsonValue {
-    match value {
-        JsonData::String(text) => JsonValue::String(text), JsonData::Null => JsonValue::Null,
-        JsonData::Bool(flag) => JsonValue::Bool(flag), JsonData::Number(number) => JsonValue::Number(number),
-        JsonData::Array(items) => JsonValue::Array(items.into_iter().map(credential_json).collect()),
-        JsonData::Object(fields) => JsonValue::Object(fields.into_iter().map(|(key, item)| (key, credential_json(item))).collect()),
-    }
-}
-
-impl VectorStoreCredentials for ConfigCredentials {
-    fn credential_values(&self, credential_name: &str) -> JsonObject {
-        self.0
-            .iter()
-            .find(|item| item.credential_name == credential_name)
-            .map_or_else(JsonObject::new, |item| {
-                item.credential_values
-                    .0
-                    .iter()
-                    .map(|(key, value)| (key.clone(), decision_from(&value.expose_json())))
-                    .collect()
-            })
-    }
 }
 
 pub(crate) struct Stores {
