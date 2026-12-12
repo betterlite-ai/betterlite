@@ -127,7 +127,7 @@ async fn dispatch(
     };
     let route = match prepare(&mut data, stores, auth, path).await {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     processing::run(state, stores, auth, parts, (route, data)).await
 }
@@ -137,22 +137,22 @@ async fn prepare(
     stores: &Stores,
     auth: &UserAPIKeyAuth,
     path: &str,
-) -> Result<RouteType, Response> {
+) -> Result<RouteType, Box<Response>> {
     let search = search_id(path);
     if search.is_some()
         && let Some(response) = selection_error(data, "the search request body")
     {
-        return Err(response);
+        return Err(Box::new(response));
     }
     // A caller-supplied destination or header could send configured credentials to another host.
     if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
         .into_iter()
         .find(|field| data.contains_key(*field))
     {
-        return Err(detail_response(
+        return Err(Box::new(detail_response(
             400,
             &format!("{field} is reserved for server configuration"),
-        ));
+        )));
     }
     if let Some(id) = search {
         data.insert(
@@ -163,12 +163,12 @@ async fn prepare(
         return Ok(RouteType::VectorStoreSearch);
     }
     if !matches!(path, "/v1/vector_stores" | "/vector_stores") {
-        return Err(StatusCode::NOT_FOUND.into_response());
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
     let names = target_models(data.remove("target_model_names"))
-        .map_err(|error| detail_response(400, &error.to_string()))?;
+        .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
     if !names.is_empty() {
-        return Err(detail_response(500, NO_HOOK));
+        return Err(Box::new(detail_response(500, NO_HOOK)));
     }
     Ok(RouteType::VectorStoreCreate)
 }

@@ -104,7 +104,7 @@ impl Stores {
         data: &mut Object,
         id: &str,
         auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<(), Response> {
+    ) -> Result<(), Box<Response>> {
         let lookup = ManagedStoreLookup {
             registry: Some(&self.registry),
             database: self.database.is_some(),
@@ -113,7 +113,7 @@ impl Stores {
         };
         let Some(store) = get_managed_vector_store(&lookup, id)
             .await
-            .map_err(|error| detail_response(error.status(), &error.detail()))?
+            .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?
         else {
             return Ok(());
         };
@@ -125,9 +125,9 @@ impl Stores {
             };
             assert_can_access_vector_store(&access, &store, key, None)
                 .await
-                .map_err(|error| detail_response(error.status(), &error.detail()))?;
+                .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
         }
-        data.extend(registration(&store).map_err(|_error| internal_error())?);
+        data.extend(registration(&store).map_err(|_error| Box::new(internal_error()))?);
         Ok(())
     }
 }

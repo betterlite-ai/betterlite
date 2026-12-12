@@ -90,7 +90,7 @@ fn post(path: &str, body: &str) -> Request<Body> {
 async fn send(app: &Router, request: Request<Body>, status: StatusCode) -> (HeaderMap, JsonValue) {
     let response = app.clone().oneshot(request).await.unwrap();
     let (parts, stream) = response.into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, 0x0001_0000).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     assert_eq!(
         parts.headers.get("content-type").unwrap(),
@@ -474,7 +474,7 @@ async fn registered_store_requires_grant() {
         .await
         .unwrap_err();
     assert_eq!(failure.status(), StatusCode::FORBIDDEN);
-    let bytes = to_bytes(failure.into_body(), 1024).await.unwrap();
+    let bytes = to_bytes((*failure).into_body(), 1024).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
         serde_json::from_str::<JsonValue>(
@@ -573,7 +573,7 @@ async fn unsupported_provider_does_not_fall_back(#[case] path: &str, #[case] ope
     );
     let response = app.oneshot(request).await.unwrap();
     assert!(!response.status().is_success());
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         body.pointer("/error/message"),
