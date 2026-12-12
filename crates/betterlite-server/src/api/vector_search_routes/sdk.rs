@@ -63,18 +63,18 @@ struct Runtime<'config> {
 
 impl ClientSource for Runtime<'_> {
     type Client = Transport;
+
     fn client(&self, _verify: Option<bool>) -> Result<Transport, ClientError> {
         Ok(self.transport.clone())
     }
 }
 
 impl Runtime<'_> {
-    fn provider<T>(
-        &self,
-        tag: Tag,
-        studio: impl FnOnce(FileSearch) -> T,
-        openai: impl FnOnce(LiteLlmGlobals, Option<SecretString>, Option<String>) -> T,
-    ) -> Option<T> {
+    fn provider<T, Studio, OpenAi>(&self, tag: Tag, studio: Studio, openai: OpenAi) -> Option<T>
+    where
+        Studio: FnOnce(FileSearch) -> T,
+        OpenAi: FnOnce(LiteLlmGlobals, Option<SecretString>, Option<String>) -> T,
+    {
         if matches!(tag, Tag::Gemini) {
             return Some(studio(self.studio.clone()));
         }
@@ -102,7 +102,7 @@ impl Runtime<'_> {
 impl VectorStoreConfigs for Runtime<'_> {
     fn create_config(&self, tag: Tag) -> Option<Box<dyn CreateReadConfig + '_>> {
         let credentials = &self.config.sections.openai_credentials;
-        self.provider::<Box<dyn CreateReadConfig + '_>>(
+        self.provider::<Box<dyn CreateReadConfig + '_>, _, _>(
             tag,
             |studio| Box::new(studio),
             |globals, key, base| {
@@ -112,7 +112,7 @@ impl VectorStoreConfigs for Runtime<'_> {
     }
 
     fn search_config(&self, tag: Tag) -> Option<Arc<dyn SearchConfig>> {
-        self.provider::<Arc<dyn SearchConfig>>(
+        self.provider::<Arc<dyn SearchConfig>, _, _>(
             tag,
             |studio| Arc::new(studio),
             |globals, key, base| {
