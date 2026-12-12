@@ -14,7 +14,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { renderHook, renderWithProviders, screen, testQueryClient, waitFor } from "../test-utils";
+import { renderHook, renderWithProviders, screen, testQueryClient, waitFor, within } from "../test-utils";
 
 const session = vi.hoisted(() => ({
   accessToken: "sk-session",
@@ -122,7 +122,8 @@ it("loads the default table and submits the regeneration modal for an authorized
   await user.click(await screen.findByRole("button", { name: /Regenerate Key/i }));
   await user.type(screen.getByPlaceholderText("e.g. 24h, 2d"), "24h");
   await user.click(screen.getByRole("button", { name: /^Regenerate$/ }));
-  expect(await screen.findByText(created.key)).toBeInTheDocument();
+  const modal = within(screen.getByRole("dialog", { name: "Regenerate Virtual Key" }));
+  expect(await modal.findByText(created.key)).toBeInTheDocument();
   expect(calls).toContainEqual(post(`/key/${hash}/regenerate`, { ...fields, grace_period: "24h" }));
 });
 

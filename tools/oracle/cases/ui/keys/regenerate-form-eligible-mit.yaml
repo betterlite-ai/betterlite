@@ -11,15 +11,10 @@ database:
     dashboard: {logs: []}
     users: [{user_id: owner, user_email: owner@example.org}]
 steps:
-  - request:
-      method: POST
-      path: /key/generate
-      headers: &session {authorization: Bearer sk-test, content-type: application/json}
-      body:
-        user_id: owner
-        key_alias: ops
-        models: [gpt-4o]
-        model_max_budget: {gpt-4o: {budget_limit: 2.5, time_period: 30d, rpm_limit: 4}}
+  - request: {method: POST, path: /key/generate,
+      headers: &session {authorization: Bearer sk-test, content-type: application/json},
+      body: {user_id: owner, key_alias: ops, models: [gpt-4o],
+        model_max_budget: {gpt-4o: {budget_limit: 2.5, time_period: 30d, rpm_limit: 4}}}}
     captures:
       - {name: initial-secret, source: {body: {pointer: /key}}, secret: true}
       - {name: initial-hash, source: {body: {pointer: /token_id}}, secret: true}
@@ -69,11 +64,13 @@ steps:
       expected_difference: *router}
   - request: {method: GET, path: "/key/info?key={{capture:new-hash:query}}",
       headers: *session, body: null}
-    captures: [{name: alias, source: {body: {pointer: /info/key_alias}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /key, why: derived from the secret minted by each proxy},
       {pointer: /info/key_name, why: derived from the secret minted by each proxy},
       {pointer: /info/created_at, why: independent database clocks},
       {pointer: /info/updated_at, why: independent database clocks},
       {pointer: /info/expires, why: independent database clocks},
-      {pointer: /info/settings_updated_at, why: independent database clocks}]}
+      {pointer: /info/settings_updated_at, why: independent database clocks}],
+      expected_difference: [{pointer: /info/key_alias, reference: ops, rust: ops,
+        why: Both proxies must return the submitted alias when reading the replacement hash,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5609-L5612"}]}
