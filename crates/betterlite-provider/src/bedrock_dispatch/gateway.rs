@@ -1,8 +1,7 @@
 use super::runtime::BedrockRuntime;
 use super::transform::Inputs;
-use super::wire;
-use super::{BedrockChat, BedrockChatPrepared, Call, Completion, compose};
-use super::{BedrockChatResult, reply};
+use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Call, Completion, compose};
+use super::{reply, wire};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
 use crate::compatible_providers::Compatible;
@@ -20,6 +19,7 @@ use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use indexmap::IndexSet;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error;
@@ -170,7 +170,13 @@ fn parameters(
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
         request_params: optional.clone(),
         additional_drop_params: policy.additional_drop_params,
-        ..BedrockPlanRequest::default()
+        model_id: None,
+        aws_region_name: None,
+        aws_bedrock_runtime_endpoint: None,
+        settings: BedrockAwsSettings::default(),
+        price_map: ParamMap::new(),
+        converse_models: IndexSet::new(),
+        request_metadata_owned: false,
     };
     let headers = merged_headers(&mut optional)?;
     let prompts = match optional.shift_remove("custom_prompt_dict") {

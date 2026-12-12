@@ -14,6 +14,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use futures_util::TryStreamExt as _;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,36 +34,29 @@ fn family_probe() {
     assert!(!probe.azure_gpt_5("gpt-5-chat"));
 }
 
-#[test]
-fn key_priority() {
+#[rstest]
+#[case::mantle(BedrockChat::Mantle, "BEDROCK_MANTLE")]
+#[case::nova(BedrockChat::Nova, "AMAZON_NOVA")]
+fn key_priority(#[case] provider: BedrockChat, #[case] source: &str) {
     let mut globals = Globals::default();
-    for (name, value) in [
-        ("BEDROCK_MANTLE_API_BASE", "mantle-base"),
-        ("BEDROCK_MANTLE_API_KEY", "mantle-key"),
-        ("AMAZON_NOVA_API_BASE", "nova-base"),
-        ("AMAZON_NOVA_API_KEY", "nova-key"),
-    ] {
-        globals
-            .environment
-            .insert(name.to_owned(), value.to_owned());
-    }
-    for (provider, source) in [(BedrockChat::Mantle, "mantle"), (BedrockChat::Nova, "nova")] {
-        let mut input = call("test");
-        input.provider = provider;
-        input.optional.insert("top_p".to_owned(), ParamValue::Null);
-        let from_env = compose(input.clone(), &globals, &catalog()).unwrap();
-        assert_eq!(from_env.api_base.unwrap(), format!("{source}-base"));
-        assert_eq!(
-            from_env.api_key.unwrap().expose_secret(),
-            format!("{source}-key")
-        );
-        assert_eq!(from_env.optional, input.optional);
-        input.api_key = Some(SecretString::from("given"));
-        input.plan.api_base = Some("url".to_owned());
-        let explicit = compose(input, &globals, &catalog()).unwrap();
-        assert_eq!(explicit.api_base.as_deref(), Some("url"));
-        assert_eq!(explicit.api_key.unwrap().expose_secret(), "given");
-    }
+    globals
+        .environment
+        .insert(format!("{source}_API_BASE"), "env-base".to_owned());
+    globals
+        .environment
+        .insert(format!("{source}_API_KEY"), "env-key".to_owned());
+    let mut input = call("test");
+    input.provider = provider;
+    input.optional.insert("top_p".to_owned(), ParamValue::Null);
+    let from_env = compose(input.clone(), &globals, &catalog()).unwrap();
+    assert_eq!(from_env.api_base.unwrap(), "env-base");
+    assert_eq!(from_env.api_key.unwrap().expose_secret(), "env-key");
+    assert_eq!(from_env.optional, input.optional);
+    input.api_key = Some(SecretString::from("given"));
+    input.plan.api_base = Some("url".to_owned());
+    let explicit = compose(input, &globals, &catalog()).unwrap();
+    assert_eq!(explicit.api_base.as_deref(), Some("url"));
+    assert_eq!(explicit.api_key.unwrap().expose_secret(), "given");
 }
 
 #[tokio::test]
@@ -113,9 +107,9 @@ fn filtered_params() {
     assert_eq!(call.headers.get("x-merge").unwrap(), "new");
     assert!(call.prompts.contains_key("name"));
     assert!(call.optional.contains_key("top_k"));
-    for key in ["aws_access_key_id", "other", "drop_params"] {
-        assert!(!call.optional.contains_key(key));
-    }
+    assert!(!call.optional.contains_key("aws_access_key_id"));
+    assert!(!call.optional.contains_key("other"));
+    assert!(!call.optional.contains_key("drop_params"));
 }
 
 #[tokio::test]
@@ -133,32 +127,33 @@ async fn cross_deployment_execute() {
     ));
 }
 
+#[rstest]
+#[case::runtime("chat_completions/test", true)]
+#[case::converse("converse/test", false)]
 #[tokio::test]
-async fn stream_dispatch() {
-    for model in ["chat_completions/test", "converse/test"] {
-        let serving = serve(reply("200 OK", &[], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
-        let mut inputs = deployment();
-        inputs.api_base = format!("http://{}", serving.address);
-        inputs.model = model.to_owned();
-        let prepared = prepare(&inputs, true);
-        let (_, runtime, _) = inputs.bedrock().unwrap();
-        let adapter = BedrockChat::Runtime;
-        let upstream = adapter
-            .execute(&runtime.remote.client, &prepared, &inputs)
-            .await
-            .unwrap();
-        let request = serving.finish().unwrap();
-        assert!(request.head.contains("first-access"));
-        let decoded = adapter.decode(&prepared, upstream).unwrap();
-        if model.starts_with("converse/") {
-            assert!(matches!(decoded, OperationResult::Stream(_)));
-        } else {
-            let OperationResult::BedrockChat(frames) = decoded else {
-                panic!("missing frames")
-            };
-            let bytes = frames.0.try_collect::<Vec<_>>().await.unwrap();
-            assert_eq!(bytes.concat(), b"data: [DONE]\n\n");
-        }
+async fn stream_dispatch(#[case] model: &str, #[case] converted: bool) {
+    let serving = serve(reply("200 OK", &[], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.model = model.to_owned();
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    let request = serving.finish().unwrap();
+    assert!(request.head.contains("first-access"));
+    let decoded = adapter.decode(&prepared, upstream).unwrap();
+    if converted {
+        let OperationResult::BedrockChat(frames) = decoded else {
+            panic!("missing frames")
+        };
+        let bytes = frames.0.try_collect::<Vec<_>>().await.unwrap();
+        assert_eq!(bytes.concat(), b"data: [DONE]\n\n");
+    } else {
+        assert!(matches!(decoded, OperationResult::Stream(_)));
     }
 }
 
@@ -183,32 +178,38 @@ async fn special_routes() {
     );
 }
 
+#[rstest]
+#[case::deployment("us-east-1", Some("us-east-1"))]
+#[case::environment("eu-west-1", None)]
 #[tokio::test]
-async fn mantle_surfaces() {
+async fn mantle_surfaces(#[case] region: &str, #[case] configured: Option<&str>) {
     let mut inputs = deployment();
     inputs.api_base.clear();
     inputs.model = "mantle/claude-sonnet-4-5".to_owned();
     inputs.api_key = Some(SecretString::from("trusted"));
-    for region in ["us-east-1", "eu-west-1"] {
-        let (url, _, body) = signed_call(&inputs, prepare(&inputs, false)).await;
-        assert_eq!(
-            url,
-            format!("https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages")
-        );
-        assert_eq!(
-            body.get("model"),
-            Some(&ParamValue::Text("claude-sonnet-4-5".to_owned()))
-        );
-        let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-        let runtime = shared.bedrock.as_mut().unwrap();
-        runtime
-            .settings
-            .deployments
-            .first_mut()
-            .unwrap()
-            .region_name = None;
-        runtime.endpoints.aws_region = Some("eu-west-1".to_owned());
-    }
+    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    let runtime = shared.bedrock.as_mut().unwrap();
+    runtime
+        .settings
+        .deployments
+        .first_mut()
+        .unwrap()
+        .region_name = configured.map(str::to_owned);
+    runtime.endpoints.aws_region = Some("eu-west-1".to_owned());
+    let (url, _, body) = signed_call(&inputs, prepare(&inputs, false)).await;
+    assert_eq!(
+        url,
+        format!("https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages")
+    );
+    assert_eq!(
+        body.get("model"),
+        Some(&ParamValue::Text("claude-sonnet-4-5".to_owned()))
+    );
+}
+#[tokio::test]
+async fn direct_mantle() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "openai.gpt-oss-20b".to_owned();
     inputs.api_base = "https://target.example/v1".to_owned();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {

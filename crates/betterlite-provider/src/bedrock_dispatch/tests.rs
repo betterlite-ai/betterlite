@@ -2,17 +2,16 @@
 
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
-use crate::bedrock_dispatch_contract::BedrockPlanRequest;
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn catalog() -> CatalogCapabilities {
@@ -22,13 +21,9 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 fn call(model: &str) -> Call {
-    Call {
-        plan: BedrockPlanRequest {
-            model: model.to_owned(),
-            ..BedrockPlanRequest::default()
-        },
-        ..Call::default()
-    }
+    let mut input = Call::default();
+    model.clone_into(&mut input.plan.model);
+    input
 }
 
 #[rstest]
@@ -70,45 +65,48 @@ fn converse() {
     );
 }
 fn invoke() {
-    for (model, want) in [
-        ("invoke/foo", "invoke/foo"),
-        ("converse_like/x/converse_like/y", "x/y"),
-    ] {
-        let out = compose(call(model), &Globals::default(), &catalog()).unwrap();
-        assert_eq!(out.model, want);
-        assert!(!out.shared_session);
-        assert!(!out.explicit_config);
-    }
+    let globals = Globals::default();
+    let direct = compose(call("invoke/foo"), &globals, &catalog()).unwrap();
+    assert_eq!(direct.model, "invoke/foo");
+    assert!(!direct.shared_session);
+    assert!(!direct.explicit_config);
+    let nested = compose(
+        call("converse_like/x/converse_like/y"),
+        &globals,
+        &catalog(),
+    )
+    .unwrap();
+    assert_eq!(nested.model, "x/y");
+    assert!(!nested.shared_session);
+    assert!(!nested.explicit_config);
 }
 fn runtime() {
-    for (prefix, tag) in [
-        ("openai", Tag::OpenAi),
-        ("chat_completions", Tag::RuntimeChatCompletions),
-    ] {
-        let model = format!("{prefix}/openai.gpt-oss-20b");
-        let out = compose(call(&model), &Globals::default(), &catalog()).unwrap();
-        assert_eq!(out.tag, tag);
-        assert_eq!(out.model, model);
-    }
+    let direct = call("openai/openai.gpt-oss-20b");
+    let chat = call("chat_completions/openai.gpt-oss-20b");
+    let globals = Globals::default();
+    let models = catalog();
+    let invoke_config = compose(direct, &globals, &models).unwrap();
+    let runtime_config = compose(chat, &globals, &models).unwrap();
+    assert_eq!(invoke_config.tag, Tag::OpenAi);
+    assert_eq!(invoke_config.model, "openai/openai.gpt-oss-20b");
+    assert_eq!(runtime_config.tag, Tag::RuntimeChatCompletions);
+    assert_eq!(runtime_config.model, "chat_completions/openai.gpt-oss-20b");
 }
 fn native() {
-    for (model, expected) in [
-        ("converse/claude", None),
-        ("Claude", None),
-        ("any-claude", Some("AmazonAnthropicClaudeMessagesConfig")),
-        ("mantle/claude", Some("AmazonMantleMessagesConfig")),
-        (
-            "claude_platform/claude",
-            Some("BedrockClaudePlatformMessagesConfig"),
-        ),
-    ] {
-        assert_eq!(
-            messages(model)
-                .unwrap()
-                .map(|config| config.tag.class_name()),
-            expected
-        );
-    }
+    assert!(messages("converse/claude").unwrap().is_none());
+    assert!(messages("Claude").unwrap().is_none());
+    let claude = messages("any-claude").unwrap().unwrap();
+    assert_eq!(
+        claude.tag.class_name(),
+        "AmazonAnthropicClaudeMessagesConfig"
+    );
+    let mantle = messages("mantle/claude").unwrap().unwrap();
+    assert_eq!(mantle.tag.class_name(), "AmazonMantleMessagesConfig");
+    let platform = messages("claude_platform/claude").unwrap().unwrap();
+    assert_eq!(
+        platform.tag.class_name(),
+        "BedrockClaudePlatformMessagesConfig"
+    );
 }
 fn mantle() {
     let mut input = call("gpt");
@@ -116,7 +114,10 @@ fn mantle() {
     let mut globals = Globals {
         api_base: Some("global".to_owned()),
         api_key: Some(SecretString::from("global")),
-        ..Globals::default()
+        nova_key: None,
+        headers: BTreeMap::new(),
+        prompts: ParamMap::new(),
+        environment: BTreeMap::new(),
     };
     globals
         .headers
@@ -145,7 +146,11 @@ fn nova() {
         .insert("header".to_owned(), "caller".to_owned());
     let mut globals = Globals {
         api_key: Some(SecretString::from("global")),
-        ..Globals::default()
+        api_base: None,
+        nova_key: None,
+        headers: BTreeMap::new(),
+        prompts: ParamMap::new(),
+        environment: BTreeMap::new(),
     };
     globals
         .environment
@@ -186,57 +191,46 @@ fn unknown() {
     assert_eq!(out.tag, Tag::Invoke);
 }
 fn http() {
+    let registered = Provider::from_slug("bedrock", &Arc::new(Composition::default())).unwrap();
+    assert_eq!(registered, Provider::BedrockChat(BedrockChat::Runtime));
     execution::http_dispatch();
-    for (slug, provider) in [
-        ("bedrock", BedrockChat::Runtime),
-        ("bedrock_mantle", BedrockChat::Mantle),
-        ("amazon_nova", BedrockChat::Nova),
-    ] {
-        assert_eq!(
-            Provider::from_slug(slug, &Arc::new(Composition::default())).unwrap(),
-            Provider::BedrockChat(provider)
-        );
-    }
 }
+
+#[rstest]
+#[case::mantle("bedrock_mantle", BedrockChat::Mantle)]
+#[case::nova("amazon_nova", BedrockChat::Nova)]
+fn separate_provider(#[case] slug: &str, #[case] provider: BedrockChat) {
+    assert_eq!(
+        Provider::from_slug(slug, &Arc::new(Composition::default())).unwrap(),
+        Provider::BedrockChat(provider)
+    );
+}
+
 fn selector() {
-    for (model, tag) in [
-        ("amazon.titan", Tag::Titan),
-        ("anthropic.claude-v2", Tag::Anthropic),
-        ("anthropic.claude-3", Tag::AnthropicClaude),
-        ("meta.foo", Tag::Llama),
-        ("llama.foo", Tag::Llama),
-        ("ai21.foo", Tag::Ai21),
-        ("cohere.foo", Tag::Cohere),
-        ("mistral.foo", Tag::Mistral),
-        ("amazon.nova", Tag::Nova),
-        ("qwen3.foo", Tag::Qwen3),
-        ("qwen2.foo", Tag::Qwen2),
-        ("twelvelabs.foo", Tag::TwelveLabs),
-        ("mantle/foo", Tag::Mantle),
-        ("converse_like/foo", Tag::Converse),
-    ] {
-        assert_eq!(
-            compose(call(model), &Globals::default(), &catalog())
-                .unwrap()
-                .tag,
-            tag,
-            "{model}"
-        );
-    }
-    for model in ["moonshot.foo", "deepseek_r1.foo"] {
-        assert_eq!(
-            compose(call(model), &Globals::default(), &catalog())
-                .unwrap_err()
-                .to_string(),
-            "no Bedrock invoke config is installed for 'moonshot'"
-        );
-    }
+    let globals = Globals::default();
+    let models = catalog();
+    let legacy = compose(call("anthropic.claude-v2"), &globals, &models).unwrap();
+    let modern = compose(call("anthropic.claude-3"), &globals, &models).unwrap();
+    assert_eq!(legacy.tag, Tag::Anthropic);
+    assert_eq!(modern.tag, Tag::AnthropicClaude);
 }
+
 fn boto() {
     let mut settings = AwsSettings {
         region_name: Some(String::new()),
         secret_access_key: Some(SecretString::from("old")),
-        ..AwsSettings::default()
+        access_key_id: None,
+        session_token: None,
+        session_name: None,
+        profile_name: None,
+        role_name: None,
+        web_identity_token: None,
+        sts_endpoint: None,
+        external_id: None,
+        session_tags: None,
+        role_arn: None,
+        web_identity_token_file: None,
+        bearer_token: None,
     };
     let mut client = Some(|| {
         Ok(legacy::Frozen {
@@ -279,6 +273,6 @@ fn bedrock_provider_secret_safe_failure() {
     assert!(!format!("{failure:?}").contains("private-secret"));
 }
 
-mod execution;
-
 mod bindings;
+mod execution;
+mod families;

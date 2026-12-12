@@ -71,36 +71,17 @@ pub(super) fn select(
     }
     Ok(tag)
 }
-const fn route_fact(value: BedrockRoute) -> Route {
-    match value {
-        BedrockRoute::Converse => Route::Converse,
-        BedrockRoute::Invoke => Route::Invoke,
-        BedrockRoute::ClaudePlatform => Route::ClaudePlatform,
-        BedrockRoute::ConverseLike => Route::ConverseLike,
-        BedrockRoute::Agent => Route::Agent,
-        BedrockRoute::Agentcore => Route::Agentcore,
-        BedrockRoute::AsyncInvoke => Route::AsyncInvoke,
-        BedrockRoute::Openai => Route::Openai,
-        BedrockRoute::Mantle => Route::Mantle,
-        BedrockRoute::ChatCompletions => Route::ChatCompletions,
-    }
+
+// Each selector fact mirrors the leaf enum. Keep both matches exhaustive when a leaf gains a variant.
+macro_rules! project {
+    ($name:ident, $source:ident => $target:ident, $($variant:ident),+ $(,)?) => {
+        const fn $name(value: $source) -> $target {
+            match value { $($source::$variant => $target::$variant,)+ }
+        }
+    };
 }
-const fn family_fact(value: Family) -> Invoke {
-    match value {
-        Family::Cohere => Invoke::Cohere,
-        Family::Anthropic => Invoke::Anthropic,
-        Family::Mistral => Invoke::Mistral,
-        Family::Amazon => Invoke::Amazon,
-        Family::Meta => Invoke::Meta,
-        Family::Llama => Invoke::Llama,
-        Family::Ai21 => Invoke::Ai21,
-        Family::Nova => Invoke::Nova,
-        Family::DeepseekR1 => Invoke::DeepseekR1,
-        Family::Qwen3 => Invoke::Qwen3,
-        Family::Qwen2 => Invoke::Qwen2,
-        Family::Twelvelabs => Invoke::Twelvelabs,
-        Family::Openai => Invoke::Openai,
-        Family::Stability => Invoke::Stability,
-        Family::Moonshot => Invoke::Moonshot,
-    }
-}
+
+project!(route_fact, BedrockRoute => Route, Converse, Invoke, ClaudePlatform, ConverseLike,
+    Agent, Agentcore, AsyncInvoke, Openai, Mantle, ChatCompletions);
+project!(family_fact, Family => Invoke, Cohere, Anthropic, Mistral, Amazon, Meta, Llama,
+    Ai21, Nova, DeepseekR1, Qwen3, Qwen2, Twelvelabs, Openai, Stability, Moonshot);
