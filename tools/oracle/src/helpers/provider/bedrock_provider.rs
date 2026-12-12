@@ -7,7 +7,6 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_provider::bedrock_dispatch::{
     BedrockChat, Call, Globals, compose, legacy, messages,
 };
-use betterlite_provider::bedrock_dispatch_contract::BedrockPlanRequest;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::json;
@@ -66,24 +65,17 @@ fn frozen() -> legacy::Frozen {
     }
 }
 fn request(input: &Input) -> Call {
-    let provider = match input.provider.as_str() {
+    let mut call = Call::default();
+    call.headers
+        .insert("x-merged".to_owned(), "value".to_owned());
+    call.provider = match input.provider.as_str() {
         "amazon_nova" => BedrockChat::Nova,
         "bedrock_mantle" => BedrockChat::Mantle,
         _ => BedrockChat::Runtime,
     };
-    let plan = BedrockPlanRequest {
-        model: input.model.clone(),
-        request_params: input.params.clone(),
-        additional_drop_params: input.drops.clone(),
-        ..BedrockPlanRequest::default()
-    };
-    Call {
-        plan,
-        provider,
-        stream: true,
-        headers: [("x-merged".to_owned(), "value".to_owned())]
-            .into_iter()
-            .collect(),
-        ..Call::default()
-    }
+    call.plan.model.clone_from(&input.model);
+    call.plan.request_params.clone_from(&input.params);
+    call.plan.additional_drop_params.clone_from(&input.drops);
+    call.stream = true;
+    call
 }
