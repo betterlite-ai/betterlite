@@ -132,20 +132,20 @@ async fn lookup_order_uses_alternate_then_identity_id() {
             Some("sso@example.com".to_owned())
         )]
     );
-    let calls = writes.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "alternate-user");
-    assert_eq!(
-        calls[0].1.user_email,
-        Some(Some("sso@example.com".to_owned()))
-    );
-    assert_eq!(calls[0].1.user_alias, None);
-    assert_eq!(
-        calls[0].1.user_role,
-        Some(Some("internal_user_viewer".to_owned()))
-    );
-    // significant_drop_tightening cannot see that the assertions read through the guard
-    drop(calls);
+    {
+        let calls = writes.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "alternate-user");
+        assert_eq!(
+            calls[0].1.user_email,
+            Some(Some("sso@example.com".to_owned()))
+        );
+        assert_eq!(calls[0].1.user_alias, None);
+        assert_eq!(
+            calls[0].1.user_role,
+            Some(Some("internal_user_viewer".to_owned()))
+        );
+    }
     let stored = found.user.expect("the stored user");
     assert_eq!(stored.user_role.as_deref(), Some("internal_user"));
     assert_eq!(
@@ -379,12 +379,12 @@ async fn insert_internal_user_inherits_budget_and_viewer_fallback() {
     )
     .await
     .expect("the internal user");
-    let sent = effects.sent.lock().unwrap();
-    assert_eq!(string_field(&sent, "user_role"), Some("internal_user"));
-    assert_eq!(number_field(&sent, "max_budget"), Some(12.5_f64));
-    assert_eq!(string_field(&sent, "budget_duration"), Some("1d"));
-    // significant_drop_tightening cannot see that the assertions read through the guard
-    drop(sent);
+    {
+        let sent = effects.sent.lock().unwrap();
+        assert_eq!(string_field(&sent, "user_role"), Some("internal_user"));
+        assert_eq!(number_field(&sent, "max_budget"), Some(12.5_f64));
+        assert_eq!(string_field(&sent, "budget_duration"), Some("1d"));
+    }
 
     let fallback = TestRun::default();
     support::insert(
