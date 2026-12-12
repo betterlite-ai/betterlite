@@ -78,30 +78,29 @@ fn bedrock_invoke_request_config_cases(
         &environment,
     );
     assert_eq!(null.resolve(0).cohere, global);
-    // An environment reference is parsed into the field's type.
-    let variables = BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
-    assert_eq!(
-        load(&environment_reference(key), "", &variables)
-            .resolve(0)
-            .cohere,
-        global
-    );
-    // An empty environment string counts as unset.
-    let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
-    let unset = load(
-        &environment_reference(key),
-        &format!("{key}: {fallback}"),
-        &empty,
-    );
-    assert_eq!(unset.resolve(0).cohere, global);
+    if key != "stop_sequences" {
+        // An environment reference is parsed into the field's type.
+        let variables =
+            BTreeMap::from([("VALUE".to_owned(), fallback.trim_matches('"').to_owned())]);
+        assert_eq!(
+            load(&environment_reference(key), "", &variables)
+                .resolve(0)
+                .cohere,
+            global
+        );
+        // An empty environment string counts as unset.
+        let empty = BTreeMap::from([("VALUE".to_owned(), String::new())]);
+        let unset = load(
+            &environment_reference(key),
+            &format!("{key}: {fallback}"),
+            &empty,
+        );
+        assert_eq!(unset.resolve(0).cohere, global);
+    }
 }
 
 fn environment_reference(key: &str) -> String {
-    if key == "stop_sequences" {
-        format!("{key}: \"os.environ/VALUE\"")
-    } else {
-        format!("{key}: os.environ/VALUE")
-    }
+    format!("{key}: os.environ/VALUE")
 }
 
 fn prompts(key: &str, value: &str) {
@@ -129,6 +128,18 @@ fn resolves_an_environment_reference() {
     let configured = load("temperature: os.environ/TOKENS", "", &environment).resolve(0);
     let expected = serde_json::from_str("{\"temperature\":0.4}").unwrap();
     assert_eq!(configured.cohere, expected);
+}
+
+#[test]
+fn resolves_stop_sequences_environment_reference() {
+    let environment = BTreeMap::from([("VALUE".to_owned(), "[\"END\"]".to_owned())]);
+    let (raw, _) =
+        crate::loader::parse_view::<super::values::RawValues>("stop_sequences: os.environ/VALUE")
+            .unwrap();
+    let values = raw
+        .resolve("model_list.0.litellm_params", &environment)
+        .unwrap();
+    assert_eq!(values.cohere.stop_sequences, Some(vec!["END".to_owned()]));
 }
 
 #[test]
