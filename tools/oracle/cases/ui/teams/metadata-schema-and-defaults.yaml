@@ -2,53 +2,108 @@ name: ui-teams-metadata-schema-and-defaults
 config: |
   general_settings:
     master_key: sk-test
+    disable_auto_add_proxy_admin_to_teams: true
     team_metadata_schema: [{key: cost_center, label: Cost center}]
-env: {ORACLE_CASE_GROUP: ui-teams-settings, STORE_MODEL_IN_DB: "true"}
+  litellm_settings:
+    # The dashboard edits these defaults in default-team-settings-roundtrip.yaml (B8675).
+    default_team_params:
+      models: [gpt-4o]
+      max_budget: "12.5"
+      budget_duration: 7d
+      tpm_limit: "500"
+      rpm_limit: "10"
+      team_member_permissions: [/key/generate]
+env: {ORACLE_CASE_GROUP: ui-teams-metadata}
 upstream: []
 database:
   seed:
     dashboard: {logs: []}
+    users: [{user_id: owner}]
+    keys: [{token: sk-admin, user_id: owner, role: proxy_admin}]
 steps:
-  - request: {method: GET, path: /team/metadata_schema, headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: null}
+  - request: {method: GET, path: /team/metadata_schema, headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore: []
       expected_difference:
+        - pointer: /fields/0/key
+          reference: cost_center
+          rust: cost_center
+          why: The form submits the field key in the metadata object.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5236
         - pointer: /fields/0/label
           reference: Cost center
           rust: Cost center
           why: The form displays the configured metadata label.
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/teams/useTeamMetadataSchema.ts#L20
-  - request: &defaults {method: GET, path: /get/default_team_settings, headers: *admin, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request:
-      method: PATCH
-      path: /update/default_team_settings
+      method: POST
+      path: /team/new
       headers: *admin
-      body: {models: [gpt-4o], max_budget: 12.5, budget_duration: 7d, tpm_limit: 500, rpm_limit: 10,
-        team_member_permissions: [/key/generate], organization_id: null}
+      body:
+        team_alias: Operations
+        metadata: {cost_center: Ops}
+        max_budget: null
+        models: []
+    captures:
+      - {name: team, source: {body: {pointer: /team_id}}}
+      - {name: reset, source: {body: {pointer: /budget_reset_at}}}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /team_id, why: &id Each gateway generates its own team ID}
+        - {pointer: /created_at, why: &clock Each gateway uses its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: *clock}
       expected_difference:
-        - pointer: /settings/budget_duration
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: Float and decimal serializers spell the initial zero differently.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+        - pointer: /budget_duration
           reference: 7d
           rust: 7d
-          why: Both gateways must acknowledge the submitted duration.
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1071
-  - request: *defaults
+          why: The create form leaves the duration unset to use the configured default.
+          link: &defaults https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1530
+  - request: {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /team_id, why: *id}
+        - {pointer: /team_info/team_id, why: *id}
+        - {pointer: /team_info/created_at, why: *clock}
+        - {pointer: /team_info/updated_at, why: *clock}
+        - {pointer: /team_info/budget_reset_at, why: *clock}
       expected_difference:
-        - pointer: /values/models/0
-          reference: gpt-4o
-          rust: gpt-4o
-          why: Reloading defaults must return the model saved by the preceding PATCH.
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L843
+        - pointer: /team_info/max_budget
+          reference: 12.5
+          rust: 12.5
+          why: A null maximum inherits the configured amount.
+          link: *defaults
+        - pointer: /team_info/tpm_limit
+          reference: 500
+          rust: 500
+          why: The omitted token limit inherits the configured default.
+          link: *defaults
+        - pointer: /team_info/rpm_limit
+          reference: 10
+          rust: 10
+          why: The omitted request limit inherits the configured default.
+          link: *defaults
+        - pointer: /team_info/metadata/cost_center
+          reference: Ops
+          rust: Ops
+          why: Team detail retains the value under the declared key.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5239
+        - pointer: /team_info/models
+          reference: []
+          rust: []
+          why: Default models only apply to automatic SSO group creation.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L206
