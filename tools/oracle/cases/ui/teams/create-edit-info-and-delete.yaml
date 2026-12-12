@@ -86,7 +86,7 @@ steps:
       expected_difference: [{pointer: /data/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
         {pointer: /data/team_alias, reference: Edited, rust: Edited, why: The update acknowledges the new alias, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2563"},
         {pointer: /data/litellm_model_table/model_aliases, reference: {fast: gpt-4o}, rust: null,
-          why: B806 rereads the raw aliases column of the model table, where LiteLLM exposes the stored JSON as model_aliases,
+          why: B806 rereads the raw aliases column where LiteLLM exposes the stored JSON as model_aliases,
           link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L170"}]}
   - request: *info
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
