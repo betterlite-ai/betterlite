@@ -98,11 +98,7 @@ impl FrameSource<HttpError> for TextSource {
             tracing::warn!(message = %error, "the text provider stream failed");
             HttpError::Timeout
         })?;
-        let frame = text_frame(&chunk, &self.model, self.include_usage).map_err(|error| {
-            tracing::warn!(message = %error, "the text chunk could not be written");
-            HttpError::Timeout
-        })?;
-        pending.extend(frame);
+        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
         Ok(false)
     }
 }
@@ -111,11 +107,18 @@ fn text_frame(
     chunk: &TextChunk,
     model: &str,
     include_usage: bool,
-) -> Result<Option<Bytes>, serde_json::Error> {
-    let Some(value) = chat_chunk(chunk, model, include_usage)? else {
+) -> Result<Option<Bytes>, HttpError> {
+    let value = chat_chunk(chunk, model, include_usage).map_err(|error| {
+        tracing::warn!(message = %error, "the text chunk could not be written");
+        HttpError::Timeout
+    })?;
+    let Some(value) = value else {
         return Ok(None);
     };
-    let text = serde_json::to_string(&value)?;
+    let text = serde_json::to_string(&value).map_err(|error| {
+        tracing::warn!(message = %error, "the text chunk could not be written");
+        HttpError::Timeout
+    })?;
     Ok(Some(Bytes::from(format!("data: {text}\n\n"))))
 }
 
