@@ -6,10 +6,11 @@ pub(super) use routing::route_model;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object;
 
+type FieldValidator = (&'static str, fn(&JsonValue) -> bool);
 type InvalidArgumentField<'data> = (&'static str, &'data JsonValue);
 
 pub(super) fn validate_argument_fields(data: &Object) -> Option<InvalidArgumentField<'_>> {
-    let fields: [(&str, fn(&JsonValue) -> bool); 5] = [
+    let fields: [FieldValidator; 5] = [
         ("query", |value: &JsonValue| {
             matches!(
                 value,
