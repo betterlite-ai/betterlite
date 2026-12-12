@@ -34,12 +34,20 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::api::vector_file_routes::processing::ProcessorSettings;
+use crate::api::vector_search_routes;
 use crate::state::ServerState;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let options = ProcessorSettings {
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        user_model: None,
+        user_temperature: None,
+        user_request_timeout: None,
+        user_max_tokens: None,
+        user_api_base: None,
+    };
+    router.merge(vector_search_routes::routes(state, options))
 }
 
 #[cfg_attr(test, mutants::skip)]

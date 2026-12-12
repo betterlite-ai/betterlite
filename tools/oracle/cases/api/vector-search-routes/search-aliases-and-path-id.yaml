@@ -1,0 +1,53 @@
+kind: http_scenario
+name: search-aliases-and-path-id
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+env: {}
+steps:
+  - name: short
+    request:
+      method: POST
+      path: /vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-short}
+      body: {query: hello, vector_store_id: body_id}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: hello, data: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]
+  - name: versioned
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-versioned}
+      body: {query: hello, vector_store_id: body_id}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: hello, data: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]
+  - name: slash
+    request:
+      method: POST
+      path: /v1/vector_stores/region/a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-slash}
+      body: {query: hello, vector_store_id: body_id}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: hello, data: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]

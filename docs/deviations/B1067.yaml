@@ -1,0 +1,24 @@
+task: B1067
+deviations:
+  - what: Nonempty target_model_names returns the MIT 500 detail without creating stores across models.
+    why: The open-source proxy has no enterprise managed_vector_stores hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L221-L244
+  - what: Search and creation reject caller api_base, base_url, extra_headers and mock_response with a field-specific 400.
+    why: A request must not redirect server credentials, replace authentication headers or fabricate a provider response. Server registrations and injected settings can still supply provider parameters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L135-L150
+  - what: Gemini model names containing path or query delimiters after the provider prefix are rejected.
+    why: The model occupies a single URL segment in the authenticated provider request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/vector_stores/transformation.py#L183-L190
+  - what: The vector routes report missing or invalid bearer credentials as authentication_error with HTTP 401 and a null param.
+    why: The task requires a uniform credential error even when virtual keys have no backing database.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L100-L112
+  - what: A configured store's litellm_params.litellm_credential_name is resolved through the shared SDK credential loader.
+    why: LiteLLM's accessor reads only the row's top-level field, which its config loader never sets, so a working config's named credentials would be ignored; the SDK's own load_credentials_from_list applies them to every call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_stores/vector_store_registry.py#L513-L526
+  - what: Managed-store and index database lookups are bounded by PROXY_DB_LOOKUP_DEADLINE_SECONDS and answer 408 when the deadline expires.
+    why: A hung pool or statement must not hold these routes open; LiteLLM waits without a bound there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_stores/vector_store_registry.py#L513-L526
+  - what: A credential value that is not text is left out for the SDK credential loader.
+    why: The loader sends credential fields as strings; a non-text value has no string form to send.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L699-L710
+kept_bugs: []

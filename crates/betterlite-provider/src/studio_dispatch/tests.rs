@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_core::api::studio_bindings::error::{StudioBindingError, UnbuiltOperation};
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::studio_bindings::image::{
     ImageEditRequest, ImageGenerationRequest, StudioImageEdit as _, StudioImageGeneration as _,
@@ -33,6 +33,7 @@ use betterlite_vertex::google_native_content::capabilities::SUPPORTED_OPTIONS;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::studio_agents::request::AgentParams;
 use betterlite_vertex::studio_agents::urls::collection_target;
+use betterlite_vertex::studio_file_search::config::capabilities as file_search_capabilities;
 use betterlite_vertex::studio_identity::models::ModelsTransport;
 use betterlite_vertex::studio_image_generation::settings::{
     DEFAULT_API_BASE, Settings as ImageSettings,
@@ -916,8 +917,8 @@ fn the_native_capability_families_stay_reachable() {
         "https://generativelanguage.googleapis.com/v1beta/agents"
     );
     assert_eq!(
-        UnbuiltOperation::FileSearch.error().to_string(),
-        "the file search operation is not built yet for the gemini provider"
+        file_search_capabilities().supported_params,
+        ["max_num_results", "filters"]
     );
 }
 

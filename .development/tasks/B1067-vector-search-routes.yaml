@@ -23,6 +23,8 @@ description: >-
   aliases.
 scope:
   paths:
+  - "crates/betterlite-server/src/auth/route_match.rs"
+  - "crates/betterlite-server/src/app/inference.rs"
   - crates/betterlite-server/src/api/vector_search_routes.rs
   - crates/betterlite-server/src/api/vector_search_routes/**
   - crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*
