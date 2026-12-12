@@ -311,6 +311,12 @@ fn signing_failures() {
 }
 
 #[test]
+fn unavailable_adapter_error() {
+    let error = super::gateway::unavailable();
+    assert!(matches!(error, OperationError::UnavailableAdapter { .. }));
+}
+
+#[test]
 fn exception_status_mapping() {
     assert_eq!(mapped(422), (400, "invalid_request_error"));
     assert_eq!(mapped(429), (429, "throttling_error"));
