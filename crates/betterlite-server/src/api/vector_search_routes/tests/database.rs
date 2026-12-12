@@ -7,6 +7,8 @@ use betterlite_auth::ui_session_identity::UiSessionTeams as _;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
+use betterlite_db::schema_baseline::MigrationFile;
+use betterlite_db::schema_identity_history::ADD_MANAGED_VECTOR_STORE_TABLE;
 use betterlite_db::schema_managed_resources::MANAGED_VECTOR_STORE_INDEX;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser as _;
@@ -23,15 +25,19 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn index_fixture() -> PostgresFixture {
+async fn fixture_with(migration: MigrationFile) -> PostgresFixture {
     let url = Environment::parse_from(["indexes"])
         .url
         .map(SecretString::from);
-    let schema = from_utf8(MANAGED_VECTOR_STORE_INDEX.bytes).unwrap();
+    let schema = from_utf8(migration.bytes).unwrap();
     PostgresFixture::provision_with_statements(url.as_ref(), vec![schema.to_owned()])
         .resolve()
         .await
         .unwrap()
+}
+
+async fn index_fixture() -> PostgresFixture {
+    fixture_with(MANAGED_VECTOR_STORE_INDEX).await
 }
 
 #[tokio::test]
@@ -155,6 +161,39 @@ async fn deadline_expiry_answers_request_timeout() {
         StatusCode::REQUEST_TIMEOUT,
     )
     .await;
+    assert_error(&body, "invalid_request_error", "408", &JsonValue::Null);
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+    drop(blocker);
+    drop(pool);
+    drop(app);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_store_lookup_deadline_answers_request_timeout() {
+    let fixture = fixture_with(ADD_MANAGED_VECTOR_STORE_TABLE).await;
+    let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
+    let blocker = pool.get().await.unwrap();
+    blocker
+        .batch_execute(
+            "BEGIN; LOCK TABLE \"LiteLLM_ManagedVectorStoreTable\" IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .unwrap();
+    let lookup = BTreeMap::from([(
+        "PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(),
+        "0.2".to_owned(),
+    )]);
+    let app = gateway(
+        &format!("  database_url: '{}'", fixture.options.url.expose_secret()),
+        lookup,
+    );
+    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
+    request.extensions_mut().insert(master_caller());
+    let (_, body) = send(&app, request, StatusCode::REQUEST_TIMEOUT).await;
     assert_error(&body, "invalid_request_error", "408", &JsonValue::Null);
     blocker.batch_execute("ROLLBACK").await.unwrap();
     drop(blocker);
