@@ -2,13 +2,15 @@ pub mod table;
 
 use std::collections::BTreeMap;
 
-use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
 use betterlite_server_base::audit_events::record::timestamp_text;
 use rust_decimal::Decimal;
 use serde::ser::Error as _;
 use serde::{Serialize, Serializer};
+
+use crate::customer_create::rows::serialize_budget_table;
 
 use self::table::TeamInfoTeamTable;
 
@@ -62,43 +64,25 @@ where
     let Some(present) = budget else {
         return serializer.serialize_none();
     };
-    let encoded = serde_json::to_value(present).map_err(S::Error::custom)?;
-    let JsonData::Object(mut fields) =
-        serde_json::from_value::<JsonData>(encoded).map_err(S::Error::custom)?
-    else {
-        return Err(S::Error::custom(
-            "the membership budget is not a JSON object",
-        ));
-    };
-    let expiry = match present {
-        MembershipBudget::Full(row) => row.budget.temp_budget_expiry,
-        MembershipBudget::Base(row) => row.temp_budget_expiry,
-    };
-    fields.insert(
-        "temp_budget_expiry".to_owned(),
-        expiry.map_or(JsonData::Null, |time| {
-            JsonData::String(pydantic_timestamp(time))
-        }),
-    );
-    if let MembershipBudget::Full(row) = present {
-        fields.insert(
-            "budget_reset_at".to_owned(),
-            row.budget_reset_at.map_or(JsonData::Null, |time| {
-                JsonData::String(pydantic_timestamp(time))
-            }),
-        );
-        fields.insert(
-            "created_at".to_owned(),
-            JsonData::String(pydantic_timestamp(row.created_at)),
-        );
-    }
-    JsonData::Object(fields).serialize(serializer)
-}
-
-fn pydantic_timestamp(timestamp: Timestamp) -> String {
-    match timestamp {
-        Timestamp::Aware(time) => timestamp_text(time, "Z"),
-        Timestamp::Naive(time) => timestamp_text(time.and_utc().fixed_offset(), "Z"),
+    match present {
+        MembershipBudget::Full(row) => serialize_budget_table(&Some(row.clone()), serializer),
+        MembershipBudget::Base(row) => {
+            let encoded = serde_json::to_value(row).map_err(S::Error::custom)?;
+            let JsonData::Object(mut fields) =
+                serde_json::from_value::<JsonData>(encoded).map_err(S::Error::custom)?
+            else {
+                return Err(S::Error::custom(
+                    "the membership budget is not a JSON object",
+                ));
+            };
+            fields.insert(
+                "temp_budget_expiry".to_owned(),
+                row.temp_budget_expiry.map_or(JsonData::Null, |time| {
+                    JsonData::String(timestamp_text(time.utc().fixed_offset(), "Z"))
+                }),
+            );
+            JsonData::Object(fields).serialize(serializer)
+        }
     }
 }
 
