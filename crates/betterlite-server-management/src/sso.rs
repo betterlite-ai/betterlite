@@ -20,11 +20,7 @@ use crate::sso_login_entry::verifier::{VerifierStore, VerifierStores};
 use crate::sso_pkce::verifier_cache::VerifierCache;
 use crate::sso_return_targets::login_code::LoginCodeCache;
 use crate::sso_settings_routes::state::SsoEnvironment as _;
-use crate::sso_status_debug::{
-    self, DebugFlow,
-    backend::Backend,
-    diagnostic::{Capture, CaptureDiagnostic},
-};
+use crate::sso_status_debug::{self, backend::Backend, diagnostic::Capture};
 use crate::user_management::CreateEffects;
 use axum::Router;
 use axum::extract::Request;
@@ -77,10 +73,7 @@ struct Exchange {
     login: SsoLoginEntryState,
     saml: SamlEntrypointsState,
     callback: Router,
-    config: Arc<Config>,
-    diagnostic: Arc<dyn CaptureDiagnostic>,
-    flow: Arc<dyn DebugFlow>,
-    row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    status: sso_status_debug::State,
 }
 
 type Providers<Redis, User> = Backend<Mappings, Arc<Redis>, Arc<User>>;
@@ -89,23 +82,17 @@ pub struct Services(Arc<dyn Fn() -> Result<Exchange, ConfigError> + Send + Sync>
 
 pub fn routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
-        sso_status_debug::routes(sso_status_debug::State {
-            config: exchange.config,
-            diagnostic: exchange.diagnostic,
-            flow: exchange.flow,
-            row_count: exchange.row_count,
-        })
+        sso_status_debug::routes(exchange.status)
     })
 }
 
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
-    let public = |exchange: Exchange| {
-        let entry = sso_login_entry::routes(exchange.login, exchange.cli.clone());
-        let cli = cli_login_flow::routes(exchange.cli);
-        let saml = saml_routes(exchange.saml);
-        entry.merge(cli).merge(saml).merge(exchange.callback)
-    };
-    live(services, public)
+    live(services, |exchange| {
+        sso_login_entry::routes(exchange.login, exchange.cli.clone())
+            .merge(cli_login_flow::routes(exchange.cli))
+            .merge(saml_routes(exchange.saml))
+            .merge(exchange.callback)
+    })
 }
 
 // Keep only the owners' route table at mount time. Their concrete Axum states must come from this request.
@@ -171,15 +158,17 @@ where
         };
         Ok(Exchange {
             cli: Login::load(&login_state, &config, &generation.general, local)?,
-            diagnostic: Arc::new(Capture {
-                providers: login_state.settings.providers.clone(),
-                retention: Arc::clone(&self.assertions),
-            }),
-            config,
+            status: sso_status_debug::State {
+                config,
+                diagnostic: Arc::new(Capture {
+                    providers: login_state.settings.providers.clone(),
+                    retention: Arc::clone(&self.assertions),
+                }),
+                flow: providers,
+                row_count: Arc::clone(&self.row_count),
+            },
             login: login_state,
             saml: entrypoints,
-            flow: providers,
-            row_count: Arc::clone(&self.row_count),
             callback,
         })
     }
