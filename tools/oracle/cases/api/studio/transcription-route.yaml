@@ -41,15 +41,15 @@ steps:
             total_output_tokens: 2
             input_tokens_by_modality: [{modality: audio, tokens: 7}]
     compare:
-      headers: [content-type]
-      headers_present: []
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id, llm_provider-content-type]
       upstream_headers: [x-goog-api-key, content-type, api-revision]
       body: whole
-  # The interaction's refusal keeps its status, and the mapped exception words its own type and param.
+  # The provider's invalid-key text turns its 400 into an authentication failure.
   - name: a-rejected-interaction-keeps-its-status
     request:
       method: POST
-      path: /v1/audio/transcriptions
+      path: /audio/transcriptions
       headers: {authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-transcription-rejected}
       body_kind: multipart
       body:
@@ -67,11 +67,10 @@ steps:
             message: "API key not valid. Please pass a valid API key."
             status: INVALID_ARGUMENT
     compare:
-      headers: [content-type]
+      headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [x-goog-api-key, content-type, api-revision]
       ignore:
         - {pointer: /error/message, why: "LiteLLM prefixes litellm.AuthenticationError: GeminiException - where betterlite answers the provider text (docs/deviations/B035.yaml)"}
         - {pointer: /error/type, why: "LiteLLM's mapped exception carries None, so its body writes null; the audio route answers the string None (docs/deviations/B083.yaml)"}
-        - {pointer: /error/param, why: "LiteLLM's mapped exception carries None, so its body writes null; the audio route answers the string None (docs/deviations/B083.yaml)"}
       body: whole

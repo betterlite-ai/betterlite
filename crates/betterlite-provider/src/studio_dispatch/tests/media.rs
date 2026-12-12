@@ -290,7 +290,10 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
     assert_eq!(reply.usage.input_tokens, 0);
     assert_eq!(reply.usage.total_tokens, 0);
     assert!(reply.usage.extra.is_empty());
-    assert_eq!(serde_json::to_string(&body).unwrap(), IMAGEN_REPLY_BODY);
+    assert_eq!(
+        body,
+        serde_json::from_str::<Json>(IMAGEN_REPLY_BODY).unwrap()
+    );
 }
 
 const GEMINI_IMAGE_REPLY: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1},{"modality":"IMAGE","tokenCount":2}],"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":2}]}}"#;
@@ -516,7 +519,7 @@ async fn the_studio_image_edit_call_posts_a_generate_content_request() {
 }
 
 const GEMINI_EDIT_REPLY: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
-const GEMINI_EDIT_REPLY_BODY: &str = r#"{"background":null,"created":7,"data":[{"b64_json":"aGk=","provider_specific_fields":null,"revised_prompt":null,"url":null}],"output_format":null,"quality":null,"size":null,"usage":{"completion_tokens":2,"completion_tokens_details":{"image_tokens":2,"text_tokens":0},"input_tokens":3,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":2,"output_tokens_details":{"image_tokens":2,"text_tokens":0},"prompt_tokens":3,"prompt_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":5}}"#;
+const GEMINI_EDIT_REPLY_BODY: &str = r#"{"background":null,"created":7,"data":[{"b64_json":"aGk=","provider_specific_fields":null,"revised_prompt":null,"url":null}],"output_format":null,"quality":null,"size":null,"usage":{"input_tokens":3,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":2,"output_tokens_details":{"image_tokens":2,"text_tokens":0},"total_tokens":5}}"#;
 
 #[tokio::test]
 async fn a_gemini_edit_answer_is_projected_without_its_signature() {
@@ -547,8 +550,8 @@ async fn a_gemini_edit_answer_is_projected_without_its_signature() {
     assert_eq!(usage.prompt_tokens, Some(3));
     assert_eq!(usage.completion_tokens, Some(2));
     assert_eq!(
-        serde_json::to_string(&body).unwrap(),
-        GEMINI_EDIT_REPLY_BODY
+        body,
+        serde_json::from_str::<Json>(GEMINI_EDIT_REPLY_BODY).unwrap()
     );
 }
 

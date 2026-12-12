@@ -97,7 +97,7 @@ steps:
       body:
         model: studio-flash
         cached_content: projects/oracle-project/locations/us-central1/cachedContents/oracle-cache
-        messages: [{role: user, content: What does the manual say about the tide?}]
+        messages: [{role: user, content: "What does the manual say about the tide?"}]
     upstream:
       - status: 200
         headers: {content-type: application/json}

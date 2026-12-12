@@ -28,6 +28,7 @@ steps:
             - {values: [0.3, 0.4]}
     compare:
       headers: [content-type, x-litellm-call-id]
+      body: whole
       headers_present: [x-litellm-model-id]
       upstream_headers: [x-goog-api-key, content-type]
   - name: embeddings-alias
@@ -47,6 +48,7 @@ steps:
             - {values: [0.3, 0.4]}
     compare:
       headers: [content-type, x-litellm-call-id]
+      body: whole
       headers_present: [x-litellm-model-id]
       upstream_headers: [x-goog-api-key, content-type]
   - name: engines-route
@@ -66,9 +68,52 @@ steps:
             - {values: [0.3, 0.4]}
     compare:
       headers: [content-type, x-litellm-call-id]
+      body: whole
       headers_present: [x-litellm-model-id]
       upstream_headers: [x-goog-api-key, content-type]
-  # A rejected Studio key: the provider answers HTTP 400, LiteLLM maps the text to 401, and so does betterlite.
+  # main.py merges headers, then extra_headers over it, and hands the result to the batch call.
+  - name: caller-headers
+    request:
+      method: POST
+      path: /v1/embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-headers}
+      body:
+        model: studio-embed
+        input: hello
+        headers: {x-scope: base, x-kept: "yes"}
+        extra_headers: {x-scope: extra}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type, x-scope, x-kept]
+  - name: deployments-route
+    request:
+      method: POST
+      path: /openai/deployments/studio-embed/embeddings
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-deployments}
+      body:
+        model: studio-embed
+        input: [hello, world]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          embeddings:
+            - {values: [0.1, 0.2]}
+            - {values: [0.3, 0.4]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  # A rejected key puts this deployment in cooldown, so send it after all successful calls.
   - name: invalid-key
     request:
       method: POST
@@ -91,46 +136,4 @@ steps:
       upstream_headers: [x-goog-api-key, content-type]
       ignore:
         - {pointer: /error/message, why: "LiteLLM prefixes the mapped exception name, betterlite words the provider message"}
-        - {pointer: /error/type, why: "LiteLLM's provider exception carries its own type field"}
-        - {pointer: /error/param, why: "LiteLLM's provider exception carries its own param field"}
       body: whole
-  # main.py merges headers, then extra_headers over it, and hands the result to the batch call.
-  - name: caller-headers
-    request:
-      method: POST
-      path: /v1/embeddings
-      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-headers}
-      body:
-        model: studio-embed
-        input: hello
-        headers: {x-scope: base, x-kept: "yes"}
-        extra_headers: {x-scope: extra}
-    upstream:
-      - status: 200
-        headers: {content-type: application/json}
-        body:
-          embeddings:
-            - {values: [0.1, 0.2]}
-    compare:
-      headers: [content-type, x-litellm-call-id]
-      headers_present: [x-litellm-model-id]
-      upstream_headers: [x-goog-api-key, content-type, x-scope, x-kept]
-  - name: deployments-route
-    request:
-      method: POST
-      path: /openai/deployments/studio-embed/embeddings
-      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-embed-deployments}
-      body:
-        model: studio-embed
-        input: [hello, world]
-    upstream:
-      - status: 200
-        headers: {content-type: application/json}
-        body:
-          embeddings:
-            - {values: [0.1, 0.2]}
-            - {values: [0.3, 0.4]}
-    compare:
-      headers: [content-type, x-litellm-call-id]
-      headers_present: [x-litellm-model-id]
-      upstream_headers: [x-goog-api-key, content-type]

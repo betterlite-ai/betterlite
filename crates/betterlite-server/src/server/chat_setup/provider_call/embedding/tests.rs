@@ -101,3 +101,37 @@ fn an_explicit_deployment_base_beats_the_environment_base() {
     studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     assert_eq!(inputs.api_base, "https://deployment.example");
 }
+
+#[test]
+fn studio_embeddings_ignore_palm_and_empty_environment_keys() {
+    let environment = BTreeMap::from([
+        (String::from("GOOGLE_API_KEY"), String::new()),
+        (String::from("GEMINI_API_KEY"), String::new()),
+        (String::from("PALM_API_KEY"), String::from("palm-key")),
+    ]);
+    let (executor, mut inputs) = gemini_embedding(&environment, None, "");
+    studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
+    assert!(inputs.api_key.is_none());
+}
+
+#[test]
+fn studio_embeddings_keep_the_explicit_key_and_prefer_the_settings_base() {
+    let environment = BTreeMap::from([
+        (String::from("GOOGLE_API_KEY"), String::from("google-key")),
+        (
+            String::from("GEMINI_API_BASE"),
+            String::from("https://env.example"),
+        ),
+    ]);
+    let (executor, mut inputs) = gemini_embedding(
+        &environment,
+        Some("  api_base: https://settings.example\n"),
+        "      api_key: deployed-key\n",
+    );
+    studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
+    assert_eq!(
+        inputs.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("deployed-key")
+    );
+    assert_eq!(inputs.api_base, "https://settings.example");
+}

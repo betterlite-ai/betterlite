@@ -11,6 +11,11 @@ config: |-
         model: gemini/imagen-4.0-generate-001
         api_base: "{{upstream}}"
         api_key: image-key
+    - model_name: studio-flash-image
+      litellm_params:
+        model: gemini/gemini-2.5-flash-image
+        api_base: "{{upstream}}"
+        api_key: flash-key
     - model_name: studio-image-keyless
       litellm_params:
         model: gemini/imagen-4.0-generate-001
@@ -53,8 +58,32 @@ steps:
         headers: {content-type: application/json}
         body: {predictions: [{bytesBase64Encoded: aGk=}]}
     compare:
-      headers: [content-type]
-      headers_present: []
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: gemini-image-usage-and-signature
+    request:
+      method: POST
+      path: /images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-flash-image}
+      body: {model: studio-flash-image, prompt: a lighthouse}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - content:
+                parts:
+                  - inlineData: {mimeType: image/png, data: aGk=}
+                    thoughtSignature: c2ln
+              groundingMetadata: {webSearchQueries: [lighthouse]}
+          usageMetadata: {promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
       upstream_headers: [x-goog-api-key, content-type]
       body: whole
       ignore:
@@ -63,8 +92,13 @@ steps:
   - name: the-google-key-does-not-authenticate-image-generation
     request:
       method: POST
-      path: /v1/images/generations
+      path: /openai/deployments/studio-image-keyless/images/generations
       headers: {content-type: application/json, authorization: Bearer oracle-master}
       body: {model: studio-image-keyless, prompt: a lighthouse}
     upstream: []
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite reports the missing credential without the Python traceback}

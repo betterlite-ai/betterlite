@@ -13,8 +13,12 @@ use betterlite_core::operation::image_edit::{ImageEditCall as EditPort, ImageEdi
 use betterlite_core::operation::image_generation::ImageGenerationCall as GenerationPort;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::vertex::VertexEntry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_provider::operation::OperationRequest;
+use betterlite_provider::prepared::deployment::Deployment;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -26,6 +30,7 @@ use crate::api::audio_routes::router as audio_router;
 use crate::api::image_routes::ImageCalls;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::vertex_operation;
 
 const BOUNDARY: &str = "studio-media-boundary";
 const GEMINI_IMAGE_REPLY: &str =
@@ -114,6 +119,25 @@ async fn transcription_text(application: Router, model: &str) -> JsonValue {
         .await
         .expect("the body reads");
     serde_json::from_slice(&bytes).expect("the answer is JSON")
+}
+
+#[test]
+fn studio_chat_marks_the_beta_call_with_the_gemini_prefix() {
+    let loaded = config(
+        "model_list:\n  - model_name: flash\n    litellm_params:\n      model: gemini/gemini-2.5-flash\n      api_key: studio-key\n",
+    );
+    let chat = executor(&loaded);
+    let deployment = pick_deployment(&chat, "flash").unwrap();
+    let request: ChatRequest = serde_json::from_str(r#"{"model":"flash","messages":[]}"#).unwrap();
+    let inputs = Deployment::from_chat(deployment);
+    let Some(OperationRequest::VertexAi(operation)) =
+        vertex_operation(&chat, deployment, &request, inputs.model)
+    else {
+        panic!("Studio chat must select the shared Vertex completion entry");
+    };
+    assert_eq!(operation.call.entry, VertexEntry::Beta);
+    assert_eq!(operation.call.model, "gemini/gemini-2.5-flash");
+    assert!(operation.call.api_key.is_some());
 }
 
 // the studio branch of the image generation route call posts the Gemini generateContent request
@@ -256,5 +280,35 @@ async fn the_studio_transcription_call_posts_an_interaction() {
         sent.head
             .to_lowercase()
             .contains("x-goog-api-key: sk-upstream")
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_studio_transcription_has_a_null_param_and_an_authentication_code() {
+    let serving = serve(
+        http_reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}", serving.address);
+    let response = audio_application(&audio_config(&base, "gemini/gemini-2.5-flash"))
+        .oneshot(transcription_request("studio-audio"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("401")
+    );
+    assert_eq!(
+        serving.finish().unwrap().line,
+        "POST /v1beta/interactions HTTP/1.1"
     );
 }

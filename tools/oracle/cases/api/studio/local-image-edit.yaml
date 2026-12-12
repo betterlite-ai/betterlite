@@ -40,10 +40,36 @@ steps:
       body: whole
       ignore:
         - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: the-deployment-alias-accepts-a-bracketed-image
+    request:
+      method: POST
+      path: /openai/deployments/studio-edit/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-edit}
+          - {name: prompt, text: add a scarf}
+          - {name: "image[]", filename: b.gif, content_type: image/gif, text: GIF89a-scarf}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - content:
+                parts:
+                  - inlineData: {mimeType: image/png, data: c2NhcmY=}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
   - name: a-form-without-an-image-reaches-the-models-validation
     request:
       method: POST
-      path: /v1/images/edits
+      path: /images/edits
       headers: {authorization: Bearer sk-test}
       body_kind: multipart
       body:
