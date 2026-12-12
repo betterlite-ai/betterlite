@@ -1,3 +1,4 @@
+use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,6 @@ use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
@@ -18,8 +18,7 @@ use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
@@ -38,8 +37,13 @@ use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
+use super::context;
 use crate::anthropic_dispatch::base::{Environment, Globals};
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
+use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
+use crate::operation::OperationError;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -73,6 +77,8 @@ pub struct RequestFlags {
     pub disable_add_prefix_to_prompt: bool,
 }
 pub struct AnthropicRuntime {
+    pub counter: Counter,
+    pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
     pub beta: BetaConfigLoader,
@@ -109,6 +115,15 @@ impl fmt::Debug for AnthropicRuntime {
 }
 
 impl AnthropicRuntime {
+    #[rustfmt::skip]
+    pub(crate) async fn bedrock_payload(&self, inputs:&Inputs<'_>)->Result<Payload,OperationError>{
+        let resolution = context::resolution(self);
+        let mut keys = ModelCostKeys::default();
+        let catalogs = context::catalogs(self);
+        let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
+        assemble(inputs, self, &mut capabilities, &catalogs).await
+    }
+
     pub fn new(
         config: &Config,
         client: &ProxiedClient,
@@ -118,6 +133,8 @@ impl AnthropicRuntime {
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
+            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
+            bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
             beta: beta_config(config, client),
@@ -231,19 +248,10 @@ fn fetcher(
     config: &Config,
     client: &ProxiedClient,
 ) -> Result<Fetcher<SystemResolver>, RuntimeError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
     let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
     let fetcher = Fetcher::new(
         client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
+        user_urls(config),
         max_download_size_mb,
         Arc::new(|| {
             SystemTime::now()
@@ -270,6 +278,8 @@ mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
+    #[error(transparent)]
+    Count(#[from] CountError),
     #[error(transparent)]
     CostMap(#[from] ModelCostMapError),
     #[error(transparent)]

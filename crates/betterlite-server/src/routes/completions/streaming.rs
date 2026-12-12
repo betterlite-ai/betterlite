@@ -1,3 +1,4 @@
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
-use self::chunks::chat_stream_answer;
+use self::chunks::{ChatChunks, ChunkUsage, chat_stream_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
@@ -191,6 +192,10 @@ pub(super) async fn buffered(
     let (result, headers, time) = answered;
     let (completion, recovered) = if let OperationResult::OutputLimit { sent } = &result {
         recovered_completion(calls, sent, headers, request.model.as_deref()).await?
+    } else if let OperationResult::BedrockChat(BedrockChatResult::Complete(body)) = result {
+        let chat = serde_json::from_slice(&body)
+            .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+        (ChatCompletion::OpenAi(Box::new(chat)), headers)
     } else {
         let OperationResult::Chat(completion) = result else {
             return Err(chat_call_failure(CallError::Mismatched, calls));
@@ -222,35 +227,28 @@ pub(super) async fn streamed(
     control: ControlOptions,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
-    let (result, headers) = provider_stream(
-        &calls.state.executor,
-        &call.deployment,
-        chat,
-        control,
-        StreamRoute {
-            usage: StreamUsage::Text,
-            anthropic: None,
-            regional: None,
-            self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
-            subscription: Some(&calls.state.subscription_runtime),
-            azure: &calls.state.azure_runtime.composition,
-        },
-    )
+    #[rustfmt::skip]
+    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,
+        self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),
+        azure:&calls.state.azure_runtime.composition};
+    #[rustfmt::skip]
+    let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
     .map_err(|error| chat_call_failure(error, calls))?;
     if let OperationResult::OutputLimit { sent } = &result {
         return recovered_stream(calls, call.request, sent, headers, started.elapsed()).await;
     }
+    let usage = include_usage(call.request);
+    let model = call.request.model.as_deref();
+    if let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = result {
+        #[rustfmt::skip]
+        let chunks = ChatChunks { bytes: frames, parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Chat(usage) };
+        return Ok(frames_answer(chunks, headers, started.elapsed()));
+    }
     let OperationResult::Stream(stream) = result else {
         return Err(chat_call_failure(CallError::Mismatched, calls));
     };
-    let usage = include_usage(call.request);
-    Ok(chat_stream_answer(
-        *stream,
-        call.request.model.as_deref(),
-        usage,
-        started.elapsed(),
-    ))
+    Ok(chat_stream_answer(*stream, model, usage, started.elapsed()))
 }
 
 async fn recovered_stream(

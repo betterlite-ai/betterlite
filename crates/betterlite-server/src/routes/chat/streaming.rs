@@ -1,3 +1,4 @@
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -118,6 +119,10 @@ impl ChatCall for ChatCalls {
         )
         .await
         .map_err(chat_failure)?;
+        if let OperationResult::BedrockChat(BedrockChatResult::Complete(body)) = result {
+            #[rustfmt::skip]
+            return Ok(ChatCompletionAnswer{body,upstream_headers,upstream_time});
+        }
         if matches!(result, OperationResult::Anthropic(_)) {
             let AnthropicAnswer::Reply(answer) =
                 anthropic_answer(result, upstream_headers, upstream_time)?
@@ -135,11 +140,9 @@ impl ChatCall for ChatCalls {
         .await?;
         let body = serde_json::to_vec(&completion)
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
-        Ok(ChatCompletionAnswer {
-            body,
-            upstream_headers: recovered,
-            upstream_time,
-        })
+        #[rustfmt::skip]
+        let answer=ChatCompletionAnswer { body, upstream_headers: recovered, upstream_time };
+        Ok(answer)
     }
 
     async fn stream(
@@ -180,11 +183,11 @@ impl ChatCall for ChatCalls {
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
-        Ok(ChatStreamAnswer {
-            body: relayed_stream(result)?,
-            upstream_headers,
-            upstream_time,
-        })
+        #[rustfmt::skip]
+        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { stream } else { relayed_stream(result)? };
+        #[rustfmt::skip]
+        let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
+        Ok(answer)
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint

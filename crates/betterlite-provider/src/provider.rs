@@ -11,6 +11,7 @@ use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::Azure;
 use crate::azure_dispatch::call::{AdapterComposition, Composition};
+use crate::bedrock_dispatch::BedrockChat;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
@@ -44,6 +45,7 @@ pub enum Provider {
     AzureAi(AzureAi),
     Anthropic(Anthropic),
     Bedrock(Bedrock),
+    BedrockChat(BedrockChat),
     VertexAi(VertexAi),
     Gemini(Gemini),
     XaiMistral(XaiMistral),
@@ -188,7 +190,9 @@ impl Provider {
             "anthropic_text" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Legacy,
             })),
-            "bedrock" => Ok(Self::Bedrock(Bedrock)),
+            "bedrock" => Ok(Self::BedrockChat(BedrockChat::Runtime)),
+            "bedrock_mantle" => Ok(Self::BedrockChat(BedrockChat::Mantle)),
+            "amazon_nova" => Ok(Self::BedrockChat(BedrockChat::Nova)),
             "vertex_ai" | "vertex_ai_beta" => Ok(Self::VertexAi(VertexAi)),
             "gemini" => Ok(Self::Gemini(Gemini)),
             "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
@@ -218,6 +222,7 @@ dispatch_to_adapters!(
     AzureAi,
     Anthropic,
     Bedrock,
+    BedrockChat,
     VertexAi,
     Gemini,
     XaiMistral,

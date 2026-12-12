@@ -1,13 +1,12 @@
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment, RoutingStrategy};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -22,6 +21,7 @@ use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::runtime::{distinguish, user_urls};
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -140,21 +140,10 @@ fn chat_deployments(
         let custom_llm_provider = identity.deployments.get(index).and_then(Option::as_deref);
         let mut chat =
             ChatDeployment::resolve_with(deployment, defaults, custom_llm_provider, resolution)?;
-        chat.drop_policy = config
-            .sections
-            .drop_params
-            .policy
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
-        chat.request_params = config
-            .sections
-            .deployment_request_params
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
+        let drop_policies = &config.sections.drop_params.policy.deployments;
+        chat.drop_policy = drop_policies.get(index).cloned().unwrap_or_default();
+        let request_parameters = &config.sections.deployment_request_params.deployments;
+        chat.request_params = request_parameters.get(index).cloned().unwrap_or_default();
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Legacy(legacy)) = &provider {
@@ -165,6 +154,10 @@ fn chat_deployments(
         }
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment)?;
+        }
+        if matches!(provider, Ok(Provider::BedrockChat(_))) {
+            #[rustfmt::skip]
+            distinguish(&mut chat.model_id, index, deployment.model_info.id.as_deref());
         }
         resolved.push(chat);
     }
@@ -236,18 +229,9 @@ fn chat_fetcher(
     config: &Config,
     client: &ProxiedClient,
 ) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
     Fetcher::new(
         client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
+        user_urls(config),
         config.sections.image_url_download.max_download_size_mb,
         vertex_embedding::media_clock(),
     )

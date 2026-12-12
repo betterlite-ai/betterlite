@@ -1,0 +1,5 @@
+kind: helper
+name: bedrock-provider-mantle-provider-route
+env: {}
+call: {"bedrock_provider": {"model": "openai.gpt-oss-20b", "provider": "bedrock_mantle", "drops": [], "params": {}}}
+compare: {ignore: []}

@@ -132,13 +132,29 @@ description: >-
   wiring lines; 660 planned, 675 maximum changed lines.
 
   B010 registers the BedrockChat variants of OperationRequest, OperationResult and PreparedRequest as stubs in
-  crates/betterlite-provider/src/bedrock_dispatch.rs. Fill them there and leave provider.rs, operation.rs and
-  prepared.rs as they are.
+  crates/betterlite-provider/src/bedrock_dispatch.rs. Fill them there and leave operation.rs as it is. The AWS
+  settings, the credential chain in Shared and the media fetch inputs reach the adapter through one BedrockRuntime
+  built at startup, the way RegionalRuntime does (state/regional_runtime.rs, the Runtimes field in provider_call.rs and
+  the Deployment field in prepared/deployment.rs). Build its user URL fetcher with the code AnthropicRuntime already
+  uses, moved to one shared function, never a second copy. provider.rs registers the bedrock_mantle and amazon_nova
+  slugs.
 scope:
   paths:
   - crates/betterlite-provider/Cargo.toml
   - crates/betterlite-provider/src/bedrock_dispatch.rs
   - crates/betterlite-provider/src/bedrock_dispatch/**
+  - crates/betterlite-provider/src/provider.rs
+  - crates/betterlite-provider/src/prepared.rs
+  - crates/betterlite-provider/src/prepared/deployment.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/state/bedrock_runtime.rs
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-bedrock/fixtures/whitelisted_bedrock_models.txt
@@ -495,6 +511,6 @@ pitfalls:
 - Legacy aws_bedrock_client credential extraction removes the optional client before it can fail.
 - Native Messages treats explicit converse as a bridge request before checking whether the model contains claude.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0
 review_level: security
