@@ -20,6 +20,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
+use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
 use rand::SeedableRng as _;
@@ -429,6 +430,7 @@ async fn application_answer(body: &str, reply: &str) -> (StatusCode, HeaderMap, 
         executor,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
     )
     .await
     .expect("application");

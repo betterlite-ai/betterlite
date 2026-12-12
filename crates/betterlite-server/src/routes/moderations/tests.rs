@@ -14,6 +14,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -818,6 +819,7 @@ async fn application_for(
         executor,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
+        Arc::new(PythonHooks::new(None)),
     )
     .await
     .expect("application");

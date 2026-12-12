@@ -1,4 +1,4 @@
-pub(in crate::routes) mod deps;
+pub(crate) mod deps;
 mod failure;
 pub(in crate::routes) mod handlers;
 mod health;
