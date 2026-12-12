@@ -146,13 +146,21 @@ pub struct BrowserSession<'service, E> {
     pub bridge: &'service SsoIdentityBridgeSettings,
 }
 
-impl<E: InteractiveEnroller + Sync> BrowserSession<'_, E> {
-    pub async fn issue<F: CreateEffects, R: LoginCodeCache, U: LoginCodeCache>(
+impl<E> BrowserSession<'_, E>
+where
+    E: InteractiveEnroller + Sync,
+{
+    pub async fn issue<F, R, U>(
         &self,
         run: &CreateRun<'_, F>,
         input: &Callback<'_>,
         caches: LoginCodeCaches<'_, R, U>,
-    ) -> Result<Response, SessionError> {
+    ) -> Result<Response, SessionError>
+    where
+        F: CreateEffects,
+        R: LoginCodeCache,
+        U: LoginCodeCache,
+    {
         let keys = self
             .keys
             .ok_or_else(|| Box::new(rejection(500, "None", "A database is required for SSO.")))?;
@@ -190,12 +198,15 @@ impl<E: InteractiveEnroller + Sync> BrowserSession<'_, E> {
         self.redirect(input, &token, caches).await
     }
 
-    async fn reconcile<F: CreateEffects>(
+    async fn reconcile<F>(
         &self,
         run: &CreateRun<'_, F>,
         input: &Callback<'_>,
         parsed: &ParsedOpenIdResult,
-    ) -> Result<SsoUserDefinedValues, SessionError> {
+    ) -> Result<SsoUserDefinedValues, SessionError>
+    where
+        F: CreateEffects,
+    {
         let defaults = match self.hook {
             Some(hook) => hook.call(input.result).await?,
             None => self.defaults(parsed)?,

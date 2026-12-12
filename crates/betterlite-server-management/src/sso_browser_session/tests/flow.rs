@@ -532,12 +532,15 @@ fn create_run<'run>(
     }
 }
 
-async fn invoke<C: LoginCodeCache>(
+async fn invoke<C>(
     service: &BrowserSession<'_, LoginDb>,
     run: &CreateRun<'_, LoginDb>,
     cache: &C,
     scenario: Scenario,
-) -> Result<Response, SessionError> {
+) -> Result<Response, SessionError>
+where
+    C: LoginCodeCache,
+{
     let raw = r#"{"id":"subject","email":"User@Example.ORG","team_ids":[],"extra_fields":{"access_token":"secret-marker"}}"#;
     let identity = serde_json::from_str(raw).unwrap();
     let (access, received) = claims(scenario);

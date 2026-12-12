@@ -89,12 +89,16 @@ impl<E> BrowserSession<'_, E> {
         self.experimental.mint(&user, now)
     }
 
-    pub(super) async fn redirect<R: LoginCodeCache, U: LoginCodeCache>(
+    pub(super) async fn redirect<R, U>(
         &self,
         input: &Callback<'_>,
         token: &SecretString,
         caches: LoginCodeCaches<'_, R, U>,
-    ) -> Result<Response, SessionError> {
+    ) -> Result<Response, SessionError>
+    where
+        R: LoginCodeCache,
+        U: LoginCodeCache,
+    {
         let target = ReturnToRedirect {
             now_unix: input.now.timestamp(),
             return_to: input.return_to,

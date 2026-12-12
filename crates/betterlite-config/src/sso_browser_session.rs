@@ -22,7 +22,10 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn load<L: EnvironmentLookup>(config: &Config, lookup: &L) -> Result<Self, ConfigError> {
+    pub fn load<L>(config: &Config, lookup: &L) -> Result<Self, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         // The callback section keeps just the team claim projection. The original mode distinguishes strings from objects.
         let mode = config.document.general_settings.get("ui_access_mode");
         let access = match mode {
