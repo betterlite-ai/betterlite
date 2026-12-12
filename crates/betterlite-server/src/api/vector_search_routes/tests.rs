@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::routes::tests::empty_config;
 use axum::{Extension, middleware, routing::post as post_route};
 use betterlite_auth::ui_session_identity::UiSessionTeams as _;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
+use betterlite_db::schema_managed_resources::MANAGED_VECTOR_STORE_INDEX;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -45,14 +47,12 @@ const RESULT: &str =
 const CREATE: &str = r#"{"id":"vs_a","name":"notes","object":"vector_store"}"#;
 const KEY: &str = "Bearer sk-master";
 
-fn gateway(extra: &str) -> Router {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!(
-        "general_settings:\n  master_key: sk-master\n{extra}"
-    ))
-    .unwrap();
+fn gateway(extra: &str, lookup: BTreeMap<String, String>) -> Router {
+    let config = ConfigLoader { lookup }
+        .load(&format!(
+            "general_settings:\n  master_key: sk-master\n{extra}"
+        ))
+        .unwrap();
     router(
         state_for(&config),
         Arc::new(AtomicBool::new(false)),
@@ -68,10 +68,13 @@ fn provider(status: &str, body: &str) -> (Router, Serving) {
         body,
     );
     let server = serve(answer, Duration::ZERO).unwrap();
-    let app = gateway(&format!(
-        "litellm_settings:\n  api_base: http://{}/v1\n  api_key: sk-provider",
-        server.address
-    ));
+    let app = gateway(
+        &format!(
+            "litellm_settings:\n  api_base: http://{}/v1\n  api_key: sk-provider",
+            server.address
+        ),
+        BTreeMap::new(),
+    );
     (app, server)
 }
 
@@ -135,7 +138,7 @@ async fn search_aliases_and_path_id(#[case] path: &str, #[case] expected: &str) 
 #[case::invalid(Some("Bearer sk-wrong"))]
 #[tokio::test]
 async fn auth_precedes_selection(#[case] credential: Option<&str>) {
-    let app = gateway("");
+    let app = gateway("", BTreeMap::new());
     let mut request = post(SEARCH, r#"{"embedding_model":null}"#);
     request.headers_mut().remove("authorization");
     if let Some(value) = credential {
@@ -179,7 +182,12 @@ async fn upstream_limit_keeps_retry_after() {
 #[case::sorted(r#"{"litellm_embedding_model":"x","litellm_embedding_config":{},"litellm_credential_name":"c","embedding_model":"y"}"#,"embedding_model")]
 #[tokio::test]
 async fn caller_embedding_selection_is_rejected(#[case] payload: &str, #[case] name: &str) {
-    let (_, body) = send(&gateway(""), post(SEARCH, payload), StatusCode::BAD_REQUEST).await;
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        post(SEARCH, payload),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     assert_eq!(
         body,
         serde_json::from_str::<JsonValue>(&format!(r#"{{"detail":{{"error":"'{name}' cannot be set in the search request body. Embedding configuration comes from the vector store's server-side registration."}}}}"#)).unwrap()
@@ -201,7 +209,7 @@ async fn registered_search_overlay() {
         SEARCH,
         r#"{"query":"hello","custom_llm_provider":"gemini"}"#,
     );
-    let (_, body) = send(&gateway(&config), request, StatusCode::OK).await;
+    let (_, body) = send(&gateway(&config, BTreeMap::new()), request, StatusCode::OK).await;
     assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
     let actual = server.finish().unwrap();
     assert!(
@@ -258,7 +266,12 @@ async fn unavailable_managed_hook(#[case] names: JsonValue, #[case] parsed: Json
         "/vector_stores",
         &format!(r#"{{"target_model_names":{names}}}"#),
     );
-    let (_, body) = send(&gateway(""), request, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        request,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
     assert_eq!(
         body,
         serde_json::from_str::<JsonValue>(r#"{"detail":"Managed vector stores not configured. Please ensure the proxy is initialized with database support."}"#).unwrap()
@@ -275,7 +288,12 @@ async fn invalid_target(#[case] value: &str) {
         "/v1/vector_stores",
         &format!(r#"{{"target_model_names":{value}}}"#),
     );
-    let (_, body) = send(&gateway(""), request, StatusCode::BAD_REQUEST).await;
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        request,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     assert_eq!(
         body,
         serde_json::from_str::<JsonValue>(r#"{"detail":"target_model_names must be a comma-separated string or list of model names"}"#).unwrap()
@@ -294,7 +312,7 @@ fn index_request(method: Method, identity: AuthContext) -> Request<Body> {
 #[case::list(Method::GET, "list")]
 #[tokio::test]
 async fn admin_before_database(#[case] method: Method, #[case] verb: &str) {
-    let app = gateway("");
+    let app = gateway("", BTreeMap::new());
     let (_, denied) = send(
         &app,
         index_request(method.clone(), context(r#"{"user_role":"internal_user"}"#)),
@@ -327,7 +345,12 @@ async fn index_name_is_required() {
         INDEX,
         r#"{"litellm_params":{"vector_store_index":"i","vector_store_name":"s"}}"#,
     );
-    let (_, body) = send(&gateway(""), request, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        request,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     assert_eq!(
         body,
         serde_json::from_str::<JsonValue>(
@@ -347,9 +370,7 @@ async fn index_fixture() -> PostgresFixture {
     let url = Environment::parse_from(["indexes"])
         .url
         .map(SecretString::from);
-    let schema = include_str!(
-        "../../../../betterlite-db/src/schema_contract/fixtures/sql/20251101131415_add_managed_vector_store_index_table.sql"
-    );
+    let schema = from_utf8(MANAGED_VECTOR_STORE_INDEX.bytes).unwrap();
     PostgresFixture::provision_with_statements(url.as_ref(), vec![schema.to_owned()])
         .resolve()
         .await
@@ -385,10 +406,10 @@ async fn database_permissions_fail_closed() {
 #[tokio::test]
 async fn index_admin_create_and_list() {
     let fixture = index_fixture().await;
-    let app = gateway(&format!(
-        "  database_url: '{}'",
-        fixture.options.url.expose_secret()
-    ));
+    let app = gateway(
+        &format!("  database_url: '{}'", fixture.options.url.expose_secret()),
+        BTreeMap::new(),
+    );
     let admin = context(r#"{"user_role":"proxy_admin","user_id":"writer"}"#);
     assert_index_flow(&app, admin).await;
     drop(app);
@@ -534,15 +555,32 @@ fn studio_gateway(base: &str) -> Router {
         ("GEMINI_API_BASE".to_owned(), base.to_owned()),
         ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
     ]);
-    let config = ConfigLoader { lookup: env }
-        .load("general_settings:\n  master_key: sk-master")
-        .unwrap();
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    gateway("", env)
+}
+
+#[rstest]
+#[case::search(SEARCH, "search")]
+#[case::create("/vector_stores", "create")]
+#[tokio::test]
+async fn unsupported_provider_does_not_fall_back(#[case] path: &str, #[case] operation: &str) {
+    let app = gateway(
+        "litellm_settings:\n  api_base: http://127.0.0.1:1/v1",
+        BTreeMap::new(),
+    );
+    let request = post(
+        path,
+        r#"{"query":"hello","name":"docs","custom_llm_provider":"azure"}"#,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert!(!response.status().is_success());
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body.pointer("/error/message"),
+        Some(&JsonValue::from(format!(
+            "Vector store {operation} is not supported for azure"
+        )))
+    );
 }
 
 #[test]
@@ -582,7 +620,12 @@ async fn studio_rate_limit(#[case] path: &str, #[case] payload: &str) {
 #[tokio::test]
 async fn caller_cannot_redirect_provider(#[case] field: &str, #[case] value: &str) {
     let request = post(SEARCH, &format!(r#"{{"query":"hello","{field}":{value}}}"#));
-    let (_, body) = send(&gateway(""), request, StatusCode::BAD_REQUEST).await;
+    let (_, body) = send(
+        &gateway("", BTreeMap::new()),
+        request,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     assert!(body.to_string().contains(field));
 }
 
@@ -635,7 +678,7 @@ async fn injected_defaults_reach_sdk() {
 
 #[tokio::test]
 async fn bad_input_never_reaches_sdk() {
-    let app = gateway("");
+    let app = gateway("", BTreeMap::new());
     let (_, body) = send(&app, post(SEARCH, "[]"), StatusCode::BAD_REQUEST).await;
     assert_eq!(
         body.get("detail"),
