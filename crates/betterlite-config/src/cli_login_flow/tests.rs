@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::Settings;
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -45,6 +45,31 @@ fn loads_flow_settings_from_environment(#[case] value: &str, #[case] enabled: bo
     .unwrap();
     assert_eq!(config.sections.cli_login_flow.complete_uri, enabled);
     assert!(!config.sections.cli_login_flow.use_x_forwarded_for);
+}
+
+#[test]
+fn loads_flow_settings_missing_environment() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings: {allow_cli_sso_verification_uri_complete: os.environ/CLI_PREFILL}")
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigError::MissingEnvironment { variable, path }
+            if variable == "CLI_PREFILL"
+                && path == "general_settings.allow_cli_sso_verification_uri_complete"
+    ));
+}
+
+#[test]
+fn loads_flow_settings_forwarded_environment_is_rejected() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::from([("TRUST_FORWARDED".to_owned(), "true".to_owned())]),
+    }
+    .load("general_settings: {use_x_forwarded_for: os.environ/TRUST_FORWARDED}")
+    .unwrap_err();
+    assert!(matches!(error, ConfigError::Yaml { .. }));
 }
 
 #[test]
