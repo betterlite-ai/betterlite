@@ -17,6 +17,7 @@ use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -114,7 +115,13 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
     let (served, _kept) = tokio::join!(
         timeout(
             limit,
-            run_with_listener(config, chat, listener, "127.0.0.1")
+            run_with_listener(
+                config,
+                chat,
+                listener,
+                "127.0.0.1",
+                Arc::new(PythonHooks::new(None)),
+            )
         ),
         shut_down(&path, held, release)
     );

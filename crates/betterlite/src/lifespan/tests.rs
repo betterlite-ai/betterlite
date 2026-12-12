@@ -26,8 +26,8 @@ use crate::lifespan::error::LifespanError;
 use crate::lifespan::feedback;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownStep, ShutdownSteps,
+    StartupStep, StartupSteps, StepError, TracingSession,
 };
 use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{
@@ -433,11 +433,12 @@ impl ProxyServe for FakeServe {
         &'serve self,
         config: Config,
         environment: &'serve BTreeMap<String, String>,
-        host: &'serve str,
-        port: u16,
+        address: ServeAddress<'serve>,
+        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let models = config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");
+        let ServeAddress { host, port } = address;
         self.log.push(&format!(
             "serve {host}:{port} models={models} azure={azure:?}"
         ));
