@@ -372,38 +372,21 @@ async fn encoded_json_columns_decode_after_team_writes() {
     let response = run_store(Some(&store), Some("t1"), None, call, None::<&NoSpendCache>)
         .await
         .expect("a team row written with JSON text reads");
+    let info = &response.team_info;
     assert_eq!(
-        response
-            .team_info
-            .base
+        info.base
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.get("cost_center")),
         Some(&JsonData::String(String::from("Ops")))
     );
-    assert!(
-        response
-            .team_info
-            .extra
-            .model_spend
-            .0
-            .as_ref()
-            .is_some_and(|spend| spend.contains_key("gpt-4"))
-    );
-    assert!(
-        response
-            .team_info
-            .extra
-            .model_max_budget
-            .0
-            .as_ref()
-            .is_some_and(|budget| budget.contains_key("gpt-4"))
-    );
-    assert_eq!(response.team_info.base.members_with_roles.len(), 1);
+    let spend = info.extra.model_spend.0.as_ref();
+    assert!(spend.is_some_and(|models| models.contains_key("gpt-4")));
+    let budgets = info.extra.model_max_budget.0.as_ref();
+    assert!(budgets.is_some_and(|models| models.contains_key("gpt-4")));
+    assert_eq!(info.base.members_with_roles.len(), 1);
     assert_eq!(
-        response.team_info.base.members_with_roles[0]
-            .user_id
-            .as_deref(),
+        info.base.members_with_roles[0].user_id.as_deref(),
         Some("u1")
     );
     fixture.close().await;

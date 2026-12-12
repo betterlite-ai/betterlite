@@ -8,6 +8,9 @@ use super::support::{
     Call, FakeStore, OrgRolesFake, access, auth, budget, data, membership, run, settings,
 };
 
+// a membership whose budget stores every datetime column zone-less, as the TIMESTAMP columns do
+const FULL_MEMBERSHIP: &str = r#"{"user_id":"u1","team_id":"t1","litellm_budget_table":{"budget_id":"b1","max_budget":10,"created_at":"2024-01-01T00:00:00","budget_reset_at":"2024-02-01T00:00:00","temp_budget_expiry":"2030-01-01T00:00:00"}}"#;
+
 #[tokio::test]
 async fn membership_budget_timestamps_use_pydantic_utc_text() {
     let caller = auth(ADMIN);
@@ -20,15 +23,12 @@ async fn membership_budget_timestamps_use_pydantic_utc_text() {
         settings: &general_settings,
     };
     let mut store = FakeStore::new(Some(data(SIMPLE_TEAM)));
-    store.memberships = vec![membership(
-        r#"{"user_id":"u1","team_id":"t1","litellm_budget_table":{"budget_id":"b1","max_budget":10,"created_at":"2024-01-01T00:00:00","budget_reset_at":"2024-02-01T00:00:00","temp_budget_expiry":"2030-01-01T00:00:00"}}"#,
-    )];
+    store.memberships = vec![membership(FULL_MEMBERSHIP)];
     let response = run(Some(&store), Some("t1"), None, call)
         .await
         .expect("the membership reads");
-    let JsonData::Object(fields) =
-        data(&serde_json::to_string(&response).expect("the response serializes"))
-    else {
+    let serialized = serde_json::to_string(&response).expect("the response serializes");
+    let JsonData::Object(fields) = data(&serialized) else {
         panic!("the response is an object");
     };
     let Some(JsonData::Array(memberships)) = fields.get("team_memberships") else {

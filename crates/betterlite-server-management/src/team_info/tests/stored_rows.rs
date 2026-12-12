@@ -5,6 +5,9 @@ use rust_decimal::Decimal;
 use super::ADMIN;
 use super::support::{Call, FakeStore, OrgRolesFake, access, auth, data, run, settings};
 
+// the JSONB columns team creation and member writes store as serialized text
+const ENCODED_TEAM_ROW: &str = r#"{"team_id":"t1","metadata":"{\"cost_center\":\"Ops\"}","model_spend":"{\"gpt-4\":1.5}","model_max_budget":"{\"gpt-4\":{\"budget_limit\":2.5,\"time_period\":\"7d\"}}","router_settings":"{\"num_retries\":2}","budget_limits":"[{\"budget_duration\":\"7d\",\"max_budget\":10}]","members_with_roles":"[{\"user_id\":\"u1\",\"role\":\"admin\"}]"}"#;
+
 #[tokio::test]
 async fn decodes_json_text_stored_by_team_writes() {
     let caller = auth(ADMIN);
@@ -16,70 +19,30 @@ async fn decodes_json_text_stored_by_team_writes() {
         access: &team_access,
         settings: &general_settings,
     };
-    let store = FakeStore::new(Some(data(
-        r#"{"team_id":"t1","metadata":"{\"cost_center\":\"Ops\"}","model_spend":"{\"gpt-4\":1.5}","model_max_budget":"{\"gpt-4\":{\"budget_limit\":2.5,\"time_period\":\"7d\"}}","router_settings":"{\"num_retries\":2}","budget_limits":"[{\"budget_duration\":\"7d\",\"max_budget\":10}]","members_with_roles":"[{\"user_id\":\"u1\",\"role\":\"admin\"}]"}"#,
-    )));
+    let store = FakeStore::new(Some(data(ENCODED_TEAM_ROW)));
     let response = run(Some(&store), Some("t1"), None, call)
         .await
         .expect("the JSON text team writes store decodes");
-    assert_eq!(
-        response
-            .team_info
-            .base
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("cost_center")),
-        Some(&JsonData::String(String::from("Ops")))
-    );
-    assert_eq!(
-        response
-            .team_info
-            .extra
-            .model_spend
-            .0
-            .as_ref()
-            .and_then(|spend| spend.get("gpt-4")),
-        Some(&data("1.5"))
-    );
-    assert!(
-        response
-            .team_info
-            .extra
-            .model_max_budget
-            .0
-            .as_ref()
-            .is_some_and(|budget| budget.contains_key("gpt-4"))
-    );
-    assert_eq!(
-        response
-            .team_info
-            .base
-            .router_settings
-            .as_ref()
-            .and_then(|router| router.get("num_retries")),
-        Some(&data("2"))
-    );
-    assert_eq!(
-        response
-            .team_info
-            .base
-            .budget_limits
-            .as_ref()
-            .and_then(|limits| limits.first())
-            .map(|limit| limit.max_budget),
-        Some(Decimal::from(10_i32))
-    );
-    assert_eq!(response.team_info.base.members_with_roles.len(), 1);
-    assert_eq!(
-        response.team_info.base.members_with_roles[0]
-            .user_id
-            .as_deref(),
-        Some("u1")
-    );
-    assert_eq!(
-        response.team_info.base.members_with_roles[0].role,
-        MemberRole::Admin
-    );
+    let info = &response.team_info;
+    let metadata = info.base.metadata.as_ref();
+    let cost_center = metadata.and_then(|fields| fields.get("cost_center"));
+    assert_eq!(cost_center, Some(&JsonData::String(String::from("Ops"))));
+    let spend = info.extra.model_spend.0.as_ref();
+    let gpt4 = spend.and_then(|models| models.get("gpt-4"));
+    assert_eq!(gpt4, Some(&data("1.5")));
+    let budgets = info.extra.model_max_budget.0.as_ref();
+    assert!(budgets.is_some_and(|models| models.contains_key("gpt-4")));
+    let router = info.base.router_settings.as_ref();
+    let retries = router.and_then(|settings| settings.get("num_retries"));
+    assert_eq!(retries, Some(&data("2")));
+    let limit_rows = info.base.budget_limits.as_ref();
+    let first_limit = limit_rows.and_then(|limits| limits.first());
+    let limit_amount = first_limit.map(|limit| limit.max_budget);
+    assert_eq!(limit_amount, Some(Decimal::from(10_i32)));
+    assert_eq!(info.base.members_with_roles.len(), 1);
+    let member = &info.base.members_with_roles[0];
+    assert_eq!(member.user_id.as_deref(), Some("u1"));
+    assert_eq!(member.role, MemberRole::Admin);
 }
 
 #[tokio::test]
