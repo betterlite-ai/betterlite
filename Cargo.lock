@@ -5272,6 +5272,7 @@ dependencies = [
  "ipnet",
  "jiff",
  "jsonwebtoken",
+ "mime",
  "mutants",
  "num-traits",
  "opentelemetry",
