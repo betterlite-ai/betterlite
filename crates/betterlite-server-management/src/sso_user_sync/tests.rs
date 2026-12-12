@@ -9,6 +9,7 @@ mod postgres_support;
 mod support;
 
 use std::collections::BTreeSet;
+use std::error::Error as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,8 +30,8 @@ use super::membership::{add_missing_team_member, add_user_to_sso_teams};
 use super::service::{SsoSync, SsoUserLookup};
 use super::values::{SsoValuesError, apply_user_info_values, insert_values};
 use support::{
-    FakeAdder, FakeCache, FakeLookup, FakeWrites, TestRun, decimal, number_field, openid, params,
-    row, string_field, user_info, values,
+    FakeAdder, FakeCache, FakeLookup, FakeWrites, TestFailure, TestRun, decimal, number_field,
+    openid, params, row, string_field, user_info, values,
 };
 
 #[test]
@@ -528,7 +529,7 @@ async fn insert_preserves_the_typed_creation_error_as_its_source() {
         &failure.error,
         SsoInsertError::Create(CreateError::Effect(TestFailure))
     ));
-    assert!(std::error::Error::source(&failure.error).is_some());
+    assert!(failure.error.source().is_some());
 }
 
 #[test]
