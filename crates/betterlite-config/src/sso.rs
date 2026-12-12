@@ -2,7 +2,7 @@ mod tests;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::settings::SettingsStore;
-use crate::sections::{Section, auth_context_sources, login_form, microsoft_sso};
+use crate::sections::{Section as _, auth_context_sources, login_form, microsoft_sso};
 use crate::sso_browser_session::Policy;
 use crate::sso_login_entry::{LoginEntrySettings, load_login_entry_settings};
 use crate::sso_status_debug;
