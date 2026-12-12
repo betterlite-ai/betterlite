@@ -145,7 +145,8 @@ impl TextCompletionCall for CompletionCalls {
         if let Some(model) = name.strip_prefix("text-completion-codestral/") {
             let prompts = &self.anthropic()?.prompt_factory;
             let settings = &self.state.config.sections.codestral_credentials;
-            return fim(&call, model, &self.execution.client, prompts, settings).await;
+            let client = self.execution.client.clone();
+            return fim(&call, model, client, prompts, settings).await;
         }
         chat_bridge(self, &call, mode).await
     }

@@ -90,7 +90,7 @@ impl PostCallLogger for FimLog {
 pub async fn fim(
     call: &TextCompletionCallInput<'_>,
     model: &str,
-    client: &ProxiedClient,
+    client: ProxiedClient,
     prompts: &PromptFactory,
     settings: &Settings,
 ) -> Result<ChatCallAnswer, Failure> {
@@ -115,21 +115,14 @@ pub async fn fim(
         mode: Mode::Async,
         timeout: target.timeout,
     };
-    let plan = prepare(&request, prompts, Utc::now(), &mut FimLog)
-        .await
-        .map_err(failure)?;
-    answer(
-        CodestralCall {
-            client: client.clone(),
-        },
-        plan,
-    )
-    .await
+    let plan = prepare(&request, prompts, Utc::now(), &mut FimLog).await?;
+    answer(CodestralCall { client }, plan).await
 }
 
-fn failure(error: CodestralCallError) -> Failure {
-    let status = error.status_code().unwrap_or(500);
-    Failure::new(status, None, error.to_string())
+impl From<CodestralCallError> for Failure {
+    fn from(error: CodestralCallError) -> Self {
+        Self::new(error.status_code().unwrap_or(500), None, error.to_string())
+    }
 }
 
 async fn answer(call: CodestralCall, plan: Plan) -> Result<ChatCallAnswer, Failure> {
@@ -140,11 +133,9 @@ async fn answer(call: CodestralCall, plan: Plan) -> Result<ChatCallAnswer, Failu
     };
     let upstream_headers = HeaderMap::new();
     if plan.wrapper.is_some() {
-        let stream = call
-            .stream(plan, source, Box::new(FimLog))
-            .map_err(failure)?;
+        let stream = call.stream(plan, source, Box::new(FimLog))?;
         let body = stream
-            .map_err(failure)
+            .map_err(Failure::from)
             .try_filter_map(|item| async move {
                 item.original_chunk
                     .as_ref()
@@ -159,10 +150,7 @@ async fn answer(call: CodestralCall, plan: Plan) -> Result<ChatCallAnswer, Failu
             upstream_time: started.elapsed(),
         }));
     }
-    let reply = call
-        .complete(&plan, source, &mut FimLog)
-        .await
-        .map_err(failure)?;
+    let reply = call.complete(&plan, source, &mut FimLog).await?;
     let response = transcode(&reply).map_err(|error| Failure::internal(&error.to_string()))?;
     Ok(ChatCallAnswer::Buffered(TextCompletionResult {
         response,

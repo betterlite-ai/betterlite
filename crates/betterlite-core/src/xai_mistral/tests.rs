@@ -173,7 +173,34 @@ async fn native_responses_use_xai_settings() {
         .validate_environment(Headers::new(), "grok", &params)
         .await
         .unwrap();
-    assert!(headers.values().any(|value| value == "Bearer key"));
+    assert_eq!(headers.get("Authorization").unwrap(), "Bearer key");
+    let explicit = CreateParams {
+        api_key: Some(SecretString::from("direct")),
+        ..CreateParams::default()
+    };
+    let selected = provider
+        .validate_environment(Headers::new(), "grok", &explicit)
+        .await
+        .unwrap();
+    assert_eq!(selected.get("Authorization").unwrap(), "Bearer direct");
+    let empty = BTreeMap::<String, String>::new();
+    let no_key = ResponsesConfigs {
+        environment: &empty,
+        ..lookup
+    };
+    let missing = no_key
+        .create_config(&ConfigRequest {
+            model: "grok",
+            provider: "xai",
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap();
+    let failure = missing
+        .validate_environment(Headers::new(), "grok", &params)
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("XAI API key is required"));
     let input = serde_json::from_str(
         r#"{"metadata":{"x":"y"},"tools":[{"type":"web_search","search_context_size":"low"}]}"#,
     )
@@ -306,7 +333,7 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     let answer = fim(
         &call,
         "codestral-latest",
-        &client,
+        client,
         &prompts,
         &Settings::default(),
     )
@@ -387,7 +414,7 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
         cache: Mutex::new(builtin_entries()),
         hub: Hub::Unreachable,
     };
-    let reply = fim(&call, "codestral", &client, &prompts, &Settings::default())
+    let reply = fim(&call, "codestral", client, &prompts, &Settings::default())
         .await
         .unwrap()
         .streamed()
@@ -424,7 +451,14 @@ async fn fim_returns_native_status() {
             deployment: target,
             request: &input,
         };
-        let Err(error) = fim(&call, "codestral", &client, &prompts, &Settings::default()).await
+        let Err(error) = fim(
+            &call,
+            "codestral",
+            client.clone(),
+            &prompts,
+            &Settings::default(),
+        )
+        .await
         else {
             panic!("expected a rejection")
         };
