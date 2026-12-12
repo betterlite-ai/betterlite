@@ -58,7 +58,6 @@ impl UiSessionState {
             &state.shared.environment,
             policy.check_breached_passwords,
         ));
-        let audit: Arc<dyn UiSessionAudit> = Arc::clone(&audit_sink::Slot::parts(state).sink);
         Self {
             passwords,
             rows,
@@ -66,7 +65,7 @@ impl UiSessionState {
             hasher: Arc::new(PasswordHasher::new(OsSalts, PASSWORD_HASH_WORKERS)),
             policy,
             breach,
-            audit,
+            audit: Arc::clone(&audit_sink::Slot::parts(state).sink),
         }
     }
 

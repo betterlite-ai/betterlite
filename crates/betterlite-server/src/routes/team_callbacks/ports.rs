@@ -20,9 +20,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use betterlite_server_management::member_request_contracts::MemberContractError;
-use betterlite_server_management::team_callback_policy::audit::{
-    TeamAuditWriter, TeamCallbackAudit,
-};
+use betterlite_server_management::team_callback_policy::audit::TeamCallbackAudit;
 use betterlite_server_management::team_callback_policy::error::{ErrorDetail, HttpFailure};
 use betterlite_server_management::team_callbacks::error::{CallbackFailure, CallbackRoute};
 use betterlite_server_management::team_callbacks::store::{StoreError, TeamCallbackStore};
@@ -113,12 +111,11 @@ impl OrgRoles for DenyAllOrgRoles {
 
 pub(crate) fn team_callback_audit(state: &Arc<ServerState>) -> TeamCallbackAudit {
     let parts = audit_sink::Slot::parts(state);
-    let writer: Arc<dyn TeamAuditWriter> = Arc::clone(&parts.sink);
     TeamCallbackAudit {
         settings: Arc::clone(&parts.settings),
         clock: Arc::clone(&parts.clock),
         new_id: Arc::clone(&parts.new_id),
-        writer,
+        writer: Arc::clone(&parts.sink),
         spawner: Arc::clone(&parts.spawner),
         litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
     }
