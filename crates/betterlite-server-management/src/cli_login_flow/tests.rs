@@ -392,8 +392,11 @@ async fn no_redis_fallback() {
 #[tokio::test]
 async fn failed_redis_write_is_a_server_error() {
     let remote = Arc::new(Fake {
+        count: AtomicU32::new(0),
+        value: Mutex::new(None),
+        writes: AtomicU32::new(0),
+        open: false,
         write_failure: true,
-        ..Fake::default()
     });
     *remote.value.lock().unwrap() = Some(serde_json::to_string(&ready()).unwrap());
     let mut state = login(&Arc::new(Fake::default()));
