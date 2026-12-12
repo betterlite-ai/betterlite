@@ -1,0 +1,91 @@
+{
+  "name": "user-creation-response-fields-and-generated-key",
+  "config": "general_settings:\n  master_key: oracle-user-master\n",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "response-user",
+          "user_alias": "Alias",
+          "user_role": "internal_user",
+          "max_budget": 12,
+          "teams": []
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/created_at",
+            "why": "each gateway stamps its own write"
+          },
+          {
+            "pointer": "/updated_at",
+            "why": "each gateway stamps its own write"
+          },
+          {
+            "pointer": "/key",
+            "why": "each gateway generates a different secret"
+          },
+          {
+            "pointer": "/key_name",
+            "why": "the name abbreviates the generated secret"
+          },
+          {
+            "pointer": "/router_settings",
+            "why": "B770 retains the supplied router object; see docs/deviations/B770.yaml"
+          }
+        ]
+      },
+      "captures": [
+        {
+          "name": "created-key",
+          "source": {
+            "body": {
+              "pointer": "/key"
+            }
+          },
+          "secret": true
+        }
+      ]
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "headers": {
+          "authorization": "Bearer {{capture:created-key:raw}}",
+          "content-type": "application/json"
+        },
+        "body": null
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    }
+  ]
+}
