@@ -17,15 +17,20 @@ use betterlite_openai::xai_realtime::normalizer::{XaiRealtimeNormalizer, should_
 use http::{HeaderMap, Method};
 use url::Url;
 
+use crate::api::response_id_traversal::response_id::transcode;
+use crate::operation::text_completion::{
+    ChatCallAnswer, TextCompletionCallInput, TextCompletionFailure as Failure, TextCompletionResult,
+};
+use crate::operation::text_stream::TextStreamAnswer;
 use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_openai::codestral_call::error::CodestralCallError;
 use betterlite_openai::codestral_call::execute::CodestralCall;
-use betterlite_openai::codestral_call::log::CallLogger;
-use betterlite_openai::codestral_call::plan::{CodestralRequest, prepare};
-use betterlite_openai::codestral_call::stream::ChunkStream;
+use betterlite_openai::codestral_call::log::{CallLogger, PreCall, StreamPostCall};
+use betterlite_openai::codestral_call::plan::{CodestralRequest, Mode, Plan, prepare};
 use betterlite_openai::codestral_records::RecordSource;
-use betterlite_openai::codestral_records::reply::CodestralReply;
+use betterlite_openai::codestral_records::options::{CodestralSettings, map_params};
+use betterlite_openai::codestral_records::reply::{PostCall, PostCallLogger};
 use betterlite_openai::mistral_options::ReasoningEffortSelector;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::reasoning_effort_capability::declared::{
@@ -34,7 +39,10 @@ use betterlite_openai::reasoning_effort_capability::declared::{
 use betterlite_openai::reasoning_effort_capability::nearest_declared_effort;
 use betterlite_prompts::factory::PromptFactory;
 use chrono::Utc;
+use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::time::Instant;
 use uuid::Uuid;
 mod tests;
 
@@ -64,37 +72,100 @@ pub fn fim_target(
     (url, key.or(settings.fim_key.as_ref()).cloned())
 }
 
-pub enum Completion {
-    Reply(Box<CodestralReply>),
-    Stream(ChunkStream),
+struct FimLog;
+impl CallLogger for FimLog {
+    fn pre_call(&mut self, call: PreCall<'_>) {
+        tracing::debug!(bytes = call.input.len(), "Codestral prompt");
+    }
+    fn stream_post_call(&mut self, call: StreamPostCall<'_>) {
+        tracing::debug!(messages = call.input.len(), "Codestral stream");
+    }
+}
+impl PostCallLogger for FimLog {
+    fn post_call(&mut self, call: PostCall<'_>) {
+        tracing::debug!(bytes = call.original_response.len(), "Codestral reply");
+    }
 }
 
 pub async fn fim(
-    call: &CodestralCall,
-    request: &CodestralRequest<'_>,
+    call: &TextCompletionCallInput<'_>,
+    model: &str,
+    client: &ProxiedClient,
     prompts: &PromptFactory,
     settings: &Settings,
-    mut log: Box<dyn CallLogger + Send>,
-) -> Result<Completion, CodestralCallError> {
-    let mut params = request.optional_params.clone();
-    let (url, key) = fim_target(request.api_base, request.api_key, &mut params, settings);
-    let resolved = CodestralRequest {
-        api_base: Some(&url),
+) -> Result<ChatCallAnswer, Failure> {
+    let target = &call.deployment;
+    let input = call.request;
+    let fields: Object = transcode(input).map_err(|error| Failure::internal(&error.to_string()))?;
+    let mut params = Object::new();
+    map_params(&fields.into_iter().collect::<Vec<_>>(), &mut params);
+    let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
+    let (url, key) = fim_target(base, target.api_key.as_ref(), &mut params, settings);
+    let messages: Vec<_> = transcode(&input.prompt.messages())
+        .map_err(|error| Failure::new(400, None, error.to_string()))?;
+    let request = CodestralRequest {
         api_key: key.as_ref(),
+        api_base: Some(&url),
+        headers: &input.extra_headers.clone().unwrap_or_default(),
+        messages: &messages,
+        model,
         optional_params: &params,
-        ..*request
+        custom_prompts: &BTreeMap::new(),
+        settings: &CodestralSettings::default(),
+        mode: Mode::Async,
+        timeout: target.timeout,
     };
-    let now = Utc::now();
-    let plan = prepare(&resolved, prompts, now, &mut *log).await?;
+    let plan = prepare(&request, prompts, Utc::now(), &mut FimLog)
+        .await
+        .map_err(failure)?;
+    let executor = CodestralCall {
+        client: client.clone(),
+    };
+    answer(executor, plan).await
+}
+
+fn failure(error: CodestralCallError) -> Failure {
+    let status = error.status_code().unwrap_or(500);
+    Failure::new(status, None, error.to_string())
+}
+
+async fn answer(call: CodestralCall, plan: Plan) -> Result<ChatCallAnswer, Failure> {
+    let started = Instant::now();
     let source = RecordSource {
         id: Uuid::new_v4(),
-        created: now.timestamp(),
+        created: Utc::now().timestamp(),
     };
+    let upstream_headers = HeaderMap::new();
     if plan.wrapper.is_some() {
-        return call.stream(plan, source, log).map(Completion::Stream);
+        let stream = call
+            .stream(plan, source, Box::new(FimLog))
+            .map_err(failure)?;
+        let body = stream
+            .map_err(failure)
+            .try_filter_map(|item| async move {
+                item.original_chunk
+                    .as_ref()
+                    .map(transcode)
+                    .transpose()
+                    .map_err(|error| Failure::internal(&error.to_string()))
+            })
+            .boxed();
+        return Ok(ChatCallAnswer::Streamed(TextStreamAnswer {
+            body,
+            upstream_headers,
+            upstream_time: started.elapsed(),
+        }));
     }
-    let reply = call.complete(&plan, source, &mut *log).await?;
-    Ok(Completion::Reply(Box::new(reply)))
+    let reply = call
+        .complete(&plan, source, &mut FimLog)
+        .await
+        .map_err(failure)?;
+    let response = transcode(&reply).map_err(|error| Failure::internal(&error.to_string()))?;
+    Ok(ChatCallAnswer::Buffered(TextCompletionResult {
+        response,
+        upstream_headers,
+        upstream_time: started.elapsed(),
+    }))
 }
 
 #[derive(Debug, thiserror::Error)]

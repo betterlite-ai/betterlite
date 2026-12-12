@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
+use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
 // main.py's text_completion reads these off the request and never forwards them to a provider
@@ -247,7 +248,9 @@ impl CompletionRequest {
     // every key the provider request would carry must be one the text config supports; controls never reach it
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
-            if CONTROL_PARAMS.contains(&name.as_str()) || SUPPORTED_PARAMS.contains(&name.as_str())
+            if CONTROL_PARAMS.contains(&name.as_str())
+                || SUPPORTED_PARAMS.contains(&name.as_str())
+                || FIM_PARAMS.contains(&name.as_str())
             {
                 continue;
             }

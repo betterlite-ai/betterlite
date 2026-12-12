@@ -21,6 +21,7 @@ use betterlite_core::operation::text_completion::{
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::xai_mistral::fim;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
@@ -140,6 +141,12 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
+        let name = &call.deployment.litellm_model;
+        if let Some(model) = name.strip_prefix("text-completion-codestral/") {
+            let prompts = &self.anthropic()?.prompt_factory;
+            let settings = &self.state.config.sections.codestral_credentials;
+            return fim(&call, model, &self.execution.client, prompts, settings).await;
+        }
         chat_bridge(self, &call, mode).await
     }
 }

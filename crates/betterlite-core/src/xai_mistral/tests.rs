@@ -251,28 +251,9 @@ fn native_file_batch_and_model_plans() {
 }
 
 use betterlite_http_fixture::{reply::reply, server::serve};
-use betterlite_openai::codestral_call::log::{PreCall, StreamPostCall};
-use betterlite_openai::codestral_call::plan::Mode;
-use betterlite_openai::codestral_records::options::CodestralSettings;
-use betterlite_openai::codestral_records::reply::{PostCall, PostCallLogger};
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_prompts::factory::hub::{Hub, builtin_entries};
 use std::sync::Mutex;
-
-struct History;
-impl PostCallLogger for History {
-    fn post_call(&mut self, call: PostCall<'_>) {
-        assert_eq!(call.api_key, "configured-key");
-        assert!(call.original_response.contains("cmpl-fixed"));
-    }
-}
-impl CallLogger for History {
-    fn pre_call(&mut self, call: PreCall<'_>) {
-        assert!(call.api_base.ends_with("/fill"));
-        assert!(!call.body.contains_key("api_base"));
-        assert_eq!(call.body.get("suffix").unwrap(), "after");
-    }
-    fn stream_post_call(&mut self, _call: StreamPostCall<'_>) {}
-}
 
 #[tokio::test]
 async fn fim_sends_the_resolved_target_and_suffix() {
@@ -285,46 +266,45 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     )
     .unwrap();
     let url = format!("http://{}/fill", server.address);
-    let params =
-        serde_json::from_str(&format!(r#"{{"api_base":"{url}","suffix":"after"}}"#)).unwrap();
-    let settings = Settings {
-        fim_key: Some(SecretString::from("configured-key")),
-        ..Settings::default()
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.api_base = url;
+    let input=CompletionRequest::parse(br#"{"model":"fim","prompt":"before","suffix":"after","seed":84,"max_completion_tokens":23}"#).unwrap();
+    let call = TextCompletionCallInput {
+        deployment: target,
+        request: &input,
     };
     let prompts = PromptFactory {
         cache: Mutex::new(builtin_entries()),
         hub: Hub::Unreachable,
     };
-    let messages: Vec<_> = serde_json::from_str(r#"[{"role":"user","content":"before"}]"#).unwrap();
-    let request = CodestralRequest {
-        api_key: None,
-        headers: &Headers::new(),
-        model: "codestral-latest",
-        messages: &messages,
-        api_base: None,
-        custom_prompts: &BTreeMap::new(),
-        optional_params: &params,
-        settings: &CodestralSettings::default(),
-        mode: Mode::Async,
-        timeout: Duration::from_secs(8),
-    };
-    let completion = fim(
-        &CodestralCall { client },
-        &request,
+    let answer = fim(
+        &call,
+        "codestral-latest",
+        &client,
         &prompts,
-        &settings,
-        Box::new(History),
+        &Settings::default(),
     )
     .await
+    .unwrap()
+    .buffered()
     .unwrap();
-    let Completion::Reply(result) = completion else {
-        panic!("expected a buffered reply")
-    };
+    let result = answer.response;
     assert_eq!(result.choices.first().unwrap().text.as_deref(), Some("hi"));
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /fill "));
     assert!(sent.head.contains("Bearer configured-key"));
-    assert!(sent.body.contains("after"));
+    let body: Object = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body.get("suffix").unwrap(), "after");
+    assert_eq!(body.get("random_seed").unwrap(), 84_i64);
+    assert_eq!(body.get("max_tokens").unwrap(), 23_i64);
+    assert_eq!(body.get("model").unwrap(), "codestral-latest");
+    assert!(
+        body.get("prompt")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("before")
+    );
 }
 
 #[tokio::test]
@@ -355,5 +335,76 @@ async fn dispatch_reads_the_requested_native_resource() {
         let sent = server.finish().unwrap();
         assert!(sent.line.starts_with("GET /v1/files/f "));
         assert!(sent.head.contains("Bearer configured-key"));
+    }
+}
+
+#[tokio::test]
+async fn fim_stream_skips_non_records_and_keeps_delta() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let event = r#"data: {"id":"fixed","model":"codestral","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
+    let wire = format!(": ping\n\n{event}\n\ndata: [DONE]\n\n");
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &wire),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.api_base = format!("http://{}/fill", server.address);
+    let input =
+        CompletionRequest::parse(br#"{"prompt":"before","stream":true,"suffix":"after"}"#).unwrap();
+    let call = TextCompletionCallInput {
+        deployment: target,
+        request: &input,
+    };
+    let prompts = PromptFactory {
+        cache: Mutex::new(builtin_entries()),
+        hub: Hub::Unreachable,
+    };
+    let reply = fim(&call, "codestral", &client, &prompts, &Settings::default())
+        .await
+        .unwrap()
+        .streamed()
+        .unwrap();
+    let chunks: Vec<_> = reply.body.try_collect().await.unwrap();
+    assert_eq!(chunks.len(), 1);
+    let text = serde_json::to_string(&chunks).unwrap();
+    assert!(text.contains(r#""content":"hi""#));
+    assert!(text.contains(r#""finish_reason":"stop""#));
+    let sent = server.finish().unwrap();
+    let body: Object = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body.get("stream").unwrap(), true);
+    assert_eq!(body.get("suffix").unwrap(), "after");
+}
+
+#[tokio::test]
+async fn fim_returns_native_status() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let input = CompletionRequest::parse(br#"{"prompt":"before"}"#).unwrap();
+    let prompts = PromptFactory {
+        cache: Mutex::new(builtin_entries()),
+        hub: Hub::Unreachable,
+    };
+    for (status, line) in [
+        (400_u16, "400 Bad Request"),
+        (401, "401 Unauthorized"),
+        (429, "429 Too Many Requests"),
+    ] {
+        let server = serve(reply(line, &[], "provider failure"), Duration::ZERO).unwrap();
+        let mut target = deployment("id", Duration::from_secs(8));
+        target.api_base = format!("http://{}/fill", server.address);
+        let call = TextCompletionCallInput {
+            deployment: target,
+            request: &input,
+        };
+        let Err(error) = fim(&call, "codestral", &client, &prompts, &Settings::default()).await
+        else {
+            panic!("expected a rejection")
+        };
+        assert_eq!(error.status, status);
+        assert!(error.error_type.is_none());
+        assert!(error.param.is_none());
+        server.finish().unwrap();
     }
 }

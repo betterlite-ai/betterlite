@@ -70,7 +70,7 @@ fn unavailable() -> OperationError {
         provider: XaiMistral::NAME.to_owned(),
     }
 }
-fn failed(error: impl Display) -> OperationError {
+fn failed<E: Display>(error: E) -> OperationError {
     let source = serde_json::Error::io(io::Error::other(error.to_string()));
     OperationError::Encode { source }
 }

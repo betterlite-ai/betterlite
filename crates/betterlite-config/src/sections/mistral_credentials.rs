@@ -9,19 +9,10 @@ use crate::sections::{Section, resource_sdk_settings};
 #[serde(transparent)]
 pub struct Raw(resource_sdk_settings::Raw);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub api_base: String,
     pub api_key: Option<SecretString>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            api_base: "https://api.mistral.ai/v1".to_owned(),
-            api_key: None,
-        }
-    }
 }
 
 impl Settings {
@@ -47,7 +38,7 @@ impl Section for Raw {
             api_base: global
                 .api_base
                 .or(env.api_base)
-                .unwrap_or_else(|| Settings::default().api_base),
+                .unwrap_or_else(|| "https://api.mistral.ai/v1".to_owned()),
             api_key: global.api_key.or(env.api_key),
         })
     }
