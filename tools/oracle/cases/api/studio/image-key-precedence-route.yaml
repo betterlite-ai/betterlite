@@ -40,6 +40,8 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: [x-litellm-model-id]
       upstream_headers: [x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /created, why: each side stamps the completion from its own clock}
   - name: image-generation-takes-its-own-key
     request:
       method: POST
@@ -54,6 +56,9 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: [x-goog-api-key, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
   # GOOGLE_API_KEY is in the environment and authenticates chat, yet image generation reads its own key alone.
   - name: the-google-key-does-not-authenticate-image-generation
     request:

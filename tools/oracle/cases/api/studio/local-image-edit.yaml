@@ -1,23 +1,58 @@
-kind: helper
+kind: http_scenario
 name: studio-local-image-edit
-call:
-  b035:
-    op: image_edit
-    environment: {gemini_api_key: studio-key}
-    model: gemini-2.5-flash-image
-    prompt: add a hat
-    image: "89504e470d0a1a0a"
-calls:
-  - b035:
-      op: image_edit
-      environment: {gemini_api_key: studio-key}
-      model: gemini-2.5-flash-image
-      prompt: brighten the sky
-      image: "ffd8ffe000104a4649460001"
-  - b035:
-      op: image_edit
-      environment: {gemini_api_key: studio-key}
-      model: gemini-2.5-flash-image
-      image: "89504e470d0a1a0a"
+config: |-
+  model_list:
+    - model_name: studio-edit
+      litellm_params:
+        model: gemini/gemini-2.5-flash-image
+        api_base: "{{upstream}}"
+        api_key: image-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
 env: {}
-compare: {ignore: []}
+steps:
+  - name: the-multipart-image-becomes-inline-data
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-edit}
+          - {name: prompt, text: add a hat}
+          - {name: image, filename: a.gif, content_type: image/gif, text: GIF89a-pixels}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - content:
+                parts:
+                  - inlineData: {mimeType: image/gif, data: aGk=}
+          usageMetadata: {promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: a-form-without-an-image-reaches-the-models-validation
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-edit}
+          - {name: prompt, text: add a hat}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: each proxy words the missing positional argument its own way}

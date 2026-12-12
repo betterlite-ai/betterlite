@@ -1,9 +1,9 @@
 task: B035
 deviations:
   - what: >-
-      A Gemini image generation call authenticates with the call's or the deployment's key only; the
-      ambient GEMINI_API_KEY fallback is not read, so a proxy booted with GEMINI_API_KEY alone answers
-      "GEMINI_API_KEY is not set" until the deployment or the request carries a key.
+      A Gemini image generation or edit call authenticates with the call's or the deployment's key
+      only; the ambient GEMINI_API_KEY fallback is not read, so a proxy booted with GEMINI_API_KEY
+      alone answers "GEMINI_API_KEY is not set" until the deployment or the request carries a key.
     why: >-
       GoogleImageGenConfig reads the call's key and then GEMINI_API_KEY from the environment, while the
       startup settings betterlite injects hold one environment key resolved as GOOGLE_API_KEY and then
@@ -19,10 +19,11 @@ deviations:
       message lives in that leaf, which is outside this task's scope, and the route only maps its status.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/audio_transcription/transformation.py#L85-L90
   - what: >-
-      A rejected Studio image or transcription call answers the provider's own response text as the
-      error message; LiteLLM's message also carries the "litellm.<Class>: <Provider>Exception - "
-      prefix that its exception mapping adds while it re-raises the error as an OpenAI-shaped
-      exception. The status and code are the mapped ones on both routes.
+      A rejected Studio image generation, image edit or transcription call answers the provider's own
+      response text as the error message; LiteLLM's message also carries the
+      "litellm.<Class>: <Provider>Exception - " prefix that its exception mapping adds while it
+      re-raises the error as an OpenAI-shaped exception. The status and code are the mapped ones on
+      both routes.
     why: >-
       The mounted routes read the status and code from the mapped exception and use the provider's
       text as the message; reproducing LiteLLM's per-class message prefixes would copy the exception
