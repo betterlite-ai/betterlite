@@ -505,6 +505,31 @@ async fn insert_reports_missing_or_rejected_values() {
     assert_eq!(*effects.generate_calls.lock().unwrap(), 0);
 }
 
+#[tokio::test]
+async fn insert_preserves_the_typed_creation_error_as_its_source() {
+    let effects = TestRun {
+        fail_generation: true,
+        ..TestRun::default()
+    };
+    let identity = openid(None, &[]);
+    let failure = support::insert(
+        &effects,
+        SsoUserIdentity::Plain(&identity),
+        Some(&values(Some("internal_user_viewer"), None)),
+        &Settings::default(),
+    )
+    .await
+    .expect_err("the injected user generation failure");
+
+    assert!(matches!(
+        &failure.error,
+        super::super::insert::SsoInsertError::Create(
+            crate::user_management::error::CreateError::Effect(TestFailure)
+        )
+    ));
+    assert!(std::error::Error::source(&failure.error).is_some());
+}
+
 #[test]
 fn apply_prefers_valid_sso_role_and_db_models() {
     let mut user = row("db-user");

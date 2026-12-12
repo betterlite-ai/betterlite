@@ -13,6 +13,7 @@ use betterlite_server_base::key_fields::values::Amount;
 use crate::key_create_caller::CreateCaller;
 use crate::proxy_request_contracts::user::NewUserRequest;
 use crate::scim_access_reconciliation::membership::proxy_admin;
+use crate::user_management::error::CreateError;
 use crate::user_management::fields::Fields;
 use crate::user_management::{CreateEffects, CreateRun, CreateSettings, new_user};
 
@@ -38,13 +39,13 @@ pub struct SsoInsertOutcome {
 }
 
 #[derive(Debug)]
-pub struct SsoInsertFailure {
-    pub error: SsoInsertError,
+pub struct SsoInsertFailure<Effect> {
+    pub error: SsoInsertError<Effect>,
     pub values: Option<SsoUserDefinedValues>,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum SsoInsertError {
+pub enum SsoInsertError<Effect> {
     #[error("result_openid is None")]
     MissingIdentity,
     #[error("user_defined_values is None")]
@@ -59,8 +60,8 @@ pub enum SsoInsertError {
     Caller(#[source] serde_json::Error),
     #[error("the created user could not be read")]
     Decode(#[source] serde_json::Error),
-    #[error("user creation failed: {message}")]
-    Create { message: String },
+    #[error("user creation failed: {0}")]
+    Create(#[source] CreateError<Effect>),
 }
 
 // insert_sso_user: the defaults overlay and role fallback happen here, then B056 creates the user without an API key.
@@ -69,7 +70,7 @@ pub async fn insert_sso_user<Effects>(
     identity: SsoUserIdentity<'_>,
     values: Option<&SsoUserDefinedValues>,
     settings: &Settings,
-) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>>
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure<Effects::Error>>>
 where
     Effects: CreateEffects,
 {
@@ -112,10 +113,13 @@ where
     }
 }
 
-fn created_outcome(
+fn created_outcome<Effect>(
     fields: &Fields,
     values: SsoUserDefinedValues,
-) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>> {
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure<Effect>>>
+where
+    Effect: std::error::Error + Send + Sync + 'static,
+{
     match created_user(fields) {
         Ok(user) => Ok(SsoInsertOutcome {
             user: Some(user),
@@ -132,7 +136,7 @@ async fn run_new_user<Effects>(
     run: &CreateRun<'_, Effects>,
     request: &NewUserRequest,
     defaults: Option<&DefaultUserParams>,
-) -> Result<Fields, SsoInsertError>
+) -> Result<Fields, SsoInsertError<Effects::Error>>
 where
     Effects: CreateEffects,
 {
@@ -157,9 +161,7 @@ where
     };
     new_user(&rebuilt, request)
         .await
-        .map_err(|error| SsoInsertError::Create {
-            message: error.to_string(),
-        })
+        .map_err(SsoInsertError::Create)
 }
 
 // new_user's request: auto_create_key false, sso_user_id equal to the user id, and the provider as metadata.

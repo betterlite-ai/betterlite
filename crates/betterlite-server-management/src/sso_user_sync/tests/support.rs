@@ -297,6 +297,7 @@ pub(super) struct TestRun {
     pub sent: Mutex<Fields>,
     pub generate_calls: Mutex<u32>,
     pub duplicate: Option<DuplicateField>,
+    pub fail_generation: bool,
 }
 
 #[async_trait]
@@ -312,6 +313,9 @@ impl CreateEffects for TestRun {
     }
 
     async fn generate_user(&self, fields: &Fields) -> Result<Fields, TestFailure> {
+        if self.fail_generation {
+            return Err(TestFailure);
+        }
         let mut calls = self.generate_calls.lock().unwrap();
         *calls = calls.saturating_add(1);
         drop(calls);
@@ -417,7 +421,7 @@ pub(super) async fn insert(
     identity: SsoUserIdentity<'_>,
     values: Option<&SsoUserDefinedValues>,
     settings: &Settings,
-) -> Result<SsoInsertOutcome, Box<SsoInsertFailure>> {
+) -> Result<SsoInsertOutcome, Box<SsoInsertFailure<TestFailure>>> {
     let fixture = Fixture::build();
     insert_sso_user(&fixture.run(harness), identity, values, settings).await
 }
