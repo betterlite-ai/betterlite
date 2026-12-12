@@ -7,6 +7,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::error::{StudioBindingError, UnbuiltOperation};
+use super::headers::header_map;
 use super::image::{
     ImageEditRequest, ImageGenerationRequest, MimeOf, NativeImageCall, StudioImageEdit,
     StudioImageGeneration,
@@ -97,6 +98,27 @@ fn a_generation_call_carries_the_leaf_wire_request() {
             Json::Number(Number::from(2_u32)),
         )])
     );
+}
+
+// The transport map keeps the leaf's text and marks only the credential header sensitive.
+#[test]
+fn the_transport_map_marks_only_the_key_sensitive() {
+    let headers = BTreeMap::from([
+        (
+            String::from("x-goog-api-key"),
+            SecretString::from("studio-key"),
+        ),
+        (
+            String::from("api-revision"),
+            SecretString::from("2026-05-20"),
+        ),
+    ]);
+    let mapped = header_map(&headers).expect("the transport map builds");
+    let key = mapped.get("x-goog-api-key").expect("the key header");
+    assert_eq!(key.to_str().expect("the key text"), "studio-key");
+    assert!(key.is_sensitive());
+    let revision = mapped.get("api-revision").expect("the revision header");
+    assert!(!revision.is_sensitive());
 }
 
 // B087 installs the Gemini file arm and B1067 File Search; until then each names itself as not built.
