@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::auth::auth_errors::raised_exception;
-use crate::auth::failures::stage_failure_response;
+use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::json_error;
@@ -261,8 +261,16 @@ async fn vector_auth(request: Request, next: Next) -> Response {
         Ok(authorized) => next.run(authorized).await,
         Err(denial) => {
             let exception = denial.failure.as_deref().and_then(raised_exception);
-            if denial.response.status() == StatusCode::UNAUTHORIZED
-                || exception.is_some_and(|error| error.error_type == "no_db_connection")
+            let credential = matches!(
+                denial.failure.as_deref(),
+                Some(StageFailure::Authentication(_))
+            );
+            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+            if credential
+                || denial.response.status() == StatusCode::UNAUTHORIZED
+                || exception.is_some_and(|error| {
+                    error.error_type == "no_db_connection" && error.code == "400"
+                })
             {
                 return json_error(
                     StatusCode::UNAUTHORIZED,
