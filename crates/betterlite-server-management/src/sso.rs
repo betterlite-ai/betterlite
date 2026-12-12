@@ -7,6 +7,7 @@ use self::dashboard::{Database, Session};
 use self::settings::Generation;
 use self::storage::Mappings;
 use crate::admin_setup::ProxyAvailability;
+use crate::cli_login_flow::{self, Login, cache::Local};
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::oauth_callback;
 use crate::saml_entrypoints::{
@@ -72,6 +73,7 @@ pub struct Ports<Redis, User, Effects, Enroller> {
 }
 
 struct Exchange {
+    cli: Login,
     login: SsoLoginEntryState,
     saml: SamlEntrypointsState,
     callback: Router,
@@ -98,7 +100,8 @@ pub fn routes(services: &Services) -> Result<Router, ConfigError> {
 
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
-        sso_login_entry::routes(exchange.login)
+        sso_login_entry::routes(exchange.login, exchange.cli.clone())
+            .merge(cli_login_flow::routes(exchange.cli))
             .merge(saml_routes(exchange.saml))
             .merge(exchange.callback)
     })
@@ -136,13 +139,18 @@ where
 {
     #[must_use]
     pub fn services(self, current: watch::Receiver<Arc<Generation>>) -> Services {
+        let local = Local::from_clock(Arc::clone(&self.clock));
         Services(Arc::new(move || {
             let generation = Arc::clone(&current.borrow());
-            self.assemble(&generation)
+            self.assemble(&generation, local.as_ref())
         }))
     }
 
-    fn assemble(&self, generation: &Generation) -> Result<Exchange, ConfigError> {
+    fn assemble(
+        &self,
+        generation: &Generation,
+        local: Option<&Arc<Local>>,
+    ) -> Result<Exchange, ConfigError> {
         let mut environment = generation.environment.snapshot();
         let view = Snapshot::load(&generation.config, &generation.general, &environment)?;
         let config = view.config;
@@ -161,6 +169,7 @@ where
             environment: environment.values,
         };
         Ok(Exchange {
+            cli: Login::load(&login_state, &config, &generation.general, local)?,
             diagnostic: Arc::new(Capture {
                 providers: login_state.settings.providers.clone(),
                 retention: Arc::clone(&self.assertions),
