@@ -77,8 +77,13 @@ pub struct Local {
 }
 
 impl Local {
+    #[must_use]
     pub fn from_clock(clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Option<Arc<Self>> {
-        let read_seconds = move || clock().timestamp().to_f64().unwrap_or(f64::NAN);
+        let read_seconds = move || {
+            clock()
+                .signed_duration_since(DateTime::UNIX_EPOCH)
+                .as_seconds_f64()
+        };
         match Self::new(Arc::new(read_seconds)) {
             Ok(cache) => Some(Arc::new(cache)),
             Err(error) => {

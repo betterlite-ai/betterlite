@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::{COMPLETE, FORM, Fake, ID, login, post, ready};
 use crate::cli_login_flow::cache::{Shared, Store as _};
 use crate::cli_login_flow::error::LoginError;

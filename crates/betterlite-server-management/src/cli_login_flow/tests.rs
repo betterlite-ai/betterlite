@@ -436,3 +436,25 @@ fn quoted_flow() {
     assert_eq!(decoded.poll_secret_hash, "poll");
     assert!(decoded.sso_complete);
 }
+
+#[rstest]
+#[case::missing_code(true)]
+#[case::missing_browser(false)]
+#[tokio::test]
+async fn requires_both_hashes(#[case] remove_code: bool) {
+    let cache = Arc::new(Fake::default());
+    let mut flow = ready();
+    if remove_code {
+        flow.user_code_hash = None;
+    } else {
+        flow.browser_complete_token_hash = None;
+    }
+    *cache.value.lock().unwrap() = Some(serde_json::to_string(&flow).unwrap());
+    error(
+        post(&login(&cache), COMPLETE, FORM).await,
+        StatusCode::BAD_REQUEST,
+        "Invalid verification code",
+    )
+    .await;
+    assert_eq!(cache.writes.load(Ordering::Relaxed), 0);
+}
