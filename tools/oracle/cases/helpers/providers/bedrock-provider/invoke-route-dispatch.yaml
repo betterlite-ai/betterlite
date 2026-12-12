@@ -1,0 +1,7 @@
+kind: helper
+name: bedrock-provider-invoke-route-dispatch
+env: {}
+call: {"bedrock_provider": {"model": "invoke/unknown", "provider": "bedrock", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "converse_like/x/converse_like/y", "provider": "bedrock", "drops": [], "params": {}}}
+compare: {ignore: []}

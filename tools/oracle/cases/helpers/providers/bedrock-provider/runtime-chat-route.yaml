@@ -1,0 +1,7 @@
+kind: helper
+name: bedrock-provider-runtime-chat-route
+env: {}
+call: {"bedrock_provider": {"model": "chat_completions/openai.gpt-oss-20b", "provider": "config", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "openai/openai.gpt-oss-20b", "provider": "config", "drops": [], "params": {}}}
+compare: {ignore: []}
