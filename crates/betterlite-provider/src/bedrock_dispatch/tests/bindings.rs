@@ -105,6 +105,15 @@ fn filtered_params() {
 async fn cross_deployment_execute() {
     let mut inputs = deployment();
     let prepared = prepare(&inputs, false);
+    let other = deployment();
+    let (_, second, _) = other.bedrock().unwrap();
+    let wrong = BedrockChat::Runtime
+        .execute(&second.remote.client, &prepared, &other)
+        .await;
+    assert!(matches!(
+        wrong,
+        Err(OperationError::UnavailableAdapter { .. })
+    ));
     inputs.model_id = Some("two".to_owned());
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let result = BedrockChat::Runtime
@@ -147,6 +156,10 @@ fn stream_response(encoded: &str) -> Vec<u8> {
     "invoke/meta.llama",
     "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
 )]
+#[case::anthropic(
+    "invoke/anthropic.claude-3-sonnet-20240229-v1:0",
+    "AAAA2wAAAEt6CQk5CzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUpvWld4c2J5SjlmUT09In1kBaGf"
+)]
 #[case::openai_sse("openai/test", "")]
 #[case::openai_binary(
     "openai/test",
@@ -181,10 +194,10 @@ async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
 }
 
 #[rstest]
-#[case::platform("claude_platform/claude-sonnet-4-5", "claude-sonnet-4-5")]
-#[case::mantle("mantle/claude-sonnet-4-5", "mantle/claude-sonnet-4-5")]
+#[case::platform("claude_platform/claude-sonnet-4-5")]
+#[case::mantle("mantle/claude-sonnet-4-5")]
 #[tokio::test]
-async fn claude_stream_chunks(#[case] model: &str, #[case] expected_model: &str) {
+async fn claude_stream_chunks(#[case] model: &str) {
     let events = concat!(
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stream\",\"role\":\"assistant\",\"model\":\"claude-3-haiku\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
@@ -192,7 +205,7 @@ async fn claude_stream_chunks(#[case] model: &str, #[case] expected_model: &str)
         "data: {\"type\":\"message_stop\"}\n\n",
     );
     let serving = serve(
-        answer("200 OK", &[("content-type", "text/event-stream")], events),
+        reply("200 OK", &[("content-type", "text/event-stream")], events),
         Duration::ZERO,
     )
     .unwrap();
@@ -214,16 +227,10 @@ async fn claude_stream_chunks(#[case] model: &str, #[case] expected_model: &str)
         panic!("missing frames")
     };
     let text = String::from_utf8(frames.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
-    assert!(
-        text.contains(r#""object":"chat.completion.chunk""#),
-        "{text}"
-    );
+    assert!(text.contains(r#""object":"chat.completion.chunk""#));
     assert!(text.contains(r#""id":"chatcmpl-"#), "{text}");
     assert!(text.contains(r#""created":0"#), "{text}");
-    assert!(
-        text.contains(&format!(r#""model":"{expected_model}""#)),
-        "{text}"
-    );
+    assert!(text.contains(r#""model":"claude-3-haiku""#), "{text}");
     assert!(text.contains(r#""content":"hello""#), "{text}");
     assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
@@ -242,10 +249,10 @@ async fn special_routes() {
     assert!(body.contains_key("messages"));
     inputs.model =
         "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
-    let endpoint = r#""aws_bedrock_runtime_endpoint":"http://127.0.0.1:1""#;
+    let endpoint = r#""qualifier":"live""#;
     let prepared = with_params(&inputs, endpoint, BedrockChat::Runtime, false);
     let (target, _, agent) = signed_call(&inputs, prepared).await;
-    assert!(target.ends_with("/invocations"));
+    assert!(target.ends_with("/invocations?qualifier=live"));
     assert_eq!(
         agent.get("prompt"),
         Some(&ParamValue::Text("hello".to_owned()))

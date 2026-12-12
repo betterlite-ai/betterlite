@@ -62,7 +62,7 @@ pub struct CallPlan {
     pub(super) optional: OptionalParams,
     pub tool_name_mappings: ToolNameMap,
     pub(super) stream: Option<bool>,
-    pub(super) fake_stream: bool,
+    pub fake_stream: bool,
     pub json_mode: Option<bool>,
     pub(super) stream_chunk_size: Option<u64>,
 }
@@ -133,7 +133,7 @@ where
     let headers = transform_headers(call, &prepared);
     let extra_body = pop_extra_body(&mut call.optional_params)?;
     let body = build_body(call, headers.as_ref(), assembly).await?;
-    let data = merge_extra_body(&body.data, extra_body)?;
+    let data = merge_extra_body(body.data, extra_body)?;
     let authenticated = sign_payload(call, &prepared, &target, &data, signer)?;
     let json_mode = body.optional.json_mode;
     Ok(CallPlan {
@@ -150,8 +150,7 @@ where
     })
 }
 
-// llm_http_handler.completion pops extra_body before the provider config transforms and merges it over the dumped body
-// before signing, so the Converse transform never sees it and its keys land at the top level.
+// Extra fields belong on the final body before signing, outside the Converse transform.
 fn pop_extra_body(params: &mut ParamMap) -> Result<Option<ParamMap>, ConverseCallError> {
     match params.shift_remove("extra_body") {
         None | Some(ParamValue::Null) => Ok(None),
@@ -162,18 +161,17 @@ fn pop_extra_body(params: &mut ParamMap) -> Result<Option<ParamMap>, ConverseCal
     }
 }
 
-fn merge_extra_body(data: &str, extra: Option<ParamMap>) -> Result<String, ConverseCallError> {
+fn merge_extra_body(data: String, extra: Option<ParamMap>) -> Result<String, ConverseCallError> {
     let Some(extra) = extra else {
-        return Ok(data.to_owned());
+        return Ok(data);
     };
-    let Json::Object(mut fields) = serde_json::from_str(data)? else {
+    let Json::Object(mut fields) = serde_json::from_str(&data)? else {
         return Err(ConverseCallError::Param {
             field: "extra_body",
         });
     };
     for (name, field) in extra {
-        let field: Json = serde_json::from_value(serde_json::to_value(field)?)?;
-        fields.insert(name, field);
+        fields.insert(name, serde_json::from_value(serde_json::to_value(field)?)?);
     }
     Ok(python_json::dumps(&Json::Object(fields)))
 }

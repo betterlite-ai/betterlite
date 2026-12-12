@@ -17,6 +17,7 @@ use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::gateway::service_failure;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -244,6 +245,10 @@ pub(crate) enum CallError<Route> {
 }
 
 pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
+    if let Some(failure) = service_failure(&error) {
+        let response = Box::new(failure.response());
+        return CallError::Route(ChatError::Provider { response });
+    }
     let route = match error {
         OperationError::Provider { response } => ChatError::Provider { response },
         OperationError::MissingApiKey => ChatError::MissingApiKey,

@@ -2,7 +2,7 @@ mod converse;
 mod environment;
 mod frames;
 use betterlite_bedrock::agentcore_stream::transport::Chunks;
-pub(crate) mod gateway;
+pub mod gateway;
 pub mod legacy;
 mod mapping;
 mod nova;
@@ -103,6 +103,8 @@ pub struct Completion {
     pub model: String,
     pub route: BedrockRoute,
     pub tag: Tag,
+    // ConverseLike keeps the first selection for parameters when the stripped model selects another HTTP adapter.
+    mapping_tag: Tag,
     pub shared_session: CompletionFlag,
     pub explicit_config: CompletionFlag,
     pub headers: BTreeMap<String, String>,
@@ -155,6 +157,7 @@ pub fn compose(
         model: model_name(route, &input.plan),
         route,
         tag,
+        mapping_tag: tag,
         target,
         price_map: input.plan.price_map,
         shared_session: CompletionFlag(

@@ -13,7 +13,6 @@ use crate::transform_retry::TransformRetry;
 use betterlite_bedrock::agentcore_request::prepare::{PrepareRequest, prepare_request};
 use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::credentials::CredentialSource as _;
-use betterlite_bedrock::invoke_primitives::config::Params;
 use betterlite_bedrock::openai_invoke::Surface;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_bedrock::signing::service::{ServiceName, ServiceRequest, sign_service_request};
@@ -64,7 +63,7 @@ pub(super) fn http(
 
 pub(crate) struct Signed {
     pub(crate) request: AwsSignedRequest,
-    pub(crate) fake: Option<bool>,
+    pub(crate) fake: bool,
     pub(crate) json_mode: Option<bool>,
     pub(crate) plan: Option<Box<CallPlan>>,
 }
@@ -79,22 +78,23 @@ pub(super) async fn request(
         .get(inputs.index)
         .ok_or_else(unavailable)?;
     let region_inputs = regions(runtime, settings);
-    let (request, fake) = if inputs.call.tag == Tag::AgentCore {
+    let (request, json_mode) = if inputs.call.tag == Tag::AgentCore {
         (agentcore(inputs, settings, region_inputs).await?, None)
     } else {
         match shared.bedrock_payload(inputs).await? {
-            Payload::Body(body) => (
-                sign(inputs, settings, region_inputs, body).boxed().await?,
-                None,
-            ),
+            Payload::Body(body) => {
+                let mode = body.json_mode;
+                let signed = sign(inputs, settings, region_inputs, body).boxed().await?;
+                (signed, mode)
+            }
             Payload::Signed(signed) => return Ok(signed),
         }
     };
     Ok(Signed {
         request,
         plan: None,
-        fake,
-        json_mode: inputs.call.json_mode,
+        fake: false,
+        json_mode,
     })
 }
 
@@ -163,21 +163,16 @@ pub(super) fn mantle_failure(error: MantleSettingsError) -> OperationError {
 }
 
 pub(super) fn signing(error: SigningError) -> OperationError {
-    // _map_exception_by_status answers with the exception's own status and message, so a missing region or token
-    // stays distinguishable from a missing API key; only an invalid auth field is the caller's 400.
     let status = match &error {
-        SigningError::NoCredentials | SigningError::Credential(_) => Some(401),
-        SigningError::MissingRegion => Some(400),
-        SigningError::Auth(_) => None,
-        SigningError::Endpoint
-        | SigningError::SigV4
-        | SigningError::Join
-        | SigningError::ExecutorClosed => Some(500),
+        SigningError::NoCredentials | SigningError::Credential(_) => 401,
+        SigningError::MissingRegion => 400,
+        SigningError::Auth(_) => return rejected(error),
+        SigningError::Endpoint(_)
+        | SigningError::SigV4(_)
+        | SigningError::Join(_)
+        | SigningError::ExecutorClosed => 500,
     };
-    match status {
-        Some(status) => provider_error(status, &error),
-        None => rejected(error),
-    }
+    provider_error(status, error)
 }
 
 async fn agentcore(
@@ -187,9 +182,11 @@ async fn agentcore(
 ) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let mut options = call.optional.clone();
-    // get_complete_url reads an endpoint the deployment or the request configured, never the process environment.
-    if let Some(endpoint) = call.metadata.get("aws_bedrock_runtime_endpoint") {
-        options.insert("aws_bedrock_runtime_endpoint".to_owned(), endpoint.clone());
+    if let Some(endpoint) = &call.api_base {
+        options.insert(
+            "aws_bedrock_runtime_endpoint".to_owned(),
+            convert(endpoint)?,
+        );
     }
     #[rustfmt::skip]
     let request = PrepareRequest {

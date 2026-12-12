@@ -18,8 +18,6 @@ use betterlite_bedrock::openai_invoke::{
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 
-// The endpoint each selected config builds: the Claude Platform and Mantle bases, the OpenAI invoke surfaces and
-// the default invoke route.
 pub(super) fn destination(
     call: &Completion,
     runtime: &BedrockRuntime,
@@ -70,9 +68,11 @@ fn special_url(
         let mut endpoints = runtime.endpoints.clone();
         endpoints.aws_region_name = regions.environment_region_name.map(str::to_owned);
         return endpoint::complete_url(&request, &runtime.platform.environment, &endpoints)
-            .map_err(|error| match error {
-                PlatformInputError::Signing(source) => signing(source),
-                other => classified(other.status_code(), other),
+            .map_err(|error| {
+                if let PlatformInputError::Signing(source) = error {
+                    return signing(source);
+                }
+                classified(error.status_code(), error)
             });
     }
     let globals = mantle_globals(runtime, regions);

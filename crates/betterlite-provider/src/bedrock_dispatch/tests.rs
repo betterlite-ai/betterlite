@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::gateway::service_failure;
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
@@ -281,19 +282,27 @@ fn bedrock_provider_secret_safe_failure() {
 
 #[test]
 fn signing_failures() {
-    let Err(OperationError::Provider { response }) =
-        auth_failure(AuthError::Signing(SigningError::NoCredentials))
-    else {
-        panic!("missing credentials answer")
-    };
+    let absent = auth_failure(AuthError::Signing(SigningError::NoCredentials));
+    let failure = service_failure(&absent).unwrap();
+    assert_eq!(failure.status, 401);
+    let response = failure.response();
     assert_eq!(response.status, 401);
-    assert!(String::from_utf8_lossy(&response.body).contains("Unable to locate credentials"));
-    let Err(OperationError::Provider { response }) = mantle_failure(MantleSettingsError::Auth {
+    let body = String::from_utf8(response.body).unwrap();
+    assert!(body.contains("authentication_error"));
+    assert!(body.contains(r#""code":401"#));
+    assert!(!body.contains("Unable to locate credentials"));
+    assert!(matches!(
+        failure
+            .cause
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<SigningError>(),
+        Some(SigningError::NoCredentials)
+    ));
+    let region = mantle_failure(MantleSettingsError::Auth {
         source: Box::new(SigningError::MissingRegion),
-    }) else {
-        panic!("missing region answer")
-    };
-    assert_eq!(response.status, 400);
+    });
+    assert_eq!(service_failure(&region).unwrap().status, 400);
     let rejected = mantle_failure(MantleSettingsError::Field { field: "api_base" });
     assert!(matches!(rejected, OperationError::Parameters { .. }));
 }

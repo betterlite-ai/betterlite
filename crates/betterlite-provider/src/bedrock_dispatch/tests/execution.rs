@@ -292,5 +292,8 @@ fn same_group_deployments() {
     let ids = [one.clone(), two, "manual".to_owned()];
     assert_eq!(identity(&ids, Some(one.as_str())), Some(0));
     assert_eq!(identity(&ids, Some("manual")), Some(2));
+    let mut reordered = ids.clone();
+    reordered.swap(0, 1);
+    assert_eq!(identity(&reordered, Some(&one)), Some(1));
     assert_eq!(identity(&ids, Some("missing")), None);
 }

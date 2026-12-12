@@ -1,6 +1,9 @@
 task: B028
 deviations:
-  - what: A generated Bedrock deployment ID hashes the model id and the fourteen named AWS settings, where LiteLLM hashes the model group and every litellm_param.
-    why: The ID is an internal lookup identity, so it hashes only stable configured parameters; the public model ID stays the one the config declares. Hashing the request-side params, as LiteLLM does, would make the value depend on JSON key order and number spelling, which docs/compatibility.md keeps out of parity.
+  - what: A generated Bedrock deployment ID hashes the model id and the fourteen AWS settings in a fixed order, where LiteLLM hashes the model group and every litellm_param.
+    why: The gateway uses the generated ID both for credential lookup and for the model ID header. It must distinguish AWS accounts across reloads while preserving explicit IDs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8798
+  - what: The gateway rejects a request-supplied aws_bedrock_runtime_endpoint. AgentCore takes the deployment api_base as its explicit endpoint override.
+    why: A request URL could otherwise redirect a signed call and its credentials to a caller-controlled host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/agentcore/transformation.py#L90-L101
 kept_bugs: []

@@ -70,36 +70,24 @@ impl FrameSource<TextCompletionFailure> for ChatChunks {
         };
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
-        let position = parsed.iter().position(|event| error_event(event));
-        let (body, error) = match position {
-            Some(index) => (&parsed[..index], Some(&parsed[index])),
-            None => (parsed.as_slice(), None),
-        };
-        let mut chunks = decoded(self.usage, body, &self.model)?;
-        if let Some(event) = error {
-            chunks.push(
-                serde_json::from_slice(event)
-                    .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?,
-            );
-            ended = true;
+        for event in parsed {
+            if error_event(&event) {
+                pending.push_back(
+                    serde_json::from_slice(&event)
+                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?,
+                );
+                ended = true;
+                break;
+            }
+            match self.usage {
+                ChunkUsage::Chat(usage) => pending.extend(
+                    decode_chat_events(&[event], &self.model, usage)
+                        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?,
+                ),
+                ChunkUsage::Anthropic => pending.push_back(chunk_frame(&event, &self.model)?),
+            }
         }
-        pending.extend(chunks);
         Ok(ended)
-    }
-}
-
-fn decoded(
-    usage: ChunkUsage,
-    events: &[Vec<u8>],
-    model: &str,
-) -> Result<Vec<Json>, TextCompletionFailure> {
-    match usage {
-        ChunkUsage::Chat(with_usage) => decode_chat_events(events, model, with_usage)
-            .map_err(|error| TextCompletionFailure::internal(&error.to_string())),
-        ChunkUsage::Anthropic => events
-            .iter()
-            .map(|event| chunk_frame(event, model))
-            .collect(),
     }
 }
 

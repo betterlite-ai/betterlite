@@ -8,6 +8,7 @@ use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
 use std::collections::BTreeMap;
@@ -35,35 +36,42 @@ pub(super) fn parameters(
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
-    // aws_bedrock_runtime_endpoint is a signing parameter, not a body field; only AgentCore reads it, from litellm_params.
-    let mut metadata = ParamMap::new();
-    if let Some(endpoint) = optional.get("aws_bedrock_runtime_endpoint") {
-        metadata.insert("aws_bedrock_runtime_endpoint".to_owned(), endpoint.clone());
-    }
     let headers = merged_headers(&mut optional)?;
-    let prompts = match optional.shift_remove("custom_prompt_dict") {
-        None | Some(ParamValue::Null) => ParamMap::new(),
-        Some(value) => convert(value)?,
-    };
-    #[rustfmt::skip]
-    optional.retain(|name, value| {
-        !matches!(value, ParamValue::Null)
-            && !matches!(name.as_str(), "allowed_openai_params" | "additional_drop_params" | "drop_params" | "aws_bedrock_client")
-            && !AUTHENTICATION_PARAMS.contains(&name.as_str()) && !plan.additional_drop_params.contains(name)
-    });
-    if stream {
-        optional.insert("stream".to_owned(), ParamValue::Bool(true));
-    }
+    let prompts = optional
+        .shift_remove("custom_prompt_dict")
+        .map(convert)
+        .transpose()?
+        .flatten()
+        .unwrap_or_default();
+    filter(&mut optional, &plan, stream);
     Ok(Call {
         plan,
         headers,
         prompts,
         api_key: deployment.api_key.clone(),
         optional,
-        metadata,
+        metadata: ParamMap::new(),
         stream,
         provider,
     })
+}
+
+fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, stream: bool) {
+    optional.retain(|name, value| {
+        !matches!(value, ParamValue::Null)
+            && !matches!(
+                name.as_str(),
+                "allowed_openai_params"
+                    | "additional_drop_params"
+                    | "drop_params"
+                    | "aws_bedrock_client"
+            )
+            && !AUTHENTICATION_PARAMS.contains(&name.as_str())
+            && !plan.additional_drop_params.contains(name)
+    });
+    if stream {
+        optional.insert("stream".to_owned(), ParamValue::Bool(true));
+    }
 }
 
 pub(super) fn configure(
@@ -91,6 +99,16 @@ pub(super) fn configure(
 }
 
 fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, OperationError> {
+    if !matches!(
+        optional.get("aws_bedrock_runtime_endpoint"),
+        None | Some(ParamValue::Null)
+    ) {
+        return Err(OperationError::Parameters {
+            source: ParameterError::ReservedParameter {
+                name: "aws_bedrock_runtime_endpoint".to_owned(),
+            },
+        });
+    }
     let mut headers = BTreeMap::new();
     for key in ["headers", "extra_headers"] {
         if let Some(value) = optional.shift_remove(key) {

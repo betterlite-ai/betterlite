@@ -1,4 +1,7 @@
-use super::{DONE, Failure, encode, relay};
+use super::{
+    DONE, InputError, encode,
+    failure::{Failure, relay},
+};
 use crate::bedrock_dispatch::runtime::Sources;
 use betterlite_bedrock::{
     agentcore_response::reply::decode_agentcore_reply,
@@ -21,7 +24,7 @@ pub(super) fn stream(head: StreamHead, model: String, sources: Sources, limit: u
                     if data.len().saturating_add(part.len())>limit{return ready(Err(HttpError::TooLarge{limit}));}
                     data.extend(part);
                     ready(Ok(data))
-                }).await{Ok(data)=>data,Err(error)=>{yield Err(Failure::Transport(error));return;}};
+                }).await{Ok(data)=>data,Err(error)=>{yield Err(Failure::Input(InputError::Read(error)));return;}};
                 let answer=match decode_agentcore_reply(&data,Some("application/json")).map_err(AgentCoreStreamError::Reply){Ok(answer)=>answer,Err(error)=>{yield Err(Failure::Agent(error));return;}};
                 AgentCoreStream::ready(&model,Arc::new(sources),&answer.content)
             }else{

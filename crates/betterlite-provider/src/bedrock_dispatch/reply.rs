@@ -1,4 +1,8 @@
-use super::{converse, gateway::malformed, transform::Inputs};
+use super::{
+    converse,
+    gateway::{Carried, malformed},
+    transform::Inputs,
+};
 use crate::{
     anthropic_dispatch::gateway::{logging, reply::AnthropicReply, runtime::AnthropicRuntime},
     operation::OperationError,
@@ -8,7 +12,6 @@ use betterlite_anthropic::response::{self, ResponseRequest, wire::ResponseEnvelo
 use betterlite_bedrock::{
     agentcore_response::transform::{RawResponse, transform_agentcore_response},
     agentcore_stream::adapter::header_pairs,
-    converse_call::prepare::CallPlan,
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
     qwen_deepseek::{
         QwenProjection,
@@ -34,7 +37,9 @@ use std::time::UNIX_EPOCH;
 type Fields = IndexMap<String, Json>;
 
 #[rustfmt::skip]
-pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,plan:Option<&CallPlan>,json_mode:Option<bool>)->Result<Vec<u8>,OperationError>{
+pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,carried:&Carried)->Result<Vec<u8>,OperationError>{
+    let plan=carried.plan.as_deref();
+    let json_mode=carried.json_mode;
     let sources=input.runtime.sources;
     let clock=sources.clock;
     let id=format!("chatcmpl-{}",(clock.next_id)());

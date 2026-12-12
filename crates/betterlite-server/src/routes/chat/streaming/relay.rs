@@ -64,10 +64,10 @@ impl FrameSource<io::Error> for RelaySource {
                 break;
             }
             if error_event(&event) {
-                let mut frame = b"data: ".to_vec();
-                frame.extend_from_slice(&event);
-                frame.extend_from_slice(b"\n\n");
-                pending.push_back(Bytes::from(frame));
+                let mut failure = b"data: ".to_vec();
+                failure.extend_from_slice(&event);
+                failure.extend_from_slice(b"\n\n");
+                pending.push_back(Bytes::from(failure));
                 ended = true;
                 break;
             }

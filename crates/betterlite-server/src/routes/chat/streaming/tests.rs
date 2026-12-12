@@ -574,7 +574,11 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .expect("the chat request");
-    let failure = "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"None\",\"param\":\"None\",\"code\":\"429\"}}\n\n";
+    let failure = concat!(
+        "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
+        "data: [DONE]\n\n"
+    );
     let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(failure.as_bytes().to_vec())];
     let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
         .collect()
@@ -587,7 +591,8 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
         written.contains(r#""message":"upstream failed""#),
         "{written}"
     );
-    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(written.contains(r#""code":429"#), "{written}");
+    assert!(written.contains(r#""reasoning_content":"why""#));
     assert!(!written.contains("[DONE]"), "{written}");
 }
 

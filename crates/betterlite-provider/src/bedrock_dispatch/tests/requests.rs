@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::super::gateway::service_failure;
 use super::super::runtime;
 use super::super::{BedrockChat, BedrockChatPrepared};
 use super::catalog;
@@ -9,6 +10,7 @@ use crate::prepared::{PreparedRequest, deployment::Deployment};
 use crate::provider::Adapter as _;
 use betterlite_anthropic::stream_state::state;
 use betterlite_bedrock::agentcore_stream;
+use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceError};
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
@@ -24,8 +26,9 @@ pub(super) fn with_params(
     provider: BedrockChat,
     stream: bool,
 ) -> PreparedRequest {
-    let source =
-        format!(r#"{{"model":"alias","messages":[{{"role":"user","content":"hello"}}],{fields}}}"#);
+    let source = format!(
+        r#"{{"model":"client","messages":[{{"role":"user","content":"hello"}}],{fields}}}"#
+    );
     let mut request = ChatRequest::parse(source.as_bytes()).unwrap();
     request.passthrough.insert(
         "extra_headers".to_owned(),
@@ -219,15 +222,21 @@ async fn missing_workspace() {
     let result = BedrockChat::Runtime
         .execute(&runtime.remote.client, &prepare(&inputs, false), &inputs)
         .await;
-    let Err(OperationError::Provider { response }) = result else {
+    let Err(error) = result else {
         panic!("missing workspace answer")
     };
-    assert_eq!(response.status, 401);
-    let body = String::from_utf8_lossy(&response.body);
-    assert!(
-        body.contains("Missing workspace ID for Claude Platform on AWS"),
-        "{body}"
-    );
+    let failure = service_failure(&error).unwrap();
+    assert_eq!(failure.status, 401);
+    assert!(matches!(
+        failure
+            .cause
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<ChatValidationError>(),
+        Some(ChatValidationError::Workspace(
+            WorkspaceError::Missing { .. }
+        ))
+    ));
 }
 #[tokio::test]
 async fn nova_body() {
@@ -349,13 +358,14 @@ async fn claude_stop_alias(#[case] model: &str) {
 #[rstest]
 #[case::converse("converse/test")]
 #[case::invoke("invoke/meta.llama")]
+#[case::runtime("chat_completions/test")]
 #[tokio::test]
 async fn extra_body_merged(#[case] model: &str) {
     let mut inputs = deployment();
     inputs.model = model.to_owned();
     let prepared = with_params(
         &inputs,
-        r#""extra_body":{"custom_field":"kept"}"#,
+        r#""extra_body":{"custom_field":"kept","dropped":1,"nested":{"a":1,"b":2}},"additional_drop_params":["dropped","extra_body.nested.a"]"#,
         BedrockChat::Runtime,
         false,
     );
@@ -365,6 +375,11 @@ async fn extra_body_merged(#[case] model: &str) {
         Some(&ParamValue::Text("kept".to_owned()))
     );
     assert!(!body.contains_key("extra_body"));
+    assert!(!body.contains_key("dropped"));
+    assert_eq!(
+        body.get("nested"),
+        Some(&serde_json::from_str(r#"{"b":2}"#).unwrap())
+    );
 }
 
 #[tokio::test]
@@ -391,10 +406,10 @@ async fn nova_params() {
         BedrockChat::Nova,
         false,
     );
-    let PreparedRequest::Chat(chat) = prepared else {
+    let PreparedRequest::Chat(outbound) = prepared else {
         panic!("missing Nova request")
     };
-    let body: ParamMap = serde_json::from_slice(&chat.http.body).unwrap();
+    let body: ParamMap = serde_json::from_slice(&outbound.http.body).unwrap();
     assert_eq!(
         body.get("max_tokens"),
         Some(&ParamValue::Number(serde_json::Number::from(4_u32)))
@@ -428,7 +443,7 @@ async fn agentcore_params() {
 }
 
 #[tokio::test]
-async fn agentcore_ignores_the_environment_endpoint() {
+async fn agentcore_endpoint() {
     let mut inputs = deployment();
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model =
@@ -440,9 +455,50 @@ async fn agentcore_ignores_the_environment_endpoint() {
         .unwrap()
         .endpoints
         .aws_bedrock_runtime_endpoint = Some("http://169.254.169.254".to_owned());
-    let endpoint = r#""aws_bedrock_runtime_endpoint":"http://127.0.0.1:1""#;
-    let prepared = with_params(&inputs, endpoint, BedrockChat::Runtime, false);
+    inputs.api_base.clear();
+    let prepared = with_params(
+        &inputs,
+        r#""qualifier":"release""#,
+        BedrockChat::Runtime,
+        false,
+    );
     let (url, _, _) = signed_call(&inputs, prepared).await;
-    assert!(url.starts_with("http://127.0.0.1:1/"), "{url}");
-    assert!(!url.contains("169.254.169.254"));
+    assert!(
+        url.starts_with("https://bedrock-agentcore.us-east-1.amazonaws.com/"),
+        "{url}"
+    );
+    assert!(url.ends_with("/invocations?qualifier=release"));
+}
+
+#[test]
+fn agentcore_rejects_request_urls() {
+    let mut inputs = deployment();
+    inputs.model =
+        "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test".to_owned();
+    let request = ChatRequest::parse(
+        br#"{"messages":[],"aws_bedrock_runtime_endpoint":"http://untrusted.invalid"}"#,
+    )
+    .unwrap();
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        request,
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    }));
+    let error = BedrockChat::Runtime
+        .prepare(&operation, &inputs, &catalog())
+        .unwrap_err();
+    assert!(format!("{error}").contains("aws_bedrock_runtime_endpoint"));
+}
+
+#[tokio::test]
+async fn stripped_runtime_route() {
+    let mut inputs = deployment();
+    inputs.model = "converse_like/chat_completions/openai.gpt-oss-20b".to_owned();
+    let prepared = with_params(&inputs, r#""top_k":3"#, BedrockChat::Runtime, false);
+    let (url, _, body) = signed_call(&inputs, prepared).await;
+    assert!(url.ends_with("/openai/v1/chat/completions"), "{url}");
+    assert_eq!(
+        body.get("model"),
+        Some(&ParamValue::Text("openai.gpt-oss-20b".to_owned()))
+    );
 }

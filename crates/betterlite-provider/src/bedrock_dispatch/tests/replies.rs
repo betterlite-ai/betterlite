@@ -40,10 +40,13 @@ async fn buffered_native(#[case] model: &str, #[case] body: &str, #[case] expect
     inputs.model = model.to_owned();
     inputs.api_base = format!("http://{}", serving.address);
     inputs.api_key = Some(SecretString::from("trusted"));
-    // AgentCore reads the runtime endpoint from the request's own litellm parameters, never the process environment.
-    let endpoint = format!(r#""aws_bedrock_runtime_endpoint":"{}""#, inputs.api_base);
     let prepared = if inputs.model.starts_with("agentcore/") {
-        with_params(&inputs, &endpoint, BedrockChat::Runtime, false)
+        with_params(
+            &inputs,
+            r#""qualifier":"live""#,
+            BedrockChat::Runtime,
+            false,
+        )
     } else {
         prepare(&inputs, false)
     };
@@ -165,18 +168,18 @@ async fn fake_stream() {
 }
 
 #[rstest]
-#[case::invalid("private-value", 500, "invalid_request_error", "invalid stream JSON")]
+#[case::invalid("private-value", 500, "internal_server_error", "invalid stream JSON")]
 #[case::provider(
     r#"{"error":{"message":"private-value","code":429}}"#,
     429,
     "rate_limit_error",
-    "private-value"
+    "Bedrock stream failed"
 )]
 #[case::auth(
     r#"{"error":{"message":"private-value","code":401}}"#,
     401,
     "authentication_error",
-    "private-value"
+    "Bedrock stream failed"
 )]
 #[tokio::test]
 async fn stream_failure(
@@ -204,6 +207,7 @@ async fn stream_failure(
     );
     assert!(text.contains(&format!(r#""type":"{kind}""#)), "{text}");
     assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
     assert!(output.next().await.is_none());
 }
@@ -257,11 +261,8 @@ async fn agent_sse(#[case] media: &str, #[case] body: &str) {
     // the Converse config's Ai21 fake-stream heuristic must not reach an AgentCore ARN that contains ai21
     inputs.model =
         "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/ai21-test".to_owned();
-    let endpoint = format!(
-        r#""aws_bedrock_runtime_endpoint":"http://{}""#,
-        serving.address
-    );
-    let prepared = with_params(&inputs, &endpoint, BedrockChat::Runtime, true);
+    inputs.api_base = format!("http://{}", serving.address);
+    let prepared = with_params(&inputs, r#""qualifier":"live""#, BedrockChat::Runtime, true);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let adapter = BedrockChat::Runtime;
     let upstream = adapter
@@ -371,7 +372,7 @@ async fn converse_json_mode() {
         panic!("missing reply")
     };
     let reply = String::from_utf8(bytes).unwrap();
-    assert!(!reply.contains(r#""tool_calls""#), "{reply}");
+    assert!(!reply.contains("json_tool_call"), "{reply}");
     assert!(reply.contains("Paris"), "{reply}");
 }
 
@@ -396,4 +397,36 @@ async fn malformed_reply() {
         format!("{:?}", wrapped.get_ref().unwrap()),
         "Invalid Bedrock data"
     );
+}
+
+#[tokio::test]
+async fn invoke_json_mode() {
+    let body = r#"{"type":"message","id":"msg_a","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"tool1","name":"json_tool_call","input":{"city":"Paris"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"output_tokens":3}}"#;
+    let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "invoke/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = with_params(
+        &inputs,
+        r#""response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}"#,
+        adapter,
+        false,
+    );
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    let request = serving.finish().unwrap();
+    assert!(request.body.contains("json_tool_call"));
+    assert!(!request.body.contains("json_mode"));
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing reply")
+    };
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("Paris"), "{text}");
+    assert!(!text.contains("json_tool_call"), "{text}");
 }

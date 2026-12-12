@@ -30,12 +30,12 @@ pub struct OpenedStream<'deps> {
     pub chunks: ChunkStream<'deps>,
     pub headers: HeaderMap,
 }
-impl<'deps> OpenedStream<'deps> {
+impl OpenedStream<'_> {
     // The tool names the request sanitized: the response decoder reverses them.
     #[must_use]
     pub fn with_mappings(mut self, mappings: IndexMap<String, String>) -> Self {
         if let ChunkStream::Framed(stream) = &mut self.chunks {
-            stream.decoder.adopt_mappings(mappings);
+            stream.decoder.base.mappings = mappings;
         }
         self
     }

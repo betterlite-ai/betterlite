@@ -9,11 +9,12 @@ use crate::prepared::body::{
     chat_request_fields, convert, drop_nested_paths, listed_parameters, parameter_policy,
 };
 use betterlite_anthropic::anthropic_capability_catalog::{CatalogSources, DropParams};
+use betterlite_anthropic::params::{self as anthropic, ParamsRequest};
 use betterlite_bedrock::{
     claude_invoke::params as claude,
     converse_options::supported::supported_openai_params,
     converse_params::compose::{ConverseParamsRequest, map_openai_params},
-    invoke_primitives::config,
+    invoke_primitives::config::{self, Params},
     legacy_models::{family::Family, mapping as classic},
     mantle_settings::chat::MantleChatConfig,
     model_routes::{ParamMap, ParamValue},
@@ -28,7 +29,6 @@ use betterlite_models::{
 };
 use betterlite_openai::{compatible_wire::ChatParams, openai_base_config::ConfigFamily};
 use indexmap::IndexMap;
-use std::io::Error as IoError;
 
 struct Requested {
     selected: ParamMap,
@@ -54,7 +54,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     // The handler pops extra_body before the provider transform and merges it over the body just before signing.
     let mut extra_body = match options.shift_remove("extra_body") {
         None | Some(ParamValue::Null) => None,
-        Some(ParamValue::Mapping(fields)) => Some(fields),
+        Some(ParamValue::Mapping(extra)) => Some(extra),
         Some(_) => {
             return Err(OperationError::Parameters {
                 source: ParameterError::NotAnObject {
@@ -87,81 +87,79 @@ pub(super) async fn parameters<'env>(
     // OpenAILikeChatConfig replaces max_completion_tokens with max_tokens; only the direct Mantle route is OpenAI-like.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let mut config = MantleChatConfig::new(None).openai;
-    if input.call.tag == Tag::OpenAi {
+    if input.call.mapping_tag == Tag::OpenAi {
         config.family = ConfigFamily::OpenAi;
     }
     #[rustfmt::skip]
     let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:direct_mantle};
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
-    let Requested{selected, mut existing,policy,drop_flags,extra_body}=split(input,&names)?;
+    let Requested { selected, mut existing, policy, drop_flags, extra_body } = split(input, &names)?;
     let model = &input.call.model;
     #[rustfmt::skip]
-    let mut mapped=match input.call.tag{
+    let mapped = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>{
             let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:shared,packaged:&shared.catalog};
             map_openai_params(&request,&mut existing,env,&mut IndexMap::new()).await.map_err(|error|classified(error.status_code(),error))?;
             existing
         }
-        Tag::OpenAi=>{
-            let mut options=convert(existing)?;
-            parent.map(model,&convert(selected)?,&mut options);
-            convert(options)?
-        }
         Tag::RuntimeChatCompletions=>{
             let request=Mapping{parent,model,requested:&selected,existing:&existing,settings:&input.runtime.drops,drop_params:policy.drop_params};
             params::map_params(request,env).await.map_err(rejected)?
         }
-        Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle if !direct_mantle=>{
+        Tag::Mantle if direct_mantle=>map_compatible(&parent,model,selected,existing)?,
+        Tag::ClaudePlatform => {
+            let request = ParamsRequest { model, provider: "bedrock", drop: drop_flags, budgets: &shared.budgets, default_max_tokens: shared.max_tokens, catalogs };
+            let mut options = convert(existing)?;
+            anthropic::map_openai_params(&request, &convert(selected)?, &mut options, env).await.map_err(|error| classified(error.status_code(), error))?;
+            convert(options)?
+        }
+        Tag::AnthropicClaude | Tag::Mantle => {
             let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalog,lookup:shared};
             let mut options=convert(existing)?;
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        Tag::Mantle=>{
-            let mut options=convert(existing)?;
-            parent.map(model,&convert(selected)?,&mut options);
-            convert(options)?
-        }
+        Tag::OpenAi=>map_compatible(&parent,model,selected,existing)?,
         tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
-    // The handler pops the mapper's json_mode before the request transform; the Converse transform reads it back itself.
-    let json_mode = if input.call.tag == Tag::Converse {
-        None
-    } else {
-        take_json_mode(mapped.shift_remove("json_mode"))?
-    };
-    drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
-    let mut mapped_call = input.call.clone();
-    mapped_call.optional = mapped;
-    mapped_call.json_mode = json_mode;
-    if input.call.tag == Tag::Converse {
-        if let Some(extra) = extra_body {
-            mapped_call
-                .optional
-                .insert("extra_body".to_owned(), ParamValue::Mapping(extra));
-        }
-    } else {
-        mapped_call.extra_body = extra_body;
-    }
-    Ok(mapped_call)
+    finish(input.call, mapped, extra_body, &policy)
 }
 
-fn take_json_mode(value: Option<ParamValue>) -> Result<Option<bool>, OperationError> {
-    match value {
-        None | Some(ParamValue::Null) => Ok(None),
-        Some(ParamValue::Bool(value)) => Ok(Some(value)),
-        Some(
-            ParamValue::Text(_)
-            | ParamValue::Number(_)
-            | ParamValue::List(_)
-            | ParamValue::Mapping(_),
-        ) => Err(OperationError::Parameters {
-            source: ParameterError::Encode {
-                source: serde_json::Error::io(IoError::other("json_mode must be a boolean")),
-            },
-        }),
+fn finish(
+    call: &Completion,
+    mut mapped: ParamMap,
+    extra_body: Option<ParamMap>,
+    policy: &ParameterPolicy,
+) -> Result<Completion, OperationError> {
+    if let Some(extra) = extra_body {
+        mapped.insert("extra_body".to_owned(), ParamValue::Mapping(extra));
     }
+    drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
+    let mut result = call.clone();
+    if result.tag != Tag::Converse {
+        result.json_mode = mapped
+            .shift_remove("json_mode")
+            .map(convert)
+            .transpose()?
+            .flatten();
+        if let Some(ParamValue::Mapping(extra)) = mapped.shift_remove("extra_body") {
+            result.extra_body = Some(extra);
+        }
+    }
+    result.optional = mapped;
+    Ok(result)
+}
+
+pub(super) fn map_compatible(
+    parent: &ChatParams<'_>,
+    model: &str,
+    requested: ParamMap,
+    existing: ParamMap,
+) -> Result<ParamMap, OperationError> {
+    let mut options = convert(existing)?;
+    parent.map(model, &convert(requested)?, &mut options);
+    convert(options)
 }
 
 async fn supported(
@@ -172,7 +170,7 @@ async fn supported(
 ) -> Vec<&'static str> {
     let model = &input.call.model;
     #[rustfmt::skip]
-    let dynamic=match input.call.tag{
+    let dynamic = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>supported_openai_params(model,env,catalogs).await,
         Tag::Mantle if input.call.target.is_none()=>MantleChatConfig::new(None).supported_params(model,parent.catalog,env).await,
         Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle=>return claude::get_supported_openai_params(model,env,catalogs).await,
