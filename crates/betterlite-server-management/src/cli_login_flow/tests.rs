@@ -60,7 +60,6 @@ struct Fake {
     value: Mutex<Option<String>>,
     writes: AtomicU32,
     open: bool,
-    write_failure: bool,
 }
 
 #[async_trait]
@@ -75,7 +74,7 @@ impl Store for Fake {
     async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error> {
         assert_eq!(ttl, 600);
         assert!(key.starts_with("cli_sso_session:flow:cli-"));
-        if self.open || self.write_failure {
+        if self.open {
             return Err(Error::Unavailable);
         }
         self.writes.fetch_add(1, Ordering::Relaxed);
@@ -376,7 +375,6 @@ async fn no_redis_fallback() {
         count: AtomicU32::new(0),
         value: Mutex::new(None),
         writes: AtomicU32::new(0),
-        write_failure: false,
     };
     state.stores.redis = Some(Arc::new(remote));
     let response = post(&state, COMPLETE, FORM).await;
@@ -387,24 +385,6 @@ async fn no_redis_fallback() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(cache.writes.load(Ordering::Relaxed), 0);
-}
-
-#[tokio::test]
-async fn failed_redis_write_is_a_server_error() {
-    let remote = Arc::new(Fake {
-        count: AtomicU32::new(0),
-        value: Mutex::new(None),
-        writes: AtomicU32::new(0),
-        open: false,
-        write_failure: true,
-    });
-    *remote.value.lock().unwrap() = Some(serde_json::to_string(&ready()).unwrap());
-    let mut state = login(&Arc::new(Fake::default()));
-    state.stores.redis = Some(Arc::<Fake>::clone(&remote));
-    let response = post(&state, COMPLETE, FORM).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(!text(response).await.is_empty());
-    assert_eq!(remote.writes.load(Ordering::Relaxed), 0);
 }
 
 #[test]

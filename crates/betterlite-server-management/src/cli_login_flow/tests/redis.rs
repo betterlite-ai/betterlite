@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{COMPLETE, FORM, Fake, ID, login, post, ready};
+use super::{COMPLETE, FORM, Fake, ID, login, post, ready, text};
 use crate::cli_login_flow::cache::{Shared, Store as _};
 use crate::cli_login_flow::error::LoginError;
 use axum::http::StatusCode;
@@ -18,6 +18,8 @@ use betterlite_redis::redis_client_reuse::{
 };
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis_fixture::server::RedisFixture;
+use redis::Client;
+use redis::cmd;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
@@ -100,4 +102,45 @@ async fn redis_owns_the_session() {
     ));
     assert!(state.stores.save(ID, &flow).await.is_err());
     assert_eq!(local.writes.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn failed_redis_write_is_a_server_error() {
+    let server = RedisFixture::start().await.unwrap();
+    let circuit = Arc::new(Circuit::default());
+    let redis = connect_cache(&server, &circuit).await;
+    let shared = Arc::new(Shared(Arc::<RedisCache>::clone(&redis)));
+    let mut state = login(&Arc::new(Fake::default()));
+    state.stores.redis = Some(Arc::<Shared>::clone(&shared));
+    let key = format!("cli_sso_session:flow:{ID}");
+    assert_eq!(
+        redis
+            .values
+            .async_set_cache(Some(&key), &ready(), Some(600.0_f64), false)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(!state.stores.load(ID).await.unwrap().user_code_verified);
+    // past maxmemory SET fails with OOM while GET works, and the cache swallows the failed SET as None
+    let client = Client::open(server.as_ref()).unwrap();
+    let mut connection = client.get_multiplexed_async_connection().await.unwrap();
+    for (name, value) in [("maxmemory-policy", "noeviction"), ("maxmemory", "1")] {
+        let reply: String = cmd("CONFIG")
+            .arg("SET")
+            .arg(name)
+            .arg(value)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(reply, "OK");
+    }
+    assert!(matches!(
+        shared.write(&key, "{}".to_owned(), 600).await,
+        Err(LoginError::Unavailable)
+    ));
+    let response = post(&state, COMPLETE, FORM).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!text(response).await.is_empty());
+    assert!(!state.stores.load(ID).await.unwrap().user_code_verified);
 }
