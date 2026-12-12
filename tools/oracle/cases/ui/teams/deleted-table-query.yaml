@@ -18,7 +18,7 @@ steps:
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: [
       {pointer: /deleted_teams, reference: [retired], rust: [retired], why: Only the selected team was removed, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4489"}]}
   - request: {method: GET, path: "/v2/team/list?page=2&page_size=25&status=deleted", headers: *session, body: null}
-    # Check the archive count independently of first-page row decoding.
+    # Count the archived rows independently of the first-page projection.
     compare:
       headers: [content-type]
       headers_present: []
@@ -35,6 +35,29 @@ steps:
           reference: []
           rust: []
           why: The only archived row belongs on the first page.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5775
+  - request: {method: GET, path: "/v2/team/list?team_id=live&page=1&page_size=25&status=deleted", headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: [
+      {pointer: /total, reference: 0, rust: 0, why: Active teams do not appear in the archive,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5776"}]}
+  - request: {method: GET, path: "/v2/team/list?search_team_id_match=prefix&page=1&page_size=50&sort_by=created_at&sort_order=desc", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: Independent fixture clocks}
+        - {pointer: /teams/0/updated_at, why: Independent fixture clocks}
+      expected_difference:
+        - pointer: /total
+          reference: 1
+          rust: 1
+          why: The active table loses exactly one row on deletion.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5776
+        - pointer: /teams/0/team_id
+          reference: live
+          rust: live
+          why: The second team remains visible on the refreshed active table.
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5775
   - request: *archive
     compare:
