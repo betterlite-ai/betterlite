@@ -13,7 +13,6 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 
 use super::pump::{FrameSource, Pump, next_frame};
-use crate::server::chat_setup::provider_call::error_event;
 
 // which reader each upstream frame set goes through: the shared chat chunk reader, or the Anthropic adapter's own chunks
 #[derive(Clone, Copy)]
@@ -71,11 +70,10 @@ impl FrameSource<TextCompletionFailure> for ChatChunks {
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
         for event in parsed {
-            if error_event(&event) {
-                pending.push_back(
-                    serde_json::from_slice(&event)
-                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?,
-                );
+            if let Ok(Json::Object(fields)) = serde_json::from_slice(&event)
+                && fields.contains_key("error")
+            {
+                pending.push_back(Json::Object(fields));
                 ended = true;
                 break;
             }

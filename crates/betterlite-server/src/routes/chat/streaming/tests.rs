@@ -541,14 +541,13 @@ async fn answered_result_takes_the_buffered_conversion_and_the_stream() {
     assert_eq!(&**frames[0].as_ref().expect("done"), b"data: [DONE]\n\n");
 }
 
-// the relayed client text for one client stream_options value, over an upstream usage chunk
-async fn relayed(stream_options: &str) -> String {
+// Collect the client-facing frames for one upstream response and stream_options setting.
+async fn relayed(stream_options: &str, events: &str) -> String {
     let body = format!(
         "{{\"model\":\"g\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
-    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n";
-    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(usage.as_bytes().to_vec())];
+    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(events.as_bytes().to_vec())];
     let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
         .collect()
         .await;
@@ -563,32 +562,22 @@ async fn relayed(stream_options: &str) -> String {
 // the relay keeps an upstream usage chunk only when the client's stream_options asked for usage
 #[tokio::test]
 async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
-    let asked = relayed(r#","stream_options":{"include_usage":true}"#).await;
+    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n";
+    let asked = relayed(r#","stream_options":{"include_usage":true}"#, usage).await;
     assert!(asked.contains(r#""total_tokens":5"#), "{asked}");
-    let empty = relayed(r#","stream_options":{}"#).await;
+    let empty = relayed(r#","stream_options":{}"#, usage).await;
     assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
 }
 
 // a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]
 #[tokio::test]
 async fn relay_bytes_ends_on_a_provider_error_event() {
-    let request = ChatRequest::parse(
-        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-    )
-    .expect("the chat request");
     let failure = concat!(
         "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n",
         "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
         "data: [DONE]\n\n"
     );
-    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(failure.as_bytes().to_vec())];
-    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
-        .collect()
-        .await;
-    let mut written = String::new();
-    for frame in frames {
-        written.push_str(from_utf8(&frame.expect("a relay frame")).expect("utf8"));
-    }
+    let written = relayed("", failure).await;
     assert!(
         written.contains(r#""message":"upstream failed""#),
         "{written}"
