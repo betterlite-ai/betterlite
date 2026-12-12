@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import ExitStack
 from types import TracebackType
+from typing import Self
 
 import litellm
 from fastapi.testclient import TestClient
@@ -14,7 +15,6 @@ from .proxy import (
     App,
     AuthCaller,
     FakePrisma,
-    HashicorpVaultClient,
     Table,
     auth_for,
     decrypt_config,
@@ -32,7 +32,7 @@ from .records import (
     Response,
     Step,
 )
-from .transport import Transport
+from .transport import HashicorpVaultClient, Transport
 
 
 class World:
@@ -44,7 +44,7 @@ class World:
         self.caller = AuthCaller()
         self.client: TestClient
 
-    def __enter__(self) -> World:
+    def __enter__(self) -> Self:
         self.stack.enter_context(patched(self.transport))
         environment = self.input.get("environment")
         if environment is not None:
