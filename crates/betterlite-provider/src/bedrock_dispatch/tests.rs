@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::gateway::{classified, service_failure};
+use super::gateway::{classified, mapped, service_failure};
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
@@ -308,6 +308,14 @@ fn signing_failures() {
     assert_eq!(service_failure(&region).unwrap().status, 400);
     let rejected = mantle_failure(MantleSettingsError::Field { field: "api_base" });
     assert!(matches!(rejected, OperationError::Parameters { .. }));
+}
+
+#[test]
+fn exception_status_mapping() {
+    assert_eq!(mapped(422), (400, "invalid_request_error"));
+    assert_eq!(mapped(429), (429, "throttling_error"));
+    assert_eq!(mapped(500), (503, "internal_server_error"));
+    assert_eq!(mapped(401), (401, "authentication_error"));
 }
 
 #[test]
