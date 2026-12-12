@@ -2,11 +2,21 @@ use super::identity::explicit_base;
 use super::support::sensitive;
 use crate::api::transcription_http::reply::TranscriptionReply;
 use crate::operation::{OperationError, success};
+use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
-use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag as Tag;
+use betterlite_context::media_config_selection::audio_transcription::{
+    AudioTranscriptionConfigTag as Tag, select_transcription_config,
+};
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
+};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::openai_base_config::{Headers, Object};
@@ -17,12 +27,13 @@ use betterlite_openai::scaleway_audio::{
 };
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use http::Method;
+use std::collections::BTreeMap;
 use std::slice;
 use url::Url;
 use uuid::Uuid;
 
-pub struct AudioCall {
-    pub file: ProcessedAudioFile,
+pub struct AudioCall<'call> {
+    pub file: &'call ProcessedAudioFile,
     pub params: Object,
     pub boundary: Uuid,
 }
@@ -44,7 +55,7 @@ pub enum AudioError {
 pub async fn transcribe<Transport: TranscriptionTransport>(
     tag: Tag,
     deployment: &Deployment,
-    call: &AudioCall,
+    call: &AudioCall<'_>,
     transport: &Transport,
 ) -> Result<(TranscriptionReply, Object), AudioError> {
     let (url, auth, parts) = form(tag, deployment, call)?;
@@ -88,7 +99,7 @@ pub async fn transcribe<Transport: TranscriptionTransport>(
 fn form(
     tag: Tag,
     deployment: &Deployment,
-    call: &AudioCall,
+    call: &AudioCall<'_>,
 ) -> Result<(String, Headers, Vec<MultipartPart>), AudioError> {
     let key = deployment.api_key.as_ref();
     let runtime = deployment.regional.as_deref();
@@ -97,11 +108,11 @@ fn form(
     let empty = Headers::new();
     let (url, auth, fields, file) = if tag == Tag::OVHCloud {
         let auth = ovh::validate_environment(&empty, key, env("OVHCLOUD_API_KEY"));
-        let body = ovh::transcription_request(&deployment.model, &call.file, &call.params);
+        let body = ovh::transcription_request(&deployment.model, call.file, &call.params);
         (ovh::complete_url(base), auth, body.fields, body.file)
     } else if tag == Tag::Scaleway {
         let auth = scaleway::validate_environment(&empty, key, env("SCW_SECRET_KEY"))?;
-        let body = scaleway::transcription_request(&deployment.model, &call.file, &call.params);
+        let body = scaleway::transcription_request(&deployment.model, call.file, &call.params);
         (scaleway::complete_url(base), auth, body.fields, body.file)
     } else {
         return Err(AudioError::Unsupported);
@@ -130,4 +141,61 @@ fn form(
         data: file.file_content,
     });
     Ok((url, auth, parts))
+}
+
+#[must_use]
+pub fn select(model: &str, catalog: &ModelCatalog) -> Option<Tag> {
+    let (slug, bare) = model.split_once('/')?;
+    let provider = slug.parse::<ProviderId>().ok()?;
+    if !matches!(provider, ProviderId::Ovhcloud | ProviderId::Scaleway) {
+        return None;
+    }
+    select_transcription_config(bare, provider, catalog, catalog)
+}
+
+pub async fn dispatch<Transport: TranscriptionTransport>(
+    tag: Tag,
+    deployment: &Deployment,
+    data: &JsonObject,
+    file: &ProcessedAudioFile,
+    transport: &Transport,
+) -> Result<TranscriptionAnswer, Box<ProxyException>> {
+    let call = AudioCall {
+        file,
+        params: convert(data).map_err(|error| exception(&AudioError::Operation(error)))?,
+        boundary: Uuid::new_v4(),
+    };
+    let (reply, _hidden) = transcribe(tag, deployment, &call, transport)
+        .await
+        .map_err(|error| exception(&error))?;
+    Ok(TranscriptionAnswer::Reply(Box::new(
+        TranscriptionProviderReply {
+            response: reply.response,
+            provider_headers: reply.provider_headers,
+        },
+    )))
+}
+
+fn exception(error: &AudioError) -> Box<ProxyException> {
+    let status = match error {
+        AudioError::Operation(OperationError::Provider { response }) => response.status,
+        AudioError::Scaleway(source) => source.status_code,
+        AudioError::Ovhcloud(source) => source.status_code.unwrap_or(500),
+        AudioError::Operation(_) | AudioError::Url(_) | AudioError::Unsupported => 500,
+    };
+    // The audio renderer converts an empty provider type to null and preserves an explicit null param.
+    let error_type = match status {
+        429 => "throttling_error",
+        500 => "internal_server_error",
+        _ => "",
+    };
+    Box::new(ProxyException::new(ProxyExceptionInit {
+        message: error.to_string(),
+        error_type: error_type.to_owned(),
+        param: None,
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    }))
 }

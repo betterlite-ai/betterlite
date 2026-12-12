@@ -1,11 +1,12 @@
 #![cfg(test)]
 
 use super::deployment;
-use crate::compatible_providers_m_z::audio::{AudioCall, AudioError, transcribe};
+use crate::compatible_providers_m_z::audio::{AudioCall, AudioError, dispatch, select, transcribe};
 use crate::operation::OperationError;
 use betterlite_context::media_config_selection::audio_transcription::{
     AudioTranscriptionConfigTag as Tag, select_transcription_config,
 };
+use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -38,7 +39,10 @@ impl TranscriptionTransport for Recorder {
         let RequestBody::Multipart { boundary, parts } = request.body else {
             panic!("expected an audio upload");
         };
-        assert_eq!(boundary, Uuid::nil().simple().to_string());
+        assert_eq!(
+            Uuid::parse_str(&boundary).unwrap().simple().to_string(),
+            boundary
+        );
         assert_eq!(parts.len(), 5);
         assert_eq!(parts[0].name, "model");
         assert_eq!(parts[0].data, b"whisper");
@@ -62,13 +66,17 @@ impl TranscriptionTransport for Recorder {
     }
 }
 
-fn input() -> AudioCall {
+fn clip() -> ProcessedAudioFile {
+    ProcessedAudioFile {
+        filename: String::from("clip.wav"),
+        content_type: String::from("audio/wav"),
+        file_content: b"RIFF".to_vec(),
+    }
+}
+
+fn input(file: &ProcessedAudioFile) -> AudioCall<'_> {
     AudioCall {
-        file: ProcessedAudioFile {
-            filename: String::from("clip.wav"),
-            content_type: String::from("audio/wav"),
-            file_content: b"RIFF".to_vec(),
-        },
+        file,
         params: serde_json::from_str(
             r#"{"language":"en","timestamp_granularities":["word","segment"],"unrelated":true}"#,
         )
@@ -97,7 +105,7 @@ async fn selected_audio_config_sends_and_decodes_the_provider_form(
         status: 200,
         authorization: "Bearer env-key",
     };
-    let (reply, hidden) = transcribe(tag, &selected, &input(), &transport)
+    let (reply, hidden) = transcribe(tag, &selected, &input(&clip()), &transport)
         .await
         .unwrap();
     assert_eq!(reply.response.text.as_deref(), Some(expected));
@@ -126,7 +134,7 @@ async fn preserves_audio_provider_errors_and_explicit_key() {
         status: 503,
         authorization: "Bearer explicit",
     };
-    let error = transcribe(Tag::Scaleway, &selected, &input(), &transport)
+    let error = transcribe(Tag::Scaleway, &selected, &input(&clip()), &transport)
         .await
         .unwrap_err();
     assert!(
@@ -141,12 +149,70 @@ async fn rejects_unrelated_audio_tags_and_missing_scaleway_credentials() {
         status: 200,
         authorization: "unused",
     };
-    let error = transcribe(Tag::Scaleway, &selected, &input(), &transport)
+    let error = transcribe(Tag::Scaleway, &selected, &input(&clip()), &transport)
         .await
         .unwrap_err();
     assert!(matches!(error, AudioError::Scaleway(source) if source.status_code == 401));
-    let unsupported = transcribe(Tag::OpenAIWhisper, &selected, &input(), &transport)
+    let unsupported = transcribe(Tag::OpenAIWhisper, &selected, &input(&clip()), &transport)
         .await
         .unwrap_err();
     assert!(matches!(unsupported, AudioError::Unsupported));
+}
+
+#[rstest]
+#[case::ovh("ovhcloud/whisper", Some(Tag::OVHCloud))]
+#[case::scaleway("scaleway/whisper", Some(Tag::Scaleway))]
+#[case::studio("gemini/whisper", None)]
+#[case::openai("openai/whisper-1", None)]
+#[case::deepgram("deepgram/nova", None)]
+#[case::bare("whisper", None)]
+#[case::unknown("other/whisper", None)]
+fn selects_only_the_two_audio_providers(#[case] model: &str, #[case] expected: Option<Tag>) {
+    assert_eq!(select(model, &ModelCatalog::default()), expected);
+}
+
+#[rstest]
+#[case::ovh(Tag::OVHCloud, 200, "hello")]
+#[case::scaleway(Tag::Scaleway, 200, "")]
+#[case::auth(Tag::Scaleway, 401, "")]
+#[case::throttled(Tag::OVHCloud, 429, "throttling_error")]
+#[case::internal(Tag::Scaleway, 500, "internal_server_error")]
+#[case::unavailable(Tag::Scaleway, 503, "")]
+#[tokio::test]
+async fn gateway_audio_reply_and_provider_error_fields(
+    #[case] tag: Tag,
+    #[case] status: u16,
+    #[case] expected: &str,
+) {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"whisper","api_key":"explicit","api_base":"https://audio.test/v1","timeout":8}"#,
+    );
+    let transport = Recorder {
+        status,
+        authorization: "Bearer explicit",
+    };
+    let data = serde_json::from_str(
+        r#"{"model":"public","language":"en","timestamp_granularities":["word","segment"],"unrelated":true}"#,
+    )
+    .unwrap();
+    let answer = dispatch(tag, &selected, &data, &clip(), &transport).await;
+    if status == 200 {
+        let TranscriptionAnswer::Reply(reply) = answer.unwrap() else {
+            panic!("expected a transcription");
+        };
+        assert_eq!(reply.response.text.as_deref(), Some(expected));
+        assert_eq!(
+            reply.provider_headers.headers["content-type"],
+            "application/json"
+        );
+    } else {
+        let Err(error) = answer else {
+            panic!("expected provider error");
+        };
+        assert_eq!(error.param, None);
+        assert_eq!(error.code, status.to_string());
+        assert_eq!(error.error_type, expected);
+    }
 }
