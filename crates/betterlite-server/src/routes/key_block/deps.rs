@@ -5,32 +5,23 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::TeamBase;
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
-};
-use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
-use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::error::TeamAccessError;
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::ports::{KeyBlockTeams, KeyCacheInvalidation};
-use betterlite_server_management::key_events::audit::{KeyEventAudit, SinkScheduler};
+use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use super::health::{BufferCapture, CipherDecryptor, CompletionProbe, TokioTimer};
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 pub(in crate::routes) struct KeyBlockState {
@@ -101,35 +92,18 @@ impl OrgRoles for DenyAllOrgRoles {
     }
 }
 
-struct NoCallbacks;
-
-impl AuditCallbackRegistry for NoCallbacks {
-    #[cfg_attr(test, mutants::skip)]
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
-    }
-}
-
 #[cfg_attr(test, mutants::skip)]
 pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
     let database = cli_writer_store(state);
     let teams = team_table(state, database.as_deref());
     let access = team_access(state);
-    let audit_store = audit_source(database.as_ref());
+    let parts = audit_sink::Slot::parts(state);
     let buffers = Arc::new(Mutex::new(Vec::new()));
     Arc::new(KeyBlockState {
         database,
         teams,
         access,
-        audit: Arc::new(key_audit(state, &audit_store, &state.auth_key_lookup.tasks)),
+        audit: Arc::new(parts.key_audit()),
         invalidation: CacheInvalidation {
             invalidation: Slot::composed(&state.auth_key_lookup)
                 .map(|composed| Arc::clone(&composed.invalidation)),
@@ -177,15 +151,6 @@ fn team_access(state: &Arc<ServerState>) -> Arc<TeamAccess> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn audit_source(database: Option<&Arc<PostgresStore>>) -> PostgresStore {
-    let Some(store) = database else {
-        return PostgresStore { pool: None };
-    };
-    let row_store: &PostgresStore = store;
-    PostgresStore::clone(row_store)
-}
-
-#[cfg_attr(test, mutants::skip)]
 fn cipher_decryptor(state: &Arc<ServerState>) -> CipherDecryptor {
     CipherDecryptor {
         cipher: StoredCipher {
@@ -193,40 +158,5 @@ fn cipher_decryptor(state: &Arc<ServerState>) -> CipherDecryptor {
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
         },
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn key_audit(
-    state: &Arc<ServerState>,
-    store: &PostgresStore,
-    tasks: &TaskTracker,
-) -> KeyEventAudit {
-    let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-        config: state.config.sections.audit_events.clone(),
-        callbacks: Vec::new(),
-    });
-    let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-        tasks: tasks.clone(),
-    });
-    let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-    let sink = Arc::new(AuditEventSink {
-        settings: Arc::clone(&settings),
-        callbacks: Arc::new(AuditCallbackDispatcher::new(
-            Arc::new(NoCallbacks),
-            Arc::clone(&spawner),
-        )),
-        repository: Arc::new(PostgresAuditLogRepository {
-            store: store.clone(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::clone(&new_id),
-    });
-    KeyEventAudit {
-        settings,
-        clock: Arc::new(SystemAuditClock),
-        new_id,
-        scheduler: Arc::new(SinkScheduler { sink, spawner }),
-        litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
     }
 }
