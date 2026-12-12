@@ -21,7 +21,9 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use crate::api::audio_routes::calls::{AudioCalls as _, SpeechCallInput, TranscriptionCallInput};
+use crate::api::audio_routes::calls::{
+    AudioCalls as _, AudioFailure, SpeechCallInput, TranscriptionCallInput,
+};
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -76,7 +78,7 @@ async fn serve(upstream: Upstream) -> (String, JoinSet<()>) {
     (base, server)
 }
 
-fn calls(base: &str, model: &str) -> ProductionCalls {
+fn server_state(base: &str, model: &str) -> Arc<ServerState> {
     let environment = BTreeMap::from([
         (String::from("AWS_ACCESS_KEY_ID"), String::from("access")),
         (
@@ -95,15 +97,47 @@ fn calls(base: &str, model: &str) -> ProductionCalls {
         environment,
     )
     .unwrap();
-    let state = Arc::new(ServerState::new(
+    Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
         Arc::new(dependencies),
-    ));
-    ProductionCalls {
+    ))
+}
+
+#[tokio::test]
+async fn executor_only_rejects_unavailable_providers() {
+    let state = server_state("https://upstream.invalid", "elevenlabs/scribe_v1");
+    let calls = ProductionCalls {
         executor: Arc::clone(&state.executor),
-        state,
-    }
+    };
+    let speech = calls
+        .speech(SpeechCallInput {
+            model: "model",
+            input: "hello",
+            voice: "Joanna",
+            options: &SpeechOptions::default(),
+        })
+        .await;
+    let Err(AudioFailure::Other(speech_error)) = speech else {
+        panic!("executor-only speech requires a supported provider");
+    };
+    assert_eq!(speech_error.code, "400");
+
+    let transcription = calls
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &JsonObject::new(),
+            upload: &ProcessedAudioFile {
+                filename: String::from("audio.wav"),
+                file_content: b"wave".to_vec(),
+                content_type: String::from("audio/wav"),
+            },
+        })
+        .await;
+    let Err(AudioFailure::Other(transcription_error)) = transcription else {
+        panic!("executor-only transcription requires a supported provider");
+    };
+    assert_eq!(transcription_error.code, "400");
 }
 
 #[rstest]
@@ -128,7 +162,9 @@ async fn speech_providers_live_speech(
         media: "audio/mpeg",
     };
     let (base, mut server) = serve(upstream.clone()).await;
-    let operations = calls(&base, model);
+    let operations = ProductionCalls {
+        executor: server_state(&base, model),
+    };
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
         speed: None,
@@ -207,7 +243,9 @@ async fn speech_providers_live_transcription(
         media: "application/json",
     };
     let (base, mut server) = serve(upstream.clone()).await;
-    let operations = calls(&base, model);
+    let operations = ProductionCalls {
+        executor: server_state(&base, model),
+    };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","language":"en","user":"default_user_id"}"#)
             .unwrap();

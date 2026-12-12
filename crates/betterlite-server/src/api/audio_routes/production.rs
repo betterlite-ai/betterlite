@@ -4,13 +4,12 @@ mod studio;
 mod support;
 mod transcription;
 
-use self::support::has_slug;
+use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::routing::simple_shuffle::pick_deployment;
-use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
@@ -51,14 +50,14 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "nvidia_riva",
     "soniox",
 ];
-pub(crate) struct ProductionCalls {
-    pub(crate) executor: Arc<ChatExecutor>,
-    pub(crate) state: Arc<ServerState>,
+pub(crate) struct ProductionCalls<Context> {
+    pub(crate) executor: Arc<Context>,
 }
 #[async_trait]
-impl AudioCalls for ProductionCalls {
+impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        let (executor, state) = self.executor.resources();
+        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = openai_model(deployment, SPEECH_PROVIDERS)? {
             let request = SpeechRequest {
                 model,
@@ -66,8 +65,7 @@ impl AudioCalls for ProductionCalls {
                 voice: call.voice,
                 options: call.options,
             };
-            let response =
-                run_speech(request, speech_connection(deployment), &self.executor).await?;
+            let response = run_speech(request, speech_connection(deployment), executor).await?;
             return Ok(ServedSpeech {
                 content_type: response.content_type,
                 body: response.body,
@@ -75,20 +73,23 @@ impl AudioCalls for ProductionCalls {
                 api_base: deployment.api_base.clone(),
             });
         }
-        speech::speech(self.state.as_ref(), call, deployment).await
+        let server = state.ok_or_else(|| unsupported(deployment))?;
+        speech::speech(server, call, deployment).await
     }
     async fn transcription(
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
+        let (executor, state) = self.executor.resources();
+        let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
-            return studio::transcription(&self.executor, deployment, model, &call).await;
+            return studio::transcription(executor, deployment, model, &call).await;
         }
-        match openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            None => transcription::transcription(self.state.as_ref(), call, deployment).await,
-            Some(model) => openai_transcription(&self.executor, deployment, model, call).await,
+        if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
+            return openai_transcription(executor, deployment, model, call).await;
         }
+        let server = state.ok_or_else(|| unsupported(deployment))?;
+        transcription::transcription(server, call, deployment).await
     }
 }
 async fn openai_transcription(

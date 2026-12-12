@@ -9,6 +9,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -111,4 +112,21 @@ pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
         .split('/')
         .next()
         .is_some_and(|slug| slugs.contains(&slug))
+}
+
+// OpenAI and Studio need only the executor. Other providers use the server's shared services.
+pub(super) trait AudioContext: Send + Sync {
+    fn resources(&self) -> (&ChatExecutor, Option<&ServerState>);
+}
+
+impl AudioContext for ChatExecutor {
+    fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
+        (self, None)
+    }
+}
+
+impl AudioContext for ServerState {
+    fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
+        (&self.executor, Some(self))
+    }
 }
