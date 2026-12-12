@@ -707,6 +707,10 @@ async fn cli_enrolls_trusted_subject(#[case] identified: bool) {
         now: run.settings.clocks.reset_now,
     };
     let result = service.cli.complete(CLI_ID, &browser, &run, &input).await;
+    check_subject(&service.dashboard, result, identified).await;
+}
+
+async fn check_subject(db: &Database, result: Result<Response, CallbackError>, identified: bool) {
     if !identified {
         check_detail(
             result.unwrap_err().into_response(),
@@ -714,14 +718,11 @@ async fn cli_enrolls_trusted_subject(#[case] identified: bool) {
             "The identity provider returned no result",
         )
         .await;
-        assert!(service.dashboard.events.lock().unwrap().is_empty());
+        assert!(db.events.lock().unwrap().is_empty());
         return;
     }
     assert_eq!(result.unwrap().status(), StatusCode::OK);
-    assert_eq!(
-        *service.dashboard.events.lock().unwrap(),
-        ["ms", "profile", "enrolled"]
-    );
+    assert_eq!(*db.events.lock().unwrap(), ["ms", "profile", "enrolled"]);
 }
 
 #[rstest]
