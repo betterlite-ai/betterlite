@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,7 +18,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_availability::projection::ServiceUnavailable;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::audit_events::sink::ObjectAuditLog;
+use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 use betterlite_server_management::password_policy::error::PasswordError;
 use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionError};
 use betterlite_server_management::ui_sessions::logout::clear_session_cookie;
@@ -357,5 +356,6 @@ fn ui_sessions_route_audits_through_the_shared_pipeline() {
     let server = state_for(&shared_config());
     let built = UiSessionState::from_server(&server);
     let parts = AuditSinkSlot::parts(&server);
-    assert!(addr_eq(Arc::as_ptr(&built.audit), Arc::as_ptr(&parts.sink)));
+    let audit: Arc<dyn UiSessionAudit> = Arc::<AuditEventSink>::clone(&parts.sink);
+    assert!(Arc::ptr_eq(&built.audit, &audit));
 }
