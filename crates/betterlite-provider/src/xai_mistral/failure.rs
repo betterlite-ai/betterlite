@@ -8,14 +8,15 @@ use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
 use indexmap::IndexMap;
-use std::{fmt, sync::OnceLock};
+use std::fmt;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 pub(super) struct Failure {
     model: String,
     input: Json,
     args: AdditionalArgs,
-    pub(super) recorded: OnceLock<IndexMap<String, Json>>,
+    pub(super) recorded: OnceCell<IndexMap<String, Json>>,
 }
 
 impl fmt::Debug for Failure {
@@ -44,7 +45,7 @@ impl Failure {
                 openai_sdk: None,
                 passthrough: IndexMap::new(),
             },
-            recorded: OnceLock::new(),
+            recorded: OnceCell::new(),
         })
     }
 
@@ -63,7 +64,7 @@ impl Failure {
             return;
         };
         let original = if let OperationError::Provider { response } = error {
-            String::from_utf8_lossy(&response.body).into_owned()
+            str::from_utf8(&response.body).map_or_else(|_| error.to_string(), str::to_owned)
         } else {
             error.to_string()
         };
@@ -73,6 +74,6 @@ impl Failure {
             additional_args: self.args.clone(),
         };
         post_call(&mut log, &call, &env);
-        let _ = self.recorded.set(log.model_call_details);
+        drop(self.recorded.set(log.model_call_details));
     }
 }

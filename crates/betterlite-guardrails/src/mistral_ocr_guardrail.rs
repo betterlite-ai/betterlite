@@ -38,12 +38,15 @@ fn markdown(page: &mut GuardrailValue) -> Option<&mut String> {
 impl BaseTranslation for OcrHandler {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
-    async fn process_input_messages<G: GuardrailContract + Send + Sync>(
+    async fn process_input_messages<G>(
         &self,
         data: &mut Data,
         guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> Result<(), GuardrailFailure> {
+    ) -> Result<(), GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let Some(GuardrailValue::Object(document)) = data.get("document") else {
             return Ok(());
         };
@@ -70,12 +73,15 @@ impl BaseTranslation for OcrHandler {
         Ok(())
     }
 
-    async fn process_output_response<G: GuardrailContract + Send + Sync>(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, GuardrailLogTarget>,
-    ) -> Result<GuardrailValue, GuardrailFailure> {
+    ) -> Result<GuardrailValue, GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let GuardrailValue::Object(fields) = &mut response else {
             return Ok(response);
         };

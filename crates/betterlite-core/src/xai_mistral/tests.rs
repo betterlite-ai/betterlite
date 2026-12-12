@@ -479,7 +479,10 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use tempfile::NamedTempFile;
 
-fn reported_cost<C: CreateConfig>(provider: &C) -> Option<String> {
+fn reported_cost<C>(provider: &C) -> Option<String>
+where
+    C: CreateConfig,
+{
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let env = PrePostEnv {
         debug: DebugSettings::default(),

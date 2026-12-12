@@ -41,7 +41,7 @@ pub struct Response {
     pub body: Reply,
 }
 pub enum Reply {
-    File(FileObject),
+    File(Box<FileObject>),
     Deleted(FileDeleted),
     List(Vec<FileObject>),
     Bytes(Vec<u8>),
@@ -195,7 +195,7 @@ fn decode(
             } else {
                 files::to_file_object(&decode_mistral_resource(bytes, limits)?, now)
             };
-            Reply::File(record)
+            Reply::File(Box::new(record))
         }
         Action::Read(FilesTarget::Collection) => Reply::List(if xai {
             decode_file_reply(&reply, limits, |page| xai_files::to_file_list(&page, now))?
@@ -230,7 +230,10 @@ pub trait OcrTranslations: Sized {
     const HANDLERS: [(CallType, Self); 2];
 }
 impl Dispatch {
-    pub fn ocr<T: OcrTranslations>(&self, id: &str, kind: CallType) -> Result<T, NativeError> {
+    pub fn ocr<T>(&self, id: &str, kind: CallType) -> Result<T, NativeError>
+    where
+        T: OcrTranslations,
+    {
         if !self.deployment(id)?.litellm_model.starts_with("mistral/") {
             return Err(NativeError::Unsupported);
         }

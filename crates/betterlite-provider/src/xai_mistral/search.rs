@@ -20,7 +20,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::xai_responses;
 use chrono::Utc;
 use indexmap::IndexMap;
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 pub(super) fn kwargs(
@@ -46,8 +46,8 @@ pub(super) fn kwargs(
 struct Search<'call> {
     client: &'call ProxiedClient,
     chat: &'call PreparedChat,
-    response: OnceLock<UpstreamResponse>,
-    connection: OnceLock<events::Connection>,
+    response: OnceCell<UpstreamResponse>,
+    connection: OnceCell<events::Connection>,
 }
 
 #[async_trait]
@@ -108,8 +108,8 @@ pub(super) async fn execute(
     let search = Search {
         chat,
         client,
-        response: OnceLock::new(),
-        connection: OnceLock::new(),
+        response: OnceCell::new(),
+        connection: OnceCell::new(),
     };
     let runtime = deployment.anthropic.as_deref().ok_or_else(unavailable)?;
     let args = serde_json::from_slice(&chat.http.body)
@@ -149,7 +149,16 @@ async fn deliver(
         .await
         .map_err(|error| match error {
             DispatchError::Provider(original) => original,
-            other => failed(other.to_string()),
+            other @ (DispatchError::Input(_)
+            | DispatchError::Request(_)
+            | DispatchError::Transform(_)
+            | DispatchError::Translate(_)
+            | DispatchError::Json(_)
+            | DispatchError::Completion { .. }
+            | DispatchError::UnexpectedPayload
+            | DispatchError::MissingCompletedResponse
+            | DispatchError::Stream { .. }
+            | DispatchError::PostStream(_)) => failed(other.to_string()),
         })?;
     let reply = match output {
         BridgeOutput::Stream(stream) => {

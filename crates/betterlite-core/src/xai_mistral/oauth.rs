@@ -58,6 +58,7 @@ impl Account {
         Ok(Self { identity, oauth })
     }
 
+    #[must_use]
     pub fn tokens(&self, client: &ProxiedClient, timeout: Duration) -> Tokens {
         let service = XaiOauth::new(
             self.oauth.clone(),
@@ -69,6 +70,7 @@ impl Account {
         Tokens(service)
     }
 
+    #[must_use]
     pub fn responses_url(&self, params: &CreateParams) -> String {
         let input = xai_responses::UrlInput {
             api_base: params.api_base.as_deref(),
@@ -115,7 +117,7 @@ impl Dispatch {
             return Err(NativeError::Unsupported);
         }
         let settings = &config.sections.xai_oauth_settings;
-        let enabled =
+        let use_oauth =
             config
                 .model_list
                 .iter()
@@ -132,7 +134,7 @@ impl Dispatch {
         };
         let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
         let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);
-        let (url, key) = if enabled && provider.api_key.is_none() {
+        let (url, key) = if use_oauth && provider.api_key.is_none() {
             let tokens = account.tokens(client, target.timeout);
             let key = tokens
                 .0

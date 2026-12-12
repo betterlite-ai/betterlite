@@ -58,6 +58,7 @@ pub enum AudioError {
 }
 
 impl<'call> Audio<'call> {
+    #[must_use]
     pub fn bind(
         client: &'call ProxiedClient,
         redactor: &'call Redactor,
@@ -244,10 +245,10 @@ impl<'call> Audio<'call> {
     }
 }
 
-fn multipart<P: IntoIterator<Item = (String, FormValue)>>(
-    fields: P,
-    file: MultipartPart,
-) -> RequestBody {
+fn multipart<P>(fields: P, file: MultipartPart) -> RequestBody
+where
+    P: IntoIterator<Item = (String, FormValue)>,
+{
     let mut parts = Vec::new();
     for (name, field) in fields {
         let values = match field.form_text() {

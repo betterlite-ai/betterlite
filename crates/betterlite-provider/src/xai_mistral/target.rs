@@ -52,7 +52,7 @@ use super::{
 use betterlite_openai::{
     xai_batches::transformation::get_xai_api_base, xai_identity::models_request,
 };
-use http::{HeaderMap, Method, header::AUTHORIZATION};
+use http::{HeaderMap, HeaderValue, Method, header::AUTHORIZATION};
 use secrecy::ExposeSecret as _;
 
 pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationError> {
@@ -133,6 +133,22 @@ pub(super) async fn sign<'call>(
     if chat.http.headers.contains_key(AUTHORIZATION) {
         return Ok(Cow::Borrowed(chat));
     }
+    let (url, credential) = oauth_target(deployment, client).await?;
+    let mut outgoing = chat.clone();
+    outgoing.http.url = if plan.search.is_some() {
+        url.join("../responses")
+            .map_err(|error| failed(error.to_string()))?
+    } else {
+        url
+    };
+    outgoing.http.headers.insert(AUTHORIZATION, credential);
+    Ok(Cow::Owned(outgoing))
+}
+
+async fn oauth_target(
+    deployment: &Deployment,
+    client: &ProxiedClient,
+) -> Result<(Url, HeaderValue), OperationError> {
     let empty = BTreeMap::new();
     let env = deployment
         .self_hosted
@@ -160,18 +176,6 @@ pub(super) async fn sign<'call>(
         use_xai_oauth: true,
         oauth: &tokens,
     });
-    let mut outgoing = chat.clone();
-    outgoing.http.url = Url::parse(&base).map_err(|error| failed(error.to_string()))?;
-    if plan.search.is_some() {
-        outgoing.http.url = outgoing
-            .http
-            .url
-            .join("../responses")
-            .map_err(|error| failed(error.to_string()))?;
-    }
-    outgoing
-        .http
-        .headers
-        .insert(AUTHORIZATION, authorization_value(credential)?);
-    Ok(Cow::Owned(outgoing))
+    let url = Url::parse(&base).map_err(|error| failed(error.to_string()))?;
+    Ok((url, authorization_value(credential)?))
 }

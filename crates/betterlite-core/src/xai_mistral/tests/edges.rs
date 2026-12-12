@@ -174,7 +174,7 @@ async fn typed_xai_batch_actions(
         Reply::Batch(job) => assert_eq!(job.id, "batch_a"),
         Reply::Batches(jobs) => assert_eq!(jobs.first_id.as_deref(), Some("batch_a")),
         Reply::Bytes(bytes) => assert!(String::from_utf8(bytes).unwrap().contains("invalid")),
-        _ => panic!("wrong operation"),
+        Reply::File(_) | Reply::List(_) | Reply::Deleted(_) => panic!("wrong operation"),
     }
     let sent = server.finish().unwrap();
     assert!(sent.head.contains("Bearer configured-key"));

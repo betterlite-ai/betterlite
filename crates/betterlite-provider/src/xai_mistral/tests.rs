@@ -143,7 +143,7 @@ fn web_search_switches_only_non_null_xai_calls(
     );
     if search {
         let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
-        let input = betterlite_core::api::response_chat_dispatch::input::input(&kwargs).unwrap();
+        let input = bridge_input(&kwargs).unwrap();
         assert_eq!(input.model, "org/model");
         assert!(input.optional_params.contains_key("web_search_options"));
         assert_eq!(input.messages.len(), 1);
@@ -202,6 +202,7 @@ fn preserves_the_native_failure(#[case] status: u16) {
 
 use super::audio::{Audio, AudioError};
 use betterlite_config::{loader::ConfigLoader, proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_core::api::response_chat_dispatch::input::input as bridge_input;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
@@ -386,8 +387,13 @@ fn rejects_an_invalid_dispatched_name() {
     ));
 }
 
-#[test]
-fn xai_failure_records_supplied_headers_and_original_input() {
+#[rstest]
+#[case::text(b"quota", "quota")]
+#[case::binary(&[0xff], "the provider answered with status 429")]
+fn xai_failure_records_supplied_headers_and_original_input(
+    #[case] body: &[u8],
+    #[case] expected: &str,
+) {
     let deployment = listed("xai/grok");
     let chat = ChatOperation {
         model: deployment.model.clone(),
@@ -403,14 +409,14 @@ fn xai_failure_records_supplied_headers_and_original_input() {
     let raw = UpstreamResponse {
         status: 429,
         headers: HeaderMap::new(),
-        body: b"quota".to_vec(),
+        body: body.to_vec(),
     };
     let Err(OperationError::Provider { response }) =
         XaiMistral.decode(&prepared, Upstream::Buffered(raw))
     else {
         panic!("lost upstream error")
     };
-    assert_eq!(response.body, b"quota");
+    assert_eq!(response.body, body);
     let debug = format!("{:?}", plan.failure.as_ref().unwrap());
     assert!(debug.contains("grok"));
     assert_eq!(plan.chat.http.headers.get("x-id").unwrap(), "supplied");
@@ -420,7 +426,7 @@ fn xai_failure_records_supplied_headers_and_original_input() {
     assert_eq!(details.get("input"), Some(&messages));
     assert_eq!(
         details.get("original_response"),
-        Some(&convert("quota").unwrap())
+        Some(&convert(expected).unwrap())
     );
     let args: Object = convert(details.get("additional_args").unwrap()).unwrap();
     let headers = args.get("headers").unwrap().as_object().unwrap();

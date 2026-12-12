@@ -27,7 +27,7 @@ pub(super) fn receive(stream: StreamResponse) -> (Box<dyn ResponsesEventStream>,
     let StreamResponse { response, lease } = stream;
     let mut head = http::Response::new(());
     *head.status_mut() = response.status();
-    *head.headers_mut() = response.headers().clone();
+    head.headers_mut().clone_from(response.headers());
     head.headers_mut().remove(CONTENT_LENGTH);
     let connection = Connection { head, lease };
     let events = Events {
