@@ -1,4 +1,4 @@
-mod events;
+pub(super) mod events;
 use super::{
     ChatOperation, Deployment, Object, OperationError, PreparedChat, ProxiedClient, Upstream,
     chat_request_fields, convert, failed, success, unavailable,

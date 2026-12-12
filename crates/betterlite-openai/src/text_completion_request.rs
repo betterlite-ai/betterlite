@@ -14,9 +14,10 @@ use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
 // main.py's text_completion reads these off the request and never forwards them to a provider
-const CONTROL_PARAMS: [&str; 10] = [
+const CONTROL_PARAMS: [&str; 11] = [
     "api_base",
     "api_version",
+    "base_url",
     "engine",
     "litellm_params",
     "metadata",

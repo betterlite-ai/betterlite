@@ -1,0 +1,6 @@
+task: B036
+deviations:
+  - what: The Codestral proxy returns 400 if an optional request URL would send the deployment credential to a different origin.
+    why: A caller must not be able to redirect a configured API key. The configured base still wins and a caller can select another path on that origin.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4011-L4019
+kept_bugs: []

@@ -60,10 +60,12 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
         .convert(&BTreeMap::new())
         .map_err(failed)?;
     let base = get_xai_api_base(Some(&target.api_base), &settings);
-    let key = target.credential().ok_or(OperationError::MissingApiKey)?;
-    let plan = models_request(Some(&key), Some(&base), &settings).map_err(failed)?;
+    let plan = models_request(target.api_key.as_ref(), Some(&base), &settings).map_err(failed)?;
     let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
+    headers.insert(
+        AUTHORIZATION,
+        authorization_value(plan.authorization.expose_secret())?,
+    );
     let http = PreparedHttp {
         method: Method::GET,
         url: Url::parse(&plan.url).map_err(failed)?,
@@ -104,7 +106,8 @@ pub(super) fn headers(
             .request
             .passthrough
             .get("use_xai_oauth")
-            .is_some_and(|value| value == true)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
     {
         return Err(OperationError::MissingApiKey);
     }

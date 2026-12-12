@@ -51,10 +51,28 @@ impl Dispatch {
         runtime: &Runtime<'_>,
     ) -> Result<Response, NativeError> {
         let target = self.deployment(id)?;
-        let config = runtime.config;
         let xai = target.litellm_model.starts_with("xai/");
         let now = Utc::now().timestamp();
-        let reply = match action {
+        let reply = self.transfer(id, action, runtime, now).await?;
+        let status = reply.status;
+        let headers = reply.headers.clone();
+        let body = decode(reply, action, xai, now, &runtime.limits)?;
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
+    }
+    async fn transfer(
+        &self,
+        id: &str,
+        action: Action<'_>,
+        runtime: &Runtime<'_>,
+        now: i64,
+    ) -> Result<UpstreamResponse, NativeError> {
+        let target = self.deployment(id)?;
+        let config = runtime.config;
+        Ok(match action {
             Action::Read(file) => {
                 self.read_resource(id, Read::File(file), config, runtime.client)
                     .await?
@@ -62,14 +80,8 @@ impl Dispatch {
             Action::Delete(file) => {
                 let address = resource(target, Read::File(FilesTarget::File(file)), config)?
                     .ok_or(NativeError::Unsupported)?;
-                send(
-                    target,
-                    runtime.client,
-                    address,
-                    Method::DELETE,
-                    RequestBody::Empty,
-                )
-                .await?
+                let body = RequestBody::Empty;
+                send(target, runtime.client, address, Method::DELETE, body).await?
             }
             Action::Upload(data) => {
                 let (address, parts) =
@@ -80,7 +92,9 @@ impl Dispatch {
                 };
                 send(target, runtime.client, address, Method::POST, body).await?
             }
-            Action::Create(_) | Action::Retrieve(_) if xai => return Err(NativeError::Unsupported),
+            Action::Create(_) | Action::Retrieve(_) if target.litellm_model.starts_with("xai/") => {
+                return Err(NativeError::Unsupported);
+            }
             Action::Retrieve(job) => {
                 self.read_resource(id, Read::Batch(job), config, runtime.client)
                     .await?
@@ -93,14 +107,6 @@ impl Dispatch {
                 let (address, body) = batch(target, model, data, config)?;
                 send(target, runtime.client, address, Method::POST, body).await?
             }
-        };
-        let status = reply.status;
-        let headers = reply.headers.clone();
-        let body = decode(reply, action, xai, now, &runtime.limits)?;
-        Ok(Response {
-            status,
-            headers,
-            body,
         })
     }
 }

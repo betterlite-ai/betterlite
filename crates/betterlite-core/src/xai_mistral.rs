@@ -31,7 +31,7 @@ use betterlite_openai::codestral_call::execute::CodestralCall;
 use betterlite_openai::codestral_call::log::{CallLogger, PreCall, StreamPostCall};
 use betterlite_openai::codestral_call::plan::{CodestralRequest, Mode, Plan, prepare};
 use betterlite_openai::codestral_records::RecordSource;
-use betterlite_openai::codestral_records::options::{CodestralSettings, map_params};
+use betterlite_openai::codestral_records::options::CodestralSettings;
 use betterlite_openai::codestral_records::reply::{PostCall, PostCallLogger};
 use betterlite_openai::mistral_options::ReasoningEffortSelector;
 use betterlite_openai::reasoning_effort_capability::declared::{
@@ -58,21 +58,8 @@ impl ReasoningEffortSelector for Efforts<'_> {
     }
 }
 
-pub fn fim_target(
-    explicit: Option<&str>,
-    key: Option<&SecretString>,
-    options: &mut Object,
-    settings: &Settings,
-) -> (String, Option<SecretString>) {
-    let mut take = |name: &str| options.remove(name)?.as_str().map(str::to_owned);
-    let url = explicit
-        .map(str::to_owned)
-        .or_else(|| take("api_base"))
-        .or_else(|| take("base_url"))
-        .or_else(|| settings.global_base.clone())
-        .unwrap_or_else(|| "https://codestral.mistral.ai/v1/fim/completions".to_owned());
-    (url, key.or(settings.fim_key.as_ref()).cloned())
-}
+pub mod fim;
+use fim::options;
 
 struct FimLog;
 impl CallLogger for FimLog {
@@ -98,11 +85,9 @@ pub async fn fim(
 ) -> Result<ChatCallAnswer, Failure> {
     let target = &call.deployment;
     let input = call.request;
-    let fields: Object = transcode(input).map_err(|error| Failure::internal(&error.to_string()))?;
-    let mut params = Object::new();
-    map_params(&fields.into_iter().collect::<Vec<_>>(), &mut params);
+    let mut params = options(input)?;
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
-    let (url, key) = fim_target(base, target.api_key.as_ref(), &mut params, settings);
+    let (url, key) = fim::proxy_target(base, target.api_key.as_ref(), &mut params, settings)?;
     let messages: Vec<_> = transcode(&input.prompt.messages())
         .map_err(|error| Failure::new(400, None, error.to_string()))?;
     let request = CodestralRequest {

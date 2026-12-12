@@ -1,4 +1,5 @@
 #![cfg(test)]
+use super::fim::fim_target;
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use secrecy::ExposeSecret as _;
@@ -939,4 +940,39 @@ fn realtime_uses_the_deployment_and_patches_sessions() {
         mistral.xai_connection("id", &settings, &mut RealtimeLog),
         Err(NativeError::Unsupported)
     ));
+}
+
+#[test]
+fn fim_preserves_unused_request_aliases() {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"p","api_base":"a","base_url":"b","suffix":"end","metadata":{"id":2}}"#,
+    )
+    .unwrap();
+    let mut params = options(&request).unwrap();
+    assert_eq!(params.len(), 3);
+    assert_eq!(params.get("suffix").unwrap(), "end");
+    let (url, _) = fim_target(None, None, &mut params, &Settings::default());
+    assert_eq!(url, "a");
+    assert_eq!(params.get("base_url").unwrap(), "b");
+}
+
+#[test]
+fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
+    let settings = Settings {
+        global_base: Some("https://codestral.test/fim".to_owned()),
+        ..Settings::default()
+    };
+    let request =
+        CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();
+    let mut params = options(&request).unwrap();
+    assert_eq!(
+        fim::proxy_target(None, None, &mut params, &settings)
+            .unwrap_err()
+            .status,
+        400
+    );
+    let mut same: Object =
+        serde_json::from_str(r#"{"api_base":"https://codestral.test/custom"}"#).unwrap();
+    let (url, _) = fim::proxy_target(None, None, &mut same, &settings).unwrap();
+    assert_eq!(url, "https://codestral.test/custom");
 }

@@ -143,10 +143,14 @@ impl Adapter for XaiMistral {
         if let Some(model) = &plan.search {
             return search::execute(&signed, client, deployment, model).await;
         }
-        signed
+        let upstream = signed
             .send(client, plan.stream)
             .await
-            .inspect_err(|error| plan.post_failure(error))
+            .inspect_err(|error| plan.post_failure(error))?;
+        if let Upstream::Streaming(stream) = upstream {
+            return search::events::native(stream, plan.xai);
+        }
+        Ok(upstream)
     }
 
     fn decode(
@@ -210,17 +214,7 @@ fn prepare_chat(
     } else {
         None
     };
-    let built = target::headers(deployment, chat, xai).and_then(|headers| {
-        let (url, body) = payload(chat, deployment, model, search.as_deref(), stream)?;
-        Ok(PreparedHttp {
-            method: Method::POST,
-            url,
-            headers,
-            body,
-            deadline: deployment.timeout,
-            body_limit: None,
-        })
-    });
+    let built = prepare_http(chat, deployment, model, search.as_deref(), stream);
     let http = built.inspect_err(|error| {
         if let Some(log) = &failure {
             log.post(error);
@@ -256,4 +250,23 @@ fn payload(
     }
     let body = serde_json::to_vec(&data).map_err(failed)?;
     Ok((deployment.endpoint.clone(), body))
+}
+
+fn prepare_http(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+    model: &str,
+    search: Option<&str>,
+    stream: bool,
+) -> Result<PreparedHttp, OperationError> {
+    let headers = target::headers(deployment, chat, deployment.model.starts_with("xai/"))?;
+    let (url, body) = payload(chat, deployment, model, search, stream)?;
+    Ok(PreparedHttp {
+        method: Method::POST,
+        url,
+        headers,
+        body,
+        deadline: deployment.timeout,
+        body_limit: None,
+    })
 }

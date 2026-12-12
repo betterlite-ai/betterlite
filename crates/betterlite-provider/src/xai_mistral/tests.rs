@@ -560,3 +560,48 @@ async fn chat_oauth_uses_the_configured_origin() {
     assert!(sent.head.contains("Bearer stored"));
     assert!(!sent.body.contains("use_xai_oauth"));
 }
+
+#[tokio::test]
+async fn native_chat_streams_repair_provider_chunks() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    for (model, chunk, expected) in [
+        (
+            "xai/grok",
+            r#"{"id":"fixed","model":"grok","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}"#,
+            r#""index":0"#,
+        ),
+        (
+            "mistral/m",
+            r#"{"id":"fixed","model":"m","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"hello"}]}}]}"#,
+            r#""content":"hello""#,
+        ),
+    ] {
+        let wire = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        let server = serve(
+            reply("200 OK", &[("content-type", "text/event-stream")], &wire),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut deployment = listed(model);
+        deployment.endpoint =
+            Url::parse(&format!("http://{}/v1/chat/completions", server.address)).unwrap();
+        let op=OperationRequest::Stream(Box::new(ChatOperation{
+            model:model.to_owned(),control:ControlOptions::default(),
+            request:ChatRequest::parse(br#"{"model":"alias","stream":true,"messages":[{"role":"user","content":"hello"}]}"#).unwrap(),
+        }));
+        let prepared = XaiMistral.prepare(&op, &deployment, &catalog()).unwrap();
+        let answer = XaiMistral
+            .execute(&client, &prepared, &deployment)
+            .await
+            .unwrap();
+        let OperationResult::Stream(stream) = XaiMistral.decode(&prepared, answer).unwrap() else {
+            panic!("missing stream")
+        };
+        let text = stream.response.text().await.unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert!(text.ends_with("data: [DONE]\n\n"));
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer secret"));
+    }
+}

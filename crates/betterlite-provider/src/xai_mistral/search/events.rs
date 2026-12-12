@@ -100,3 +100,46 @@ pub(super) fn deliver(
         lease,
     }))
 }
+
+use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
+use betterlite_models::decisions::Json;
+use betterlite_openai::{mistral_chat::stream::chunk_parser, xai_chat::stream::parse_chunk};
+use chrono::Utc;
+use uuid::Uuid;
+
+struct ChatEvents {
+    events: Box<dyn ResponsesEventStream>,
+    xai: bool,
+}
+
+#[async_trait]
+impl AsyncChunkStream for ChatEvents {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, StreamFailure> {
+        let Some(frame) = self.events.next_event().await.transpose()? else {
+            return Ok(None);
+        };
+        let failure = |text| StreamFailure::Unclassified { text };
+        let mut raw = serde_json::from_slice(&frame).map_err(|error| failure(error.to_string()))?;
+        let now = || Utc::now().timestamp();
+        let reply = if self.xai {
+            parse_chunk(&mut raw, Uuid::new_v4, now).map_err(|error| failure(error.to_string()))?
+        } else {
+            chunk_parser(&mut raw, Uuid::new_v4, now).map_err(|error| failure(error.to_string()))?
+        };
+        super::convert(reply)
+            .map(Some)
+            .map_err(|error| failure(error.to_string()))
+    }
+}
+
+pub(in crate::xai_mistral) fn native(
+    stream: StreamResponse,
+    xai: bool,
+) -> Result<Upstream, OperationError> {
+    let connection = OnceLock::new();
+    let Answer::Events(events) = receive(stream, &connection)? else {
+        return Err(unavailable());
+    };
+    let wire = ChatEvents { events, xai };
+    deliver(BridgeStream::Wire(Box::new(wire)), connection)
+}
