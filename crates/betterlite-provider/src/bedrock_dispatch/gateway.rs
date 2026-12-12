@@ -49,19 +49,13 @@ impl<E> fmt::Debug for Invalid<E> {
     }
 }
 
-pub(super) fn rejected<E>(error: E) -> OperationError
-where
-    E: Cause + Send + Sync + 'static,
-{
+pub(super) fn rejected<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
     let source = serde_json::Error::io(Error::other(Invalid(error)));
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
-pub(super) fn malformed<E>(error: E) -> OperationError
-where
-    E: Cause + Send + Sync + 'static,
-{
+pub(super) fn malformed<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
     OperationError::Decode {
         operation: "Bedrock chat",
         source: serde_json::Error::io(Error::other(Invalid(error))),

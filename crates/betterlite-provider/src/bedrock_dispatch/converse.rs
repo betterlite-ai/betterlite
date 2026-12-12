@@ -1,5 +1,5 @@
 use super::gateway::{classified, malformed, unavailable};
-use super::transform::{Environment, Inputs, call_settings};
+use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
 use betterlite_bedrock::{
     converse_call::{
@@ -23,7 +23,9 @@ use betterlite_bedrock::converse_call::{
     ConverseAssembly, ConverseCall, ConverseDeps, ConverseEnvironment, converse_call,
     transport::{ConverseClientFactory, ConverseSigner, StreamClient},
 };
-use betterlite_bedrock::converse_request::{ConverseMedia, ConverseSettings};
+use betterlite_bedrock::converse_request::{
+    ConverseMedia, ConverseMessageSettings, ConverseSettings,
+};
 use betterlite_bedrock::converse_response::wire::ModelResponse;
 use betterlite_bedrock::credentials::{
     CredentialSource, chain::AwsCredentialChain, error::CredentialError,
@@ -161,6 +163,20 @@ fn failure(error: ConverseCallError) -> OperationError {
         return signing(source);
     }
     classified(error.status(), error)
+}
+
+pub(super) fn call_settings<'call>(
+    input: &'call Inputs<'_>,
+    shared: &AnthropicRuntime,
+) -> ConverseSettings<'call> {
+    ConverseSettings {
+        global_drop: input.deployment.global_drop_params,
+        messages: ConverseMessageSettings {
+            modify_params: shared.request_flags.modify_params,
+            neutralize_orphans: input.runtime.converse.resolve(input.index),
+        },
+        request_metadata: input.runtime.policy.as_ref(),
+    }
 }
 
 #[rustfmt::skip]

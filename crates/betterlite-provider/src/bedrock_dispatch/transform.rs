@@ -1,9 +1,11 @@
 use super::Completion;
+use super::converse;
+use super::converse::call_settings;
 use super::gateway::{rejected, unavailable};
+use super::mapping;
 use super::platform::platform;
 use super::runtime::BedrockRuntime;
 use super::wire::Signed;
-use super::{converse, mapping};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::convert;
@@ -12,7 +14,7 @@ use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup;
 use betterlite_bedrock::claude_invoke::request::{ClaudeInvokeRequest, TransformSources};
-use betterlite_bedrock::converse_request::{ConverseMessageSettings, ConverseSettings};
+use betterlite_bedrock::converse_request::ConverseSettings;
 use betterlite_bedrock::invoke_request::{
     Call,
     defaults::CohereDefaults,
@@ -259,18 +261,4 @@ fn invoke_call(
         );
     }
     Ok((call, cohere))
-}
-
-pub(super) fn call_settings<'call>(
-    input: &'call Inputs<'_>,
-    shared: &AnthropicRuntime,
-) -> ConverseSettings<'call> {
-    ConverseSettings {
-        global_drop: input.deployment.global_drop_params,
-        messages: ConverseMessageSettings {
-            modify_params: shared.request_flags.modify_params,
-            neutralize_orphans: input.runtime.converse.resolve(input.index),
-        },
-        request_metadata: input.runtime.policy.as_ref(),
-    }
 }
