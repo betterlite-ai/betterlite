@@ -82,9 +82,10 @@ fn edit_request(
     mask: Option<&[ImageEditFile]>,
     options: &ImageParams,
 ) -> Result<OutboundRequest, ImageRouteFailure> {
-    let family = select_image_edit_family(provider_model(deployment));
+    let model = provider_model(deployment);
+    let family = select_image_edit_family(&model);
     let request = SdkEditRequest {
-        model: provider_model(deployment),
+        model,
         prompt: prompt.map(str::to_owned),
         image: Some(files.iter().cloned().map(Some).collect()),
         mask: mask.map(|masks| masks.iter().cloned().map(Some).collect()),

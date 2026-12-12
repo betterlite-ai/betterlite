@@ -131,7 +131,7 @@ fn images(environment: &Environment) -> GeminiImages {
 // LiteLLM's image validation raises this plain ValueError when the Studio key is absent.
 fn image_call(result: Result<NativeImageCall, StudioBindingError>) -> HelperResult {
     let call = result.map_err(|error| studio_error("ValueError", &error))?;
-    let body =
+    let body: Value =
         serde_json::from_slice(&call.body).map_err(|error| studio_error("ConfigError", &error))?;
     let headers = rendered_headers(&call.headers);
     Ok(json!({ "url": call.url, "headers": headers, "body": body }))
