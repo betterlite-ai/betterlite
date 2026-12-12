@@ -63,6 +63,11 @@ async fn mock_call_at(path: &str, source: &str, body: &str) -> (StatusCode, Vec<
     routed_at(path, &config, executor_for(&config), body).await
 }
 
+async fn mock_call_with_headers(source: &str, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let config = config_for(source);
+    routed_at_with_headers("/v1/chat/completions", &config, executor_for(&config), body).await
+}
+
 async fn routed(config: &Config, executor: ChatExecutor, body: &str) -> (StatusCode, Vec<u8>) {
     routed_at("/v1/chat/completions", config, executor, body).await
 }
@@ -73,6 +78,16 @@ async fn routed_at(
     executor: ChatExecutor,
     body: &str,
 ) -> (StatusCode, Vec<u8>) {
+    let (status, _headers, collected) = routed_at_with_headers(path, config, executor, body).await;
+    (status, collected)
+}
+
+async fn routed_at_with_headers(
+    path: &str,
+    config: &Config,
+    executor: ChatExecutor,
+    body: &str,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
@@ -91,10 +106,11 @@ async fn routed_at(
         .await
         .expect("response");
     let status = response.status();
+    let headers = response.headers().clone();
     let collected = to_bytes(response.into_body(), 64 * 1024)
         .await
         .expect("body");
-    (status, collected.to_vec())
+    (status, headers, collected.to_vec())
 }
 
 fn fixed_clock() -> u64 {
@@ -579,10 +595,11 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
     );
     let written = relayed("", failure).await;
     assert!(
-        written.contains(r#""message":"upstream failed""#),
+        written.contains(r#""type":"throttling_error""#),
         "{written}"
     );
-    assert!(written.contains(r#""code":429"#), "{written}");
+    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(!written.contains("upstream failed"), "{written}");
     assert!(written.contains(r#""reasoning_content":"why""#));
     assert!(!written.contains("[DONE]"), "{written}");
 }
@@ -596,12 +613,17 @@ async fn relay_bytes_keeps_a_null_error_chunk() {
     assert!(written.ends_with("data: [DONE]\n\n"), "{written}");
 }
 
-// a raw provider error event reaches the client with only the permitted OpenAI error fields
+// a raw provider error event reaches the client as its mapped status and type, with none of its own fields
 #[tokio::test]
-async fn relay_bytes_projects_a_provider_error_event() {
+async fn relay_bytes_sanitizes_a_provider_error_event() {
     let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
     let written = relayed("", failure).await;
-    assert!(written.contains(r#""message":"boom""#), "{written}");
+    assert!(
+        written.contains(r#""type":"throttling_error""#),
+        "{written}"
+    );
+    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(!written.contains("boom"), "{written}");
     assert!(!written.contains("provider_details"), "{written}");
     assert!(!written.contains("private-value"), "{written}");
     assert!(!written.contains("[DONE]"), "{written}");
@@ -657,24 +679,34 @@ struct ProviderFields {
 }
 
 async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
-    let (status, text) = bedrock_reply(model, response).await;
+    let (status, _headers, text, _sent) = bedrock_reply(model, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     text
 }
 
-async fn bedrock_reply(model: &str, response: Vec<u8>) -> (StatusCode, String) {
+async fn bedrock_reply(model: &str, response: Vec<u8>) -> (StatusCode, HeaderMap, String, String) {
+    bedrock_exchange(
+        model,
+        r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+        response,
+    )
+    .await
+}
+
+// the route's status, headers and text for one Bedrock streaming call, and the body the provider was sent
+async fn bedrock_exchange(
+    model: &str,
+    request: &str,
+    response: Vec<u8>,
+) -> (StatusCode, HeaderMap, String, String) {
     let serving = serve(response, Duration::ZERO).unwrap();
     let config = format!(
-        "model_list:\n  - model_name: gateway-model\n    litellm_params:\n      model: {model}\n      api_key: trusted\n      api_base: 'http://{}'\n      aws_region_name: us-east-1\n",
+        "model_list:\n  - model_name: gateway-model\n    model_info: {{id: fixed-id}}\n    litellm_params:\n      model: {model}\n      api_key: trusted\n      api_base: 'http://{}'\n      aws_region_name: us-east-1\n",
         serving.address
     );
-    let (status, body) = mock_call(
-        &config,
-        r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-    )
-    .await;
-    serving.finish().unwrap();
-    (status, String::from_utf8(body).unwrap())
+    let (status, headers, body) = mock_call_with_headers(&config, request).await;
+    let sent = serving.finish().unwrap().body;
+    (status, headers, String::from_utf8(body).unwrap(), sent)
 }
 
 #[rstest]
@@ -700,6 +732,7 @@ async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expect
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
+// a late 429 is the throttling error, not the OpenAI rate limit type
 #[tokio::test]
 async fn bedrock_relay_failure() {
     let events = concat!(
@@ -709,7 +742,7 @@ async fn bedrock_relay_failure() {
     let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
     let text = bedrock_stream("bedrock/chat_completions/test", response).await;
     assert!(text.contains(r#""content":"hello""#), "{text}");
-    assert!(text.contains(r#""type":"rate_limit_error""#), "{text}");
+    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
     assert!(text.contains(r#""code":"429""#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
@@ -719,13 +752,94 @@ async fn bedrock_relay_failure() {
 #[tokio::test]
 async fn bedrock_initial_failure_is_json() {
     let events = "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n";
-    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
-    let (status, text) = bedrock_reply("bedrock/chat_completions/test", response).await;
+    let response = upstream_reply(
+        "200 OK",
+        &[
+            ("content-type", "text/event-stream"),
+            ("x-upstream-trace", "trace-1"),
+        ],
+        events,
+    );
+    let (status, headers, text, _sent) =
+        bedrock_reply("bedrock/chat_completions/test", response).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
     assert!(text.contains(r#""type":"throttling_error""#), "{text}");
     assert!(text.contains(r#""code":"429""#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
+    assert_eq!(
+        headers
+            .get("x-litellm-model-id")
+            .and_then(|value| value.to_str().ok()),
+        Some("fixed-id"),
+        "{headers:?}"
+    );
+    assert_eq!(
+        headers
+            .get("llm_provider-x-upstream-trace")
+            .and_then(|value| value.to_str().ok()),
+        Some("trace-1"),
+        "{headers:?}"
+    );
+    assert!(!headers.contains_key("llm_provider-x-litellm-model-id"));
+}
+
+// _map_bedrock_exception turns a runtime 500 into LiteLLM's 503 before the first-event JSON is written.
+#[tokio::test]
+async fn bedrock_initial_failure_maps_a_runtime_500_to_503() {
+    let events = "data: {\"error\":{\"message\":\"private-value\",\"code\":500}}\n\n";
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let (status, _headers, text, _sent) =
+        bedrock_reply("bedrock/chat_completions/test", response).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+    assert!(text.contains(r#""type":"internal_server_error""#), "{text}");
+    assert!(text.contains(r#""code":"503""#), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+}
+
+// A first event the splitter held back sends nothing, so the failure behind it is still the first frame and the JSON answer.
+#[tokio::test]
+async fn bedrock_partial_reasoning_then_a_failure_is_an_error_response() {
+    let events = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n"
+    );
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let (status, _headers, text, _sent) =
+        bedrock_reply("bedrock/chat_completions/test", response).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
+    assert!(text.contains(r#""code":"429""#), "{text}");
+    assert!(!text.contains("<reas"), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+}
+
+// fake_stream on the runtime surface buffers the provider's JSON answer and simulates the SSE stream from it.
+#[tokio::test]
+async fn bedrock_runtime_fake_stream_buffers_the_answer() {
+    let answer = concat!(
+        "{\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion\",\"created\":1700000000,",
+        "\"model\":\"openai.gpt-oss-20b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],",
+        "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}"
+    );
+    let response = upstream_reply("200 OK", &[("content-type", "application/json")], answer);
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true}"#;
+    let (status, headers, text, sent) =
+        bedrock_exchange("bedrock/chat_completions/test", request, response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/event-stream; charset=utf-8"),
+        "{headers:?}"
+    );
+    assert!(text.contains(r#""content":"hello""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+    assert!(!sent.contains("\"stream\""), "{sent}");
 }
 
 #[tokio::test]

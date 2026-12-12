@@ -6,19 +6,23 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use crate::server::chat_setup::provider_call::CallError;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use betterlite_provider::operation::OperationResult;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
@@ -381,14 +385,16 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains("hello"));
-    assert!(output[1].contains(r#""code":429"#));
+    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
+    assert!(output[1].contains(r#""code":"429""#), "{text}");
     assert!(output[1].contains(r#""param":null"#));
+    assert!(!text.contains("upstream failed"), "{text}");
     assert!(!text.contains("[DONE]"));
 }
 
-// A null error rides inside a normal chunk, and a provider failure loses every field LiteLLM never forwards.
+// A null error rides inside a normal chunk, and a provider failure becomes a generic message under its mapped type.
 #[tokio::test]
-async fn chat_stream_answer_projects_a_provider_error_event() {
+async fn chat_stream_answer_sanitizes_a_provider_error_event() {
     let events = concat!(
         "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"error\":null}\n\n",
         "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\n",
@@ -404,10 +410,47 @@ async fn chat_stream_answer_projects_a_provider_error_event() {
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains("kept"));
-    assert!(output[1].contains(r#""message":"upstream failed""#));
+    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
+    assert!(output[1].contains(r#""code":"429""#), "{text}");
+    assert!(!text.contains("upstream failed"), "{text}");
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"));
+}
+
+// A provider that sent its headers and stalled before the first event is LiteLLM's timeout, not a 200 stream.
+#[tokio::test]
+async fn a_stalled_first_event_is_a_timeout() {
+    let frames = stream::iter([Err(HttpError::Timeout)]).boxed();
+    let result = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
+    let Err(error) = super::chunks::committed(result, &deployment(), &HeaderMap::new()).await
+    else {
+        panic!("the stalled stream fails");
+    };
+    assert!(
+        matches!(error, CallError::Route(ChatError::Timeout)),
+        "{error:?}"
+    );
+}
+
+// Every other failure of the first read keeps its transport identity and answers 500.
+#[tokio::test]
+async fn a_failed_first_read_is_a_transport_failure() {
+    let frames = stream::iter([Err(HttpError::TooLarge { limit: 1 })]).boxed();
+    let result = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
+    let Err(error) = super::chunks::committed(result, &deployment(), &HeaderMap::new()).await
+    else {
+        panic!("the failed stream fails");
+    };
+    assert!(
+        matches!(
+            error,
+            CallError::Route(ChatError::Http {
+                source: TransportError::Rejected(HttpError::TooLarge { limit: 1 })
+            })
+        ),
+        "{error:?}"
+    );
 }
 
 fn text_field<'json>(body: &'json Json, name: &str) -> Option<&'json str> {
