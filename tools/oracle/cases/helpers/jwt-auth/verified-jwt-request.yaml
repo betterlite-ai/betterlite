@@ -1,0 +1,9 @@
+kind: helper
+name: jwt-auth-verified-jwt-request
+call:
+  jwt_auth:
+    token: scripted-user-jwt
+    claims: {sub: user-1, email: user@example.com}
+    settings: {user_id_jwt_field: sub}
+env: {}
+compare: {ignore: []}
