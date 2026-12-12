@@ -114,7 +114,25 @@ pub fn compose(
     globals: &Globals,
     catalog: &CatalogCapabilities,
 ) -> Result<Completion, DispatchError> {
-    let (route, tag, target) = resolve(&mut input, globals, catalog)?;
+    let (route, tag, target) = match input.provider {
+        BedrockChat::Mantle => {
+            mantle(&mut input, globals)?;
+            (BedrockRoute::Mantle, Tag::Mantle, None)
+        }
+        BedrockChat::Nova => {
+            nova(&mut input, globals);
+            (BedrockRoute::Invoke, Tag::Nova, None)
+        }
+        BedrockChat::Runtime => {
+            let prepared = dispatch(&BedrockOperation::Plan(Box::new(input.plan.clone())))?;
+            let route = match &prepared {
+                BedrockPrepared::Invoke { .. } => BedrockRoute::Invoke,
+                BedrockPrepared::Routed { operation, .. } => *operation,
+            };
+            let tag = selection::select(&input.plan.model, route, catalog)?;
+            (route, tag, Some(prepared))
+        }
+    };
     let model = match route {
         BedrockRoute::ClaudePlatform => model_routes::get_claude_platform_model(&input.plan.model),
         BedrockRoute::Converse => {
@@ -234,29 +252,4 @@ pub fn messages(model: &str) -> Result<Option<Messages>, DispatchError> {
         NativeTag::AnthropicClaude => NativeAdapter::Claude(MessagesConfig),
     };
     Ok(Some(Messages { tag, adapter }))
-}
-fn resolve(
-    input: &mut Call,
-    globals: &Globals,
-    catalog: &CatalogCapabilities,
-) -> Result<(BedrockRoute, Tag, Option<BedrockPrepared>), DispatchError> {
-    Ok(match input.provider {
-        BedrockChat::Mantle => {
-            mantle(input, globals)?;
-            (BedrockRoute::Mantle, Tag::Mantle, None)
-        }
-        BedrockChat::Nova => {
-            nova(input, globals);
-            (BedrockRoute::Invoke, Tag::Nova, None)
-        }
-        BedrockChat::Runtime => {
-            let prepared = dispatch(&BedrockOperation::Plan(Box::new(input.plan.clone())))?;
-            let route = match &prepared {
-                BedrockPrepared::Invoke { .. } => BedrockRoute::Invoke,
-                BedrockPrepared::Routed { operation, .. } => *operation,
-            };
-            let tag = selection::select(&input.plan.model, route, catalog)?;
-            (route, tag, Some(prepared))
-        }
-    })
 }
