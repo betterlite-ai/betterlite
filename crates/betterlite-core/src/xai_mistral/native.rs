@@ -1,3 +1,4 @@
+mod jobs;
 use super::{
     Address, ChatDeployment, Config, Dispatch, FilesTarget, HeaderMap, Headers, Method,
     NativeError, ProxiedClient, Read, RequestBody, UpstreamResponse, Utc, Uuid, WireDecodeLimits,
@@ -12,6 +13,7 @@ use betterlite_openai::mistral_files::{
     decode::decode_mistral_resource,
     transformation::{self as files, FileUploadRequest},
 };
+use betterlite_openai::xai_batches::transformation::OpenAiBatchListResponse;
 use betterlite_openai::xai_files::{self, decode_file_reply};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -28,6 +30,9 @@ pub enum Action<'a> {
     Read(FilesTarget<'a>),
     Create(&'a CreateBatchRequest),
     Retrieve(&'a str),
+    Cancel(&'a str),
+    Batches(Option<&'a str>, Option<i64>),
+    Results(&'a str),
 }
 
 pub struct Response {
@@ -41,6 +46,7 @@ pub enum Reply {
     List(Vec<FileObject>),
     Bytes(Vec<u8>),
     Batch(Box<BatchObject>),
+    Batches(Box<OpenAiBatchListResponse>),
 }
 
 impl Dispatch {
@@ -52,6 +58,18 @@ impl Dispatch {
     ) -> Result<Response, NativeError> {
         let target = self.deployment(id)?;
         let xai = target.litellm_model.starts_with("xai/");
+        if xai
+            && !matches!(
+                action,
+                Action::Upload(_) | Action::Delete(_) | Action::Read(_)
+            )
+        {
+            let (service, context) =
+                self.xai_batches(id, runtime.config, runtime.client.clone(), runtime.limits)?;
+            return jobs::execute(&service, context, action)
+                .await
+                .map_err(NativeError::Request);
+        }
         let now = Utc::now().timestamp();
         let reply = self.transfer(id, action, runtime, now).await?;
         let status = reply.status;
@@ -92,7 +110,7 @@ impl Dispatch {
                 };
                 send(target, runtime.client, address, Method::POST, body).await?
             }
-            Action::Create(_) | Action::Retrieve(_) if target.litellm_model.starts_with("xai/") => {
+            Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
                 return Err(NativeError::Unsupported);
             }
             Action::Retrieve(job) => {
@@ -192,7 +210,10 @@ fn decode(
         Action::Create(_) | Action::Retrieve(_) => Reply::Batch(Box::new(to_batch_object(
             &decode_mistral_resource(bytes, limits)?,
         ))),
-        Action::Read(FilesTarget::Content(_)) => Reply::Bytes(reply.body),
+        Action::Read(FilesTarget::Content(_))
+        | Action::Cancel(_)
+        | Action::Batches(..)
+        | Action::Results(_) => Reply::Bytes(reply.body),
     };
     Ok(output)
 }

@@ -128,6 +128,7 @@ fn web_search_switches_only_non_null_xai_calls() {
             panic!("wrong provider")
         };
         assert_eq!(plan.search.as_deref(), search.then_some("org/model"));
+        assert_eq!(plan.failure.is_some(), provider == "xai" && !search);
         assert_eq!(
             plan.chat.http.url.path(),
             if search {
@@ -416,6 +417,11 @@ fn xai_failure_records_supplied_headers_and_original_input() {
         panic!("lost upstream error")
     };
     assert_eq!(response.body, b"quota");
+    let debug = format!("{:?}", plan.failure.as_ref().unwrap());
+    assert!(debug.contains("grok"));
+    assert_eq!(plan.chat.http.headers.get("x-id").unwrap(), "supplied");
+    assert!(!debug.contains("original"));
+    assert!(!debug.contains("supplied"));
     let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
     assert_eq!(details.get("input"), Some(&messages));
     assert_eq!(
@@ -595,13 +601,66 @@ async fn native_chat_streams_repair_provider_chunks() {
             .execute(&client, &prepared, &deployment)
             .await
             .unwrap();
-        let OperationResult::Stream(stream) = XaiMistral.decode(&prepared, answer).unwrap() else {
+        let OperationResult::Stream(mut stream) = XaiMistral.decode(&prepared, answer).unwrap()
+        else {
             panic!("missing stream")
         };
-        let text = stream.response.text().await.unwrap();
+        let first = stream.response.chunk().await.unwrap().unwrap();
+        let text = std::str::from_utf8(&first).unwrap();
         assert!(text.contains(expected), "{text}");
-        assert!(text.ends_with("data: [DONE]\n\n"));
+        let last = stream.response.chunk().await.unwrap().unwrap();
+        assert_eq!(last.as_ref(), b"data: [DONE]\n\n");
         let sent = server.finish().unwrap();
         assert!(sent.head.contains("Bearer secret"));
     }
+}
+
+#[test]
+fn missing_credential_does_not_enable_oauth() {
+    for slug in ["mistral", "xai"] {
+        let mut target = listed(&format!("{slug}/up"));
+        target.api_key = None;
+        let chat = ChatOperation {
+            model: target.model.clone(),
+            control: ControlOptions::default(),
+            request: ChatRequest::parse(
+                br#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#,
+            )
+            .unwrap(),
+        };
+        assert!(matches!(
+            XaiMistral.prepare(&OperationRequest::Chat(Box::new(chat)), &target, &catalog()),
+            Err(OperationError::MissingApiKey)
+        ));
+    }
+}
+
+#[test]
+fn invalid_response_records_original_exception() {
+    let deployment = listed("xai/up");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#)
+            .unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let raw = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: b"invalid".to_vec(),
+    };
+    let Err(error) = XaiMistral.decode(&prepared, Upstream::Buffered(raw)) else {
+        panic!("expected a decode failure")
+    };
+    let PreparedRequest::XaiMistral(plan) = &prepared else {
+        panic!("wrong deployment")
+    };
+    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
+    assert_eq!(
+        details.get("original_response"),
+        Some(&convert(error.to_string()).unwrap())
+    );
 }

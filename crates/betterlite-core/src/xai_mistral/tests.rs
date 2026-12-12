@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod edges;
 use super::fim::fim_target;
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
@@ -477,8 +478,6 @@ async fn fim_returns_native_status() {
     }
 }
 
-use betterlite_openai::api::batch_records::CreateBatchRequest;
-
 #[tokio::test]
 async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
@@ -497,72 +496,11 @@ async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
         gateway("mistral").xai_batches("id", &config, client.clone(), limits),
         Err(NativeError::Unsupported)
     ));
-    let batch = r#"{"batch_id":"batch_a"}"#;
-    let page = r#"{"batches":[{"batch_id":"batch_a"}]}"#;
-    let content = r#"{"results":[{"batch_request_id":"b","batch_result":{"error":{"code":400,"message":"invalid"}}}]}"#;
-    for (path, wire) in [
-        ("POST /v1/batches ", batch),
-        ("GET /v1/batches/batch_a ", batch),
-        ("POST /v1/batches/batch_a:cancel ", batch),
-        ("GET /v1/batches?limit=2 ", page),
-        ("GET /v1/batches/batch_a/results?limit=1000 ", content),
-    ] {
-        let server = serve(
-            reply("200 OK", &[("content-type", "application/json")], wire),
-            Duration::ZERO,
-        )
-        .unwrap();
-        let mut entry = deployment("id", Duration::from_secs(8));
-        entry.litellm_model = "xai/up".to_owned();
-        entry.api_base = format!("http://{}/v1", server.address);
-        let dispatch = Dispatch::new(
-            vec![entry],
-            Arc::new(NoRules),
-            Arc::new(RecordingLog::new(Trace::default())),
-        );
-        let (service, context) = dispatch
-            .xai_batches("id", &config, client.clone(), limits)
-            .unwrap();
-        assert_eq!(context.timeout, Duration::from_secs(8));
-        assert_eq!(service.limits, limits);
-        match path {
-            "POST /v1/batches " => {
-                let request: CreateBatchRequest =
-                    serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
-                assert_eq!(
-                    service.create_batch(&request, context).await.unwrap().id,
-                    "batch_a"
-                );
-            }
-            "GET /v1/batches/batch_a " => assert_eq!(
-                service.retrieve_batch("batch_a", context).await.unwrap().id,
-                "batch_a"
-            ),
-            "POST /v1/batches/batch_a:cancel " => assert_eq!(
-                service.cancel_batch("batch_a", context).await.unwrap().id,
-                "batch_a"
-            ),
-            "GET /v1/batches?limit=2 " => assert_eq!(
-                service
-                    .list_batches(context, None, Some(2))
-                    .await
-                    .unwrap()
-                    .first_id
-                    .as_deref(),
-                Some("batch_a")
-            ),
-            _ => {
-                let data = service
-                    .batch_results_content("batch_a", context)
-                    .await
-                    .unwrap();
-                assert!(String::from_utf8(data.body).unwrap().contains("invalid"));
-            }
-        }
-        let sent = server.finish().unwrap();
-        assert!(sent.head.contains("Bearer configured-key"));
-        assert!(sent.line.starts_with(path), "{}", sent.line);
-    }
+    let dispatch = gateway("xai");
+    let (service, context) = dispatch.xai_batches("id", &config, client, limits).unwrap();
+    assert_eq!(context.timeout, Duration::from_secs(8));
+    assert_eq!(context.api_base, Some("http://127.0.0.1:9/v1"));
+    assert_eq!(service.limits, limits);
 }
 
 use betterlite_logging::logging_pre_post::env::{

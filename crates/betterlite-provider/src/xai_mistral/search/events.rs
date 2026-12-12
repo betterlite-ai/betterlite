@@ -143,3 +143,4 @@ pub(in crate::xai_mistral) fn native(
     let wire = ChatEvents { events, xai };
     deliver(BridgeStream::Wire(Box::new(wire)), connection)
 }
+mod tests;

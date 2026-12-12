@@ -88,8 +88,9 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
     }))
 }
 
-use super::{ChatOperation, ProxiedClient};
+use super::{ChatOperation, ProxiedClient, convert};
 use betterlite_core::xai_mistral::oauth::Account;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
 use std::borrow::Cow;
 
@@ -98,9 +99,16 @@ pub(super) fn headers(
     chat: &ChatOperation,
     xai: bool,
 ) -> Result<HeaderMap, OperationError> {
-    let mut headers = HeaderMap::new();
+    let passthrough = &chat.request.passthrough;
+    let supplied = passthrough
+        .get("headers")
+        .or_else(|| passthrough.get("extra_headers"));
+    let options: Option<Headers> = convert(supplied)?;
+    let mut headers = header_map(&options.unwrap_or_default()).map_err(failed)?;
     if let Some(key) = deployment.credential() {
         headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
+    } else if let Some(value) = headers.get_mut(AUTHORIZATION) {
+        value.set_sensitive(true);
     } else if !xai
         || !chat
             .request

@@ -1,0 +1,187 @@
+#![cfg(test)]
+use super::*;
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_openai::xai_tokens::Clock as _;
+use rust_decimal::Decimal;
+use std::path::PathBuf;
+
+struct Home;
+impl EnvironmentLookup for Home {
+    fn lookup(&self, _name: &str) -> Option<String> {
+        None
+    }
+    fn system_home(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/home/test-user"))
+    }
+}
+#[test]
+fn oauth_resolves_account_home_and_time() {
+    let account = oauth::Account::from_env(&Home).unwrap();
+    assert_eq!(
+        account.oauth.token_dir,
+        "/home/test-user/.config/litellm/xai_oauth"
+    );
+    assert!(SubscriptionClock.now() > Decimal::ZERO);
+}
+
+use crate::api::subscription_dispatch::SystemClock as SubscriptionClock;
+
+#[tokio::test]
+async fn oauth_is_scoped_to_the_configured_deployment() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([(
+        "XAI_OAUTH_TOKEN_DIR".to_owned(),
+        dir.path().display().to_string(),
+    )]);
+    for (enabled, name, model, id) in [
+        (false, "alias", "xai/up", "id"),
+        (true, "alias", "xai/up", "other"),
+        (true, "alias", "xai/other", "id"),
+        (true, "other", "xai/up", "id"),
+    ] {
+        let yaml = format!(
+            "model_list:\n  - model_name: {name}\n    litellm_params: {{model: {model}, use_xai_oauth: {enabled}}}\n    model_info: {{id: {id}}}"
+        );
+        let config = ConfigLoader {
+            lookup: env.clone(),
+        }
+        .load(&yaml)
+        .unwrap();
+        let mut target = deployment("id", Duration::from_secs(8));
+        target.litellm_model = "xai/up".to_owned();
+        target.model_group = "alias".to_owned();
+        target.api_key = None;
+        let dispatch = Dispatch::new(
+            vec![target],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let answer = dispatch
+            .xai_chat_target("id", &config, &client)
+            .await
+            .unwrap();
+        assert_eq!(
+            answer.endpoint.as_str(),
+            "http://127.0.0.1:9/v1/chat/completions"
+        );
+        assert!(answer.api_key.is_none());
+    }
+}
+
+#[tokio::test]
+async fn openai_responses_keep_the_openai_key_and_base() {
+    let env = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "own".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            "https://openai.example/v1".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    let other = lookup
+        .create_config(&ConfigRequest {
+            model: "gpt",
+            provider: "openai",
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap();
+    let params = CreateParams::default();
+    let headers = other
+        .validate_environment(Headers::new(), "gpt", &params)
+        .await
+        .unwrap();
+    assert_eq!(headers.get("Authorization").unwrap(), "Bearer own");
+    assert_eq!(
+        other.complete_url(&params).await.unwrap(),
+        "https://openai.example/v1/responses"
+    );
+}
+
+#[tokio::test]
+async fn typed_xai_batch_actions() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let runtime = Runtime {
+        client: &client,
+        config: &config,
+        limits: WireDecodeLimits {
+            max_json_bytes: 1024,
+            max_items: 128,
+            max_event_bytes: 64,
+        },
+    };
+    let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
+    let batch = r#"{"batch_id":"batch_a"}"#;
+    let page = r#"{"batches":[{"batch_id":"batch_a"}]}"#;
+    let content = r#"{"results":[{"batch_request_id":"b","batch_result":{"error":{"code":400,"message":"invalid"}}}]}"#;
+    for (action, path, wire) in [
+        (Action::Create(&create), "POST /v1/batches ", batch),
+        (
+            Action::Retrieve("batch_a"),
+            "GET /v1/batches/batch_a ",
+            batch,
+        ),
+        (
+            Action::Cancel("batch_a"),
+            "POST /v1/batches/batch_a:cancel ",
+            batch,
+        ),
+        (
+            Action::Batches(None, Some(2)),
+            "GET /v1/batches?limit=2 ",
+            page,
+        ),
+        (
+            Action::Results("batch_a"),
+            "GET /v1/batches/batch_a/results?limit=1000 ",
+            content,
+        ),
+    ] {
+        let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
+        let mut target = deployment("id", Duration::from_secs(8));
+        target.litellm_model = "xai/up".to_owned();
+        target.api_base = format!("http://{}/v1", server.address);
+        let dispatch = Dispatch::new(
+            vec![target],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let answer = dispatch.native("id", action, &runtime).await.unwrap();
+        match answer.body {
+            Reply::Batch(job) => assert_eq!(job.id, "batch_a"),
+            Reply::Batches(jobs) => assert_eq!(jobs.first_id.as_deref(), Some("batch_a")),
+            Reply::Bytes(bytes) => assert!(String::from_utf8(bytes).unwrap().contains("invalid")),
+            _ => panic!("wrong operation"),
+        }
+        let sent = server.finish().unwrap();
+        assert!(sent.head.contains("Bearer configured-key"));
+        assert!(sent.line.starts_with(path), "{}", sent.line);
+    }
+    assert!(matches!(
+        gateway("mistral")
+            .native("id", Action::Cancel("batch_a"), &runtime)
+            .await,
+        Err(NativeError::Unsupported)
+    ));
+}
