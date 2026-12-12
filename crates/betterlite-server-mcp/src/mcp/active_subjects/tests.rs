@@ -14,8 +14,8 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, NonceSource, S
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 
-use crate::cli_team_grants::records::CliSsoTeamDetail;
 use crate::mcp::outbound_credentials::WallClock;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 
 use super::{
     ActiveSubjectSettings, ActiveSubjects, IdentityLookup, SubjectReadError, SubjectStore,
