@@ -79,8 +79,8 @@ impl VerifierCache for Ports {
     fn kind(&self) -> PkceCacheKind {
         PkceCacheKind::UserCache
     }
-    async fn read(&self, key: &str) -> CacheRead {
-        assert_eq!(key, "pkce_verifier:bound");
+    async fn read(&self, cache_key: &str) -> CacheRead {
+        assert_eq!(cache_key, "pkce_verifier:bound");
         CacheRead::Found(PkceCacheEntry::Verifier(SecretString::from("proof")))
     }
     async fn delete(&self, _: &str) {

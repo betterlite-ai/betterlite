@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::identity::{AgentIdentityFailure, MicrosoftInteractiveSubject};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::session_token_codec::builders::SessionTokenError;
 use betterlite_config::sso_browser_session::Policy;
 use betterlite_config::sso_identity_bridge::SsoIdentityBridgeSettings;
 use betterlite_config::sso_user_sync::Settings;
@@ -135,9 +136,16 @@ impl Dashboard for Database {
 
 #[async_trait]
 impl SsoUserLookup for Database {
-    async fn find_user(&self, id: Option<&str>, email: Option<&str>) -> Option<LiteLLMUserTable> {
+    async fn find_user(
+        &self,
+        user_id: Option<&str>,
+        email: Option<&str>,
+    ) -> Option<LiteLLMUserTable> {
         assert_eq!(email, Some("user@example.org"));
-        self.events.lock().unwrap().push(id.unwrap().to_owned());
+        self.events
+            .lock()
+            .unwrap()
+            .push(user_id.unwrap().to_owned());
         Some(
             serde_json::from_str(r#"{"user_id":"local","user_role":"internal_user_viewer"}"#)
                 .unwrap(),
@@ -148,10 +156,10 @@ impl SsoUserLookup for Database {
 impl SsoUserWrites for Database {
     async fn write_update(
         &self,
-        id: &str,
+        user_id: &str,
         data: &SsoUserUpdateData,
     ) -> Result<(), KeyUserWriteError> {
-        assert_eq!(id, "local");
+        assert_eq!(user_id, "local");
         let value = data
             .user_role
             .as_ref()
@@ -174,7 +182,8 @@ impl DashboardKeys for Database {
 }
 impl ExperimentalIssuer for Database {
     fn mint(&self, _: &LiteLLMUserTable, _: DateTime<Utc>) -> Result<SecretString, LoginError> {
-        panic!("unexpected experimental key")
+        self.events.lock().unwrap().push("experimental".to_owned());
+        Err(LoginError::Experimental(SessionTokenError::MissingSecret))
     }
 }
 impl InteractiveEnroller for Database {

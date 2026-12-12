@@ -44,7 +44,7 @@ where
         LoginProvider::Google => google(&backend.login, context).await?,
         LoginProvider::Microsoft => microsoft_login(backend, context, &mut microsoft).await?,
         LoginProvider::Generic => {
-            let config = context.generic_config(backend, groups)?;
+            let config = generic_config(context, backend, groups)?;
             let callback = GenericSsoCallback {
                 url: &context.url,
                 sso_state_cookie: context.state_cookie.as_deref(),
@@ -140,29 +140,27 @@ where
     }
 }
 
-impl Context {
-    fn generic_config<'login, Rows, Redis, User>(
-        &'login self,
-        backend: &'login Backend<Rows, Redis, User>,
-        groups: Option<&'login JwtHandler>,
-    ) -> Result<GenericSsoConfig<'login>, CallbackError> {
-        let settings = &backend.login.settings;
-        let client_id = settings
-            .providers
-            .generic_client_id
-            .as_deref()
-            .ok_or(CallbackError::NoIdentity)?;
-        Ok(GenericSsoConfig {
-            client_id,
-            sources: &settings.mappings,
-            pkce: &settings.pkce,
-            redirect_url: &self.redirect,
-            callback_settings: &backend.callback_settings,
-            jwt_handler: &backend.jwt,
-            sso_jwt_handler: groups,
-            attributes: &backend.attributes,
-        })
-    }
+fn generic_config<'login, Rows, Redis, User>(
+    context: &'login Context,
+    backend: &'login Backend<Rows, Redis, User>,
+    groups: Option<&'login JwtHandler>,
+) -> Result<GenericSsoConfig<'login>, CallbackError> {
+    let settings = &backend.login.settings;
+    let client_id = settings
+        .providers
+        .generic_client_id
+        .as_deref()
+        .ok_or(CallbackError::NoIdentity)?;
+    Ok(GenericSsoConfig {
+        client_id,
+        sources: &settings.mappings,
+        pkce: &settings.pkce,
+        redirect_url: &context.redirect,
+        callback_settings: &backend.callback_settings,
+        jwt_handler: &backend.jwt,
+        sso_jwt_handler: groups,
+        attributes: &backend.attributes,
+    })
 }
 
 impl From<SsoExchangeResult> for Verified {

@@ -96,12 +96,11 @@ where
             decode_oauth_callback_query(request.uri().query().unwrap_or_default().as_bytes());
         if let Some(error) = query.error.filter(|value| !value.is_empty()) {
             tracing::warn!("SSO provider returned an OAuth error");
-            let message = match query.error_description.filter(|value| !value.is_empty()) {
-                Some(description) => {
-                    format!("OAuth error: {error}, error_description: {description}")
-                }
-                None => format!("OAuth error: {error}"),
-            };
+            let description = query.error_description.filter(|value| !value.is_empty());
+            let message = description.map_or_else(
+                || format!("OAuth error: {error}"),
+                |text| format!("OAuth error: {error}, error_description: {text}"),
+            );
             return Ok(detail(StatusCode::UNAUTHORIZED, &message));
         }
         let services = load().ok_or(CallbackError::Database)?;
