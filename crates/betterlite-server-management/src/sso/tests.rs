@@ -9,6 +9,7 @@ use crate::config_override_support::environment::{EnvironmentBatch, RuntimeEnvir
 use crate::key_create_caller::CreateCaller;
 use crate::python_hooks::PythonHooks;
 use crate::scim_access_reconciliation::membership::proxy_admin;
+use crate::sso_login_entry::verifier::VerifierStore as _;
 use crate::sso_pkce::verifier_cache::{PkceCacheKind, VerifierCache as _};
 use crate::sso_settings_routes::state::{SharedRuntimeEnvironment, SsoEnvironment as _};
 use axum::Router;
@@ -41,8 +42,8 @@ const CONFIG: &str = "general_settings: {master_key: test-master}";
 const LOGIN: &str = "/sso/key/generate";
 const CALLBACK: &str = "/sso/callback?state=xyz&code=ok";
 
-struct App {
-    services: Services,
+pub(crate) struct App {
+    pub(crate) services: Services,
     data: Arc<Data>,
     settings: watch::Sender<Arc<Generation>>,
     env: Arc<SharedRuntimeEnvironment>,
@@ -69,7 +70,7 @@ async fn generation(
         .unwrap()
 }
 
-async fn setup(connected: bool) -> App {
+pub(crate) async fn setup(connected: bool) -> App {
     setup_cache(connected, None).await
 }
 
@@ -507,6 +508,7 @@ async fn saml_endpoints(public: &Router) {
 #[tokio::test]
 async fn shared_cache_login_code() {
     let redis = Arc::new(Data::default());
+    assert!(redis.shared_cache().is_none());
     let app = setup_cache(true, Some(Arc::clone(&redis))).await;
     let general = SettingsStore::from(Section::GeneralSettings);
     let source =

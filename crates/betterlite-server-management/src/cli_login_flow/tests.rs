@@ -5,12 +5,13 @@ use super::cache::{Local, Store, Stores};
 use super::start::rate_key;
 use super::{Error, Flow, Login, cli_state, decode_cli_complete_form, decode_cli_flow, routes};
 use crate::cli_login_pages::SUCCESS_PAGE;
+use crate::sso::{public_routes, tests::setup};
 use crate::sso_login_entry::state::SharedEntropy;
 use crate::sso_pkce::VerifierEntropy;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, Request};
-use axum::http::{StatusCode, header};
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -31,6 +32,11 @@ const ID: &str = "cli-Aa12_-Aa12_-";
 const START: &str = "/sso/cli/start";
 const COMPLETE: &str = "/sso/cli/complete/cli-Aa12_-Aa12_-";
 const FORM: &str = "user_code=aBcd+2345&browser_complete_token=browser%2B1";
+const EXPIRED: &str = concat!(
+    "CLI login session not found or expired. Run `lite login` again. ",
+    "If this happens immediately after starting a login, the proxy is likely running multiple ",
+    "replicas without a shared cache; configure a Redis cache so every replica can see the login session."
+);
 
 struct Draws;
 
@@ -252,8 +258,23 @@ async fn expired(#[case] value: Option<&str>) {
     let cache = Arc::new(Fake::default());
     *cache.value.lock().unwrap() = value.map(str::to_owned);
     let response = post(&login(&cache), COMPLETE, "").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(text(response).await.contains("not found or expired"));
+    error(response, StatusCode::BAD_REQUEST, EXPIRED).await;
+}
+
+#[rstest]
+#[case::invalid("invalid", "Invalid CLI login session id")]
+#[case::expired(ID, EXPIRED)]
+#[tokio::test]
+async fn cli_before_password_form(#[case] id: &str, #[case] detail: &str) {
+    let app = setup(true).await;
+    let public = public_routes(&app.services).unwrap();
+    let request = Request::get(format!(
+        "https://proxy.example/sso/key/generate?source=litellm-cli&key={id}"
+    ))
+    .body(Body::empty())
+    .unwrap();
+    let response = public.oneshot(request).await.unwrap();
+    error(response, StatusCode::BAD_REQUEST, detail).await;
 }
 
 #[rstest]

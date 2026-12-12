@@ -1,7 +1,7 @@
 pub mod dashboard;
 pub mod settings;
 mod storage;
-mod tests;
+pub(crate) mod tests;
 
 use self::dashboard::{Database, Session};
 use self::settings::Generation;
