@@ -115,17 +115,23 @@ pub fn compose(
     catalog: &CatalogCapabilities,
 ) -> Result<Completion, DispatchError> {
     let (route, tag, target) = resolve(&mut input, globals, catalog)?;
-    let mut model = input.plan.model;
-    if route == BedrockRoute::ClaudePlatform {
-        model = model_routes::get_claude_platform_model(&model);
-    } else if route == BedrockRoute::Converse {
-        model = model_routes::without_bedrock_route_prefix(&model);
-        if input.prompts.is_empty() {
-            input.prompts.clone_from(&globals.prompts);
+    let model = match route {
+        BedrockRoute::ClaudePlatform => model_routes::get_claude_platform_model(&input.plan.model),
+        BedrockRoute::Converse => {
+            if input.prompts.is_empty() {
+                input.prompts.clone_from(&globals.prompts);
+            }
+            model_routes::without_bedrock_route_prefix(&input.plan.model)
         }
-    } else if route == BedrockRoute::ConverseLike {
-        model = model.replace("converse_like/", "");
-    }
+        BedrockRoute::ConverseLike => input.plan.model.replace("converse_like/", ""),
+        BedrockRoute::Invoke
+        | BedrockRoute::Agent
+        | BedrockRoute::Agentcore
+        | BedrockRoute::AsyncInvoke
+        | BedrockRoute::Openai
+        | BedrockRoute::Mantle
+        | BedrockRoute::ChatCompletions => input.plan.model,
+    };
     Ok(Completion {
         model,
         route,
@@ -195,9 +201,7 @@ fn nova(input: &mut Call, globals: &Globals) {
 }
 
 pub enum NativeAdapter {
-    ClaudePlatform(
-        for<'a> fn(&NativeHeadersRequest<'a>) -> Result<NativeHeaders, NativeHeaderError>,
-    ),
+    ClaudePlatform(fn(&NativeHeadersRequest<'_>) -> Result<NativeHeaders, NativeHeaderError>),
     Mantle(MantleMessagesConfig),
     Claude(MessagesConfig),
 }

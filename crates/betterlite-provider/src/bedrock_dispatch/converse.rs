@@ -31,24 +31,25 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_prompts::arguments::json::Object;
+use futures_util::FutureExt as _;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-struct Identity<'a>(&'a AwsCredentialChain, &'a AwsSettings);
+struct Identity<'runtime>(&'runtime AwsCredentialChain, &'runtime AwsSettings);
 impl CredentialSource for Identity<'_> {
     async fn resolve(
         &self,
         _settings: AwsSettings,
         region: String,
     ) -> Result<Credentials, CredentialError> {
-        self.0.resolve(self.1.clone(), region).await
+        self.0.resolve(self.1.clone(), region).boxed().await
     }
 }
 
 // B610 keeps its CallPlan private. Retain the signed wire at the signing boundary for B010's send.
-struct Gateway<'a> {
-    client: &'a ProxiedClient,
+struct Gateway<'runtime> {
+    client: &'runtime ProxiedClient,
     signed: OnceLock<AwsSignedRequest>,
 }
 impl ConverseSigner for Gateway<'_> {

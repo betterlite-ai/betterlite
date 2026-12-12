@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CONFIG: &str = r"
+const CONFIG: &str = "
 litellm_settings:
   user_url_allowed_hosts: ['127.0.0.1']
 model_list:

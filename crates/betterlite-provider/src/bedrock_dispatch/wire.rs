@@ -1,8 +1,6 @@
 use super::Completion;
-use super::runtime::BedrockRuntime;
-use betterlite_bedrock::model_routes::ParamMap;
-
 use super::gateway::{rejected, unavailable};
+use super::runtime::BedrockRuntime;
 use super::transform::{Inputs, Payload};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
@@ -22,6 +20,7 @@ use betterlite_bedrock::invoke_primitives::url::{
 use betterlite_bedrock::mantle_chat;
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::openai_invoke::{
     Surface,
     urls::{UrlRequest, complete_url},
@@ -31,6 +30,7 @@ use betterlite_bedrock::signing::service::{ServiceName, ServiceRequest, sign_ser
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -102,7 +102,9 @@ pub(super) async fn request(
     };
     let credentials = &runtime.credentials;
     sign_service_request(request, |_, region| {
-        credentials.resolve(settings.clone(), region.to_owned())
+        credentials
+            .resolve(settings.clone(), region.to_owned())
+            .boxed()
     })
     .await
     .map_err(rejected)
@@ -131,12 +133,13 @@ async fn agentcore(
             .runtime
             .credentials
             .resolve(settings.clone(), region.to_owned())
+            .boxed()
     })
     .await
     .map_err(rejected)
 }
 
-fn regions<'a>(runtime: &'a BedrockRuntime, settings: &'a AwsSettings) -> RegionInputs<'a> {
+fn regions<'aws>(runtime: &'aws BedrockRuntime, settings: &'aws AwsSettings) -> RegionInputs<'aws> {
     let endpoints = &runtime.endpoints;
     RegionInputs {
         environment_region_name: settings

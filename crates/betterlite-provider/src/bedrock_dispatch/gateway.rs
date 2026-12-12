@@ -214,15 +214,16 @@ fn catalog_entries(
             format!("bedrock/{model}"),
             format!("bedrock/converse/{model}"),
         ] {
-            if let Some(raw) = runtime.map.entries.get(&key) {
-                let value: ParamValue = serde_json::from_str(raw.get()).map_err(rejected)?;
-                if let ParamValue::Mapping(fields) = &value
-                    && matches!(fields.get("litellm_provider"), Some(ParamValue::Text(provider)) if provider == "bedrock_converse")
-                {
-                    plan.converse_models.insert(model.clone());
-                }
-                plan.price_map.insert(key, value);
+            let Some(raw) = runtime.map.entries.get(&key) else {
+                continue;
+            };
+            let value: ParamValue = serde_json::from_str(raw.get()).map_err(rejected)?;
+            if let ParamValue::Mapping(fields) = &value
+                && matches!(fields.get("litellm_provider"), Some(ParamValue::Text(provider)) if provider == "bedrock_converse")
+            {
+                plan.converse_models.insert(model.clone());
             }
+            plan.price_map.insert(key, value);
         }
     }
     Ok(())

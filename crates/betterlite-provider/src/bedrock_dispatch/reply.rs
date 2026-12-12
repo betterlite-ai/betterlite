@@ -82,7 +82,7 @@ pub(super) fn frames(chunks: Chunks) -> Chunks {
             let events = match next {
                 Some(bytes) => parser
                     .push(&bytes?)
-                    .map_err(|_| HttpError::TooLarge { limit: 1_048_576 })?,
+                    .map_err(|_| HttpError::TooLarge { limit: 0x0010_0000 })?,
                 None => parser.finish(),
             };
             encode(&mut handler, events)

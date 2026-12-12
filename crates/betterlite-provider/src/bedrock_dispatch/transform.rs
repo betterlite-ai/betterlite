@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::Completion;
 use super::converse;
 use super::gateway::{rejected, unavailable};
@@ -37,14 +35,16 @@ use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::arguments::json::Object;
 use chrono::Utc;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 
-pub(super) type Environment<'a> = CapabilityEnvironment<'a, NoDynamicMetadata, NoHfConfig>;
-pub(crate) struct Inputs<'a> {
-    pub runtime: &'a BedrockRuntime,
+pub(super) type Environment<'call> = CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>;
+pub(crate) struct Inputs<'call> {
+    pub runtime: &'call BedrockRuntime,
     pub index: usize,
-    pub chat: &'a ChatOperation,
-    pub call: &'a Completion,
+    pub chat: &'call ChatOperation,
+    pub call: &'call Completion,
     pub drop: bool,
 }
 pub(crate) enum Payload {
@@ -91,21 +91,21 @@ pub(crate) async fn assemble<'env>(
     let mut headers = call.headers.clone();
     #[rustfmt::skip]
     let data = match call.tag {
-        Tag::Converse => return converse::prepare(input, shared, env, catalogs, settings).await.map(Payload::Signed),
-        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(input, shared).await?,
-        Tag::Mantle if call.target.is_none() => openai(input, shared).await?,
-        Tag::ClaudePlatform => platform(input, shared, env, catalogs, &mut headers).await?,
+        Tag::Converse => return converse::prepare(input, shared, env, catalogs, settings).boxed().await.map(Payload::Signed),
+        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(input, shared).boxed().await?,
+        Tag::Mantle if call.target.is_none() => openai(input, shared).boxed().await?,
+        Tag::ClaudePlatform => platform(input, shared, env, catalogs, &mut headers).boxed().await?,
         Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
             return Err(unavailable());
         }
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude | Tag::Llama
         | Tag::Ai21 | Tag::Cohere | Tag::Mistral | Tag::TwelveLabs | Tag::Qwen3 | Tag::Qwen2
-        | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).await?,
+        | Tag::Nova | Tag::Invoke => invoke(input, shared, env, catalogs, settings).boxed().await?,
     };
     Ok(Payload::Body(Body { data, headers }))
 }
 
-fn content<'a>(input: &'a Inputs<'_>, options: &'a Object) -> ChatContent<'a> {
+fn content<'call>(input: &'call Inputs<'_>, options: &'call Object) -> ChatContent<'call> {
     let call = input.call;
     ChatContent {
         model: &call.model,
@@ -158,10 +158,10 @@ async fn openai(
     convert(body)
 }
 
-pub(super) fn claude<'a>(
-    input: &'a Inputs<'_>,
-    shared: &'a AnthropicRuntime,
-) -> Result<ClaudeInvokeRequest<'a>, OperationError> {
+pub(super) fn claude<'call>(
+    input: &'call Inputs<'_>,
+    shared: &'call AnthropicRuntime,
+) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
     let call = input.call;
     Ok(ClaudeInvokeRequest {
         model: &call.model,
