@@ -87,7 +87,11 @@ pub(super) fn prepare<'chat>(
     };
     let explicit = match supplied {
         Some(headers) => Some(headers),
-        None => explicit_headers(chat)?,
+        None => chat
+            .request
+            .passthrough
+            .get("extra_headers")
+            .map_or_else(|| Ok(None), convert)?,
     };
     let headers = context_headers(&context, explicit);
     let request = build(&context, headers.clone(), stream)?;
@@ -141,13 +145,6 @@ fn mapped_parameters(context: &Context<'_>) -> Result<Mapped, OperationError> {
         call_drop: listed.call_drop,
         stream_options: supported.contains(&"stream_options"),
     })
-}
-
-fn explicit_headers(chat: &ChatOperation) -> Result<Option<Headers>, OperationError> {
-    match chat.request.passthrough.get("extra_headers") {
-        None => Ok(None),
-        Some(value) => convert(value),
-    }
 }
 
 // the caller's own options stay, a value that is not an object is replaced, and an explicit false is overwritten

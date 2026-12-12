@@ -144,7 +144,7 @@ fn native_context_headers_reach_the_http_handler(#[case] slug: &str) {
                 assert_eq!(chat.http.headers["x-origin"], "local");
                 Ok(())
             },
-            |_, _, _| posted = true,
+            |_, _, ()| posted = true,
         )
         .unwrap();
     assert_eq!(posted, slug == "nadir");
@@ -163,7 +163,10 @@ fn maritalk_forwards_prompt_logger_and_encoding_without_post_call() {
             call,
             |provider, sent, prepared| {
                 assert_eq!(provider, adapter.provider);
-                assert!(ptr::eq(sent.custom_prompt_dict.unwrap(), &prompts));
+                assert!(ptr::eq(
+                    sent.custom_prompt_dict.unwrap(),
+                    &raw const prompts
+                ));
                 assert_eq!(sent.logger_fn, Some(4));
                 assert_eq!(sent.encoding, 3);
                 assert!(sent.context.headers.is_empty());
@@ -190,7 +193,7 @@ fn nadir_does_not_post_if_the_handler_failed_to_return() {
     let result = adapter.dispatch_chat(
         fixture(&CustomPromptTable::new(), false),
         |_, _, _| Err::<(), _>(OperationError::Timeout),
-        |_, _, _| panic!("unexpected post_call"),
+        |_, _, ()| panic!("unexpected post_call"),
     );
     assert!(matches!(result, Err(OperationError::Timeout)));
 }
@@ -201,7 +204,7 @@ fn rejects_an_unrelated_provider_before_starting_the_chat() {
     let result = adapter.dispatch_chat(
         fixture(&CustomPromptTable::new(), false),
         |_, _, _| Ok(()),
-        |_, _, _| panic!("unexpected post_call"),
+        |_, _, ()| panic!("unexpected post_call"),
     );
     assert!(
         matches!(result, Err(OperationError::UnknownProvider { provider }) if provider == "moonshot")
@@ -220,7 +223,7 @@ fn rejects_a_non_chat_call_before_dispatch() {
     let result = adapter.dispatch_chat(
         call,
         |_, _, _| Ok(()),
-        |_, _, _| panic!("unexpected post_call"),
+        |_, _, ()| panic!("unexpected post_call"),
     );
     assert!(
         matches!(result, Err(OperationError::UnsupportedOperation { provider, operation }) if provider == "nadir" && operation == "chat")

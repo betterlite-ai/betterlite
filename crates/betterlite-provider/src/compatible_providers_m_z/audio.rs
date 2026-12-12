@@ -124,7 +124,7 @@ fn form(
     for (name, value) in fields {
         let values = value
             .as_array()
-            .map_or(slice::from_ref(&value), Vec::as_slice);
+            .map_or_else(|| slice::from_ref(&value), Vec::as_slice);
         for item in values {
             let data = item
                 .as_str()

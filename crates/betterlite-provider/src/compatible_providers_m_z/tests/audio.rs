@@ -16,6 +16,7 @@ use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use http::{HeaderMap, HeaderValue, Method};
 use rstest::rstest;
+use std::future::{Future, ready};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -25,7 +26,10 @@ struct Recorder {
 }
 
 impl TranscriptionTransport for Recorder {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         assert_eq!(
             request.url.as_str(),
             "https://audio.test/v1/audio/transcriptions"
@@ -36,34 +40,40 @@ impl TranscriptionTransport for Recorder {
         assert!(request.headers["authorization"].is_sensitive());
         assert_eq!(request.headers["accept"], "application/json");
         assert_eq!(request.deadline, Duration::from_secs(8));
-        let RequestBody::Multipart { boundary, parts } = request.body else {
-            panic!("expected an audio upload");
-        };
-        assert_eq!(
-            Uuid::parse_str(&boundary).unwrap().simple().to_string(),
-            boundary
-        );
-        assert_eq!(parts.len(), 5);
-        assert_eq!(parts[0].name, "model");
-        assert_eq!(parts[0].data, b"whisper");
-        assert_eq!(parts[1].name, "language");
-        assert_eq!(parts[1].data, b"en");
-        assert_eq!(parts[2].name, "timestamp_granularities");
-        assert_eq!(parts[2].data, b"word");
-        assert_eq!(parts[3].name, "timestamp_granularities");
-        assert_eq!(parts[3].data, b"segment");
-        assert_eq!(parts[4].name, "file");
-        assert_eq!(parts[4].data, b"RIFF");
-        assert_eq!(parts[4].file_name.as_deref(), Some("clip.wav"));
-        assert_eq!(parts[4].content_type.as_deref(), Some("audio/wav"));
+        assert_upload(&request.body);
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
-        Ok(UpstreamResponse {
+        ready(Ok(UpstreamResponse {
             status: self.status,
             headers,
             body: br#"{"transcript":"hello","seconds":3,"language":"en"}"#.to_vec(),
-        })
+        }))
     }
+}
+
+fn assert_upload(body: &RequestBody) {
+    let RequestBody::Multipart { boundary, parts } = body else {
+        panic!("expected an audio upload");
+    };
+    assert_eq!(
+        Uuid::parse_str(boundary).unwrap().simple().to_string(),
+        boundary.as_str()
+    );
+    assert_eq!(parts.len(), 5);
+    let fields = [
+        ("model", "whisper"),
+        ("language", "en"),
+        ("timestamp_granularities", "word"),
+        ("timestamp_granularities", "segment"),
+    ];
+    for (part, (name, value)) in parts.iter().zip(fields) {
+        assert_eq!(part.name, name);
+        assert_eq!(part.data, value.as_bytes());
+    }
+    assert_eq!(parts[4].name, "file");
+    assert_eq!(parts[4].data, b"RIFF");
+    assert_eq!(parts[4].file_name.as_deref(), Some("clip.wav"));
+    assert_eq!(parts[4].content_type.as_deref(), Some("audio/wav"));
 }
 
 fn clip() -> ProcessedAudioFile {
