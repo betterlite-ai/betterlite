@@ -85,3 +85,76 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
         failure: None,
     }))
 }
+
+use super::{ChatOperation, ProxiedClient};
+use betterlite_core::xai_mistral::oauth::Account;
+use betterlite_openai::openai_base_config::Headers;
+use std::borrow::Cow;
+
+pub(super) fn headers(
+    deployment: &Deployment,
+    chat: &ChatOperation,
+    xai: bool,
+) -> Result<HeaderMap, OperationError> {
+    let mut headers = HeaderMap::new();
+    if let Some(key) = deployment.credential() {
+        headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
+    } else if !xai
+        || !chat
+            .request
+            .passthrough
+            .get("use_xai_oauth")
+            .is_some_and(|value| value == true)
+    {
+        return Err(OperationError::MissingApiKey);
+    }
+    Ok(headers)
+}
+
+pub(super) async fn sign<'call>(
+    plan: &'call XaiMistralPrepared,
+    deployment: &Deployment,
+    client: &ProxiedClient,
+) -> Result<Cow<'call, PreparedChat>, OperationError> {
+    let chat = plan.chat.as_ref();
+    if chat.http.headers.contains_key(AUTHORIZATION) {
+        return Ok(Cow::Borrowed(chat));
+    }
+    let empty = BTreeMap::new();
+    let env = deployment
+        .self_hosted
+        .as_deref()
+        .map_or(&empty, |state| &state.environment);
+    let account = Account::from_env(env).map_err(failed)?;
+    let mut tokens = account.tokens(client, deployment.timeout);
+    let headers = xai_chat::validate_environment(xai_chat::Environment {
+        headers: Headers::new(),
+        api_key: None,
+        settings: &account.identity,
+        model: &deployment.model,
+        use_xai_oauth: true,
+        oauth: &mut tokens,
+    })
+    .await
+    .map_err(failed)?;
+    let credential = headers
+        .get("Authorization")
+        .ok_or(OperationError::MissingApiKey)?;
+    let base = xai_chat::complete_url(&xai_chat::UrlInput {
+        api_base: None,
+        api_key: None,
+        settings: &account.identity,
+        use_xai_oauth: true,
+        oauth: &tokens,
+    });
+    let mut outgoing = chat.clone();
+    outgoing.http.url = Url::parse(&base).map_err(failed)?;
+    if plan.search.is_some() {
+        outgoing.http.url = outgoing.http.url.join("../responses").map_err(failed)?;
+    }
+    outgoing
+        .http
+        .headers
+        .insert(AUTHORIZATION, authorization_value(credential)?);
+    Ok(Cow::Owned(outgoing))
+}

@@ -45,6 +45,7 @@ use secrecy::SecretString;
 use std::{collections::BTreeMap, time::Instant};
 use uuid::Uuid;
 pub mod native;
+pub mod oauth;
 mod tests;
 
 pub struct Efforts<'catalog>(pub Option<&'catalog ModelCostMap>);

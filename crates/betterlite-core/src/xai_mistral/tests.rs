@@ -803,3 +803,84 @@ async fn native_writes_and_typed_replies() {
         Err(NativeError::Unsupported)
     ));
 }
+
+#[tokio::test]
+async fn oauth_selects_cached_tokens_only_without_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    std::fs::write(
+        &path,
+        br#"{"access_token":"cached","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            dir.path().display().to_string(),
+        ),
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            "https://oauth.example/v1".to_owned(),
+        ),
+    ]);
+    let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let mut entry = deployment("id", Duration::from_secs(8));
+    entry.litellm_model = "xai/up".to_owned();
+    entry.model_group = "alias".to_owned();
+    entry.api_key = None;
+    let dispatch = Dispatch::new(
+        vec![entry],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let target = dispatch
+        .xai_chat_target("id", &config, &client)
+        .await
+        .unwrap();
+    assert_eq!(
+        target.endpoint.as_str(),
+        "https://oauth.example/v1/chat/completions"
+    );
+    assert_eq!(target.api_key.unwrap().expose_secret(), "cached");
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let lookup = ResponsesConfigs {
+        environment: &env,
+        subscription: &runtime,
+        copilot_native: false,
+        normalize: Ok,
+    };
+    let provider = lookup
+        .create_config(&ConfigRequest {
+            model: "up",
+            provider: "xai",
+            api_base: None,
+            model_info: &JsonValue::Null,
+        })
+        .unwrap();
+    let mut params = CreateParams {
+        api_base: Some("https://explicit.test/v1".to_owned()),
+        ..CreateParams::default()
+    };
+    params
+        .extra
+        .insert("use_xai_oauth".to_owned(), Json::Bool(true));
+    for (key, base) in [("cached", "oauth.example"), ("direct", "explicit.test")] {
+        if key == "direct" {
+            params.api_key = Some(SecretString::from("direct"));
+        }
+        assert_eq!(
+            provider.complete_url(&params).await.unwrap(),
+            format!("https://{base}/v1/responses")
+        );
+        let headers = provider
+            .validate_environment(Headers::new(), "up", &params)
+            .await
+            .unwrap();
+        assert_eq!(
+            headers.get("Authorization").unwrap(),
+            &format!("Bearer {key}")
+        );
+    }
+}

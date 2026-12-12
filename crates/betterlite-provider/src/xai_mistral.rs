@@ -28,8 +28,7 @@ use betterlite_openai::xai_login::{
 };
 use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_prompts::arguments::json::{Json, Object as Body};
-use http::{HeaderMap, Method, header::AUTHORIZATION};
-use secrecy::ExposeSecret as _;
+use http::Method;
 use std::fmt::Display;
 use std::io;
 use std::sync::Arc;
@@ -138,10 +137,13 @@ impl Adapter for XaiMistral {
         let PreparedRequest::XaiMistral(plan) = prepared else {
             return Err(unavailable());
         };
+        let signed = target::sign(plan, deployment, client)
+            .await
+            .inspect_err(|error| plan.post_failure(error))?;
         if let Some(model) = &plan.search {
-            return search::execute(&plan.chat, client, deployment, model).await;
+            return search::execute(&signed, client, deployment, model).await;
         }
-        plan.chat
+        signed
             .send(client, plan.stream)
             .await
             .inspect_err(|error| plan.post_failure(error))
@@ -195,11 +197,6 @@ fn prepare_chat(
     slug: &str,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let key = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
     let xai = slug == "xai";
     let search = (xai
         && chat
@@ -213,20 +210,22 @@ fn prepare_chat(
     } else {
         None
     };
-    let (url, body) =
-        payload(chat, deployment, model, search.as_deref(), stream).inspect_err(|error| {
-            if let Some(log) = &failure {
-                log.post(error);
-            }
-        })?;
-    let http = PreparedHttp {
-        method: Method::POST,
-        url,
-        headers,
-        body,
-        deadline: deployment.timeout,
-        body_limit: None,
-    };
+    let built = target::headers(deployment, chat, xai).and_then(|headers| {
+        let (url, body) = payload(chat, deployment, model, search.as_deref(), stream)?;
+        Ok(PreparedHttp {
+            method: Method::POST,
+            url,
+            headers,
+            body,
+            deadline: deployment.timeout,
+            body_limit: None,
+        })
+    });
+    let http = built.inspect_err(|error| {
+        if let Some(log) = &failure {
+            log.post(error);
+        }
+    })?;
     let prepared = PreparedChat {
         http,
         retry: TransformRetry::DISABLED,

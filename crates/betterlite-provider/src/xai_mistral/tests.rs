@@ -6,6 +6,7 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::EmbeddingRequest;
+use http::HeaderMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn listed(model: &str) -> Deployment {
@@ -502,4 +503,59 @@ async fn streams_the_search_bridge() {
     assert!(sent.line.starts_with("POST /v1/responses "));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(fields.get("stream").unwrap(), true);
+}
+
+use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
+
+#[tokio::test]
+async fn chat_oauth_uses_the_configured_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("auth.json"),
+        br#"{"access_token":"stored","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    let server = serve(reply("401 Unauthorized", &[], "denied"), Duration::ZERO).unwrap();
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            format!("http://{}/v1", server.address),
+        ),
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            dir.path().display().to_string(),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
+    let runtime =
+        SelfHostedRuntime::new(&config, env, &client, &Arc::new(ModelCatalog::default())).unwrap();
+    let mut deployment = listed("xai/grok");
+    deployment.api_key = None;
+    deployment.self_hosted = Some(Arc::new(runtime));
+    let chat=ChatOperation{
+        model:deployment.model.clone(),control:ControlOptions::default(),
+        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#).unwrap(),
+    };
+    let operation = OperationRequest::Chat(Box::new(chat));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let raw = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    let Err(OperationError::Provider { response }) = XaiMistral.decode(&prepared, raw) else {
+        panic!("missing error")
+    };
+    assert_eq!(response.status, 401);
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    assert!(sent.head.contains("Bearer stored"));
+    assert!(!sent.body.contains("use_xai_oauth"));
 }

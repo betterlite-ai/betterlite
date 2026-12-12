@@ -1,6 +1,5 @@
 use crate::compatible_providers::{ApiEndpoint, api_binding};
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::xai_identity::Settings;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -14,7 +13,7 @@ use betterlite_openai::response_params::{
     OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS as MIN_OUTPUT_TOKENS,
     params::supported_openai_params,
 };
-use betterlite_openai::xai_responses::{self, UrlInput};
+use betterlite_openai::xai_responses;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
@@ -82,20 +81,6 @@ impl ResponsesProviderConfig<'_> {
     }
 
     fn openai_base(&self, params: &CreateParams) -> String {
-        if self.json_provider == Some(ProviderId::Xai) {
-            let settings = Settings {
-                api_base: self.environment_base("XAI_API_BASE"),
-                ..Settings::default()
-            };
-            return xai_responses::get_complete_url(&UrlInput {
-                api_base: params.api_base.as_deref(),
-                litellm_api_base: None,
-                api_key: params.api_key.as_ref(),
-                use_xai_oauth: false,
-                settings: &settings,
-                oauth_base: "",
-            });
-        }
         if let Some(provider) = self.json_provider {
             let registry = JSONProviderRegistry::load();
             let Some(descriptor) = registry.get(&provider.to_string()) else {

@@ -1,3 +1,4 @@
+use crate::xai_mistral::oauth::Account;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -6,9 +7,8 @@ use betterlite_openai::hosted_vllm_media::responses::{
 };
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_input::transform_responses_request;
-use betterlite_openai::xai_responses::{error::XaiResponsesError, restate_reply_usage};
+use betterlite_openai::xai_responses::restate_reply_usage;
 use betterlite_prompts::arguments::json::Object;
-use secrecy::ExposeSecret as _;
 
 use crate::api::copilot_responses::stream::StreamItemIds;
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -34,14 +34,9 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
             Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
-                let env = self.environment_key();
-                let Some(key) = params.api_key.as_ref().or(env.as_ref()) else {
-                    return Err(ConfigFailure::new(XaiResponsesError::MissingApiKey));
-                };
-                let mut signed = headers;
-                let authorization = format!("Bearer {}", key.expose_secret());
-                signed.insert("Authorization".to_owned(), authorization);
-                Ok(signed)
+                Account::from_env(self.environment)?
+                    .responses_headers(&self.subscription.client, model, headers, params)
+                    .await
             }
             Kind::OpenAi => Ok(self.openai_environment(headers, params)),
             Kind::HostedVllm => Ok(hosted_vllm_environment(
@@ -56,6 +51,9 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         match self.kind {
+            Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
+                Ok(Account::from_env(self.environment)?.responses_url(params))
+            }
             Kind::OpenAi => Ok(self.openai_base(params)),
             Kind::HostedVllm => {
                 hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)

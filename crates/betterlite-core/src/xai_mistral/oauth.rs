@@ -1,0 +1,152 @@
+use super::{ChatDeployment, Config, Dispatch, Json, NativeError, ProxiedClient, SecretString};
+use crate::api::responses_compact_http::error::ConfigFailure;
+use crate::api::responses_create_http::config::{CreateParams, Headers};
+use crate::api::subscription_dispatch::SystemClock;
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::{Section as _, xai_identity, xai_oauth_settings};
+use betterlite_openai::chatgpt::token_store::Clock as LoginClock;
+use betterlite_openai::xai_tokens::{Clock, XaiOauth, error::XaiOauthError, files::LocalFiles};
+use betterlite_openai::{xai_chat, xai_responses};
+use rust_decimal::Decimal;
+use std::{path::PathBuf, time::Duration};
+
+impl Clock for SystemClock {
+    fn now(&self) -> Decimal {
+        LoginClock::now(self)
+    }
+}
+
+pub struct Tokens(pub XaiOauth<LocalFiles, SystemClock, ProxiedClient>);
+
+impl xai_chat::OauthTokens for Tokens {
+    fn api_base(&self) -> String {
+        self.0.settings.api_base.clone()
+    }
+    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
+        self.0.get_access_token().await
+    }
+}
+impl xai_responses::OauthAccess for Tokens {
+    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
+        self.0.get_access_token().await
+    }
+}
+
+struct Environment<'env>(&'env dyn EnvironmentLookup);
+impl EnvironmentLookup for Environment<'_> {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.0.lookup(name)
+    }
+    fn system_home(&self) -> Option<PathBuf> {
+        self.0.system_home()
+    }
+}
+
+pub struct Account {
+    pub identity: xai_identity::Settings,
+    pub oauth: xai_oauth_settings::Settings,
+}
+impl Account {
+    pub fn from_env(env: &dyn EnvironmentLookup) -> Result<Self, ConfigFailure> {
+        let lookup = Environment(env);
+        let identity = xai_identity::Raw::default()
+            .convert(&lookup)
+            .map_err(ConfigFailure::new)?;
+        let oauth = xai_oauth_settings::Raw::default()
+            .convert(&lookup)
+            .map_err(ConfigFailure::new)?;
+        Ok(Self { identity, oauth })
+    }
+
+    pub fn tokens(&self, client: &ProxiedClient, timeout: Duration) -> Tokens {
+        let service = XaiOauth::new(
+            self.oauth.clone(),
+            LocalFiles,
+            SystemClock,
+            client.clone(),
+            timeout,
+        );
+        Tokens(service)
+    }
+
+    pub fn responses_url(&self, params: &CreateParams) -> String {
+        let input = xai_responses::UrlInput {
+            api_base: params.api_base.as_deref(),
+            litellm_api_base: None,
+            api_key: params.api_key.as_ref(),
+            settings: &self.identity,
+            use_xai_oauth: params.extra.get("use_xai_oauth") == Some(&Json::Bool(true)),
+            oauth_base: &self.oauth.api_base,
+        };
+        xai_responses::get_complete_url(&input)
+    }
+
+    pub async fn responses_headers(
+        &self,
+        client: &ProxiedClient,
+        model: &str,
+        headers: Headers,
+        params: &CreateParams,
+    ) -> Result<Headers, ConfigFailure> {
+        let mut tokens = self.tokens(client, Duration::from_secs(60));
+        let input = xai_responses::Environment {
+            headers,
+            model,
+            api_key: params.api_key.as_ref(),
+            settings: &self.identity,
+            use_xai_oauth: params.extra.get("use_xai_oauth") == Some(&Json::Bool(true)),
+            oauth: &mut tokens,
+        };
+        xai_responses::validate_environment(input)
+            .await
+            .map_err(ConfigFailure::new)
+    }
+}
+
+impl Dispatch {
+    pub async fn xai_chat_target(
+        &self,
+        id: &str,
+        config: &Config,
+        client: &ProxiedClient,
+    ) -> Result<ChatDeployment, NativeError> {
+        let mut target = self.deployment(id)?.clone();
+        if !target.litellm_model.starts_with("xai/") {
+            return Err(NativeError::Unsupported);
+        }
+        let settings = &config.sections.xai_oauth_settings;
+        let enabled =
+            config
+                .model_list
+                .iter()
+                .zip(&settings.deployments)
+                .any(|(entry, enabled)| {
+                    *enabled
+                        && entry.model_name == target.model_group
+                        && entry.litellm_params.model.as_ref() == Some(&target.litellm_model)
+                        && entry.model_info.id.as_deref().is_none_or(|name| name == id)
+                });
+        let account = Account {
+            identity: config.sections.xai_identity.clone(),
+            oauth: settings.clone(),
+        };
+        let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
+        let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);
+        let (url, key) = if enabled && provider.api_key.is_none() {
+            let tokens = account.tokens(client, target.timeout);
+            let key = tokens
+                .0
+                .get_access_token()
+                .await
+                .map_err(|error| NativeError::Request(Box::new(error)))?;
+            (settings.api_base.clone(), Some(key))
+        } else {
+            (provider.api_base, provider.api_key)
+        };
+        target
+            .override_base(&url)
+            .map_err(|error| NativeError::Request(Box::new(error)))?;
+        target.api_key = key;
+        Ok(target)
+    }
+}
