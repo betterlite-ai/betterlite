@@ -13,7 +13,6 @@ use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::end_user_registry::EndUserRegistry;
@@ -67,13 +66,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         teams: Arc::clone(&teams),
         memberships: Arc::clone(&memberships),
     };
-    let services = services(
-        state,
-        store.as_ref(),
-        cache,
-        identity,
-        Arc::clone(&central.org),
-    );
+    let services = services(state, store.as_ref(), cache, identity, &central);
     Ok(Built {
         services,
         users,
@@ -107,12 +100,12 @@ fn services(
     store: Option<&Arc<PostgresStore>>,
     cache: Arc<GatewayCache>,
     identity: Identity,
-    orgs: Arc<OrgLookup>,
+    central: &CentralPorts,
 ) -> Arc<Services> {
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
     let composed = Arc::new(Services {
-        orgs,
+        orgs: Arc::clone(&central.org),
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
             rows: store

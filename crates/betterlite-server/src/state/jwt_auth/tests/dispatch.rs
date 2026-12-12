@@ -52,6 +52,14 @@ async fn production_dispatch_installs_models_budgets_and_projects() {
         .await
         .unwrap();
     assert!(ports.projects.is_some());
+}
+
+// a second composition keeps the services the first one installed
+#[tokio::test]
+async fn production_dispatch_keeps_installed_services() {
+    let state = state_for(&empty_config());
+    let mut ports = Ports::default();
+    complete(&state, &mut ports).unwrap();
     let saved = ports.clone();
     complete(&state, &mut ports).unwrap();
     assert!(Arc::ptr_eq(
@@ -143,11 +151,11 @@ impl UserModelBudgetLimiter for Limiter {
     async fn is_user_within_model_budget(
         &self,
         user_id: &str,
-        budget: &BTreeMap<String, JsonData>,
+        user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
         assert_eq!(user_id, "user");
-        assert!(budget.contains_key("gpt-4"));
+        assert!(user_model_max_budget.contains_key("gpt-4"));
         self.0.lock().unwrap().push(model.to_owned());
         Ok(false)
     }
