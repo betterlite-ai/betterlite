@@ -116,6 +116,30 @@ async fn the_spawner_runs_on_the_server_tracker() {
 }
 
 #[tokio::test]
+async fn an_existing_pipeline_adopts_the_server_tracker() {
+    let state = state_for(&empty_config());
+    let first = Slot::parts(&state);
+    let tracker = TaskTracker::new();
+    let adopted = Slot::parts_with_tracker(&state, &tracker);
+    assert!(Arc::ptr_eq(&first, &adopted));
+
+    let (release, wait) = oneshot::channel::<()>();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&ran);
+    let task: AuditCallbackFuture = Box::pin(async move {
+        if wait.await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    adopted.spawner.spawn(task);
+    assert!(!tracker.is_empty());
+    release.send(()).unwrap();
+    tracker.close();
+    tracker.wait().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn install_builds_the_pipeline_once() {
     let state = state_for(&empty_config());
     let tracker = TaskTracker::new();

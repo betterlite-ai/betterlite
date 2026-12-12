@@ -6,8 +6,8 @@ use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
+    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackFuture, AuditCallbackRegistry,
+    AuditLogCallback, AuditTaskSpawner,
 };
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
@@ -37,6 +37,21 @@ pub(crate) struct Parts {
     pub(crate) scheduler: Arc<dyn KeyAuditScheduler>,
 }
 
+struct SlotSpawner {
+    tasks: Arc<Mutex<TaskTracker>>,
+}
+
+impl AuditTaskSpawner for SlotSpawner {
+    fn spawn(&self, task: AuditCallbackFuture) {
+        let tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        tasks.spawn(task);
+    }
+}
+
 impl Parts {
     // KeyEventAudit is not Clone and a route owns the one it passes on, so the route gets a value over the shared parts.
     pub(crate) fn key_audit(&self) -> KeyEventAudit {
@@ -49,14 +64,14 @@ impl Parts {
         }
     }
 
-    fn build(state: &Arc<ServerState>, tasks: TaskTracker) -> Self {
+    fn build(state: &Arc<ServerState>, tasks: Arc<Mutex<TaskTracker>>) -> Self {
         let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
             config: state.config.sections.audit_events.clone(),
             callbacks: Vec::new(),
         });
         let clock: Arc<dyn AuditClock> = Arc::new(SystemAuditClock);
         let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-        let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner { tasks });
+        let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(SlotSpawner { tasks });
         let repository: Arc<dyn AuditLogRepository> = Arc::new(Repository {
             store: cli_writer_store(state).map(|store| store.as_ref().clone()),
         });
@@ -126,7 +141,7 @@ impl AuditCallbackRegistry for NoCallbacks {
 
 // The one audit pipeline, built on first use; the server hands it the tracker its shutdown drains, so audit writes finish before the process does.
 pub struct Slot {
-    tasks: Mutex<TaskTracker>,
+    tasks: Arc<Mutex<TaskTracker>>,
     installed: Mutex<Option<Arc<Parts>>>,
 }
 
@@ -134,7 +149,7 @@ impl Slot {
     #[must_use]
     pub(crate) fn new(_config: &Config, _shared: &Shared) -> Self {
         Self {
-            tasks: Mutex::new(TaskTracker::new()),
+            tasks: Arc::new(Mutex::new(TaskTracker::new())),
             installed: Mutex::new(None),
         }
     }
@@ -149,12 +164,7 @@ impl Slot {
         if let Some(parts) = installed.as_ref() {
             return Arc::clone(parts);
         }
-        let tasks = slot
-            .tasks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let built = Arc::new(Parts::build(state, tasks));
+        let built = Arc::new(Parts::build(state, Arc::clone(&slot.tasks)));
         *installed = Some(Arc::clone(&built));
         built
     }
@@ -162,16 +172,8 @@ impl Slot {
     // A route test can supply the server tracker before startup has installed the slot.
     pub(crate) fn parts_with_tracker(state: &Arc<ServerState>, tasks: &TaskTracker) -> Arc<Parts> {
         let slot = &state.audit_sink;
-        let mut installed = slot
-            .installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(parts) = installed.as_ref() {
-            return Arc::clone(parts);
-        }
-        let built = Arc::new(Parts::build(state, tasks.clone()));
-        *installed = Some(Arc::clone(&built));
-        built
+        *slot.tasks.lock().unwrap_or_else(PoisonError::into_inner) = tasks.clone();
+        Self::parts(state)
     }
 
     // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
