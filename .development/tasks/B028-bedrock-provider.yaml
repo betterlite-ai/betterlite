@@ -159,6 +159,8 @@ scope:
   - crates/betterlite-server/src/server/chat_setup/provider_call.rs
   - crates/betterlite-server/src/routes/chat/streaming.rs
   - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/completions/streaming/tests.rs
   - crates/betterlite-server/src/state.rs
   - crates/betterlite-server/src/state/bedrock_runtime.rs
   - crates/betterlite-bedrock/Cargo.toml
@@ -517,6 +519,6 @@ pitfalls:
 - Legacy aws_bedrock_client credential extraction removes the optional client before it can fail.
 - Native Messages treats explicit converse as a bridge request before checking whether the model contains claude.
 budget:
-  max_changed_lines: 3000
+  max_changed_lines: 3800
   max_new_expects: 0
 review_level: security
