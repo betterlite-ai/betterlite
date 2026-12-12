@@ -1,4 +1,7 @@
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use rand::{Rng, SeedableRng as _, rngs::StdRng};
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
 use super::sdk::InvokeError;
 use super::{Routes, Stores, sdk};
@@ -47,8 +50,12 @@ use betterlite_router::routing_timeouts::plan::{
 };
 use betterlite_router::routing_timeouts::seconds::Seconds;
 
+mod fallback;
 mod model;
-use self::model::routing::route_model;
+use self::model::routing::{route_model, team_default};
+use super::timeout_response;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_server_management::model_listing::access::KeyModelFields;
 use serde_path_to_error::Segment;
 
 #[rustfmt::skip]
@@ -61,33 +68,77 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     };
     // Processing adds proxy-only metadata that must stay out of an upstream store.
     processed.data.remove("metadata");
+    processed.data.remove("fallback_depth");
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
     let id = processed.logging.litellm_call_id.clone();
     let reply = FailureReply { state, key, id: &id };
-    if let Err(failure) = route_model(state, key, &mut processed.data, route_type).await {
-        return error_response(&reply, request, &failure, &BTreeMap::new());
+    let Some(router) = state.catalog.as_deref() else { return internal_error(); };
+    let Ok(caller) = KeyModelFields::from_key(key) else { return internal_error(); };
+    if let Err(error) = team_default(router, &caller, &mut processed.data) {
+        return error_response(&reply, request, &error, &BTreeMap::new());
     }
-    match stores.credentials.fill_missing(&mut processed.data) {
-        Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
-        Ok(None) => {}
-        Err(error) => return detail_response(400, &error.to_string()),
-    }
-    let args = match serde_path_to_error::deserialize(JsonValue::Object(processed.data)) {
-        Ok(fields) => fields,
-        Err(error) => {
-            let Some(Segment::Map { key: field }) = error.path().iter().next() else {
-                return detail_response(400, "a vector store request field has an invalid type");
-            };
-            return detail_response(400, &format!("the {field} field has an invalid type"));
-        }
+    let mut random = StdRng::from_rng(&mut *state.server.executor.random.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut call = Call { state, router, stores, key, caller, logging: &mut processed.logging };
+    let result = if route_type == RouteType::VectorStoreSearch && processed.data.get("model").and_then(JsonValue::as_str).is_some_and(|model| !model.is_empty()) {
+        Box::pin(fallback::search(&mut call, processed.data, &mut random)).await
+    } else {
+        Box::pin(call.execute(processed.data, route_type, &mut random)).await
     };
-    match Box::pin(invoke(&state.server, stores, route_type, args, &mut processed.logging)).await {
+    match result {
         Ok(body) => success(state, key, &id, body),
-        Err(InvokeError::Sdk(error)) => sdk_failure(state, key, request, &error, &id),
-        Err(error @ (InvokeError::Policy(_) | InvokeError::Transport(_) | InvokeError::Worker(_))) => {
-            tracing::error!(%error, "vector store transport unavailable");
-            internal_error()
+        Err(Failure::Provider(error)) => error_response(&reply, request, &error, &BTreeMap::new()),
+        Err(Failure::Lookup(error)) => error_response(&reply, request, &ProviderFailure::status(400, error.to_string()), &BTreeMap::new()),
+        Err(Failure::Invalid(message)) => detail_response(400, &message),
+        Err(Failure::Timeout) => timeout_response(),
+        Err(Failure::Invoke(error)) => match *error {
+            InvokeError::Sdk(source) => sdk_failure(state, key, request, &source, &id),
+            InvokeError::Deadline(_) => timeout_response(),
+            other @ (InvokeError::Policy(_) | InvokeError::Transport(_) | InvokeError::Worker(_) | InvokeError::Closed(_)) => { tracing::error!(%other, "vector store transport unavailable"); internal_error() }
+        },
+    }
+}
+
+enum Failure {
+    Lookup(CatalogLookupError),
+    Provider(ProviderFailure),
+    Invalid(String),
+    Timeout,
+    Invoke(Box<InvokeError>),
+}
+
+struct Call<'request> {
+    state: &'request Routes,
+    stores: &'request Stores,
+    router: &'request ProxyRouter,
+    key: &'request UserAPIKeyAuth,
+    caller: KeyModelFields,
+    logging: &'request mut LoggingState,
+}
+
+impl Call<'_> {
+    #[rustfmt::skip]
+    async fn execute<R: Rng + Send>(&mut self, mut data: Object, route: RouteType, random: &mut R) -> Result<Field, Failure> {
+        route_model(self, &mut data, route, random)?;
+        match self.stores.credentials.fill_missing(&mut data) {
+            Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
+            Ok(None) => {}
+            Err(error) => return Err(Failure::Invalid(error.to_string())),
         }
+        let args = serde_path_to_error::deserialize(JsonValue::Object(data)).map_err(|error| {
+            let Some(Segment::Map { key: field }) = error.path().iter().next() else {
+                return Failure::Invalid("a vector store request field has an invalid type".to_owned());
+            };
+            Failure::Invalid(format!("the {field} field has an invalid type"))
+        })?;
+        let server = &self.state.server;
+        let env = PrePostEnv {
+            debug: DebugSettings::default(), globals: GlobalFlags::default(),
+            decision: Decision { content: false, key_info: false },
+            redactor: &server.executor.redactor, log: &TracingSink, input_callbacks: &[], sentry: None, logger_fn: None,
+            now: server.virtual_key_auth.clock.now().fixed_offset(),
+        };
+        let mut log = LogContext { state: self.logging, env: &env };
+        Box::pin(sdk::execute(server, self.stores, route, args, &mut log)).await.map_err(|error| Failure::Invoke(Box::new(error)))
     }
 }
 
@@ -120,18 +171,14 @@ fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize, route:
     Ok(())
 }
 
-fn search_timeout(
-    server: &ServerState,
-    data: &Object,
-    index: usize,
-) -> Result<f64, ProviderFailure> {
+#[rustfmt::skip]
+fn search_timeout(server: &ServerState, data: &Object, index: usize) -> Result<f64, ProviderFailure> {
     let sections = &server.config.sections;
     let section = &sections.routing_timeouts;
     let global = section.global;
     let configured = global.explicitly_set.then_some(global.seconds);
     let request = RequestTimeouts {
-        stream: false,
-        stream_timeout: None,
+        stream: false, stream_timeout: None,
         timeout: timeout_value(data.get("timeout")),
         request_timeout: timeout_value(data.get("request_timeout")),
     };
@@ -142,10 +189,7 @@ fn search_timeout(
         request_timeout: selected.request_timeout.map(TimeoutValue::Number),
     };
     let router = SdkRouterTimeouts {
-        stream_timeout: None,
-        timeout: configured
-            .or(section.router.timeout)
-            .map(TimeoutValue::Number),
+        stream_timeout: None, timeout: configured.or(section.router.timeout).map(TimeoutValue::Number),
     };
     let settings_timeout = sections.passthrough_request_policies.request_timeout;
     resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
@@ -159,18 +203,6 @@ fn success(state: &Routes, key: &UserAPIKeyAuth, id: &str, body: Field) -> Respo
     let Ok(mut headers) = success_headers(version.unwrap_or_default(), timing, key, &Object::new()) else { return internal_error(); };
     if let Ok(value) = HeaderValue::from_str(id) { headers.insert("x-litellm-call-id", value); }
     (headers, Json(body)).into_response()
-}
-
-#[rustfmt::skip]
-async fn invoke(server: &ServerState, stores: &Stores, route: RouteType, args: sdk::Arguments, logging: &mut LoggingState) -> Result<Field, InvokeError> {
-    let env = PrePostEnv {
-        debug: DebugSettings::default(), globals: GlobalFlags::default(),
-        decision: Decision { content: false, key_info: false },
-        redactor: &server.executor.redactor, log: &TracingSink, input_callbacks: &[], sentry: None, logger_fn: None,
-        now: server.virtual_key_auth.clock.now().fixed_offset(),
-    };
-    let mut log = LogContext { state: logging, env: &env };
-    sdk::execute(server, stores, route, args, &mut log).await
 }
 
 #[rustfmt::skip]

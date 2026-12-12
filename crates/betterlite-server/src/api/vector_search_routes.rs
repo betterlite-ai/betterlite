@@ -6,7 +6,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use crate::api::file_content_route::catalog::ConfigCatalog;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, request::Parts};
@@ -25,7 +24,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use jiff::tz::TimeZoneDatabase;
-use std::collections::BTreeMap;
+use serde::Serialize;
 use thiserror::Error;
 
 use self::registry::{RegistryError, Stores};
@@ -53,7 +52,6 @@ struct Routes {
     server: Arc<ServerState>,
     catalog: Option<Arc<ProxyRouter>>,
     zones: TimeZoneDatabase,
-    grants: Option<ConfigCatalog>,
     stores: Result<Stores, RegistryError>,
     step: Admission,
     version: Option<String>,
@@ -77,8 +75,19 @@ pub(super) fn timeout_response() -> Response {
     )
 }
 
-#[rustfmt::skip]
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
+    let state = route_state(server, options);
+    Router::new()
+        .route("/v1/vector_stores", post(handle))
+        .route("/vector_stores", post(handle))
+        .route("/v1/vector_stores/{*tail}", post(handle))
+        .route("/vector_stores/{*tail}", post(handle))
+        .route(INDEX_PATH, get(handle).post(handle))
+        .with_state(Arc::new(state))
+}
+
+#[rustfmt::skip]
+fn route_state(server: &Arc<ServerState>, options: ProcessorSettings) -> Routes {
     let settings = &server.config.sections.moderation_model;
     let defaults = ModelDefaults {
         completion_model: settings.completion_model.clone(), image_generation_model: settings.image_generation_model.clone(),
@@ -89,18 +98,10 @@ pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> R
         overrides: CliOverrides { temperature: options.user_temperature, request_timeout: options.user_request_timeout, max_tokens: options.user_max_tokens, api_base: options.user_api_base },
         user_model: options.user_model, model_defaults: defaults,
     });
-    let state = Routes {
+    Routes {
         server: Arc::clone(server), catalog: deployment_catalog(server), stores: Stores::new(server, cli_writer_store(server)),
         step: Admission(Arc::new(step)), version: options.version, zones: TimeZoneDatabase::bundled(),
-        grants: server.auth_model_grants.enforce_fallback_model_access.then(|| ConfigCatalog::from_config(&server.config)),
-    };
-    Router::new()
-        .route("/v1/vector_stores", post(handle))
-        .route("/vector_stores", post(handle))
-        .route("/v1/vector_stores/{*tail}", post(handle))
-        .route("/vector_stores/{*tail}", post(handle))
-        .route(INDEX_PATH, get(handle).post(handle))
-        .with_state(Arc::new(state))
+    }
 }
 
 pub(crate) fn search_id(path: &str) -> Option<&str> {
@@ -251,6 +252,16 @@ enum TargetError {
     InvalidType,
 }
 
+#[derive(Serialize)]
+struct SelectionError {
+    detail: Detail,
+}
+
+#[derive(Serialize)]
+struct Detail {
+    error: String,
+}
+
 pub(crate) fn selection_error(data: &Object, source: &str) -> Option<Response> {
     let key = [
         "embedding_model",
@@ -263,6 +274,8 @@ pub(crate) fn selection_error(data: &Object, source: &str) -> Option<Response> {
     let error = format!(
         "'{key}' cannot be set in {source}. Embedding configuration comes from the vector store's server-side registration."
     );
-    let body = BTreeMap::from([("detail", BTreeMap::from([("error", error)]))]);
+    let body = SelectionError {
+        detail: Detail { error },
+    };
     Some((StatusCode::BAD_REQUEST, Json(body)).into_response())
 }

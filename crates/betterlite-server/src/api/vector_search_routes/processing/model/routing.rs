@@ -1,12 +1,7 @@
+use rand::Rng;
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
 
-use betterlite_auth::auth_model_grants::fallback::is_model_authorized_for_token;
-use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
-use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
@@ -22,10 +17,6 @@ use betterlite_router::deployment_catalog::types::{
 };
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
-use betterlite_router::fallback_plans::chains::{ProviderNames, get_fallback_model_group};
-use betterlite_router::fallback_plans::plan::{
-    DepthOutcome, RequestOverrides, advance_depth, select_chains,
-};
 use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
 };
@@ -36,17 +27,14 @@ use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router::simple_shuffle::pick;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::access::{KeyModelFields, model_names};
-use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 
 use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::api::vector_search_routes::Routes;
 use crate::pre_call::route_type::RouteType;
-use crate::state::ServerState;
-use crate::state::entity_model_access::content::production_rule;
 
 use super::deployment::merge_deployment;
-use crate::api::vector_search_routes::processing::resolve_timeout;
+use crate::api::vector_search_routes::processing::{Call, Failure, resolve_timeout};
+use betterlite_auth::auth_errors::request_state::ReceivedClock;
 
 struct View<'catalog> {
     catalog: &'catalog DeploymentCatalog,
@@ -54,7 +42,7 @@ struct View<'catalog> {
     default: Option<&'catalog str>,
     router: &'catalog ProxyRouter,
     model: &'catalog str,
-    now: DateTime<Utc>,
+    clock: &'catalog dyn ReceivedClock,
     grants: KeyGrants,
     enable_pre_call_checks: bool,
 }
@@ -88,7 +76,13 @@ impl CandidateView for View<'_> {
         deployments: Vec<DeploymentSpec>,
         team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        reserved_deployments(self.model, &deployments, team_id, self.now, self.zones)
+        reserved_deployments(
+            self.model,
+            &deployments,
+            team_id,
+            self.clock.now(),
+            self.zones,
+        )
     }
 
     fn default_fallback(&self) -> Option<String> {
@@ -132,108 +126,58 @@ fn candidates(view: &View<'_>, authority: Authority<'_>, found: CatalogMatch) ->
 }
 
 #[rustfmt::skip]
-async fn authorized(state: &Routes, key: &UserAPIKeyAuth, model: &str) -> bool {
-    let Some(catalog) = &state.grants else { return true; };
-    let server = &state.server;
-    let Ok(rule) = production_rule(server, key, &server.auth_key_lookup.tasks, Some(catalog)) else { return false; };
-    let Some(provider) = rule.provider.as_deref() else { return false; };
-    let context = ModelAccessContext {
-        view: rule.view.as_deref(), provider, global_model_aliases: &rule.global_model_aliases,
-        compaction: None, max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
-    };
-    let admission = rule.member_checks.admission(&context);
-    let deps = ResolvedDeps {
-        teams: rule.teams.as_deref(), projects: rule.projects.as_deref(), admission: Some(&admission), now: (rule.now)(),
-    };
-    Box::pin(is_model_authorized_for_token(model, key, &context, &deps)).await
-}
-
-#[rustfmt::skip]
-async fn select<'request>(state: &'request Routes, key: &UserAPIKeyAuth, mut view: View<'request>, authority: Authority<'_>, fallback: Option<&mut Object>) -> Result<Vec<DeploymentSpec>, ProviderFailure> {
-    let error = match lookup(&view, authority) {
-        Ok(found) => return candidates(&view, authority, found),
-        Err(error) => error,
-    };
-    let plans = select_chains(&state.server.config.sections.fallback_plans, &RequestOverrides::default());
-    if let Some(params) = fallback && matches!(error, CatalogLookupError::Reserved { .. })
-        && matches!(advance_depth(plans.budget), DepthOutcome::Continue { .. })
-    {
-        let context = view.router.lookup.resolution();
-        let names = ProviderNames {
-            catalog: context.catalog, known_model_names: context.known_model_names, custom_providers: context.custom_providers,
-            registry: &context.registry, environment: context.environment,
-        };
-        let chain = get_fallback_model_group(plans.ordinary, view.model, &names);
-        view.default = None;
-        for target in chain.into_iter().flat_map(|group| group.targets) {
-            view.model = target_model_group(target);
-            if !authorized(state, key, view.model).await { continue; }
-            let Ok(found) = lookup(&view, authority) else { continue; };
-            let Ok(rows) = candidates(&view, authority, found) else { continue; };
-            if rows.is_empty() { continue; }
-            if let FallbackTarget::Parameters(options) = target {
-                params.extend(options.parameters.clone());
-            }
-            return Ok(rows);
-        }
-    }
-    Err(ProviderFailure::status(400, error.to_string()))
-}
-
-#[rustfmt::skip]
-pub(in crate::api::vector_search_routes::processing) async fn route_model(
-    state: &Routes, key: &UserAPIKeyAuth, data: &mut Object, route: RouteType,
+pub(in crate::api::vector_search_routes::processing) fn team_default(
+    router: &ProxyRouter, caller: &KeyModelFields, data: &mut Object,
 ) -> Result<(), ProviderFailure> {
-    let requested = data.get("model").and_then(JsonValue::as_str);
-    let unknown = || ProviderFailure::deployment(requested);
-    let router = state.catalog.as_deref().ok_or_else(unknown)?;
-    let snapshot = router.catalog_snapshot();
-    let caller = KeyModelFields::from_key(key).map_err(|_error| unknown())?;
     let team_id = caller.team_id.as_deref().filter(|team| !team.is_empty());
     let overrides = ["api_key", "api_base", "user_config", "router_settings_override"];
-    let mapped = if requested.is_none()
+    if data.get("model").and_then(JsonValue::as_str).is_none()
         && let Some(team) = team_id
         && !overrides.iter().any(|field| data.contains_key(*field))
-    {
-        router.catalog_queries(&snapshot).map_team_model(None, team)
+        && let Some(mapped) = router.catalog_queries(&router.catalog_snapshot()).map_team_model(None, team)
             .map_err(|error| ProviderFailure::status(400, error.to_string()))?
-    } else { None };
-    let Some(model) = requested.or(mapped.as_deref()).filter(|name| !name.is_empty()) else { return Ok(()); };
-    let authority = Authority { team_id, proxy_admin: team_id.is_none() && auth_is_proxy_admin(key) };
+    {
+        data.insert("model".to_owned(), JsonValue::String(mapped));
+    }
+    Ok(())
+}
+
+#[rustfmt::skip]
+pub(in crate::api::vector_search_routes::processing) fn route_model<R: Rng>(
+    call: &Call<'_>, data: &mut Object, route: RouteType, random: &mut R,
+) -> Result<(), Failure> {
+    let state = call.state;
+    let caller = &call.caller;
+    let Some(model) = data.get("model").and_then(JsonValue::as_str).filter(|name| !name.is_empty()) else { return Ok(()); };
+    let router = call.router;
+    let snapshot = router.catalog_snapshot();
+    let team_id = caller.team_id.as_deref().filter(|team| !team.is_empty());
+    let authority = Authority { team_id, proxy_admin: team_id.is_none() && auth_is_proxy_admin(call.key) };
     let view = View {
-        catalog: &snapshot, zones: &state.zones, router, model, now: state.server.virtual_key_auth.clock.now(),
-        default: first_default_fallback(&router.settings.fallbacks).map(target_model_group),
+        catalog: &snapshot, zones: &state.zones, router, model, clock: state.server.virtual_key_auth.clock.as_ref(),
+        // Successors may use only the target that passed the engine's budget and access checks.
+        default: if data.contains_key("fallback_depth") { None } else { first_default_fallback(&router.settings.fallbacks).map(target_model_group) },
         grants: KeyGrants { models: model_names(&caller.models), team_models: model_names(&caller.team_models) },
         enable_pre_call_checks: state.server.config.sections.static_eligibility.enable_pre_call_checks,
     };
-    let fallback = route == RouteType::VectorStoreSearch && data.get("disable_fallbacks").and_then(JsonValue::as_bool) != Some(true);
-    let mut params = Object::new();
-    let rows = Box::pin(select(state, key, view, authority, fallback.then_some(&mut params))).await?;
-    let (index, row) = choose(&state.server, model, rows)?;
-    data.extend(params);
-    merge_deployment(router, &row, route, data)?;
+    let found = lookup(&view, authority).map_err(Failure::Lookup)?;
+    let rows = candidates(&view, authority, found).map_err(Failure::Provider)?;
+    let (index, row) = choose(model, rows, random).map_err(Failure::Provider)?;
+    merge_deployment(router, &row, route, data).map_err(Failure::Provider)?;
     let mocks = &state.server.config.sections.mock_response.deployments;
     if let Some(Some(mock)) = mocks.get(index) {
         let value = serde_json::to_value(mock)
-            .map_err(|_error| ProviderFailure::status(500, "invalid deployment mock".to_owned()))?;
+            .map_err(|_error| Failure::Provider(ProviderFailure::status(500, "invalid deployment mock".to_owned())))?;
         data.insert("mock_response".to_owned(), value);
     }
-    resolve_timeout(&state.server, data, index, route)
+    resolve_timeout(&state.server, data, index, route).map_err(Failure::Provider)
 }
 
-fn choose(
-    server: &ServerState,
-    model: &str,
-    rows: Vec<DeploymentSpec>,
-) -> Result<(usize, DeploymentSpec), ProviderFailure> {
+#[rustfmt::skip]
+fn choose<R: Rng>(model: &str, rows: Vec<DeploymentSpec>, random: &mut R) -> Result<(usize, DeploymentSpec), ProviderFailure> {
     let unknown = || ProviderFailure::deployment(Some(model));
     let pool = weights(&rows).map_err(|_error| unknown())?;
-    let random = &server.executor.random;
-    let picked = pick(
-        &pool,
-        &mut *random.lock().unwrap_or_else(PoisonError::into_inner),
-    )
-    .map_err(|_error| unknown())?;
+    let picked = pick(&pool, random).map_err(|_error| unknown())?;
     let row = rows.into_iter().nth(picked).ok_or_else(unknown)?;
     let Some(Json::Text(position)) = row.extra.get("config_index") else {
         return Err(unknown());

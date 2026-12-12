@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::sdk::transport::Clients;
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::auth_prefetch::permission::lookup::{
@@ -30,7 +31,6 @@ use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_http::proxy::pool::ClientPool;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
 use thiserror::Error;
@@ -57,7 +57,7 @@ pub(crate) enum RegistryError {
 }
 
 pub(crate) struct Stores {
-    pub(super) clients: Arc<ClientPool>,
+    pub(super) clients: Clients,
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
     pub(crate) credentials: Arc<ConfigCredentials>,
@@ -92,7 +92,7 @@ impl Stores {
         }
         Ok(Self {
             registry,
-            clients: Arc::new(ClientPool::new(2, state.shared.client.limits)),
+            clients: Clients::default(),
             database: db.map(PostgresVectorDatabase::new),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,

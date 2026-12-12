@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_config::api::vector_store_search::Settings;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag as Tag;
 use betterlite_core::api::vector_search_execution::config::{
     EmbeddingEntry, Params, QueryEmbeddingExecutor, SearchConfig, SearchQuery, StoreFailure,
@@ -19,9 +18,7 @@ use betterlite_core::api::vector_store_http_create_read::config::{
     CreateReadConfig, OpenAiCreateReadConfig,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientSource, WriteRequest, WriteTransport,
-};
+use betterlite_core::api::vector_store_http_write::service::ClientSource;
 use betterlite_core::api::vector_store_search::error::VectorStoreSearchError as SdkError;
 use betterlite_core::api::vector_store_search::executor::{
     EmbeddingExecutorSource, SelectedExecutor,
@@ -32,14 +29,12 @@ use betterlite_core::api::vector_store_search::service::search_call::search;
 use betterlite_core::api::vector_store_search::service::{
     CreateCall, Entry, OptionalParamFilters, SdkDeps, SearchCall, VectorStoreConfigs,
 };
-use betterlite_http::proxy::pool::{ClientPool, PoolError};
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::tls::TlsError;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_provider::studio_dispatch::file_search::{FileSearch, Transport};
+use betterlite_provider::studio_dispatch::file_search::FileSearch;
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_file_search::create::create_request;
@@ -47,7 +42,12 @@ use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
+use tokio::sync::AcquireError;
 use tokio::task::JoinError;
+use tokio::time::error::Elapsed;
+
+pub(super) mod transport;
+use self::transport::Clients;
 
 use super::registry::Stores;
 use crate::pre_call::route_type::RouteType;
@@ -70,7 +70,11 @@ pub(super) enum InvokeError {
     #[error(transparent)]
     Policy(#[from] TlsPolicyError),
     #[error(transparent)]
-    Transport(#[from] PoolError),
+    Transport(#[from] TlsError),
+    #[error(transparent)]
+    Deadline(#[from] Elapsed),
+    #[error(transparent)]
+    Closed(#[from] AcquireError),
     #[error(transparent)]
     Worker(#[from] JoinError),
     #[error(transparent)]
@@ -85,7 +89,7 @@ struct Runtime<'server> {
 #[derive(Clone, Copy)]
 pub(super) struct Pending<'server> {
     pub(super) server: &'server ServerState,
-    pub(super) pool: &'server Arc<ClientPool>,
+    pub(super) pool: &'server Clients,
     pub(super) failure: &'server OnceCell<InvokeError>,
     pub(super) studio_create: Option<&'server [u8]>,
     pub(super) verify: Option<bool>,
@@ -99,45 +103,6 @@ impl<'server> ClientSource for Runtime<'server> {
             verify: ssl_verify,
             ..self.transport
         })
-    }
-}
-
-impl Pending<'_> {
-    async fn select(&self) -> Result<ProxiedClient, InvokeError> {
-        let server = self.server;
-        let base = &server.shared.client;
-        let Some(verify) = self.verify else {
-            return Ok(base.clone());
-        };
-        let tls = TlsPolicy::resolve(&server.config, &server.shared.environment, Some(verify))?;
-        let policy = Arc::clone(&base.policy);
-        let pool = Arc::clone(self.pool);
-        let mut client = base
-            .tracker
-            .spawn_blocking(move || pool.client(&tls, &policy))
-            .await??;
-        client.tracker = base.tracker.clone();
-        client.network_mock = base.network_mock;
-        Ok(client)
-    }
-}
-
-impl WriteTransport for Pending<'_> {
-    fn default_timeout(&self) -> Duration {
-        self.server.shared.client.default_timeout()
-    }
-
-    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
-        let client = self.select().await.map_err(|error| {
-            // The SDK only accepts wire errors here. Return the setup failure at the route boundary.
-            drop(self.failure.set(error));
-            TransportError::Closed
-        })?;
-        let transport = Transport {
-            client,
-            studio_create: self.studio_create.map(<[u8]>::to_vec),
-        };
-        transport.send(request).await
     }
 }
 

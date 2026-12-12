@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use axum::body::Body;
 use axum::http::Request;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -15,13 +14,13 @@ use betterlite_server_management::model_listing::access::KeyModelFields;
 
 use super::{Call, Search};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
+use crate::api::vector_search_routes::Routes;
 use crate::api::vector_search_routes::route_state;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
 use crate::routes::tests::state_for;
 
-#[tokio::test]
-async fn retry_group_availability() {
+fn retry_state() -> Routes {
     let yaml = "model_list:
   - model_name: pool
     litellm_params: {model: openai/first}
@@ -32,22 +31,20 @@ async fn retry_group_availability() {
     }
     .load(yaml)
     .unwrap();
-    let state = route_state(&state_for(&config), ProcessorSettings::default());
+    route_state(&state_for(&config), ProcessorSettings::default())
+}
+
+#[rustfmt::skip]
+#[tokio::test]
+async fn retry_group_availability() {
+    let state = retry_state();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    let (request, _) = Request::post("/vector_stores/vs_a/search")
-        .body(Body::empty())
-        .unwrap()
-        .into_parts();
-    let input = PreCallInput {
+    let (request, ()) = Request::post("/vector_stores/vs_a/search").body(()).unwrap().into_parts();
+    let mut admitted = state.step.pre_call(PreCallInput {
         data: serde_json::from_str(r#"{"model":"pool","query":"hello"}"#).unwrap(),
-        request: &request,
-        key: &key,
-        route_type: RouteType::VectorStoreSearch,
-        version: None,
-        model: None,
-        skip_guardrails: false,
-    };
-    let mut admitted = state.step.pre_call(input).await.unwrap();
+        request: &request, key: &key, route_type: RouteType::VectorStoreSearch,
+        version: None, model: None, skip_guardrails: false,
+    }).await.unwrap();
     let mut call = Call {
         state: &state,
         stores: state.stores.as_ref().unwrap(),
