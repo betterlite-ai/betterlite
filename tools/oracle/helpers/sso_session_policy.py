@@ -1,14 +1,14 @@
 import asyncio
 import os
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from types import ModuleType
 from typing import Final, Never, Protocol, TypedDict, runtime_checkable
 
-from litellm.proxy._types import ProxyException, SSOUserDefinedValues
+from litellm.proxy._types import SSOUserDefinedValues
 from litellm.proxy.management_endpoints import ui_sso
 from litellm.proxy.management_endpoints.types import CustomOpenID
-from pydantic import ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
@@ -37,6 +37,10 @@ class Projection(TypedDict):
     user_email: str | None
     user_id: str | None
     user_role: str | None
+
+
+class Denial(BaseModel):
+    code: int
 
 
 class CapturedError(Exception):
@@ -79,10 +83,20 @@ class Server(ModuleType):
     generate_key_helper_fn = None
 
 
+class Lookup(Protocol):
+    def __call__(
+        self,
+        *,
+        user_defined_values: SSOUserDefinedValues,
+        **fields: None | str | bool | Identity | CustomOpenID,
+    ) -> Awaitable[Never]: ...
+
+
 @runtime_checkable
 class Endpoints(Protocol):
     SAMLAuthHandler: Provider
-    get_user_info_from_db: Callable[..., Awaitable[Never]]
+    ProxyException: type[Exception]
+    get_user_info_from_db: Lookup
 
     async def saml_callback(self, request: Request) -> Response: ...
 
@@ -121,6 +135,6 @@ def run(input_value: Input) -> Projection | int:
         return captured.values
     except HTTPException as error:
         return error.status_code
-    except ProxyException as error:
-        return int(error.code)
+    except endpoints.ProxyException as error:
+        return Denial.model_validate(error, from_attributes=True).code
     raise RuntimeError("callback did not reach reconciliation")
