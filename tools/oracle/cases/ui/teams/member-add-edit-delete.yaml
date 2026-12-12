@@ -83,7 +83,10 @@ steps:
         {pointer: /updated_team/updated_team_memberships/0/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
         {pointer: /updated_team/updated_team_memberships/0/total_spend, reference: 0.0, rust: 0, why: *zero, link: *source},
         {pointer: /results/0/updated_team_membership/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
-        {pointer: /results/0/updated_team_membership/total_spend, reference: 0.0, rust: 0, why: *zero, link: *source}]}
+        {pointer: /results/0/updated_team_membership/total_spend, reference: 0.0, rust: 0, why: *zero, link: *source},
+        {pointer: /results/0/user_email, reference: ann@example.org, rust: null,
+          why: B810 reports the submitted member, where LiteLLM fills user_email from the stored user row before building results,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3343"}]}
   - request: {method: GET, path: "/team/info?team_id=ops", headers: *admin, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock}],
