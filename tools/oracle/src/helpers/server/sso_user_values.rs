@@ -103,7 +103,7 @@ impl Helper for Op {
                 IdentityKind::Plain => SsoUserIdentity::Plain(parsed),
             },
             (None, None) => SsoUserIdentity::Absent,
-            (Some(_openid), None) | (None, Some(_value)) => {
+            (Some(_), None) | (None, Some(_)) => {
                 return Err(failure("an identity needs its OpenID fields and a kind"));
             }
         };
