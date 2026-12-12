@@ -9,6 +9,14 @@ deviations:
       response and the stored data are the same as LiteLLM's; only the log line differs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3287-L3289
   - what: >-
+      A login whose SSO result is a plain mapping inserts the user row in betterlite. LiteLLM's
+      insert_sso_user converts the mapping with OpenID(**mapping), and OpenID is the runtime alias
+      of typing.Any, so the call raises TypeError and the non-blocking upsert returns no user row.
+    why: >-
+      The row is simply missing, which no setup can rely on; betterlite holds the mapping as a
+      typed identity and creates the row it names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2613-L2616
+  - what: >-
       PROXY_ADMIN_ID is read once from the proxy configuration at startup instead of os.getenv on
       every SSO login.
     why: >-
