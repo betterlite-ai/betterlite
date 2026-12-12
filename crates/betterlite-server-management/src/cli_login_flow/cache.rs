@@ -105,20 +105,15 @@ impl Local {
 #[async_trait]
 impl Store for Local {
     async fn read(&self, key: &str) -> Result<Option<String>, Error> {
-        let value = self
-            .flows
-            .lock()
-            .map_err(|_poisoned| Error::Unavailable)?
-            .get(key)?;
-        value
-            .map(|stored| serde_json::to_string(&stored))
-            .transpose()
-            .map_err(Error::Json)
+        let mut flows = self.flows.lock().map_err(|_poisoned| Error::Unavailable)?;
+        let value = flows.get(key)?;
+        drop(flows);
+        Ok(value.as_ref().map(serde_json::to_string).transpose()?)
     }
 
+    // LocalTtlCache keeps an existing expiry. Replace under one lock to restart the flow's TTL.
     async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error> {
         let mut flows = self.flows.lock().map_err(|_poisoned| Error::Unavailable)?;
-        // LocalTtlCache keeps an existing expiry. Replace under one lock to restart the flow's TTL.
         flows.delete(key);
         flows.set(key, CacheValue::Text(json), Some(f64::from(ttl)))?;
         drop(flows);

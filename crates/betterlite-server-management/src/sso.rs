@@ -99,12 +99,13 @@ pub fn routes(services: &Services) -> Result<Router, ConfigError> {
 }
 
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
-    live(services, |exchange| {
-        sso_login_entry::routes(exchange.login, exchange.cli.clone())
-            .merge(cli_login_flow::routes(exchange.cli))
-            .merge(saml_routes(exchange.saml))
-            .merge(exchange.callback)
-    })
+    let public = |exchange: Exchange| {
+        let entry = sso_login_entry::routes(exchange.login, exchange.cli.clone());
+        let cli = cli_login_flow::routes(exchange.cli);
+        let saml = saml_routes(exchange.saml);
+        entry.merge(cli).merge(saml).merge(exchange.callback)
+    };
+    live(services, public)
 }
 
 // Keep only the owners' route table at mount time. Their concrete Axum states must come from this request.
