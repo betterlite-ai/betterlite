@@ -63,14 +63,16 @@ fn studio_search_plan() {
         "https://studio.example/v1beta/models/custom:generateContent"
     );
     assert!(body.contains_key("tools"));
+    assert_search_response(&config, &mut logging);
+}
+
+fn assert_search_response(config: &FileSearch, logging: &mut VectorStoreLogging) {
     let reply = VectorStoreResponse {
         status_code: 200,
         headers: BTreeMap::new(),
         body: br#"{"candidates":[]}"#.to_vec(),
     };
-    let result = config
-        .transform_search_response(&reply, &mut logging)
-        .unwrap();
+    let result = config.transform_search_response(&reply, logging).unwrap();
     assert_eq!(result.search_query.as_deref(), Some("needle"));
     let error = config.error_class("slow", 429, BTreeMap::new());
     assert_eq!(error.status_code, 429);
@@ -139,4 +141,17 @@ async fn studio_wire_transport() {
     let response = transport.send(request).await.unwrap();
     assert_eq!(response.status, 201);
     assert_eq!(server.finish().unwrap().body, payload);
+}
+
+#[test]
+fn rejects_studio_path_override() {
+    let config = FileSearch {
+        settings: Settings::default(),
+        local: LocalTimeContext {
+            zone: TimeZone::UTC,
+        },
+    };
+    let params: Params = serde_json::from_str(r#"{"model":"gemini/../other"}"#).unwrap();
+    let error = config.complete_url(&params).unwrap_err();
+    assert!(error.to_string().contains("model"));
 }
