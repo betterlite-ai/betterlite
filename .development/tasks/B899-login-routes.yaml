@@ -184,6 +184,7 @@ dod:
     proof:
       - behavior-tests
 checks:
+  mutants_tests: 'test(/login_routes::/) | test(/^routes::login::/)'
   optional:
     - mutants
   commands:
