@@ -48,7 +48,8 @@ use betterlite_router::routing_timeouts::plan::{
 use betterlite_router::routing_timeouts::seconds::Seconds;
 
 mod model;
-use self::model::{route_model, validate_argument_fields};
+use self::model::routing::route_model;
+use serde_path_to_error::Segment;
 
 #[rustfmt::skip]
 pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, request: &Parts, (route_type, data): (RouteType, Object)) -> Response {
@@ -63,13 +64,7 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
     let id = processed.logging.litellm_call_id.clone();
     let reply = FailureReply { state, key, id: &id };
-    let routed = match route_model(state, key, &mut processed.data, route_type) {
-        Ok(index) => index,
-        Err(failure) => return error_response(&reply, request, &failure, &BTreeMap::new()),
-    };
-    if let Some(index) = routed
-        && let Err(failure) = resolve_timeout(&state.server, &mut processed.data, index, route_type)
-    {
+    if let Err(failure) = route_model(state, key, &mut processed.data, route_type) {
         return error_response(&reply, request, &failure, &BTreeMap::new());
     }
     match stores.credentials.fill_missing(&mut processed.data) {
@@ -77,12 +72,14 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
         Ok(None) => {}
         Err(error) => return detail_response(400, &error.to_string()),
     }
-    if let Some(field) = validate_argument_fields(&processed.data) {
-        return detail_response(400, &format!("the {field} field has an invalid type"));
-    }
-    let args = match serde_json::from_value(JsonValue::Object(processed.data)) {
+    let args = match serde_path_to_error::deserialize(JsonValue::Object(processed.data)) {
         Ok(fields) => fields,
-        Err(_error) => return detail_response(400, "a vector store request field has an invalid type"),
+        Err(error) => {
+            let Some(Segment::Map { key: field }) = error.path().iter().next() else {
+                return detail_response(400, "a vector store request field has an invalid type");
+            };
+            return detail_response(400, &format!("the {field} field has an invalid type"));
+        }
     };
     let task = invoke(&state.server, stores, route_type, args, &mut processed.logging);
     match Box::pin(task).await {

@@ -13,10 +13,13 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::access_windows::WindowConfig;
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_models::decisions::Json as Field;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -174,36 +177,32 @@ async fn prepare(data: &mut Object, stores: &Stores, auth: &UserAPIKeyAuth, path
     Ok(RouteType::VectorStoreCreate)
 }
 
+#[rustfmt::skip]
 fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
     let mut parts = RouterParts::from_config(&server.config, false);
     let sections = &server.config.sections;
-    let providers = &sections.provider_resolution.deployments;
+    // The parsed plan incorporates default_fallbacks as a star chain.
+    parts.settings.fallbacks = sections.fallback_plans.fallbacks.iter().filter_map(|entry| match entry {
+        FallbackChainEntry::Group(group) => Some(group.clone().into_iter().collect()),
+        FallbackChainEntry::Target(_) => None,
+    }).collect();
     for (index, entry) in parts.entries.iter_mut().enumerate() {
-        // The catalog can omit invalid entries and expand wildcards, so its offsets are not executor offsets.
-        let source = Field::Number(Number::from(index));
-        entry.extra.insert("config_index".to_owned(), source);
-        let Some(info) = sections.model_info_v1.deployments.get(index) else {
-            continue;
-        };
-        let params = &mut entry.litellm_params;
-        let provider = providers.get(index).and_then(Option::as_ref);
+        // Catalog construction may omit a deployment or expand a wildcard.
+        entry.extra.insert("config_index".to_owned(), Field::Number(Number::from(index)));
+        if let Some(Some(windows)) = sections.access_windows.deployments.get(index) {
+            entry.model_info.insert("access_windows".to_owned(), Field::List(windows.iter().map(window_fields).collect()));
+        }
+        let Some(info) = sections.model_info_v1.deployments.get(index) else { continue; };
+        let provider = sections.provider_resolution.deployments.get(index).and_then(Option::as_ref);
         if let Some(name) = provider.filter(|name| !name.is_empty()) {
-            params.insert("custom_llm_provider".to_owned(), Field::Text(name.clone()));
+            entry.litellm_params.insert("custom_llm_provider".to_owned(), Field::Text(name.clone()));
         }
         if let Some(name) = &info.litellm_credential_name {
-            params.insert(
-                "litellm_credential_name".to_owned(),
-                Field::Text(name.clone()),
-            );
+            entry.litellm_params.insert("litellm_credential_name".to_owned(), Field::Text(name.clone()));
         }
-        for (name, value) in [
-            ("team_id", &info.team_id),
-            ("team_public_model_name", &info.team_public_model_name),
-        ] {
+        for (name, value) in [("team_id", &info.team_id), ("team_public_model_name", &info.team_public_model_name)] {
             if let Some(text) = value {
-                entry
-                    .model_info
-                    .insert(name.to_owned(), Field::Text(text.clone()));
+                entry.model_info.insert(name.to_owned(), Field::Text(text.clone()));
             }
         }
     }
@@ -214,6 +213,26 @@ fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
             None
         }
     }
+}
+
+fn window_fields(window: &WindowConfig) -> Field {
+    let mut fields = JsonObject::new();
+    for (key, value) in [
+        ("start", &window.start),
+        ("end", &window.end),
+        ("timezone", &window.timezone),
+    ] {
+        if let Some(text) = value {
+            fields.insert(key.to_owned(), Field::Text(text.clone()));
+        }
+    }
+    if let Some(teams) = &window.team_ids {
+        fields.insert(
+            "team_ids".to_owned(),
+            Field::List(teams.iter().cloned().map(Field::Text).collect()),
+        );
+    }
+    Field::Object(fields)
 }
 
 fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, TargetError> {
