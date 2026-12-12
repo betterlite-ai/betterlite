@@ -18,6 +18,7 @@ use axum::body::to_bytes;
 use axum::http::{Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -777,10 +778,8 @@ router_settings:
     )));
     let (_, body) = send(&app, request, status).await;
     if status == StatusCode::BAD_REQUEST {
-        assert!(
-            body.to_string()
-                .contains("Deployment reserved is reserved for another team until")
-        );
+        let error = body.to_string();
+        assert!(error.contains("Deployment reserved is reserved for another team until"));
     } else {
         assert_eq!(
             body.get("search_query"),
@@ -848,7 +847,27 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
     }
     .load(&source)
     .unwrap();
-    let state = state_for(&config);
+    let state = missing_ca_state(&config);
+    let app = routes(&state, ProcessorSettings::default());
+    let caller = r#"{"user_role":"internal_user"}"#;
+    send(
+        &app,
+        index_request(Method::GET, context(caller)),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let mut verified = post(SEARCH, r#"{"query":"hello","ssl_verify":true}"#);
+    verified.extensions_mut().insert(context(caller));
+    send(&app, verified, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
+    request.extensions_mut().insert(context(caller));
+    send(&app, request, StatusCode::OK).await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/default/vector_stores/"));
+}
+
+fn missing_ca_state(config: &Config) -> Arc<ServerState> {
+    let state = state_for(config);
     let env = BTreeMap::from([(
         "SSL_CERT_FILE".to_owned(),
         "/missing/vector-ca.pem".to_owned(),
@@ -859,30 +878,92 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
         env,
     )
     .unwrap();
-    let server_state = Arc::new(ServerState::new(
-        &config,
+    Arc::new(ServerState::new(
+        config,
         Arc::clone(&state.executor),
         Arc::new(injected),
-    ));
-    let app = routes(&server_state, ProcessorSettings::default());
-    let caller = r#"{"user_role":"internal_user"}"#;
-    send(
-        &app,
-        index_request(Method::GET, context(caller)),
-        StatusCode::FORBIDDEN,
+    ))
+}
+
+#[tokio::test]
+async fn explicit_credentials_skip_the_model_less_team_default() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
     )
-    .await;
-    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
-    request.extensions_mut().insert(context(caller));
-    send(&app, request, StatusCode::OK).await;
-    assert!(
-        server
-            .finish()
-            .unwrap()
-            .line
-            .contains("/default/vector_stores/")
+    .unwrap();
+    let source = format!(
+        "litellm_settings:
+  api_base: http://{}/global
+model_list:
+  - model_name: private-a
+    model_info: {{team_id: a}}
+    litellm_params: {{model: openai/embedding, mock_response: sample}}",
+        server.address
     );
-    let mut verified = post(SEARCH, r#"{"query":"hello","ssl_verify":true}"#);
-    verified.extensions_mut().insert(context(caller));
-    send(&app, verified, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, r#"{"query":"hello","api_key":"sk-explicit"}"#);
+    request
+        .extensions_mut()
+        .insert(context(r#"{"team_id":"a","user_role":"internal_user"}"#));
+    send(&app, request, StatusCode::OK).await;
+    let wire = server.finish().unwrap();
+    assert!(wire.head.contains("sk-explicit"));
+    assert!(wire.line.contains("/global/vector_stores/"));
+}
+
+#[tokio::test]
+async fn reserved_id_remains_unavailable_to_a_teamless_admin() {
+    let source = "model_list:
+  - model_name: private
+    litellm_params: {model: openai/embedding, mock_response: sample}
+    model_info:
+      id: private-id
+      team_id: owner
+      access_windows:
+        - {start: '00:00', end: '12:00', timezone: UTC, team_ids: [owner]}
+        - {start: '12:00', end: '00:00', timezone: UTC, team_ids: [owner]}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, r#"{"query":"hello","model":"private-id"}"#);
+    request
+        .extensions_mut()
+        .insert(context(r#"{"user_role":"proxy_admin"}"#));
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(body.to_string().contains("reserved for another team"));
+}
+
+#[tokio::test]
+async fn wildcard_matches_retain_the_key_access_group_constraint() {
+    let source = "model_list:
+  - model_name: 'openai/*'
+    model_info: {access_groups: [silver]}
+    litellm_params: {model: 'openai/*', weight: 1, api_base: 'http://127.0.0.1:1'}
+  - model_name: 'openai/*'
+    model_info: {access_groups: [gold]}
+    litellm_params: {model: 'openai/*', mock_response: sample}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, r#"{"query":"hello","model":"openai/gpt-4o"}"#);
+    request
+        .extensions_mut()
+        .insert(context(r#"{"models":["gold"]}"#));
+    let (_, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(
+        body.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
 }
