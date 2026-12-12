@@ -70,7 +70,7 @@ INSERT INTO "LiteLLM_TeamTable"
 const MODEL_ALIAS_SEED: &str = r#"
 INSERT INTO "LiteLLM_ModelTable" (id, aliases, created_by, updated_by) VALUES
     (7, to_jsonb('{"fast":"gpt-4o"}'::text), 'owner', 'owner');
-INSERT INTO "LiteLLM_TeamTable" (team_id, model_id) VALUES ('t1', 7);
+INSERT INTO "LiteLLM_TeamTable" (team_id, model_id, members_with_roles) VALUES ('t1', 7, '[]'::jsonb);
 "#;
 
 #[derive(Parser)]
