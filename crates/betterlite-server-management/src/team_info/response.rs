@@ -2,11 +2,13 @@ pub mod table;
 
 use std::collections::BTreeMap;
 
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
+use betterlite_server_base::audit_events::record::timestamp_text;
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::ser::Error as _;
+use serde::{Serialize, Serializer};
 
 use self::table::TeamInfoTeamTable;
 
@@ -44,8 +46,62 @@ pub struct TeamInfoMembership {
     pub spend: Option<Decimal>,
     #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub total_spend: Option<Decimal>,
+    #[serde(serialize_with = "serialize_membership_budget")]
     pub litellm_budget_table: Option<MembershipBudget>,
     pub budget_source: MemberBudgetSource,
+}
+
+// pydantic writes a UTC datetime with a trailing Z, where a stored TIMESTAMP column serializes without a zone
+pub fn serialize_membership_budget<S>(
+    budget: &Option<MembershipBudget>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let Some(present) = budget else {
+        return serializer.serialize_none();
+    };
+    let encoded = serde_json::to_value(present).map_err(S::Error::custom)?;
+    let JsonData::Object(mut fields) =
+        serde_json::from_value::<JsonData>(encoded).map_err(S::Error::custom)?
+    else {
+        return Err(S::Error::custom(
+            "the membership budget is not a JSON object",
+        ));
+    };
+    let expiry = match present {
+        MembershipBudget::Full(row) => row.budget.temp_budget_expiry,
+        MembershipBudget::Base(row) => row.temp_budget_expiry,
+    };
+    fields.insert(
+        "temp_budget_expiry".to_owned(),
+        match expiry {
+            Some(time) => JsonData::String(pydantic_timestamp(time)),
+            None => JsonData::Null,
+        },
+    );
+    if let MembershipBudget::Full(row) = present {
+        fields.insert(
+            "budget_reset_at".to_owned(),
+            match row.budget_reset_at {
+                Some(time) => JsonData::String(pydantic_timestamp(time)),
+                None => JsonData::Null,
+            },
+        );
+        fields.insert(
+            "created_at".to_owned(),
+            JsonData::String(pydantic_timestamp(row.created_at)),
+        );
+    }
+    JsonData::Object(fields).serialize(serializer)
+}
+
+fn pydantic_timestamp(timestamp: Timestamp) -> String {
+    match timestamp {
+        Timestamp::Aware(time) => timestamp_text(time, "Z"),
+        Timestamp::Naive(time) => timestamp_text(time.and_utc().fixed_offset(), "Z"),
+    }
 }
 
 impl TeamInfoMembership {
