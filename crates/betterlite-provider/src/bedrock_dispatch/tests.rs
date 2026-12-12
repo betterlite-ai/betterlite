@@ -280,3 +280,5 @@ fn bedrock_provider_secret_safe_failure() {
 }
 
 mod execution;
+
+mod bindings;

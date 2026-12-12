@@ -50,8 +50,14 @@ model_list:
       aws_region_name: us-west-2
 ";
 
-fn deployment() -> Deployment {
-    let environment = BTreeMap::from([("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned())]);
+pub(super) fn deployment() -> Deployment {
+    let environment = BTreeMap::from([
+        ("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned()),
+        (
+            "ANTHROPIC_AWS_WORKSPACE_ID".to_owned(),
+            "workspace".to_owned(),
+        ),
+    ]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -107,8 +113,9 @@ fn install(
     });
 }
 
-fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
-    let request=ChatRequest::parse(br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"extra_headers":{"x-test":"kept"},"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#).unwrap();
+pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
+    let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"extra_headers":{"x-test":"kept"},"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
+    let request = ChatRequest::parse(source).unwrap();
     let chat = Box::new(ChatOperation {
         request,
         model: inputs.model.clone(),
@@ -126,7 +133,16 @@ fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
 
 async fn signed(inputs: &Deployment, stream: bool) -> (String, HeaderMap, ParamMap) {
     let prepared = prepare(inputs, stream);
-    assert!(!format!("{prepared:?}").contains("secret-"));
+    signed_call(inputs, prepared).await
+}
+
+pub(super) async fn signed_call(
+    inputs: &Deployment,
+    prepared: PreparedRequest,
+) -> (String, HeaderMap, ParamMap) {
+    let debug = format!("{prepared:?}");
+    assert!(debug.contains("route"));
+    assert!(!debug.contains("secret-"));
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
         panic!("expected a Bedrock chat call")
     };
@@ -193,7 +209,12 @@ fn buffered_converse() {
     let mut inputs = deployment();
     inputs.model = "converse/test".to_owned();
     let prepared = prepare(&inputs, false);
-    let reply=UpstreamResponse{status:200,headers:HeaderMap::new(),body:br#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#.to_vec()};
+    let data = br#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let reply = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: data.to_vec(),
+    };
     let result = BedrockChat::Runtime
         .decode(&prepared, Upstream::Buffered(reply))
         .unwrap();
@@ -211,7 +232,7 @@ fn buffered_converse() {
 #[tokio::test]
 async fn split_reasoning() {
     let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}]}\n\nda";
-    let rest=b"ta: {\"choices\":[{\"delta\":{\"content\":\"oning>why</reasoning>answer\"}}]}\n\ndata: [DONE]";
+    let rest = b"ta: {\"choices\":[{\"delta\":{\"content\":\"oning>why</reasoning>answer\"}}]}\n\ndata: [DONE]";
     let chunks = stream::iter([Ok(first.to_vec()), Ok(rest.to_vec())]).boxed();
     let output = reply::frames(chunks).try_collect::<Vec<_>>().await.unwrap();
     let text = String::from_utf8(output.concat()).unwrap();

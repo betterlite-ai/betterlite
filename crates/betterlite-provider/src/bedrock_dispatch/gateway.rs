@@ -71,8 +71,7 @@ impl Adapter for BedrockChat {
             RequestKind::Embedding(_) | RequestKind::Other => return Err(unsupported()),
         };
         let (shared, runtime, index) = deployment.bedrock()?;
-        let mut input = parameters(chat, deployment, stream)?;
-        input.provider = *self;
+        let mut input = parameters(chat, deployment, stream, *self)?;
         configure(shared, runtime, index, &mut input)?;
         let completion =
             compose(input, &runtime.globals, catalog).map_err(|error| OperationError::Encode {
@@ -161,6 +160,7 @@ fn parameters(
     chat: &ChatOperation,
     deployment: &Deployment,
     stream: bool,
+    provider: BedrockChat,
 ) -> Result<Call, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
@@ -172,18 +172,11 @@ fn parameters(
         additional_drop_params: policy.additional_drop_params,
         ..BedrockPlanRequest::default()
     };
-    let mut headers = BTreeMap::new();
-    for key in ["headers", "extra_headers"] {
-        if let Some(value) = optional.shift_remove(key) {
-            let supplied: Option<BTreeMap<String, String>> = convert(value)?;
-            headers.extend(supplied.unwrap_or_default());
-        }
-    }
-    let prompts = optional
-        .shift_remove("custom_prompt_dict")
-        .map(convert)
-        .transpose()?
-        .unwrap_or_default();
+    let headers = merged_headers(&mut optional)?;
+    let prompts = match optional.shift_remove("custom_prompt_dict") {
+        None | Some(ParamValue::Null) => ParamMap::new(),
+        Some(value) => convert(value)?,
+    };
     #[rustfmt::skip]
     optional.retain(|name, value| {
         !matches!(value, ParamValue::Null)
@@ -200,7 +193,7 @@ fn parameters(
         api_key: deployment.api_key.clone(),
         optional,
         stream,
-        ..Call::default()
+        provider,
     })
 }
 
@@ -218,7 +211,7 @@ fn catalog_entries(
             if let Some(raw) = runtime.map.entries.get(&key) {
                 let value: ParamValue = serde_json::from_str(raw.get()).map_err(rejected)?;
                 if let ParamValue::Mapping(fields) = &value
-                    && matches!(fields.get("litellm_provider"),Some(ParamValue::Text(provider)) if provider=="bedrock_converse")
+                    && matches!(fields.get("litellm_provider"), Some(ParamValue::Text(provider)) if provider == "bedrock_converse")
                 {
                     plan.converse_models.insert(model.clone());
                 }
@@ -248,5 +241,19 @@ fn configure(
         .ok_or_else(unavailable)?
         .region_name
         .clone();
+    if input.prompts.is_empty() {
+        input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
+    }
     catalog_entries(shared, &mut input.plan)
+}
+
+fn merged_headers(optional: &mut ParamMap) -> Result<BTreeMap<String, String>, OperationError> {
+    let mut headers = BTreeMap::new();
+    for key in ["headers", "extra_headers"] {
+        if let Some(value) = optional.shift_remove(key) {
+            let supplied: Option<BTreeMap<String, String>> = convert(value)?;
+            headers.extend(supplied.unwrap_or_default());
+        }
+    }
+    Ok(headers)
 }

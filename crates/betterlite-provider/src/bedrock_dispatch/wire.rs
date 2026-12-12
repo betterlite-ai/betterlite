@@ -1,3 +1,7 @@
+use super::Completion;
+use super::runtime::BedrockRuntime;
+use betterlite_bedrock::model_routes::ParamMap;
+
 use super::gateway::{rejected, unavailable};
 use super::transform::{Inputs, Payload};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -8,6 +12,7 @@ use crate::prepared::{
 };
 use crate::transform_retry::TransformRetry;
 use betterlite_bedrock::agentcore_request::prepare::{PrepareRequest, prepare_request};
+use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::claude_platform_inputs::endpoint::{self, UrlInputs};
 use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::invoke_primitives::config::Params;
@@ -58,37 +63,17 @@ pub(super) fn http(
     })
 }
 
-use super::Completion;
-use super::runtime::BedrockRuntime;
-use betterlite_bedrock::model_routes::ParamMap;
-
 pub(super) async fn request(
     shared: &AnthropicRuntime,
     inputs: &Inputs<'_>,
 ) -> Result<AwsSignedRequest, OperationError> {
     let runtime = inputs.runtime;
-    let settings = runtime
-        .settings
-        .deployments
-        .get(inputs.index)
-        .ok_or_else(unavailable)?;
+    let deployments = &runtime.settings.deployments;
+    let settings = deployments.get(inputs.index).ok_or_else(unavailable)?;
     let call = inputs.call;
     let region_inputs = regions(runtime, settings);
-    let resolve = |_: &AwsSettings, region: &str| {
-        runtime
-            .credentials
-            .resolve(settings.clone(), region.to_owned())
-    };
-    let now = SystemTime::now();
     if call.tag == Tag::AgentCore {
-        #[rustfmt::skip]
-        let request=PrepareRequest{
-            model:&call.model, messages:&convert::<_,Vec<_>>(&inputs.chat.request.messages)?,
-            optional_params:&call.optional, litellm_params:&ParamMap::new(), headers:&pairs(&call.headers),
-            api_key:call.api_key.as_ref(), configured_bearer:settings.bearer_token.as_ref(),
-            region_inputs, now, generated_session_id:Uuid::new_v4(),
-        };
-        return prepare_request(request, resolve).await.map_err(rejected);
+        return agentcore(inputs, settings, region_inputs).await;
     }
     let payload = match shared.bedrock_payload(inputs).await? {
         Payload::Body(body) => body,
@@ -96,9 +81,7 @@ pub(super) async fn request(
     };
     let url = destination(call, runtime, region_inputs)?;
     let platform = call.tag == Tag::ClaudePlatform;
-    if platform
-        && (call.api_key.is_some() || runtime.platform.environment.anthropic_aws_api_key.is_some())
-    {
+    if platform && resolve_api_key(call.api_key.as_ref(), &runtime.platform.environment).is_some() {
         return Ok(AwsSignedRequest {
             method: "POST".to_owned(),
             url,
@@ -112,14 +95,45 @@ pub(super) async fn request(
         ServiceName::Bedrock
     };
     #[rustfmt::skip]
-    let request=ServiceRequest {
-        service, headers:&pairs(&payload.headers), optional_params:&BTreeMap::new(),
-        request_data:&payload.data, api_base:&url, model:Some(&call.model),
-        api_key:call.api_key.as_ref(), configured_bearer:settings.bearer_token.as_ref(), region_inputs, now,
+    let request = ServiceRequest {
+        service, headers: &pairs(&payload.headers), optional_params: &BTreeMap::new(),
+        request_data: &payload.data, api_base: &url, model: Some(&call.model),
+        api_key: call.api_key.as_ref(), configured_bearer: settings.bearer_token.as_ref(), region_inputs, now: SystemTime::now(),
     };
-    sign_service_request(request, resolve)
-        .await
-        .map_err(rejected)
+    let credentials = &runtime.credentials;
+    sign_service_request(request, |_, region| {
+        credentials.resolve(settings.clone(), region.to_owned())
+    })
+    .await
+    .map_err(rejected)
+}
+
+async fn agentcore(
+    inputs: &Inputs<'_>,
+    settings: &AwsSettings,
+    region_inputs: RegionInputs<'_>,
+) -> Result<AwsSignedRequest, OperationError> {
+    let call = inputs.call;
+    let request = PrepareRequest {
+        model: &call.model,
+        messages: &convert::<_, Vec<_>>(&inputs.chat.request.messages)?,
+        optional_params: &call.optional,
+        litellm_params: &ParamMap::new(),
+        headers: &pairs(&call.headers),
+        api_key: call.api_key.as_ref(),
+        configured_bearer: settings.bearer_token.as_ref(),
+        region_inputs,
+        now: SystemTime::now(),
+        generated_session_id: Uuid::new_v4(),
+    };
+    prepare_request(request, |_, region| {
+        inputs
+            .runtime
+            .credentials
+            .resolve(settings.clone(), region.to_owned())
+    })
+    .await
+    .map_err(rejected)
 }
 
 fn regions<'a>(runtime: &'a BedrockRuntime, settings: &'a AwsSettings) -> RegionInputs<'a> {
@@ -166,11 +180,11 @@ fn destination(
             Surface::Runtime
         };
         #[rustfmt::skip]
-        let url=UrlRequest{model, surface, api_base, optional_params, stream, environment};
+        let url = UrlRequest { model, surface, api_base, optional_params, stream, environment };
         return complete_url(&url).map_err(rejected);
     }
     #[rustfmt::skip]
-    let url=CompleteUrl{api_base, model, optional_params, stream, environment};
+    let url = CompleteUrl { api_base, model, optional_params, stream, environment };
     let target = invoke_model_url(url).map_err(rejected)?;
     Ok(target.endpoint_url)
 }
@@ -187,13 +201,19 @@ fn special_url(
             litellm_api_base: runtime.globals.api_base.as_deref(),
             optional_params: &call.optional,
         };
-        return endpoint::complete_url(&request, &runtime.platform.environment, &runtime.endpoints)
+        let mut endpoints = runtime.endpoints.clone();
+        endpoints.aws_region_name = environment.region_name.map(str::to_owned);
+        return endpoint::complete_url(&request, &runtime.platform.environment, &endpoints)
             .map_err(rejected);
     }
+    let variables = &runtime.globals.environment;
     let globals = MantleGlobals {
         aws_region_name: environment.region_name.map(str::to_owned),
         aws_region: environment.region.map(str::to_owned),
-        ..MantleGlobals::default()
+        mantle_api_base: variables.get("BEDROCK_MANTLE_API_BASE").cloned(),
+        mantle_region: variables.get("BEDROCK_MANTLE_REGION").cloned(),
+        mantle_api_key: None,
+        aws_bearer_token: None,
     };
     if call.target.is_some() {
         return mantle_chat::url::complete_url(api_base, &call.model, &Params::new(), &globals)

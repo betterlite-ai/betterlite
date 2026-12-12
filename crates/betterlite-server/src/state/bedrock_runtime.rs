@@ -1,3 +1,5 @@
+use betterlite_bedrock::model_routes::ParamMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
@@ -20,7 +22,9 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
             api_base: sections.resource_sdk_settings.api_base.clone(),
             api_key: sections.resource_sdk_settings.api_key.clone(),
             environment: shared.environment.clone(),
-            ..Globals::default()
+            nova_key: sections.bedrock_nova_chat.amazon_nova_api_key.clone(),
+            headers: BTreeMap::new(),
+            prompts: ParamMap::new(),
         };
         chat.bedrock = Some(BedrockRuntime {
             ids: executor

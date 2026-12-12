@@ -124,15 +124,16 @@ pub(super) async fn prepare<'env>(
     let endpoints = &runtime.endpoints;
     let now = SystemTime::now();
     let gateway = Gateway { client: &runtime.remote.client, signed: OnceLock::new() };
+    let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
         credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(UuidV4),
         clock: DecoderClock { next_id: Uuid::new_v4, now: system_clock },
-        redactor: &shared.redactor, betas: &shared.beta.matrix().await, now,
+        redactor: &shared.redactor, betas: &betas, now,
     };
     let call = input.call;
     let model = &call.model;
-    let headers: Vec<_> = call.headers.iter().map(|(key,value)| (key.clone(),value.clone())).collect();
+    let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let mut params = Object::new();
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut request = ConverseCall {

@@ -239,10 +239,14 @@ fn invoke_call(
     let configured = input.runtime.invoke.resolve(input.index);
     let mut cohere = CohereDefaults::default();
     cohere.update(&configured.cohere).map_err(rejected)?;
-    if !configured.custom_prompt_dict.is_empty() {
+    if let Some(alias) = configured.hf_model_name {
+        call.litellm_params
+            .insert("hf_model_name".to_owned(), convert(alias)?);
+    }
+    if !input.call.prompts.is_empty() {
         call.litellm_params.insert(
             "custom_prompt_dict".to_owned(),
-            convert(configured.custom_prompt_dict)?,
+            convert(&input.call.prompts)?,
         );
     }
     Ok((call, cohere))

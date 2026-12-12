@@ -19,8 +19,8 @@ use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ModelFamily, azure_model_family, is_o_series_model, model_family,
 };
 
-struct Probe<'a> {
-    catalog: &'a CatalogCapabilities,
+pub(super) struct Probe<'a> {
+    pub(super) catalog: &'a CatalogCapabilities,
 }
 impl ModelFamilyProbe for Probe<'_> {
     fn openai_o_series(&self, model: &str) -> bool {

@@ -41,7 +41,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
-use self::chunks::chat_stream_answer;
+use self::chunks::{ChatChunks, ChunkUsage, chat_stream_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
@@ -241,16 +241,17 @@ pub(super) async fn streamed(
     if let OperationResult::OutputLimit { sent } = &result {
         return recovered_stream(calls, call.request, sent, headers, started.elapsed()).await;
     }
+    let usage = include_usage(call.request);
+    let model = call.request.model.as_deref();
+    if let OperationResult::BedrockChat(frames) = result {
+        #[rustfmt::skip]
+        let chunks = ChatChunks { bytes: frames.0, parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Chat(usage) };
+        return Ok(frames_answer(chunks, headers, started.elapsed()));
+    }
     let OperationResult::Stream(stream) = result else {
         return Err(chat_call_failure(CallError::Mismatched, calls));
     };
-    let usage = include_usage(call.request);
-    Ok(chat_stream_answer(
-        *stream,
-        call.request.model.as_deref(),
-        usage,
-        started.elapsed(),
-    ))
+    Ok(chat_stream_answer(*stream, model, usage, started.elapsed()))
 }
 
 async fn recovered_stream(
