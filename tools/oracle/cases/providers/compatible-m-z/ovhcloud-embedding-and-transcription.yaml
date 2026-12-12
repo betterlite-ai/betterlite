@@ -19,7 +19,7 @@ steps:
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"object": "list", "model": "embedding-model", "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}}]
     compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
   - name: transcription-route
-    request:
+    request: &transcription
       method: POST
       path: /v1/audio/transcriptions
       headers: {"authorization": "Bearer oracle-master"}
@@ -30,4 +30,8 @@ steps:
           - {name: response_format, text: json}
           - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"transcript": "Hello", "seconds": 3}}]
+    compare: *comparison
+  - name: empty-json-transcription
+    request: *transcription
+    upstream: [{status: 200, headers: {content-type: application/json}, events: []}]
     compare: *comparison

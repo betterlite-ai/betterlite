@@ -9,7 +9,7 @@ config: |
 env: {}
 steps:
   - name: transcription-route
-    request:
+    request: &transcription
       method: POST
       path: /v1/audio/transcriptions
       headers: {"authorization": "Bearer oracle-master"}
@@ -32,4 +32,8 @@ steps:
           - {name: model, text: scaleway-transcription-route}
           - {name: file, filename: b.mp3, content_type: audio/mpeg, text: audio-bytes}
     upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
+    compare: *comparison
+  - name: empty-json-transcription
+    request: *transcription
+    upstream: [{status: 200, headers: {content-type: application/json}, events: []}]
     compare: *comparison

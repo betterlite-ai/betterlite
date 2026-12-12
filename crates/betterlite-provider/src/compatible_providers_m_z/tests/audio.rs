@@ -12,6 +12,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use http::{HeaderMap, HeaderValue, Method};
@@ -188,6 +189,7 @@ fn selects_only_the_two_audio_providers(#[case] model: &str, #[case] expected: O
 #[case::throttled(Tag::OVHCloud, 429, "throttling_error")]
 #[case::internal(Tag::Scaleway, 500, "internal_server_error")]
 #[case::unavailable(Tag::Scaleway, 503, "")]
+#[case::bad_request(Tag::OVHCloud, 400, "")]
 #[tokio::test]
 async fn gateway_audio_reply_and_provider_error_fields(
     #[case] tag: Tag,
@@ -225,4 +227,54 @@ async fn gateway_audio_reply_and_provider_error_fields(
         assert_eq!(error.code, status.to_string());
         assert_eq!(error.error_type, expected);
     }
+}
+
+enum FailedUpload {
+    MalformedJson(u16),
+    Closed,
+    InvalidUrl,
+}
+
+impl TranscriptionTransport for FailedUpload {
+    fn send(
+        &self,
+        _request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(match self {
+            Self::MalformedJson(status) => {
+                let mut headers = HeaderMap::new();
+                headers.insert("content-type", HeaderValue::from_static("application/json"));
+                Ok(UpstreamResponse {
+                    status: *status,
+                    headers,
+                    body: b"{".to_vec(),
+                })
+            }
+            Self::Closed => Err(TransportError::Closed),
+            Self::InvalidUrl => panic!("invalid URL reached the transport"),
+        })
+    }
+}
+
+#[rstest]
+#[case::ovh(Tag::OVHCloud, FailedUpload::MalformedJson(200))]
+#[case::scaleway(Tag::Scaleway, FailedUpload::MalformedJson(200))]
+#[case::below_error_status(Tag::OVHCloud, FailedUpload::MalformedJson(399))]
+#[case::transport(Tag::Scaleway, FailedUpload::Closed)]
+#[case::url(Tag::OVHCloud, FailedUpload::InvalidUrl)]
+#[tokio::test]
+async fn local_audio_failures_have_a_null_type_and_code_500(
+    #[case] tag: Tag,
+    #[case] failure: FailedUpload,
+) {
+    let mut selected = deployment("", &[], r#"{"model":"whisper","api_key":"explicit"}"#);
+    if matches!(failure, FailedUpload::InvalidUrl) {
+        selected.api_base = String::from("relative/path");
+    }
+    let Err(error) = dispatch(tag, &selected, &JsonObject::new(), &clip(), &failure).await else {
+        panic!("expected transcription failure");
+    };
+    assert_eq!(error.code, "500");
+    assert!(error.error_type.is_empty());
+    assert_eq!(error.param, None);
 }

@@ -183,17 +183,19 @@ where
 }
 
 fn exception(error: &AudioError) -> Box<ProxyException> {
-    let status = match error {
-        AudioError::Operation(OperationError::Provider { response }) => response.status,
-        AudioError::Scaleway(source) => source.status_code,
-        AudioError::Ovhcloud(source) => source.status_code.unwrap_or(500),
-        AudioError::Operation(_) | AudioError::Url(_) | AudioError::Unsupported => 500,
+    let provider_status = match error {
+        AudioError::Operation(OperationError::Provider { response }) => Some(response.status),
+        AudioError::Scaleway(source) => Some(source.status_code),
+        AudioError::Ovhcloud(source) => source.status_code,
+        AudioError::Operation(_) | AudioError::Url(_) | AudioError::Unsupported => None,
     };
-    // The audio renderer converts an empty provider type to null and preserves an explicit null param.
-    let error_type = match status {
-        429 => "throttling_error",
-        500 => "internal_server_error",
-        _ => "",
+    // A decode failure can carry a successful HTTP status. Like a transport failure,
+    // it becomes an APIConnectionError whose empty type renders as null.
+    let (status, error_type) = match provider_status {
+        Some(429) => (429, "throttling_error"),
+        Some(500) => (500, "internal_server_error"),
+        Some(status @ 400..) => (status, ""),
+        Some(_) | None => (500, ""),
     };
     Box::new(ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),
