@@ -1,0 +1,63 @@
+kind: http_scenario
+name: create-target-models-without-enterprise
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+env: {}
+steps:
+  - name: short-create
+    request:
+      method: POST
+      path: /vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-short-create}
+      body: {name: notes}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, name: notes, object: vector_store}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]
+  - name: ordinary-create
+    request:
+      method: POST
+      path: /v1/vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-ordinary-create}
+      body: {name: notes, target_model_names: []}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, name: notes, object: vector_store}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]
+  - name: invalid
+    request:
+      method: POST
+      path: /vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-invalid}
+      body: {target_model_names: 1}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: multi
+    request:
+      method: POST
+      path: /v1/vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-multi}
+      body: {target_model_names: " gpt-4, ,gemini-2.0 "}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: list
+    request:
+      method: POST
+      path: /vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-list}
+      body: {target_model_names: [gpt-4]}
+    upstream: []
+    compare: {headers: [content-type], body: whole}

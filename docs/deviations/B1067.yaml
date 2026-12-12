@@ -1,0 +1,15 @@
+task: B1067
+deviations:
+  - what: Nonempty target_model_names returns the MIT 500 detail without creating stores across models.
+    why: The open-source proxy has no enterprise managed_vector_stores hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L221-L244
+  - what: Search and creation reject caller api_base, base_url, extra_headers and mock_response with a field-specific 400.
+    why: A request must not redirect server credentials, replace authentication headers or fabricate a provider response. Server registrations and injected settings can still supply provider parameters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L135-L150
+  - what: Gemini model names containing path or query delimiters after the provider prefix are rejected.
+    why: The model occupies a single URL segment in the authenticated provider request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/vector_stores/transformation.py#L183-L190
+  - what: The vector routes report missing or invalid bearer credentials as authentication_error with HTTP 401 and a null param.
+    why: The task requires a uniform credential error even when virtual keys have no backing database.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L100-L112
+kept_bugs: []

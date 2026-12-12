@@ -1,0 +1,29 @@
+kind: http_scenario
+name: registered-search-overlay
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  vector_store_registry:
+    - vector_store_name: notes
+      litellm_params:
+        vector_store_id: vs_a
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/registered"
+        api_key: sk-server
+env: {}
+steps:
+  - name: registered
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-registered}
+      body: {query: hello, custom_llm_provider: gemini}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: hello, data: []}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      body: whole
+      upstream_headers: [authorization, openai-beta, content-type]
