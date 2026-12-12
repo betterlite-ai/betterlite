@@ -126,8 +126,7 @@ pub(super) async fn committed(result: OperationResult, deployment: &ChatDeployme
         OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) => frames,
         other @ (OperationResult::Chat(_) | OperationResult::Embedding(_) | OperationResult::Stream(_) | OperationResult::OutputLimit { .. } | OperationResult::AiohttpOpenAi(_) | OperationResult::OpenAi(_) | OperationResult::Azure(_) | OperationResult::AzureAi(_) | OperationResult::Anthropic(_) | OperationResult::Bedrock(_) | OperationResult::VertexAi(_) | OperationResult::Gemini(_) | OperationResult::XaiMistral(_) | OperationResult::EmbeddingRerank(_) | OperationResult::Compatible(_) | OperationResult::Legacy(_) | OperationResult::SelfHosted(_) | OperationResult::Image(_) | OperationResult::Rerank(_) | OperationResult::File(_) | OperationResult::Batch(_) | OperationResult::Responses(_) | OperationResult::Transcription(_) | OperationResult::Speech(_) | OperationResult::Messages(_) | OperationResult::OpenAiMedia(_) | OperationResult::OpenAiResource(_) | OperationResult::OpenAiAssistant(_) | OperationResult::AzureMedia(_) | OperationResult::AzureResource(_) | OperationResult::FoundryResource(_) | OperationResult::BedrockChat(_) | OperationResult::BedrockOther(_) | OperationResult::BedrockServices(_) | OperationResult::BedrockImage(_) | OperationResult::BedrockAgent(_) | OperationResult::BedrockInteractive(_) | OperationResult::VertexPartner(_) | OperationResult::VertexMedia(_) | OperationResult::VertexService(_) | OperationResult::VertexEmbedding(_) | OperationResult::Regional(_)) => return Ok(other),
     };
-    let first = frames.next().await;
-    let first = match first {
+    let first = match frames.next().await {
         Some(Err(HttpError::Timeout)) => return Err(CallError::Route(ChatError::Timeout)),
         Some(Err(error)) => return Err(CallError::Route(ChatError::Http { source: TransportError::Rejected(error) })),
         other => other,
@@ -167,13 +166,13 @@ impl FrameSource<TextCompletionFailure> for ChatChunks {
                 ended = true;
                 break;
             }
-            let event = without_null_error(event);
+            let sanitized = without_null_error(event);
             match self.usage {
                 ChunkUsage::Chat(usage) => pending.extend(
-                    decode_chat_events(&[event], &self.model, usage)
+                    decode_chat_events(&[sanitized], &self.model, usage)
                         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?,
                 ),
-                ChunkUsage::Anthropic => pending.push_back(chunk_frame(&event, &self.model)?),
+                ChunkUsage::Anthropic => pending.push_back(chunk_frame(&sanitized, &self.model)?),
             }
         }
         Ok(ended)

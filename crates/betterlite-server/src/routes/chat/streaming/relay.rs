@@ -68,9 +68,9 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
                 return Ok(true);
             }
-            let event = without_null_error(event);
+            let sanitized = without_null_error(event);
             if let Some(chunk) =
-                frame(&event, &self.model, self.include_usage).map_err(io::Error::other)?
+                frame(&sanitized, &self.model, self.include_usage).map_err(io::Error::other)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
