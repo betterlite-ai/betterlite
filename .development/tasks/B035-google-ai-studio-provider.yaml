@@ -95,8 +95,10 @@ oracle_cases:
   - tools/oracle/cases/api/studio/chat-and-cache.yaml
   - tools/oracle/cases/api/studio/embedding-aliases.yaml
   - tools/oracle/cases/api/studio/image-key-precedence.yaml
+  - tools/oracle/cases/api/studio/image-key-precedence-route.yaml
   - tools/oracle/cases/api/studio/local-image-edit.yaml
   - tools/oracle/cases/api/studio/transcription.yaml
+  - tools/oracle/cases/api/studio/transcription-route.yaml
 deviations: []
 out_of_scope:
   - B031 owns both named Vertex completion dispatch functions, including the gemini beta call; this task only supplies its Studio operation binding.
