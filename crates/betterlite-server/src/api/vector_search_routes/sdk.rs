@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::api::vector_store_search::Settings;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag as Tag;
 use betterlite_core::api::vector_search_execution::config::{
@@ -28,6 +29,8 @@ use betterlite_core::api::vector_store_search::service::search_call::search;
 use betterlite_core::api::vector_store_search::service::{
     CreateCall, Entry, OptionalParamFilters, SdkDeps, SearchCall, VectorStoreConfigs,
 };
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -58,6 +61,7 @@ pub(super) struct Arguments {
 
 struct Runtime<'config> {
     config: &'config Config,
+    environment: &'config BTreeMap<String, String>,
     studio: FileSearch,
     transport: Transport,
 }
@@ -65,8 +69,18 @@ struct Runtime<'config> {
 impl ClientSource for Runtime<'_> {
     type Client = Transport;
 
-    fn client(&self, _verify: Option<bool>) -> Result<Transport, ClientError> {
-        Ok(self.transport.clone())
+    fn client(&self, verify: Option<bool>) -> Result<Transport, ClientError> {
+        let client = if let Some(verify) = verify {
+            let tls = TlsPolicy::resolve(self.config, self.environment, Some(verify))?;
+            ProxiedClient::outbound_with_tls(&self.transport.client.policy, &tls)
+                .map_err(|error| ClientError::Pool(PoolError::Client(error)))?
+        } else {
+            self.transport.client.clone()
+        };
+        Ok(Transport {
+            client,
+            studio_create: self.transport.studio_create.clone(),
+        })
     }
 }
 
@@ -156,6 +170,7 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, SdkError> {
     let runtime = Runtime {
         config: &server.config,
+        environment: &server.shared.environment,
         studio: FileSearch {
             settings: server.config.sections.studio_identity.clone(),
             local: LocalTimeContext { zone: TimeZone::UTC },

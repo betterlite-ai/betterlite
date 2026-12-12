@@ -5,7 +5,7 @@ use axum::Json;
 use axum::http::header::HeaderValue;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_search_execution::error::SearchError;
 use betterlite_core::api::vector_store_http_create_read::error::CreateReadError;
@@ -24,6 +24,7 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Field;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::passthrough_policies::sdk_timeout::{
     DeploymentTimeouts as SdkDeploymentTimeouts, RequestTimeouts,
@@ -34,6 +35,9 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::fields::text as catalog_text;
 use secrecy::ExposeSecret as _;
 
 use super::{Routes, Stores, sdk};
@@ -63,12 +67,12 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
     if let Some(metadata) = caller_metadata { processed.data.insert("metadata".to_owned(), metadata); }
     let id = processed.logging.litellm_call_id.clone();
     let reply = FailureReply { state, key, id: &id };
-    let routed = match route_model(&state.server, &mut processed.data) {
+    let routed = match route_model(&state.server, state.catalog.as_deref(), key, &mut processed.data) {
         Ok(index) => index,
         Err(failure) => return error_response(&reply, request, &failure, &BTreeMap::new()),
     };
     if let Some(index) = routed
-        && let Err(failure) = resolve_timeout(&state.server, &mut processed.data, index)
+        && let Err(failure) = resolve_timeout(&state.server, &mut processed.data, index, route_type)
     {
         return error_response(&reply, request, &failure, &BTreeMap::new());
     }
@@ -77,9 +81,12 @@ pub(super) async fn run(state: &Routes, stores: &Stores, key: &UserAPIKeyAuth, r
         Ok(None) => {}
         Err(error) => return detail_response(400, &error.to_string()),
     }
+    if let Some((field, _value)) = validate_argument_fields(&processed.data) {
+        return detail_response(400, &format!("the {field} field has an invalid type"));
+    }
     let args = match serde_json::from_value(JsonValue::Object(processed.data)) {
         Ok(fields) => fields,
-        Err(error) => return detail_response(400, &error.to_string()),
+        Err(_error) => return detail_response(400, "a vector store request field has an invalid type"),
     };
     let task = invoke(&state.server, stores, route_type, args, &mut processed.logging);
     match Box::pin(task).await {
@@ -98,19 +105,44 @@ fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
 
 // _ageneric_api_call_with_fallbacks: a model group or a deployment's own model selects its parameters, credential and provider
 #[rustfmt::skip]
-fn route_model(server: &ServerState, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
+fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, key: &UserAPIKeyAuth, data: &mut Object) -> Result<Option<usize>, ProviderFailure> {
     let model = match data.get("model") {
         Some(JsonValue::String(model)) => model.clone(),
         Some(JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) | None => return Ok(None),
     };
     if model.is_empty() { return Ok(None); }
-    let mut matching: Vec<&ChatDeployment> = server.executor.deployments.iter().filter(|entry| entry.model_group == model).collect();
-    if matching.is_empty() { matching.extend(server.executor.deployments.iter().filter(|entry| entry.litellm_model == model)); }
     let unknown = || ProviderFailure::deployment(Some(model.as_str()));
+    let catalog = catalog.ok_or_else(unknown)?;
+    let snapshot = catalog.catalog_snapshot();
+    let queries = catalog.catalog_queries(&snapshot);
+    let admin = user_api_key_has_admin_view(key);
+    let team_id = if admin { None } else { key.view.token.team_id.as_deref().filter(|team| !team.is_empty()) };
+    let mapped = server.config.sections.pre_call.model_alias_map.get(&model).map(String::as_str).unwrap_or(&model);
+    let mut rows = if let Some(row) = queries.lookup.get_deployment(mapped).map_err(|_error| unknown())? {
+        vec![row.clone()]
+    } else {
+        queries.lookup.get_model_list(Some(mapped), team_id).map_err(|_error| unknown())?
+    };
+    if rows.is_empty() {
+        rows.extend(snapshot.models.iter().filter(|row| litellm_model(row) == mapped).cloned());
+    }
+    rows.extend(snapshot.models.iter().filter(|row| catalog_text(&row.model_info, "team_public_model_name") == Some(mapped)).cloned());
+    rows.retain(|row| eligible_deployment(row, mapped, team_id, admin));
+    let mut seen = BTreeSet::new();
+    let matching: Vec<&ChatDeployment> = rows.iter().filter_map(|row| {
+        let id = row.id()?;
+        if !seen.insert(id.to_owned()) { return None; }
+        let position = snapshot.models.iter().position(|entry| entry.id() == Some(id))?;
+        server.executor.deployments.get(position)
+    }).collect();
     let deployment = pick_matching(&server.executor, &model, &matching, "a model group or deployment model").map_err(|_error| unknown())?;
     let Some(index) = server.executor.deployments.iter().position(|candidate| ptr::addr_eq(candidate, deployment)) else { return Err(unknown()); };
     let Some(configured) = server.config.model_list.get(index) else { return Err(unknown()); };
     data.insert("model".to_owned(), JsonValue::String(deployment.litellm_model.clone()));
+    if let Some(mock) = server.config.sections.mock_response.deployments.get(index).and_then(Option::as_ref) {
+        let value = serde_json::to_value(mock).map_err(|_error| ProviderFailure::status(500, "the configured mock response could not be encoded".to_owned()))?;
+        data.insert("mock_response".to_owned(), value);
+    }
     let params = &configured.litellm_params;
     if let Some(key) = params.api_key.as_ref().filter(|key| !key.expose_secret().is_empty()) {
         data.entry("api_key".to_owned()).or_insert_with(|| JsonValue::String(key.expose_secret().to_owned()));
@@ -130,16 +162,85 @@ fn route_model(server: &ServerState, data: &mut Object) -> Result<Option<usize>,
     };
     let request = ResolutionRequest { model: &deployment.litellm_model, custom_llm_provider: declared, api_base: None, api_key: None };
     // provider_for_generic_call: the declaration, then the model's own prefix or get_llm_provider's inference
-    let provider = declared.map(str::to_owned).or_else(|| resolve(&request, &context).ok().map(|resolved| resolved.provider.slug().to_owned()));
+    let request_provider = data.get("custom_llm_provider").and_then(JsonValue::as_str).map(str::to_owned);
+    let deployment_prefix = deployment.litellm_model.split_once('/').and_then(|(prefix, _)| prefix.parse::<ProviderId>().ok().map(|provider| provider.to_string()));
+    let provider = request_provider
+        .or_else(|| declared.map(str::to_owned))
+        .or(deployment_prefix)
+        .or_else(|| resolve(&request, &context).ok().map(|resolved| resolved.provider.slug().to_owned()));
     if let Some(name) = provider {
-        data.insert("custom_llm_provider".to_owned(), JsonValue::String(name));
+        data.entry("custom_llm_provider".to_owned()).or_insert(JsonValue::String(name));
     }
     Ok(Some(index))
 }
 
+fn eligible_deployment(
+    row: &DeploymentSpec,
+    requested: &str,
+    team_id: Option<&str>,
+    admin: bool,
+) -> bool {
+    if admin {
+        return true;
+    }
+    match (team_id, catalog_text(&row.model_info, "team_id")) {
+        (Some(team), Some(owner)) => {
+            owner == team
+                && (row.model_name == requested
+                    || catalog_text(&row.model_info, "team_public_model_name") == Some(requested)
+                    || litellm_model(row) == requested
+                    || row.id() == Some(requested))
+        }
+        (Some(_), None) | (None, None) => {
+            row.model_name == requested
+                || litellm_model(row) == requested
+                || row.id() == Some(requested)
+        }
+        (None, Some(_)) => false,
+    }
+}
+
+fn validate_argument_fields(data: &Object) -> Option<(&'static str, &JsonValue)> {
+    let fields: [(&str, fn(&JsonValue) -> bool); 5] = [
+        ("query", |value: &JsonValue| {
+            matches!(
+                value,
+                JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Null
+            )
+        }),
+        ("vector_store_id", |value: &JsonValue| {
+            matches!(value, JsonValue::String(_) | JsonValue::Null)
+        }),
+        ("custom_llm_provider", |value: &JsonValue| {
+            matches!(value, JsonValue::String(_) | JsonValue::Null)
+        }),
+        ("timeout", |value: &JsonValue| {
+            value.as_f64().is_some() || value.is_null()
+        }),
+        ("request_timeout", |value: &JsonValue| {
+            value.as_f64().is_some() || value.is_null()
+        }),
+    ];
+    for (field, valid) in fields {
+        if let Some(value) = data.get(field).filter(|value| !valid(value)) {
+            return Some((field, value));
+        }
+    }
+    if let Some(JsonValue::Object(headers)) = data.get("extra_headers") {
+        if headers.values().any(|value| !value.is_string()) {
+            return data
+                .get("extra_headers")
+                .map(|value| ("extra_headers", value));
+        }
+    } else if let Some(value) = data.get("extra_headers").filter(|value| !value.is_null()) {
+        return Some(("extra_headers", value));
+    }
+    None
+}
+
 // _update_kwargs_with_deployment: the request, deployment and router levels, then litellm_settings and pass_through_request_timeout
 #[rustfmt::skip]
-fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize) -> Result<(), ProviderFailure> {
+fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize, route: RouteType) -> Result<(), ProviderFailure> {
     let section = &server.config.sections.routing_timeouts;
     let configured = section.global.explicitly_set.then_some(section.global.seconds);
     let request = RequestTimeouts {
@@ -152,7 +253,7 @@ fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize) -> Res
         request_timeout: selected.request_timeout.map(TimeoutValue::Number),
     };
     let router = SdkRouterTimeouts { stream_timeout: None, timeout: configured.or(section.router.timeout).map(TimeoutValue::Number) };
-    let settings_timeout = server.config.sections.passthrough_request_policies.request_timeout;
+    let settings_timeout = if route == RouteType::VectorStoreCreate { None } else { server.config.sections.passthrough_request_policies.request_timeout };
     let seconds = resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
         .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
     data.insert("timeout".to_owned(), JsonValue::from(seconds));

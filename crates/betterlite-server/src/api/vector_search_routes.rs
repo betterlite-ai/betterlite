@@ -16,7 +16,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
+use betterlite_models::decisions::Json as Field;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -43,6 +46,7 @@ const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the p
 
 struct Routes {
     server: Arc<ServerState>,
+    catalog: Option<Arc<ProxyRouter>>,
     stores: Result<Stores, RegistryError>,
     step: Admission,
     version: Option<String>,
@@ -79,7 +83,7 @@ pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> R
         user_model: options.user_model, model_defaults: defaults,
     });
     let state = Routes {
-        server: Arc::clone(server), stores: Stores::new(server, cli_writer_store(server)),
+        server: Arc::clone(server), catalog: deployment_catalog(server), stores: Stores::new(server, cli_writer_store(server)),
         step: Admission(Arc::new(step)), version: options.version,
     };
     Router::new()
@@ -167,6 +171,41 @@ async fn prepare(data: &mut Object, stores: &Stores, auth: &UserAPIKeyAuth, path
         return Err(Box::new(detail_response(500, NO_HOOK)));
     }
     Ok(RouteType::VectorStoreCreate)
+}
+
+fn deployment_catalog(server: &ServerState) -> Option<Arc<ProxyRouter>> {
+    let mut parts = RouterParts::from_config(&server.config, false);
+    for (index, entry) in parts.entries.iter_mut().enumerate() {
+        let Some(info) = server.config.sections.model_info_v1.deployments.get(index) else {
+            continue;
+        };
+        for (name, value) in [
+            ("team_id", info.team_id.as_ref()),
+            (
+                "team_public_model_name",
+                info.team_public_model_name.as_ref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                entry
+                    .model_info
+                    .insert(name.to_owned(), Field::Text(value.clone()));
+            }
+        }
+        if let Some(name) = &info.litellm_credential_name {
+            entry.litellm_params.insert(
+                "litellm_credential_name".to_owned(),
+                Field::Text(name.clone()),
+            );
+        }
+    }
+    match ProxyRouter::build(parts) {
+        Ok(router) => Some(Arc::new(router)),
+        Err(error) => {
+            tracing::error!(%error, "the vector routes could not build the deployment catalog");
+            None
+        }
+    }
 }
 
 fn target_models(value: Option<JsonValue>) -> Result<Vec<JsonValue>, TargetError> {

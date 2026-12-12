@@ -8,7 +8,7 @@ use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::schema_baseline::MigrationFile;
-use betterlite_db::schema_identity_history::ADD_MANAGED_VECTOR_STORE_TABLE;
+use betterlite_db::schema_daily_usage::ADD_MANAGED_VECTOR_STORES;
 use betterlite_db::schema_managed_resources::MANAGED_VECTOR_STORE_INDEX;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser as _;
@@ -16,8 +16,18 @@ use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use super::*;
+use super::{
+    INDEX, SEARCH, Stores, assert_error, context, gateway, index_request, master_caller, post,
+    send, state_for,
+};
 use crate::app::spend::cli_writer_store;
+use axum::Router;
+use axum::http::{Method, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(clap::Parser)]
 struct Environment {
@@ -171,7 +181,7 @@ async fn deadline_expiry_answers_request_timeout() {
 
 #[tokio::test]
 async fn managed_store_lookup_deadline_answers_request_timeout() {
-    let fixture = fixture_with(ADD_MANAGED_VECTOR_STORE_TABLE).await;
+    let fixture = fixture_with(ADD_MANAGED_VECTOR_STORES).await;
     let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
         .max_size(1)
         .build()
@@ -179,7 +189,7 @@ async fn managed_store_lookup_deadline_answers_request_timeout() {
     let blocker = pool.get().await.unwrap();
     blocker
         .batch_execute(
-            "BEGIN; LOCK TABLE \"LiteLLM_ManagedVectorStoreTable\" IN ACCESS EXCLUSIVE MODE",
+            "BEGIN; LOCK TABLE \"LiteLLM_ManagedVectorStoresTable\" IN ACCESS EXCLUSIVE MODE",
         )
         .await
         .unwrap();
