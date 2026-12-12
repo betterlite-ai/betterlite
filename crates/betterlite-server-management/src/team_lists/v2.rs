@@ -1,8 +1,12 @@
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError};
+use betterlite_db::team_repository::decoder::{
+    JSON_ENCODED_TEAM_FIELDS, TeamRecord, TeamRecordError,
+};
+use betterlite_db::team_rows::decoder::parse_data;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
@@ -229,6 +233,20 @@ fn records_of(rows: &[Row]) -> Result<Vec<TeamRecord>, TeamListQueryError> {
     for row in rows {
         let text: String = row.try_get(0).map_err(backend)?;
         let mut record = TeamRecord::parse(text.as_bytes())?.ok_or(TeamRecordError::NotAnObject)?;
+        // Creation and archival can store JSON text in JSONB. Decode before counting members
+        // or validating a deleted row, keeping the deletion audit columns intact.
+        for name in JSON_ENCODED_TEAM_FIELDS {
+            let Some(value) = record.fields.get_mut(name) else {
+                continue;
+            };
+            if let JsonData::String(encoded) = value {
+                *value =
+                    parse_data(encoded.as_bytes()).map_err(|source| TeamRecordError::Field {
+                        field: name.to_owned(),
+                        source,
+                    })?;
+            }
+        }
         normalize_prisma_row(&mut record, &TEAM_FLOAT_FIELDS);
         records.push(record);
     }
