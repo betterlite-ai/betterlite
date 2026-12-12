@@ -105,8 +105,7 @@ pub(super) fn agentcore( call: &mut Completion, chat: &ChatOperation, deployment
         call.optional.shift_remove(name);
     }
     drop_nested_paths(&mut call.optional, &policy.additional_drop_params)?;
-    // The HTTP composition merges extra_body over the transformed AgentCore payload before signing. A top-level drop
-    // name never reaches inside extra_body: only an explicit nested path does.
+    // extra_body merges before signing, so only an explicit nested drop path reaches inside it.
     let extra: Option<ParamMap> = match call.optional.shift_remove("extra_body") {
         None => None,
         Some(value) => Some(convert(value)?),

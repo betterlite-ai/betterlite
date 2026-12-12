@@ -1,4 +1,4 @@
-use crate::bedrock_dispatch::gateway::{error_body, mapped};
+use crate::bedrock_dispatch::gateway::{Envelope, ErrorBody, mapped};
 use betterlite_anthropic::stream_decode::error::DecodeError;
 use betterlite_bedrock::{
     agentcore_stream::{AgentCoreStreamError, transport::Chunks},
@@ -70,6 +70,13 @@ fn failure_event(error: &Failure) -> Vec<u8> {
     } else {
         "Bedrock stream failed"
     };
-    let event = error_body(status, kind, message, true);
+    let error = ErrorBody {
+        message,
+        kind,
+        param: (),
+        code: status.to_string(),
+        trusted: true,
+    };
+    let event = serde_json::to_string(&Envelope { error }).unwrap_or_default();
     format!("data: {event}\n\n").into_bytes()
 }

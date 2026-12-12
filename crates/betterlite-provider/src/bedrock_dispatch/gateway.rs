@@ -255,16 +255,16 @@ impl Adapter for BedrockChat {
 
 #[derive(serde::Serialize)]
 #[rustfmt::skip]
-struct Envelope<'message> {
-    error: ErrorBody<'message>,
+pub(super) struct Envelope<'message> {
+    pub(super) error: ErrorBody<'message>,
 }
 #[derive(serde::Serialize)]
 #[rustfmt::skip]
-struct ErrorBody<'message> {
-    message: &'message str, #[serde(rename = "type")] kind: &'static str, param: (),
-    code: String,
+pub(super) struct ErrorBody<'message> {
+    pub(super) message: &'message str, #[serde(rename = "type")] pub(super) kind: &'static str, pub(super) param: (),
+    pub(super) code: String,
     // Marks the gateway's own failure, whose message is safe to relay; a raw provider event never carries this.
-    #[serde(skip_serializing_if = "std::ops::Not::not")] trusted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub(super) trusted: bool,
 }
 
 // LiteLLM's _map_bedrock_exception: a runtime 500 answers 503, a 422 answers 400, and 429 is the throttling error.
@@ -278,15 +278,10 @@ pub fn mapped(status: u16) -> (u16, &'static str) {
     }
 }
 
-// ProxyException.code is str(status): buffered and SSE errors both carry the status as text.
-#[rustfmt::skip]
-pub(super) fn error_body(status: u16, kind: &'static str, message: &str, trusted: bool) -> String {
-    let error = ErrorBody { message, kind, param: (), code: status.to_string(), trusted };
-    serde_json::to_string(&Envelope { error }).unwrap_or_default()
-}
-
 // A provider status reaches the client through _map_bedrock_exception; an internal failure keeps its own 500.
+#[rustfmt::skip]
 pub(super) fn error_payload(status: u16, message: &str, trusted: bool) -> String {
     let (status, kind) = mapped(status);
-    error_body(status, kind, message, trusted)
+    let error = ErrorBody { message, kind, param: (), code: status.to_string(), trusted };
+    serde_json::to_string(&Envelope { error }).unwrap_or_default()
 }
