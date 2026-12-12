@@ -17,6 +17,25 @@ steps:
   - request: {method: POST, path: /team/delete, headers: *session, body: {team_ids: [retired]}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: [
       {pointer: /deleted_teams, reference: [retired], rust: [retired], why: Only the selected team was removed, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4489"}]}
+  - request: {method: GET, path: "/v2/team/list?page=2&page_size=25&status=deleted", headers: *session, body: null}
+    # Check the archive count independently of first-page row decoding.
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - &archive_total
+          pointer: /total
+          reference: 1
+          rust: 1
+          why: The live team must not count towards the archive total.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5776
+        - pointer: /teams
+          reference: []
+          rust: []
+          why: The only archived row belongs on the first page.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5775
   - request: *archive
     compare:
       headers: [content-type]
@@ -28,11 +47,7 @@ steps:
         - {pointer: /teams/0/updated_at, why: Independent fixture clocks}
         - {pointer: /teams/0/deleted_at, why: Independent deletion clocks}
       expected_difference:
-        - pointer: /total
-          reference: 1
-          rust: 1
-          why: The live team must not count towards the archive total.
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5776
+        - *archive_total
         - pointer: /teams/0/team_id
           reference: retired
           rust: retired
