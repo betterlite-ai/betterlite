@@ -1,0 +1,1 @@
+{"cyberark_api_base": "https://conjur.example.com", "cyberark_api_key": "oracle-api-key", "client_cert": "/etc/conjur/client.pem", "client_key": "/etc/conjur/client.key", "ssl_verify": "false", "refresh_interval": "120", "unknown_field": "ignored"}

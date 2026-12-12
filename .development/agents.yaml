@@ -73,7 +73,7 @@ roles:
     instructions: roles/worker.md
     ladder:
       - runner: codex-worker
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
         attempts: 2
         timeout_minutes: 120
@@ -201,7 +201,7 @@ roles:
         attempts: 2
         timeout_minutes: 180
       - runner: codex-worker
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
         attempts: 3
         timeout_minutes: 120
@@ -224,7 +224,7 @@ roles:
         attempts: 1
         timeout_minutes: 30
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
         attempts: 1
         timeout_minutes: 30
@@ -242,7 +242,7 @@ roles:
         attempts: 1
         timeout_minutes: 45
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 45
@@ -260,7 +260,7 @@ roles:
         attempts: 1
         timeout_minutes: 45
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 45
@@ -268,7 +268,7 @@ roles:
     instructions: roles/planner.md
     ladder:
       - runner: codex-worker
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 60
