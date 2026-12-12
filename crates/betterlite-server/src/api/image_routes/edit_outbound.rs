@@ -19,6 +19,8 @@ use betterlite_openai::image_edits::request::{
 use betterlite_openai::image_edits::response::transform_image_edit_response;
 use betterlite_openai::image_generation::decode::original_response;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
+use betterlite_provider::studio_dispatch::media;
 use http::Method;
 use uuid::Uuid;
 
@@ -42,8 +44,32 @@ impl EditPort for ImageCalls {
                 "aimage_edit() missing 1 required positional argument: 'image'",
             ));
         };
-        let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;
-        self.send_edit(outbound).await
+        match deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
+            Some(model) => {
+                let input = media::StudioImageEditInput {
+                    model,
+                    prompt,
+                    images: image.iter().map(|file| file.content.clone()).collect(),
+                    optional_params: options,
+                    api_key: deployment.api_key.as_ref(),
+                    api_base: (!deployment.api_base.is_empty())
+                        .then(|| deployment.api_base.as_str()),
+                    created: now_seconds(),
+                    timeout: deployment.timeout,
+                };
+                media::edit_image(
+                    &self.executor.client,
+                    &self.executor.vertex_dispatch_settings,
+                    &input,
+                )
+                .await
+                .map_err(|failure| error::provider_failure(failure.status, failure.message))
+            }
+            None => {
+                let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;
+                self.send_edit(outbound).await
+            }
+        }
     }
 }
 
