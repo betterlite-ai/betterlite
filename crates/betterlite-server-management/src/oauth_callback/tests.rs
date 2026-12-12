@@ -10,7 +10,7 @@ use super::{Dashboard as _, Services, cli::Completion, routes};
 use crate::cli_login_flow::{Login, cache::Local, decode_cli_flow};
 use crate::password_login::error::{LoginError, rejection};
 use crate::python_hooks::PythonHooks;
-use crate::sso_browser_session::custom::CustomSso;
+use crate::sso_browser_session::custom::{CustomSso, user_defined_values};
 use crate::sso_browser_session::policy::ProviderResult;
 use crate::sso_browser_session::{Callback, SessionError};
 use crate::sso_identity_bridge::microsoft_subject::microsoft_interactive_subject;
@@ -20,7 +20,9 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::agent_identity::error::AgentIdentityError;
-use betterlite_auth::sso_types::identity::{LoginMethod, ReturnedUiTokenObject};
+use betterlite_auth::sso_types::identity::{
+    LoginMethod, ParsedOpenIdResult, ReturnedUiTokenObject,
+};
 use betterlite_config::cli_attribution::cli_claim_map;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::jwt_settings::records::{RoleMap, UserRole};
@@ -36,6 +38,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -780,4 +783,40 @@ async fn cli_requires_database_rows() {
     assert!(service.dashboard.events.lock().unwrap().is_empty());
     idp.token.finish().unwrap();
     idp.profile.finish().unwrap();
+}
+
+#[rstest]
+#[case::integer("5", Decimal::from(5_u32))]
+#[case::scientific("2.5e-2", Decimal::new(25, 3))]
+#[case::zero("0", Decimal::ZERO)]
+#[tokio::test]
+async fn cli_identity_defaults(#[case] budget: &str, #[case] expected: Decimal) {
+    let identity = ParsedOpenIdResult {
+        user_id: Some("u".to_owned()),
+        user_email: Some("u@example.org".to_owned()),
+        user_role: Some("internal_user".to_owned()),
+    };
+    let mut service = services(MASTER, &BTreeMap::new());
+    service.dashboard.sync.max_internal_user_budget = Some(budget.parse().unwrap());
+    service.dashboard.sync.internal_user_budget_duration = Some("10d".to_owned());
+    let (browser, _) = service
+        .dashboard
+        .prepare(&service.config, &service.providers.login.settings.providers);
+    let values = user_defined_values(&browser, ProviderResult::Absent, &identity)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(values.user_id, "u");
+    assert_eq!(values.user_email, identity.user_email);
+    assert_eq!(values.user_role, identity.user_role);
+    assert!(values.models.is_empty());
+    assert_eq!(values.max_budget, Some(expected));
+    assert_eq!(values.budget_duration.as_deref(), Some("10d"));
+    let missing = ParsedOpenIdResult::default();
+    assert_eq!(
+        user_defined_values(&browser, ProviderResult::Absent, &missing)
+            .await
+            .unwrap(),
+        None
+    );
 }

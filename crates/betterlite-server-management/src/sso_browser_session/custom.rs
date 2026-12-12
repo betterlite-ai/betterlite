@@ -1,8 +1,11 @@
 use super::policy::ProviderResult;
+use super::{BrowserSession, SessionError};
 use crate::python_hooks::deadline::HOOK_DEADLINE;
 use crate::python_hooks::slots::{HookSlot, LoadedHook};
 use crate::python_hooks::{HooksError, PythonHooks};
+use crate::sso_identity_bridge::enrollment::InteractiveEnroller;
 use crate::sso_user_sync::values::SsoUserDefinedValues;
+use betterlite_auth::sso_types::identity::ParsedOpenIdResult;
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_pyhost::call_error::CallError;
 use betterlite_pyhost::json_values::{ValueError, from_object, to_object};
@@ -39,6 +42,20 @@ impl fmt::Debug for HookError {
     }
 }
 
+pub(crate) async fn user_defined_values<E>(
+    browser: &BrowserSession<'_, E>,
+    result: ProviderResult<'_>,
+    parsed: &ParsedOpenIdResult,
+) -> Result<Option<SsoUserDefinedValues>, SessionError>
+where
+    E: InteractiveEnroller + Sync,
+{
+    match browser.hook {
+        Some(hook) => hook.call(result).await.map_err(SessionError::Hook),
+        None => browser.defaults(parsed),
+    }
+}
+
 impl CustomSso {
     pub async fn load(
         hooks: &PythonHooks,
@@ -58,7 +75,7 @@ impl CustomSso {
         Ok(Some(Self(hook)))
     }
 
-    pub(crate) async fn call(
+    pub(super) async fn call(
         &self,
         result: ProviderResult<'_>,
     ) -> Result<Option<SsoUserDefinedValues>, HookError> {

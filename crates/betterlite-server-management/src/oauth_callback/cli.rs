@@ -1,11 +1,9 @@
-mod tests;
-
 use super::error::CallbackError;
 use crate::cli_login_flow::{Flow, Login};
 use crate::cli_login_pages::render_verification_page;
 use crate::cli_team_grants::lookup::fetch_cli_sso_team_details;
 use crate::cli_team_grants::records::CliSsoTeamDetail;
-use crate::sso_browser_session::custom::HookError;
+use crate::sso_browser_session::custom::user_defined_values;
 use crate::sso_browser_session::policy::{ProviderResult, extract, verify_group};
 use crate::sso_browser_session::{BrowserSession, Callback, SessionError};
 use crate::sso_identity_bridge::enrollment::{InteractiveEnroller, enroll_microsoft_subject};
@@ -13,7 +11,6 @@ use crate::sso_identity_bridge::enrollment::{InteractiveEnroller, enroll_microso
 use crate::sso_identity_bridge::warnings::warn_if_id_jag_assertion_uncaptured as warn_uncaptured;
 use crate::sso_pkce::VerifierEntropy as _;
 use crate::sso_user_sync::identity::SsoUserIdentity;
-use crate::sso_user_sync::values::SsoUserDefinedValues;
 use crate::user_management::{CreateEffects, CreateRun};
 use axum::response::{Html, IntoResponse as _, Response};
 use base64::Engine as _;
@@ -22,11 +19,9 @@ use betterlite_auth::cli_attribution::build::{BuildError, build_attribution_meta
 use betterlite_auth::cli_attribution::claim_map::decode_cli_claim_map;
 use betterlite_auth::cli_attribution::persist::persist_attribution_metadata;
 use betterlite_auth::sso_types::identity::ParsedOpenIdResult;
-use betterlite_config::sso_user_sync::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::key_digest::hashing::hash_token;
-use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -39,9 +34,7 @@ pub struct Completion {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CompletionError {
     #[error(transparent)]
-    Hook(#[from] HookError),
-    #[error("Invalid CLI user budget")]
-    Budget(#[from] rust_decimal::Error),
+    Values(SessionError),
     #[error("The identity provider returned no result")]
     Identity,
     #[error("Failed to retrieve user information from SSO")]
@@ -173,16 +166,12 @@ async fn reconcile<E, F>(
     parsed: &ParsedOpenIdResult,
 ) -> Result<LiteLLMUserTable, CallbackError>
 where
-    E: Sync,
+    E: InteractiveEnroller + Sync,
     F: CreateEffects,
 {
-    let values = match browser.hook {
-        Some(hook) => hook
-            .call(input.result)
-            .await
-            .map_err(CompletionError::Hook)?,
-        None => defaults(browser.sync.settings, parsed)?,
-    };
+    let values = user_defined_values(browser, input.result, parsed)
+        .await
+        .map_err(CompletionError::Values)?;
     verify_group(input.result, &browser.policy.access).map_err(SessionError::Denied)?;
     let identity = match input.result {
         ProviderResult::Plain(profile) => SsoUserIdentity::Plain(profile),
@@ -201,30 +190,4 @@ where
     info.user
         .filter(|row| !row.user_id.is_empty())
         .ok_or(CallbackError::Cli(CompletionError::User))
-}
-
-fn defaults(
-    settings: &Settings,
-    parsed: &ParsedOpenIdResult,
-) -> Result<Option<SsoUserDefinedValues>, CompletionError> {
-    let Some(user_id) = &parsed.user_id else {
-        return Ok(None);
-    };
-    let max_budget = settings
-        .max_internal_user_budget
-        .as_ref()
-        .map(|value| {
-            let text = value.to_string();
-            text.parse::<Decimal>()
-                .or_else(|_error| Decimal::from_scientific(&text))
-        })
-        .transpose()?;
-    Ok(Some(SsoUserDefinedValues {
-        user_id: user_id.clone(),
-        user_role: parsed.user_role.clone(),
-        models: Vec::new(),
-        max_budget,
-        user_email: parsed.user_email.clone(),
-        budget_duration: settings.internal_user_budget_duration.clone(),
-    }))
 }
