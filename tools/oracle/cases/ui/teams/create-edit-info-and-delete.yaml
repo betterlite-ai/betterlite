@@ -1,0 +1,105 @@
+name: ui-teams-create-edit-info-and-delete
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test, disable_auto_add_proxy_admin_to_teams: true}
+env: {ORACLE_CASE_GROUP: ui-teams-lifecycle}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner}, {user_id: outsider}]
+    keys:
+      - {token: sk-admin, user_id: owner, role: proxy_admin}
+      - {token: sk-other, user_id: outsider, role: internal_user}
+    access_groups: [{access_group_id: readers, access_group_name: Readers, access_model_names: [gpt-4o]}]
+steps:
+  - request:
+      method: POST
+      path: /team/new
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        team_alias: Core
+        organization_id: null
+        models: [gpt-4o]
+        max_budget: 12.5
+        budget_duration: 30d
+        tpm_limit: 500
+        rpm_limit: 10
+        metadata: {cost_center: Ops}
+        team_member_budget: 4.5
+        team_member_budget_duration: 7d
+        object_permission: {vector_stores: [vs-1]}
+        access_group_ids: [readers]
+    captures:
+      - {name: team, source: {body: {pointer: /team_id}}}
+      - {name: budget, source: {body: {pointer: /metadata/team_member_budget_id}}}
+      - {name: reset, source: {body: {pointer: /budget_reset_at}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: &clock Independent database clocks},
+      {pointer: /updated_at, why: *clock}, {pointer: /budget_reset_at, why: *clock},
+      {pointer: /team_id, why: &id Each gateway allocates its own row id},
+      {pointer: /object_permission_id, why: *id}, {pointer: /metadata/team_member_budget_id, why: *id}],
+      expected_difference: [{pointer: /spend, reference: 0.0, rust: 0, why: &zero Exact zero from float and decimal serializers,
+        link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"}]}
+  - request: &info {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_id, why: *id}, {pointer: /team_info/team_id, why: *id},
+      {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock},
+      {pointer: /team_info/budget_reset_at, why: *clock},
+      {pointer: /team_info/object_permission_id, why: *id}, {pointer: /team_info/object_permission/object_permission_id, why: *id},
+      {pointer: /team_info/metadata/team_member_budget_id, why: *id},
+      {pointer: /team_info/team_member_budget_table/budget_id, why: *id},
+      {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
+      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}],
+      expected_difference: [
+        {pointer: /team_info/object_permission/vector_stores, reference: [vs-1], rust: [vs-1], why: The selected store is granted, link: &info_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4973"},
+        {pointer: /team_info/access_group_models, reference: [gpt-4o], rust: [gpt-4o], why: The Readers group grants one inherited model, link: *info_source},
+        {pointer: /team_info/team_member_budget_table/budget_duration, reference: 7d, rust: 7d, why: The member window differs from the team window, link: *info_source}]}
+  - request: {method: POST, path: /team/update, headers: {authorization: Bearer sk-other, content-type: application/json},
+      body: {team_id: "{{capture:team:raw}}", models: [all-proxy-models], access_group_ids: []}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite writes its own denial message}]}
+  - request:
+      method: POST
+      path: /team/update
+      headers: *admin
+      body:
+        team_id: "{{capture:team:raw}}"
+        team_alias: Edited
+        max_budget: null
+        budget_duration: null
+        tpm_limit: null
+        rpm_limit: 0
+        default_team_member_models: [gpt-4o]
+        model_aliases: {fast: gpt-4o}
+        router_settings: {num_retries: 2}
+        metadata:
+          logging: [{callback_name: langfuse, callback_type: success, callback_vars: {}}]
+          guardrails: [redact]
+          policies: [audit]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_id, why: *id}, {pointer: /data/team_id, why: *id},
+      {pointer: /data/created_at, why: *clock}, {pointer: /data/updated_at, why: *clock},
+      {pointer: /data/metadata/team_member_budget_id, why: *id},
+      {pointer: /data/object_permission_id, why: *id}, {pointer: /data/object_permission/object_permission_id, why: *id},
+      {pointer: /data/litellm_model_table/created_at, why: *clock}, {pointer: /data/litellm_model_table/updated_at, why: *clock}],
+      expected_difference: [{pointer: /data/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
+        {pointer: /data/team_alias, reference: Edited, rust: Edited, why: The update acknowledges the new alias, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2563"}]}
+  - request: *info
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_id, why: *id}, {pointer: /team_info/team_id, why: *id},
+      {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock},
+      {pointer: /team_info/object_permission_id, why: *id}, {pointer: /team_info/object_permission/object_permission_id, why: *id},
+      {pointer: /team_info/metadata/team_member_budget_id, why: *id},
+      {pointer: /team_info/team_member_budget_table/budget_id, why: *id},
+      {pointer: /team_info/team_member_budget_table/created_at, why: *clock},
+      {pointer: /team_info/team_member_budget_table/budget_reset_at, why: *clock}],
+      expected_difference: [
+        {pointer: /team_info/metadata/logging/0/callback_name, reference: langfuse, rust: langfuse, why: Logging persists in metadata, link: *info_source},
+        {pointer: /team_info/default_team_member_models, reference: [gpt-4o], rust: [gpt-4o], why: The new default applies to members, link: *info_source},
+        {pointer: /team_info/access_group_ids, reference: [readers], rust: [readers], why: The denied update cannot clear access groups, link: *info_source}]}
+  - request: {method: POST, path: /team/delete, headers: *admin, body: {team_ids: ["{{capture:team:raw}}"]}}
+    captures: [{name: deleted, source: {body: {pointer: /deleted_teams/0}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /deleted_teams/0, why: *id}]}
+  - request: {method: GET, path: "/v2/team/list?search_team_id_match=prefix&page=1&page_size=50&sort_by=created_at&sort_order=desc", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

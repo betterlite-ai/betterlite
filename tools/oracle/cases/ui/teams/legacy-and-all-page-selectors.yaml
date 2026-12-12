@@ -1,0 +1,44 @@
+name: ui-teams-legacy-and-all-page-selectors
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-teams-selectors}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}]
+    keys: [{token: sk-session, user_id: ann, role: internal_user}]
+    teams: [{team_id: mine, team_alias: A+B}, {team_id: private, team_alias: Private}]
+    scim:
+      users: [{user_id: ann, teams: [mine]}]
+      teams:
+        - team_id: mine
+          members_with_roles: [{user_id: ann, user_email: ann@example.org, role: user}]
+          created_at: "2025-02-01T00:00:00"
+        - {team_id: private, created_at: "2025-01-01T00:00:00"}
+steps:
+  - request: {method: GET, path: /team/list, headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: null}
+    captures: [{name: other, source: {body: {pointer: /1/team_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/created_at, why: &clock Independent fixture clocks and timestamp encodings},
+      {pointer: /0/updated_at, why: *clock}, {pointer: /1/created_at, why: *clock}, {pointer: /1/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/team/list?user_id=ann", headers: &user {authorization: Bearer sk-session, content-type: application/json}, body: null}
+    captures: [{name: own, source: {body: {pointer: /0/team_id}}}]
+    compare: &array {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/team/list?user_id=ann&organization_id=default_organization&team_id=mine&team_alias=A%2BB", headers: *user, body: null}
+    compare: *array
+  - request: {method: GET, path: "/v2/team/list?page=1&page_size=100", headers: *admin, body: null}
+    captures: [{name: second, source: {body: {pointer: /teams/1/team_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /teams/0/created_at, why: *clock}, {pointer: /teams/0/updated_at, why: *clock},
+      {pointer: /teams/1/created_at, why: *clock}, {pointer: /teams/1/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/v2/team/list?user_id=ann&page=1&page_size=100", headers: *user, body: null}
+    captures: [{name: scoped, source: {body: {pointer: /teams/0/team_id}}}]
+    compare: &page {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /teams/0/created_at, why: *clock}, {pointer: /teams/0/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/v2/team/list?team_alias=A%2BB&user_id=ann&page=1&page_size=50", headers: *user, body: null}
+    captures: [{name: alias, source: {body: {pointer: /teams/0/team_alias}}}]
+    compare: *page
+  - request: {method: GET, path: "/v2/team/list?organization_id=outside&team_alias=A%2BB&page=1&page_size=50", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

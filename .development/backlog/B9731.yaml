@@ -1,7 +1,7 @@
 id: B9731
 milestone: M10 admin ui
 title: Verify team pages, membership edits and CSV requests against the proxy
-status: todo
+status: done
 depends_on: [B9090, B9091, B9730, B860, B9942, B1644, B804, B806, B808, B809, B810, B811, B812, B813, B1207, B1208, B067, B829, B1657]
 file: tasks/B9731-dashboard-team-requests.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "ui/litellm-dashboard/src/components/Teams.test.*"
 parent: B145
 split_from: B145
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4029

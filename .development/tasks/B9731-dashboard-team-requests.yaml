@@ -84,6 +84,9 @@ scope:
     - ui/dashboard/patches/41-team-pages.json
     - ui/dashboard/tests/teams/**
     - tools/oracle/cases/ui/teams/**
+    - crates/betterlite-server-management/src/team_lists/v2.rs
+    - crates/betterlite-server-management/src/team_lists/tests.rs
+    - crates/betterlite-server-management/src/team_lists/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/teams/useTeams.ts#L41-L291
@@ -116,7 +119,7 @@ references:
     why: B1657's PATCH defaults route consumes the submitted object directly.
 dod:
   - text: Table, deleted rows, complete selectors and CSV enrichment match the actual team-page request and response contracts.
-    proof: [team-cases, oracle, team-components]
+    proof: [team-cases, oracle, team-components, deleted-team-archive]
   - text: Team edits and member budget/permission operations preserve null versus omission, scoped access and subsequent readback.
     proof: [oracle, team-components]
 checks:
@@ -128,6 +131,9 @@ checks:
     - id: team-components
       why: Paid controls, CSV requests or member-form serialization differ in the retained UI.
       run: bash tools/dashboard/build.sh check ui/dashboard/tests/teams
+    - id: deleted-team-archive
+      why: The v2 deleted-team list answered 500 on archived rows whose JSON fields are stored encoded.
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_lists::/)'
 oracle_cases:
   - tools/oracle/cases/ui/teams/prefix-table-search-and-sort.yaml
   - tools/oracle/cases/ui/teams/legacy-and-all-page-selectors.yaml
