@@ -1,15 +1,28 @@
+use rcgen::{CertificateParams, KeyPair};
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpListener,
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_openai::openai_base_config::Object;
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{
-    CREATE, RESULT, SEARCH, Stores, context, gateway, post, reply, routes, send, serve, state_for,
+    CREATE, RESULT, SEARCH, context, gateway, post, reply, routes, send, serve, state_for,
 };
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 
@@ -156,25 +169,6 @@ async fn unsupported_registered_credential_field_is_named_and_rejected() {
     );
 }
 
-#[test]
-fn registered_ssl_verify_overrides_the_global_setting() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
-        "litellm_settings:\n  ssl_verify: true\ncredential_list:\n  - credential_name: stored\n    credential_info: {}\n    credential_values: {ssl_verify: false}",
-    )
-    .unwrap();
-    let stores = Stores::new(&state_for(&config), None).unwrap();
-    let mut data = Object::new();
-    data.insert(
-        "litellm_credential_name".to_owned(),
-        JsonValue::from("stored"),
-    );
-    stores.credentials.fill_missing(&mut data).unwrap();
-    assert_eq!(data.get("ssl_verify"), Some(&JsonValue::from(false)));
-}
-
 #[tokio::test]
 async fn model_group_selection_is_scoped_to_the_callers_team() {
     let server = serve(
@@ -232,14 +226,17 @@ async fn deployment_id_selects_its_model() {
 
 #[tokio::test]
 async fn configured_deployment_mock_answers_search_without_provider_io() {
-    let config = "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1\n      mock_response: '{\"object\":\"vector_store.search_results.page\",\"search_query\":\"mocked\",\"data\":[]}'";
+    let config = "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1\n      mock_response: sample";
     let (_, body) = send(
         &gateway(config, BTreeMap::new()),
         post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
         StatusCode::OK,
     )
     .await;
-    assert_eq!(body.get("search_query"), Some(&JsonValue::from("mocked")));
+    assert_eq!(
+        body.get("search_query"),
+        Some(&JsonValue::from("sample query"))
+    );
 }
 
 #[tokio::test]
@@ -258,15 +255,18 @@ async fn search_keeps_a_recognized_prefix_that_provider_inference_reclassifies()
     assert!(body.to_string().contains("azure"));
 }
 
+#[rstest]
+#[case::passthrough("  pass_through_request_timeout: 1")]
+#[case::default_params("router_settings:\n  default_litellm_params: {timeout: 1}")]
 #[tokio::test]
-async fn modeled_create_uses_router_timeout_instead_of_passthrough_timeout() {
+async fn modeled_create_uses_router_timeout_instead_of_passthrough_timeout(#[case] settings: &str) {
     let server = serve(
         reply("200 OK", &[("content-type", "application/json")], CREATE),
         Duration::from_secs(2),
     )
     .unwrap();
     let config = format!(
-        "general_settings:\n  pass_through_request_timeout: 1\nmodel_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
+        "{settings}\nmodel_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
         server.address
     );
     let (_, body) = send(
@@ -283,4 +283,275 @@ async fn modeled_create_uses_router_timeout_instead_of_passthrough_timeout() {
             .line
             .contains("/deployed/vector_stores")
     );
+}
+
+#[rstest]
+#[case::teamless("private", r#"{"user_role":"internal_user"}"#)]
+#[case::viewer("private", r#"{"user_role":"proxy_admin_viewer"}"#)]
+#[case::scoped_admin("private", r#"{"user_role":"proxy_admin","team_id":"other"}"#)]
+#[case::alias("alias", r#"{"user_role":"internal_user","team_id":"other"}"#)]
+#[case::group("group", r#"{"user_role":"internal_user"}"#)]
+#[case::by_id("owned-id", r#"{"user_role":"internal_user","team_id":"other"}"#)]
+#[tokio::test]
+async fn foreign_team_is_excluded_before_selection(#[case] model: &str, #[case] caller: &str) {
+    let source = "model_list:
+  - model_name: private
+    litellm_params: {model: openai/embedding, mock_response: forbidden}
+    model_info: {team_id: owner, id: owned-id}
+router_settings:
+  model_group_alias: {alias: private}
+  routing_groups:
+    - {group_name: group, models: [private], routing_strategy: simple-shuffle}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    request.extensions_mut().insert(context(caller));
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(body.to_string().contains("no healthy deployments"));
+}
+
+#[rstest]
+#[case::ambiguous(r#"{"user_role":"proxy_admin"}"#, StatusCode::BAD_REQUEST)]
+#[case::own_team(r#"{"user_role":"proxy_admin","team_id":"a"}"#, StatusCode::OK)]
+#[tokio::test]
+async fn admin_public_name_requires_one_team(#[case] caller: &str, #[case] status: StatusCode) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list:
+  - model_name: first
+    litellm_params: {model: openai/first, mock_response: allowed}
+    model_info: {team_id: a, team_public_model_name: shared}
+  - model_name: second
+    litellm_params: {model: openai/second, api_base: 'http://127.0.0.1:1'}
+    model_info: {team_id: b, team_public_model_name: shared}",
+    )
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, r#"{"model":"shared","query":"hello"}"#);
+    request.extensions_mut().insert(context(caller));
+    let (_, body) = send(&app, request, status).await;
+    if status == StatusCode::BAD_REQUEST {
+        assert!(body.to_string().contains("multiple teams"));
+    } else {
+        assert_eq!(
+            body.get("search_query"),
+            Some(&JsonValue::from("sample query"))
+        );
+    }
+}
+
+#[rstest]
+#[case::key(r#"{"models":["gold"]}"#)]
+#[case::team(r#"{"team_models":["gold"]}"#)]
+#[tokio::test]
+async fn shared_model_only_uses_granted_credentials(#[case] principal: &str) {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader {lookup:BTreeMap::new()}.load(&format!("model_list:
+  - model_name: shared
+    litellm_params: {{model: openai/first, api_key: sk-silver, api_base: 'http://{address}/silver', weight: 1}}
+    model_info: {{access_groups: [silver]}}
+  - model_name: shared
+    litellm_params: {{model: openai/second, api_key: sk-gold, api_base: 'http://{address}/gold'}}
+    model_info: {{access_groups: [gold]}}",address=server.address)).unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut request = post(SEARCH, r#"{"model":"shared","query":"hello"}"#);
+    request.extensions_mut().insert(context(principal));
+    send(&app, request, StatusCode::OK).await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/gold/vector_stores/"));
+    assert!(wire.head.contains("sk-gold"));
+    assert!(!wire.head.contains("sk-silver"));
+}
+
+#[rstest]
+#[case::skipped("bedrock_mantle/openai.gpt-oss-120b", "unused", "wanted", "")]
+#[case::id_collision("openai/other", "wanted", "wanted", "")]
+#[case::one_alias(
+    "openai/other",
+    "unused",
+    "start",
+    "litellm_settings:\n  model_alias_map: {start: wanted, wanted: other}"
+)]
+#[tokio::test]
+async fn selection_keeps_the_original_configuration_row(
+    #[case] first: &str,
+    #[case] id: &str,
+    #[case] model: &str,
+    #[case] settings: &str,
+) {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!("model_list:
+  - model_name: other
+    litellm_params: {{model: {first}, api_key: sk-other}}
+    model_info: {{id: {id}}}
+  - model_name: wanted
+    litellm_params: {{model: private-embedding-model, custom_llm_provider: openai, api_base: 'http://{}/wanted', api_key: sk-right}}
+{settings}",server.address);
+    let request = post(SEARCH, &format!(r#"{{"model":"{model}","query":"hello"}}"#));
+    send(&gateway(&config, BTreeMap::new()), request, StatusCode::OK).await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/wanted/vector_stores/"));
+    assert!(wire.head.contains("sk-right"));
+    assert!(!wire.head.contains("sk-other"));
+}
+
+#[tokio::test]
+async fn wildcard_keeps_the_resolved_gemini_model() {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"candidates":[]}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "model_list:
+  - model_name: 'studio/*'
+    litellm_params: {{model: 'gemini/*', api_base: 'http://{}', api_key: studio-key}}",
+        server.address
+    );
+    let request = post(
+        "/vector_stores/fileSearchStores/a/search",
+        r#"{"model":"studio/gemini-2.0-flash","query":"hello"}"#,
+    );
+    send(&gateway(&config, BTreeMap::new()), request, StatusCode::OK).await;
+    assert_eq!(
+        server.finish().unwrap().line,
+        "POST /v1beta/models/gemini-2.0-flash:generateContent HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::search(
+    "openai/embedding",
+    SEARCH,
+    r#"{"query":"hello","model":"alias","custom_llm_provider":"gemini"}"#,
+    RESULT
+)]
+#[case::create(
+    "azure/command-a-03-2025",
+    "/v1/vector_stores",
+    r#"{"name":"notes","model":"alias"}"#,
+    CREATE
+)]
+#[tokio::test]
+async fn route_uses_the_expected_openai_provider(
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] result: &str,
+) {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], result),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = format!(
+        "model_list:
+  - model_name: alias
+    litellm_params: {{model: {model}, api_base: 'http://{}/selected', api_key: sk-openai}}",
+        server.address
+    );
+    send(
+        &gateway(&config, BTreeMap::new()),
+        post(path, body),
+        StatusCode::OK,
+    )
+    .await;
+    let wire = server.finish().unwrap();
+    assert!(wire.line.contains("/selected/vector_stores"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-openai")
+    );
+}
+
+#[rstest]
+#[case::credential("true", r#"{"query":"hello"}"#, false)]
+#[case::deployment("false", r#"{"query":"hello","model":"secure"}"#, true)]
+#[tokio::test]
+async fn registered_ssl_verify_overrides_the_global_setting(
+    #[case] global: &str,
+    #[case] payload: &str,
+    #[case] verified: bool,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://{}", listener.local_addr().unwrap());
+    let config = format!("litellm_settings:
+  ssl_verify: {global}
+credential_list:
+  - credential_name: stored
+    credential_info: {{}}
+    credential_values: {{ssl_verify: false}}
+vector_store_registry:
+  - vector_store_name: notes
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: '{base}', api_key: sk-stored, litellm_credential_name: stored}}
+model_list:
+  - model_name: secure
+    litellm_params: {{model: openai/embedding, ssl_verify: true}}");
+    let app = gateway(&config, BTreeMap::new());
+    let (connected, response) = tokio::join!(
+        timeout(Duration::from_secs(5), serve_self_signed(listener)),
+        app.oneshot(post(SEARCH, payload))
+    );
+    assert_eq!(connected.unwrap(), !verified);
+    assert_eq!(response.unwrap().status().is_success(), !verified);
+}
+
+async fn serve_self_signed(listener: TcpListener) -> bool {
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        )
+        .unwrap();
+    let (socket, _peer) = listener.accept().await.unwrap();
+    let Ok(stream) = TlsAcceptor::from(Arc::new(config)).accept(socket).await else {
+        return false;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut length = 0_usize;
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    reader.read_exact(&mut vec![0_u8; length]).await.unwrap();
+    let body = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{RESULT}",
+        RESULT.len()
+    );
+    reader.get_mut().write_all(body.as_bytes()).await.unwrap();
+    reader.get_mut().shutdown().await.unwrap();
+    true
 }
