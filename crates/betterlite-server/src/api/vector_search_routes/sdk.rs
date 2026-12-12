@@ -72,8 +72,11 @@ impl ClientSource for Runtime<'_> {
     fn client(&self, verify: Option<bool>) -> Result<Transport, ClientError> {
         let client = if let Some(verify) = verify {
             let tls = TlsPolicy::resolve(self.config, self.environment, Some(verify))?;
-            ProxiedClient::outbound_with_tls(&self.transport.client.policy, &tls)
-                .map_err(|error| ClientError::Pool(PoolError::Client(error)))?
+            let mut client = ProxiedClient::outbound_with_tls(&self.transport.client.policy, &tls)
+                .map_err(|error| ClientError::Pool(PoolError::Client(error)))?;
+            client.tracker = self.transport.client.tracker.clone();
+            client.network_mock = self.transport.client.network_mock;
+            client
         } else {
             self.transport.client.clone()
         };
