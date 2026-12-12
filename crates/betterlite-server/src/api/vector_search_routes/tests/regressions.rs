@@ -71,6 +71,23 @@ async fn malformed_registered_header_credential_is_sanitized() {
 }
 
 #[tokio::test]
+async fn registered_header_credential_rejects_nontext_values() {
+    let config = "credential_list:\n  - credential_name: stored\n    credential_info: {}\n    credential_values:\n      extra_headers: {Authorization: 3}\nvector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_a\n      custom_llm_provider: openai\n      litellm_credential_name: stored";
+    let (_, body) = send(
+        &gateway(config, BTreeMap::new()),
+        post(SEARCH, r#"{"query":"hello"}"#),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        body.get("detail"),
+        Some(&JsonValue::from(
+            "the extra_headers field has an invalid type"
+        ))
+    );
+}
+
+#[tokio::test]
 async fn unsupported_registered_credential_field_is_named_and_rejected() {
     let config = "credential_list:\n  - credential_name: stored\n    credential_info: {}\n    credential_values: {ssl_protocol: TLSv1}\nvector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_a\n      custom_llm_provider: openai\n      litellm_credential_name: stored";
     let (_, body) = send(
@@ -97,10 +114,11 @@ fn registered_ssl_verify_overrides_the_global_setting() {
     )
     .unwrap();
     let stores = Stores::new(&state_for(&config), None).unwrap();
-    let mut data = Object::from([(
+    let mut data = Object::new();
+    data.insert(
         "litellm_credential_name".to_owned(),
         JsonValue::from("stored"),
-    )]);
+    );
     stores.credentials.fill_missing(&mut data).unwrap();
     assert_eq!(data.get("ssl_verify"), Some(&JsonValue::from(false)));
 }

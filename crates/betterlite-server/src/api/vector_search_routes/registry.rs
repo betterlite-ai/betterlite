@@ -46,7 +46,7 @@ use crate::state::central_auth_checks::build::{GatewayCache, tracker};
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
 mod credentials;
-pub(crate) use credentials::{ConfigCredentials, CredentialFieldError};
+pub(crate) use credentials::ConfigCredentials;
 
 #[derive(Debug, Error)]
 pub(crate) enum RegistryError {

@@ -17,8 +17,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use super::{
-    INDEX, SEARCH, Stores, assert_error, context, gateway, index_request, master_caller, post,
-    send, state_for,
+    AuthContext, SEARCH, Stores, assert_error, context, gateway, index_request, master_caller,
+    post, send, state_for,
 };
 use crate::app::spend::cli_writer_store;
 use axum::Router;

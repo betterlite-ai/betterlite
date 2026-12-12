@@ -2,16 +2,18 @@ use std::collections::BTreeSet;
 use std::ptr;
 
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
+use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::deployment_catalog::scope::litellm_model;
-use betterlite_router::model_catalog_lookup::fields::text as catalog_text;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::ExposeSecret as _;
 
@@ -32,10 +34,10 @@ pub(super) fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, k
     let snapshot = catalog.catalog_snapshot();
     let queries = catalog.catalog_queries(&snapshot);
     let admin = user_api_key_has_admin_view(key);
-    let team_id = if admin { None } else { key.view.token.team_id.as_deref().filter(|team| !team.is_empty()) };
+    let team_id = if admin { None } else { source_identity(key).team_id.filter(|team| !team.is_empty()) };
     let mapped = server.config.sections.pre_call.model_alias_map.get(&model).map(String::as_str).unwrap_or(&model);
     let mut rows = if let Some(row) = queries.lookup.get_deployment(mapped).map_err(|_error| unknown())? {
-        if !admin && catalog_text(&row.model_info, "team_id").is_some_and(|owner| team_id != Some(owner)) {
+        if !admin && model_info_text(&row.model_info, "team_id").is_some_and(|owner| team_id != Some(owner)) {
             return Err(unknown());
         }
         vec![row.clone()]
@@ -45,12 +47,12 @@ pub(super) fn route_model(server: &ServerState, catalog: Option<&ProxyRouter>, k
     if rows.is_empty() {
         rows.extend(snapshot.models.iter().filter(|row| {
             litellm_model(row) == mapped
-                && (admin || catalog_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
+                && (admin || model_info_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
         }).cloned());
     }
     rows.extend(snapshot.models.iter().filter(|row| {
-        catalog_text(&row.model_info, "team_public_model_name") == Some(mapped)
-            && (admin || catalog_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
+        model_info_text(&row.model_info, "team_public_model_name") == Some(mapped)
+            && (admin || model_info_text(&row.model_info, "team_id").is_none_or(|owner| team_id == Some(owner)))
     }).cloned());
     let mut seen = BTreeSet::new();
     let matching: Vec<&ChatDeployment> = rows.iter().filter_map(|row| {
@@ -124,14 +126,20 @@ pub(super) fn validate_argument_fields(data: &Object) -> Option<(&'static str, &
             return Some((field, value));
         }
     }
-    if let Some(JsonValue::Object(headers)) = data.get("extra_headers") {
-        if headers.values().any(|value| !value.is_string()) {
-            return data
-                .get("extra_headers")
-                .map(|value| ("extra_headers", value));
-        }
-    } else if let Some(value) = data.get("extra_headers").filter(|value| !value.is_null()) {
-        return Some(("extra_headers", value));
+    match data.get("extra_headers") {
+        None | Some(JsonValue::Null) => {}
+        Some(JsonValue::Object(headers)) if headers.values().all(JsonValue::is_string) => {}
+        Some(value) => return Some(("extra_headers", value)),
     }
     None
+}
+
+fn model_info_text<'info>(model_info: &'info JsonObject, field: &str) -> Option<&'info str> {
+    match model_info.get(field) {
+        Some(Json::Text(value)) => Some(value),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    }
 }

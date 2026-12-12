@@ -1,5 +1,17 @@
 use std::collections::BTreeMap;
 
+use super::{Routes, Stores, sdk};
+use crate::api::fine_tuning_reply::success_headers;
+use crate::api::responses_read_routes::error::pre_call_failure;
+use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::api::vector_file_routes::failure::{detail_response, internal_error};
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
+use crate::error_handlers::handlers::proxy_exception_response;
+use crate::error_handlers::request::ProxyFailure;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall as _, PreCallInput};
+use crate::state::ServerState;
 use axum::Json;
 use axum::http::header::HeaderValue;
 use axum::http::request::Parts;
@@ -23,25 +35,12 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Field;
+use betterlite_models::passthrough_policies::generic_timeout::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::passthrough_policies::sdk_timeout::{
     DeploymentTimeouts as SdkDeploymentTimeouts, RequestTimeouts,
     RouterTimeouts as SdkRouterTimeouts, TimeoutValue, resolve_sdk_timeout, timeout_value,
 };
 use betterlite_openai::openai_base_config::Object;
-use secrecy::ExposeSecret as _;
-
-use super::{Routes, Stores, sdk};
-use crate::api::fine_tuning_reply::success_headers;
-use crate::api::responses_read_routes::error::pre_call_failure;
-use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::api::vector_file_routes::failure::{detail_response, internal_error};
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
-use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::ProxyFailure;
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput};
-use crate::state::ServerState;
 
 mod model;
 use self::model::{route_model, validate_argument_fields};
@@ -110,7 +109,14 @@ fn resolve_timeout(server: &ServerState, data: &mut Object, index: usize, route:
         request_timeout: selected.request_timeout.map(TimeoutValue::Number),
     };
     let router = SdkRouterTimeouts { stream_timeout: None, timeout: configured.or(section.router.timeout).map(TimeoutValue::Number) };
-    let settings_timeout = if route == RouteType::VectorStoreCreate { None } else { server.config.sections.passthrough_request_policies.request_timeout };
+    let settings_timeout = if route == RouteType::VectorStoreCreate {
+        section
+            .router
+            .default_timeout
+            .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+    } else {
+        server.config.sections.passthrough_request_policies.request_timeout
+    };
     let seconds = resolve_sdk_timeout(&request, &deployment, &router, configured, settings_timeout)
         .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
     data.insert("timeout".to_owned(), JsonValue::from(seconds));
