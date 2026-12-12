@@ -1,0 +1,12 @@
+task: B899
+deviations:
+  - what: Login request bodies are limited to 1048576 bytes and JSON nesting to 64 levels.
+    why: Bound untrusted parsing before credential verification; excessive requests receive a typed 413 error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16919
+kept_bugs:
+  - what: Code exchange performs separate reads and deletes, allowing two concurrent readers to redeem the same code.
+    why: Preserve the specified observable cache-operation order and concurrent redemption window.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17171-L17186
+  - what: A nonempty cached object with missing fields is deleted before its 500 response.
+    why: The pinned exchange consumes a malformed object before reading its required fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17182-L17193

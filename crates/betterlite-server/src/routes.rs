@@ -254,7 +254,6 @@ macro_rules! stub_router {
             .merge(file_read::routes($state))
             .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
-            .merge(login::routes($state))
             .merge(model_group_budget::routes($state))
             .merge(model_info_v2::routes($state))
             .merge(model_public_settings::routes($state))
@@ -311,6 +310,7 @@ pub(crate) fn router(
         .layer(Extension(state))
         .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &public_state));
+    router = router.merge(login::routes(&public_state));
     app::wrap(router, &public_state)
 }
 
