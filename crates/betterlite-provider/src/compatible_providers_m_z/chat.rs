@@ -99,7 +99,6 @@ fn mapped_parameters(
         provider: context.provider,
         model: &context.chat.model,
         catalog,
-        deployment: context.deployment,
         settings: context.settings,
         reasoning: &context.reasoning,
         listed: &listed,

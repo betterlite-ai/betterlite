@@ -91,7 +91,6 @@ pub(super) struct Mapping<'source, 'reasoning> {
     pub(super) provider: ProviderId,
     pub(super) model: &'source str,
     pub(super) catalog: &'source CatalogCapabilities,
-    pub(super) deployment: &'source Deployment,
     pub(super) settings: &'source Settings,
     pub(super) reasoning: &'reasoning Reasoning<'source>,
     pub(super) listed: &'source StandardParameters,
@@ -156,7 +155,7 @@ fn object_mapping(request: &Mapping<'_, '_>) -> Result<Object, OperationError> {
     Ok(mapped)
 }
 
-pub(super) fn sail_config(settings: &Settings) -> SailChatConfig {
+pub(super) const fn sail_config(settings: &Settings) -> SailChatConfig {
     SailChatConfig {
         settings: SailSettings {
             global_drop_params: settings.drop_params,
