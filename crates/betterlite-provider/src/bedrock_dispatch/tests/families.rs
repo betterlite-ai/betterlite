@@ -1,9 +1,11 @@
 #![cfg(test)]
 
 use super::super::mapping::{family_names, map_family};
+use super::super::selection::Probe;
 use super::{Globals, Tag, call, catalog, compose};
 use betterlite_anthropic::anthropic_capability_catalog::DropParams;
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
+use betterlite_context::chat_config_selection::facts::ModelFamilyProbe as _;
 use rstest::rstest;
 
 #[rstest]
@@ -57,4 +59,19 @@ fn token_limit(
     };
     let mapped = map_family(tag, "test", requested, ParamMap::new(), drop_flags).unwrap();
     assert_eq!(mapped, ParamMap::from([(destination.to_owned(), value)]));
+}
+
+#[test]
+fn family_probe() {
+    let mut models = catalog();
+    models.chat_models.insert("o3".to_owned());
+    let probe = Probe { catalog: &models };
+    assert!(probe.openai_o_series("o3"));
+    assert!(!probe.openai_o_series("o4"));
+    assert!(probe.openai_catalog_model("o3"));
+    assert!(!probe.openai_catalog_model("unknown"));
+    assert!(probe.openai_gpt_5("gpt-5"));
+    assert!(!probe.openai_gpt_5("gpt-5-chat"));
+    assert!(probe.azure_gpt_5("gpt5_series"));
+    assert!(!probe.azure_gpt_5("gpt-5-chat"));
 }

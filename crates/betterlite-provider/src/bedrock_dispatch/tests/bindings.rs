@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use super::super::{
-    BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose, selection::Probe,
-};
+use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
 use super::{call, catalog};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
@@ -11,7 +9,6 @@ use crate::provider::Adapter as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
-use betterlite_context::chat_config_selection::facts::ModelFamilyProbe as _;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -21,21 +18,6 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[test]
-fn family_probe() {
-    let mut models = catalog();
-    models.chat_models.insert("o3".to_owned());
-    let probe = Probe { catalog: &models };
-    assert!(probe.openai_o_series("o3"));
-    assert!(!probe.openai_o_series("o4"));
-    assert!(probe.openai_catalog_model("o3"));
-    assert!(!probe.openai_catalog_model("unknown"));
-    assert!(probe.openai_gpt_5("gpt-5"));
-    assert!(!probe.openai_gpt_5("gpt-5-chat"));
-    assert!(probe.azure_gpt_5("gpt5_series"));
-    assert!(!probe.azure_gpt_5("gpt-5-chat"));
-}
 
 #[rstest]
 #[case::mantle(BedrockChat::Mantle)]
@@ -133,23 +115,7 @@ async fn cross_deployment_execute() {
     ));
 }
 
-#[rstest]
-#[case::runtime("chat_completions/test", "")]
-#[case::converse(
-    "converse/test",
-    "AAAAlwAAAFfzC+A+CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJkZWx0YSI6eyJ0ZXh0IjoiaGVsbG8ifSwiY29udGVudEJsb2NrSW5kZXgiOjB9K2EFQw=="
-)]
-#[case::invoke(
-    "invoke/meta.llama",
-    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
-)]
-#[case::openai_sse("openai/test", "")]
-#[case::openai_binary(
-    "openai/test",
-    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
-)]
-#[tokio::test]
-async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
+fn stream_response(encoded: &str) -> Vec<u8> {
     let body = if encoded.is_empty() {
         b"data: [DONE]\n\n".to_vec()
     } else {
@@ -167,7 +133,27 @@ async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
     );
     response.truncate(response.len() - body.len());
     response.extend(body);
-    let serving = serve(response, Duration::ZERO).unwrap();
+    response
+}
+
+#[rstest]
+#[case::runtime("chat_completions/test", "")]
+#[case::converse(
+    "converse/test",
+    "AAAAlwAAAFfzC+A+CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJkZWx0YSI6eyJ0ZXh0IjoiaGVsbG8ifSwiY29udGVudEJsb2NrSW5kZXgiOjB9K2EFQw=="
+)]
+#[case::invoke(
+    "invoke/meta.llama",
+    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
+)]
+#[case::openai_sse("openai/test", "")]
+#[case::openai_binary(
+    "openai/test",
+    "AAAAhwAAAEuH6ivzCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5Sm5aVzVsY21GMGFXOXVJam9pYUdWc2JHOGlmUT09In0nyAU1"
+)]
+#[tokio::test]
+async fn stream_dispatch(#[case] model: &str, #[case] encoded: &str) {
+    let serving = serve(stream_response(encoded), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}", serving.address);
     inputs.model = model.to_owned();

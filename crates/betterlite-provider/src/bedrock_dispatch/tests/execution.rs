@@ -266,6 +266,7 @@ pub(super) async fn http_dispatch() {
 
 #[test]
 fn same_group_deployments() {
+    assert!(metadata_policy(&[]).is_none());
     let mut ids = ["same".to_owned(), "same".to_owned(), "manual".to_owned()];
     let [one, two, manual] = &mut ids;
     distinguish(one, 0, None);
