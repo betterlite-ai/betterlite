@@ -140,6 +140,12 @@ description: >-
   slugs.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/completions/streaming/chunks.rs"
+  - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+  - "crates/betterlite-bedrock/src/invoke_events.rs"
+  - "crates/betterlite-bedrock/src/converse_call/prepare.rs"
+  - "crates/betterlite-bedrock/src/bedrock_http_stream/stream.rs"
+  - "crates/betterlite-bedrock/src/agentcore_stream/transport.rs"
   - crates/betterlite-provider/Cargo.toml
   - crates/betterlite-provider/src/bedrock_dispatch.rs
   - crates/betterlite-provider/src/bedrock_dispatch/**
