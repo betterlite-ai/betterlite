@@ -508,8 +508,10 @@ async fn insert_reports_missing_or_rejected_values() {
 #[tokio::test]
 async fn insert_preserves_the_typed_creation_error_as_its_source() {
     let effects = TestRun {
+        sent: Mutex::default(),
+        generate_calls: Mutex::new(0),
+        duplicate: None,
         fail_generation: true,
-        ..TestRun::default()
     };
     let identity = openid(None, &[]);
     let failure = support::insert(
