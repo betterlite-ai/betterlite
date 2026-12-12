@@ -119,3 +119,19 @@ fn moonshot_drops_temperature_for_a_reasoning_model() {
     );
     assert!(body(&prepared).get("temperature").is_none());
 }
+
+#[test]
+fn llama_removes_non_schema_response_formats() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"llama","api_base":"https://llama.test/v1","api_key":"llama-key"}"#,
+    );
+    let prepared = chat(
+        "meta_llama",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object"}}"#,
+        false,
+    );
+    assert!(!body(&prepared).contains_key("response_format"));
+}

@@ -157,3 +157,46 @@ fn sambanova_uses_its_default_embedding_endpoint() {
         "https://api.sambanova.ai/v1/embeddings"
     );
 }
+
+#[test]
+fn ovhcloud_omits_global_headers_without_context() {
+    let selected = deployment(
+        "litellm_settings:\n  headers: {x-private: global}\n",
+        &[],
+        r#"{"model":"ovh-model","api_key":"explicit"}"#,
+    );
+    let prepared = chat(
+        "ovhcloud",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert!(!prepared.http.headers.contains_key("x-private"));
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+    );
+}
+
+#[test]
+fn wandb_chat_uses_its_environment() {
+    let selected = deployment(
+        "",
+        &[
+            ("WANDB_API_KEY", "wandb-key"),
+            ("WANDB_API_BASE", "https://wandb.test/v1"),
+        ],
+        r#"{"model":"wandb-model"}"#,
+    );
+    let prepared = chat(
+        "wandb",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    assert_eq!(
+        prepared.http.url.as_str(),
+        "https://wandb.test/v1/chat/completions"
+    );
+    assert_eq!(prepared.http.headers["authorization"], "Bearer wandb-key");
+}
