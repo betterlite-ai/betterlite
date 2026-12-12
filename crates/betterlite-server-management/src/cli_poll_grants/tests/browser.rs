@@ -165,10 +165,10 @@ async fn browser_and_cli_transcript() {
     let router = public_routes(&app.services).unwrap();
     let login = authorize(&app, &router).await;
     let path = format!("/sso/cli/poll/{}", login.login_id);
-    let header = Some(login.poll_secret.expose_secret());
-    get(&router, &format!("{path}?team_id=deleted"), header, 403).await;
+    let secret = Some(login.poll_secret.expose_secret());
+    get(&router, &format!("{path}?team_id=deleted"), secret, 403).await;
     get(&router, &path, Some("wrong"), 403).await;
-    let body = get(&router, &path, header, 200).await;
+    let body = get(&router, &path, secret, 200).await;
     let reply: Credential = serde_json::from_str(&body).unwrap();
     assert_eq!(reply.teams, ["t"]);
     assert_eq!(reply.team_id.as_deref(), Some("t"));
@@ -176,8 +176,16 @@ async fn browser_and_cli_transcript() {
     assert!(reply.key.expose_secret().starts_with("litellm_login_"));
     assert!(body.contains(r#""team_models":["alpha"]"#));
     assert!(body.contains(r#""team_alias":"Blue""#));
-    get(&router, &path, header, 400).await;
-    let row=pool.get().await.unwrap().query_one(r#"SELECT metadata #>> '{org,login}',metadata #>> '{org,existing}' FROM "LiteLLM_UserTable" WHERE user_id='u'"#,&[]).await.unwrap();
+    get(&router, &path, secret, 400).await;
+    let query = r#"SELECT metadata #>> '{org,login}', metadata #>> '{org,existing}'
+        FROM "LiteLLM_UserTable" WHERE user_id='u'"#;
+    let row = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(query, &[])
+        .await
+        .unwrap();
     assert_eq!(row.get::<_, String>(0), "alice");
     assert_eq!(row.get::<_, String>(1), "kept");
     pool.close();

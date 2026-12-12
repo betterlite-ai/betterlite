@@ -5,6 +5,7 @@ use crate::cli_login_flow::{Flow, Login};
 use crate::cli_login_pages::render_verification_page;
 use crate::cli_team_grants::lookup::fetch_cli_sso_team_details;
 use crate::cli_team_grants::records::CliSsoTeamDetail;
+use crate::sso_browser_session::custom::HookError;
 use crate::sso_browser_session::policy::{ProviderResult, extract, verify_group};
 use crate::sso_browser_session::{BrowserSession, Callback, SessionError};
 use crate::sso_identity_bridge::enrollment::{InteractiveEnroller, enroll_microsoft_subject};
@@ -37,6 +38,10 @@ pub struct Completion {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CompletionError {
+    #[error(transparent)]
+    Hook(#[from] HookError),
+    #[error("Invalid CLI user budget")]
+    Budget(#[from] rust_decimal::Error),
     #[error("The identity provider returned no result")]
     Identity,
     #[error("Failed to retrieve user information from SSO")]
@@ -172,7 +177,10 @@ where
     F: CreateEffects,
 {
     let values = match browser.hook {
-        Some(hook) => hook.call(input.result).await.map_err(SessionError::Hook)?,
+        Some(hook) => hook
+            .call(input.result)
+            .await
+            .map_err(CompletionError::Hook)?,
         None => defaults(browser.sync.settings, parsed)?,
     };
     verify_group(input.result, &browser.policy.access).map_err(SessionError::Denied)?;
@@ -198,7 +206,7 @@ where
 fn defaults(
     settings: &Settings,
     parsed: &ParsedOpenIdResult,
-) -> Result<Option<SsoUserDefinedValues>, SessionError> {
+) -> Result<Option<SsoUserDefinedValues>, CompletionError> {
     let Some(user_id) = &parsed.user_id else {
         return Ok(None);
     };

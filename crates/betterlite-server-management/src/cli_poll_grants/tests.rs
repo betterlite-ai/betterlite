@@ -186,7 +186,8 @@ async fn fallback_is_display_only(#[case] field: &str) {
     app.stores.save(ID, &flow(&data)).await.unwrap();
     let body = get(&app.router, PATH, Some("poll"), 200).await;
     let reply: TypedValue = serde_json::from_str(&body).unwrap();
-    assert_eq!(reply,serde_json::from_str::<TypedValue>(r#"{"status":"ready","user_id":"u","teams":["a","b"],"requires_team_selection":true,"team_details":[{"team_id":"a","team_alias":null},{"team_id":"b","team_alias":null}]}"#).unwrap());
+    let expected = r#"{"status":"ready","user_id":"u","teams":["a","b"],"requires_team_selection":true,"team_details":[{"team_id":"a","team_alias":null},{"team_id":"b","team_alias":null}]}"#;
+    assert_eq!(reply, serde_json::from_str::<TypedValue>(expected).unwrap());
     get(&app.router, &format!("{PATH}?team_id=a"), Some("poll"), 500).await;
     assert!(app.draws.0.lock().unwrap().is_empty());
 }

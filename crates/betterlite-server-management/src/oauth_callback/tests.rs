@@ -6,10 +6,14 @@ mod providers;
 use self::ports::{Database, database};
 use self::providers::{Ports, endpoint, provider, providers};
 use super::error::CallbackError;
-use super::{Services, cli::Completion, routes};
+use super::{Dashboard as _, Services, cli::Completion, routes};
 use crate::cli_login_flow::{Login, cache::Local, decode_cli_flow};
 use crate::password_login::error::{LoginError, rejection};
-use crate::sso_browser_session::SessionError;
+use crate::python_hooks::PythonHooks;
+use crate::sso_browser_session::custom::CustomSso;
+use crate::sso_browser_session::policy::ProviderResult;
+use crate::sso_browser_session::{Callback, SessionError};
+use crate::sso_identity_bridge::microsoft_subject::microsoft_interactive_subject;
 use crate::sso_return_targets::SsoReturnTargetError;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -20,7 +24,7 @@ use betterlite_auth::sso_types::identity::{LoginMethod, ReturnedUiTokenObject};
 use betterlite_config::cli_attribution::cli_claim_map;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::jwt_settings::records::{RoleMap, UserRole};
-use betterlite_config::sections::settings::{Section, SettingsStore};
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::sso_assertion_rows::{AssertionRows as _, PostgresAssertionRows};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -64,17 +68,17 @@ fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
         litellm_role: UserRole::InternalUser,
     }]);
     jwt.rbac.roles_jwt_field = Some("roles".to_owned());
-    let providers = Arc::new(providers(&config, env));
+    let backend = Arc::new(providers(&config, env));
     let local = Arc::new(Local::new(Arc::new(|| 0.0_f64)).unwrap());
     let general = SettingsStore::from(Section::GeneralSettings);
-    let login = Login::load(&providers.login, &config, &general, Some(&local)).unwrap();
+    let login = Login::load(&backend.login, &config, &general, Some(&local)).unwrap();
     Services {
         cli: Completion {
             login,
             claim_map: cli_claim_map(env),
         },
         dashboard: database(&config, env),
-        providers,
+        providers: backend,
         config: Arc::new(config),
     }
 }
@@ -402,8 +406,7 @@ struct Environment {
     url: Option<String>,
 }
 
-#[tokio::test]
-async fn token_claims_and_assertion() {
+async fn assertion_fixture() -> (PostgresFixture, Pool) {
     let url = Environment::parse_from(["oauth"])
         .url
         .map(SecretString::from);
@@ -414,30 +417,47 @@ async fn token_claims_and_assertion() {
         .unwrap();
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).build().unwrap();
+    (fixture, pool)
+}
+
+#[rstest]
+#[case::dashboard("code=abc&error=")]
+#[case::cli(CLI_QUERY)]
+#[tokio::test]
+async fn token_claims_and_assertion(#[case] query: &str) {
+    let (fixture, pool) = assertion_fixture().await;
     let idp = provider(
         "GENERIC",
         r#"{"access_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvdGhlciJdfQ.","id_token":"eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAifQ."}"#,
     );
-    let mut snapshot = services(MASTER, &idp.env);
+    let mut snapshot = cli_service(MASTER, &idp.env).await;
     snapshot.dashboard.assertions.rows = Some(PostgresAssertionRows {
         store: PostgresStore {
             pool: Some(pool.clone()),
         },
     });
     let service = Arc::new(snapshot);
-    let response = get(Some(&service), "code=abc&error=", "").await;
+    let response = get(Some(&service), query, "").await;
     let rows = service.dashboard.assertions.rows.as_ref().unwrap();
     let retained = rows.find("local").await.unwrap();
     pool.close();
     fixture.close_async().await.unwrap();
     idp.token.finish().unwrap();
     idp.profile.finish().unwrap();
+    assert!(retained.is_some());
+    if query == CLI_QUERY {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            *service.dashboard.events.lock().unwrap(),
+            ["oidc", "profile", "ops"]
+        );
+        return;
+    }
     check_session(
         &response,
         "https://app.test/proxy/ui/?login=success",
         "internal_user_viewer",
     );
-    assert!(retained.is_some());
     assert_eq!(
         *service.dashboard.events.lock().unwrap(),
         ["oidc", "profile", "ops", "litellm-dashboard"]
@@ -647,6 +667,116 @@ async fn cli_preserves_claims_and_hashes() {
         *service.dashboard.events.lock().unwrap(),
         ["oidc", "profile", "ops", "staff"]
     );
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+}
+
+#[rstest]
+#[case::absent(false)]
+#[case::trusted(true)]
+#[tokio::test]
+async fn cli_enrolls_trusted_subject(#[case] identified: bool) {
+    let service = cli_service(MASTER, &BTreeMap::new()).await;
+    let (browser, run) = service
+        .dashboard
+        .prepare(&service.config, &service.providers.login.settings.providers);
+    let subject = microsoft_interactive_subject(
+        Some("ab101010-1010-1010-1010-101010101010"),
+        Some("cd202020-2020-2020-2020-202020202020"),
+        &[],
+    )
+    .unwrap();
+    let identity =
+        serde_json::from_str(r#"{"id":"ms","email":"User@example.org","team_ids":[]}"#).unwrap();
+    let input = Callback {
+        result: if identified {
+            ProviderResult::Plain(&identity)
+        } else {
+            ProviderResult::Absent
+        },
+        generic_client_id: None,
+        access_claims: None,
+        received: None,
+        subject: Some(&subject),
+        assertion: None,
+        base_url: "https://app.test",
+        root_path: "",
+        secure: true,
+        return_to: None,
+        control_plane_url: None,
+        now: run.settings.clocks.reset_now,
+    };
+    let result = service.cli.complete(CLI_ID, &browser, &run, &input).await;
+    if !identified {
+        check_detail(
+            result.unwrap_err().into_response(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The identity provider returned no result",
+        )
+        .await;
+        assert!(service.dashboard.events.lock().unwrap().is_empty());
+        return;
+    }
+    assert_eq!(result.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        *service.dashboard.events.lock().unwrap(),
+        ["ms", "profile", "enrolled"]
+    );
+}
+
+#[rstest]
+#[case::synchronous("sync", "custom_sso must be an async function")]
+#[case::async_failure("broken", "the SSO hook could not run")]
+#[tokio::test]
+async fn cli_hook_before_group(#[case] function: &str, #[case] detail: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    fs::write(&path, MASTER).await.unwrap();
+    fs::write(
+        dir.path().join("cli_hooks.py"),
+        r#"def sync(identity):
+    return {"user_id": identity.id}
+
+async def broken(identity):
+    raise ValueError("private claim " + identity.id)
+"#,
+    )
+    .await
+    .unwrap();
+    let hooks = PythonHooks::new(Some(path));
+    let mut general = SettingsStore::from(Section::GeneralSettings);
+    general
+        .insert(
+            "custom_sso",
+            JsonValue::String(format!("cli_hooks.{function}")),
+        )
+        .unwrap();
+    let idp = provider("GENERIC", OPAQUE);
+    let mut snapshot = cli_service(&GROUP.replace("staff", "other"), &idp.env).await;
+    snapshot.dashboard.hook = CustomSso::load(&hooks, &general).await.unwrap();
+    let service = Arc::new(snapshot);
+    let response = get(Some(&service), CLI_QUERY, "").await;
+    check_detail(response, StatusCode::INTERNAL_SERVER_ERROR, detail).await;
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
+    idp.token.finish().unwrap();
+    idp.profile.finish().unwrap();
+    hooks.shutdown().await;
+}
+
+#[tokio::test]
+async fn cli_requires_database_rows() {
+    let idp = provider("GENERIC", OPAQUE);
+    let mut snapshot = cli_service(MASTER, &idp.env).await;
+    snapshot.dashboard.assertions.rows = None;
+    let service = Arc::new(snapshot);
+    let response = get(Some(&service), CLI_QUERY, "").await;
+    check_detail(
+        response,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        CommonProxyErrors::DbNotConnectedError.as_str(),
+    )
+    .await;
+    assert!(service.dashboard.events.lock().unwrap().is_empty());
     idp.token.finish().unwrap();
     idp.profile.finish().unwrap();
 }
