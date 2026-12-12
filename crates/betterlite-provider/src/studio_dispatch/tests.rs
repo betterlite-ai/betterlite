@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::future::{Future, ready};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -54,7 +55,7 @@ use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, Ope
 use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
-use crate::provider::Adapter;
+use crate::provider::Adapter as _;
 use crate::vertex_dispatch::VertexAiRequest;
 use crate::vertex_dispatch::gemini::studio_capability;
 
@@ -152,31 +153,40 @@ impl Capture {
             .unwrap()
     }
 
-    fn reply(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+    fn reply(&self, request: OutboundRequest) -> UpstreamResponse {
         *self.request.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
-        Ok(UpstreamResponse {
+        UpstreamResponse {
             status: self.status,
             headers: self.headers.clone(),
             body: self.body.clone(),
-        })
+        }
     }
 }
 
 impl EmbeddingTransport for Capture {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        self.reply(request)
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(Ok(self.reply(request)))
     }
 }
 
 impl CountTransport for Capture {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        self.reply(request)
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(Ok(self.reply(request)))
     }
 }
 
 impl ModelsTransport for Capture {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        self.reply(request)
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(Ok(self.reply(request)))
     }
 }
 
@@ -420,11 +430,11 @@ async fn studio_embeddings_forward_the_callers_headers() {
     let mut request = embedding_request(EmbeddingInput::Text(String::from("hello")));
     request.passthrough.insert(
         String::from("headers"),
-        serde_json::json!({"x-scope": "base", "x-kept": "yes"}),
+        serde_json::to_value(params_object(r#"{"x-scope":"base","x-kept":"yes"}"#)).unwrap(),
     );
     request.passthrough.insert(
         String::from("extra_headers"),
-        serde_json::json!({"x-scope": "extra"}),
+        serde_json::to_value(params_object(r#"{"x-scope":"extra"}"#)).unwrap(),
     );
     let prepared = embedding::prepare(
         &embedding_operation(request),
@@ -653,13 +663,13 @@ fn image_generation_prefers_the_call_key_over_the_gemini_environment_key() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("call-key")
     );
     assert_eq!(
         call.headers
             .get("Content-Type")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("application/json")
     );
     let body: StudioObject = serde_json::from_slice(&call.body).unwrap();
@@ -675,7 +685,7 @@ fn image_generation_falls_back_to_the_gemini_environment_key() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("environment-key")
     );
 }
@@ -735,7 +745,7 @@ fn image_edits_read_their_mime_through_the_core_injection() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("studio-key")
     );
     let body = String::from_utf8(call.body).unwrap();
@@ -777,13 +787,13 @@ fn assert_studio_headers(headers: &RequestHeaders) {
     assert_eq!(
         headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("studio-key")
     );
     assert_eq!(
         headers
             .get("Api-Revision")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("2026-05-20")
     );
 }

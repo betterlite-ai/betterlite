@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::studio_image_generation::settings::DEFAULT_API_BASE as IMAGE_DEFAULT_BASE;
 use http::header::{HeaderMap, HeaderValue};
@@ -26,8 +28,11 @@ use super::super::media;
 use super::{Capture, REJECTED_KEY_REPLY, audio, header, json_body, secret};
 
 impl TranscriptionTransport for Capture {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        self.reply(request)
+    fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(Ok(self.reply(request)))
     }
 }
 
@@ -83,6 +88,22 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> ChatDeploym
 
 fn studio(listed: &ChatDeployment) -> Option<&str> {
     listed.litellm_model.strip_prefix(MODEL_PREFIX)
+}
+
+fn generation_input<'request>(
+    listed: &'request ChatDeployment,
+    optional: &'request IndexMap<String, Json>,
+    api_base: Option<&'request str>,
+) -> media::StudioImageInput<'request> {
+    media::StudioImageInput {
+        model: studio(listed).unwrap(),
+        prompt: "a lighthouse",
+        optional_params: optional,
+        api_key: listed.api_key.as_ref(),
+        api_base,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    }
 }
 
 async fn image_url(settings: &VertexDispatchSettings, api_base: Option<&str>) -> String {
@@ -168,18 +189,9 @@ async fn the_studio_image_call_posts_the_imagen_request() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = studio(&listed).unwrap();
     let mut optional = IndexMap::new();
     optional.insert(String::from("n"), Json::Number(Number::from(2_u32)));
-    let input = media::StudioImageInput {
-        model,
-        prompt: "a lighthouse",
-        optional_params: &optional,
-        api_key: listed.api_key.as_ref(),
-        api_base: Some("https://deployment.example"),
-        created: 7,
-        timeout: Duration::from_secs(9),
-    };
+    let input = generation_input(&listed, &optional, Some("https://deployment.example"));
     media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
@@ -194,21 +206,13 @@ async fn the_studio_image_call_posts_the_imagen_request() {
     assert_eq!(header(&sent.headers, "content-type"), "application/json");
     assert_eq!(sent.deadline, Duration::from_secs(9));
     let body = json_body(&sent);
-    let instance = body.get("instances").unwrap().as_array().unwrap()[0]
-        .as_object()
-        .unwrap();
+    let instance = &body.get("instances").unwrap().as_array().unwrap()[0];
     assert_eq!(
         instance.get("prompt").unwrap().as_str(),
         Some("a lighthouse")
     );
-    assert_eq!(
-        body.get("parameters")
-            .unwrap()
-            .get("sampleCount")
-            .unwrap()
-            .as_u64(),
-        Some(2)
-    );
+    let sample_count = body.get("parameters").unwrap().get("sampleCount");
+    assert_eq!(sample_count.unwrap().as_u64(), Some(2));
 }
 
 // the pooled client is the transport the mounted image route hands the Studio generation call
@@ -229,17 +233,8 @@ async fn the_pooled_client_sends_the_studio_image_request() {
     let base = format!("http://{}", serving.address);
     let settings = dispatch(Some(base.as_str()), None, None);
     let listed = deployment("gemini/imagen-4.0-generate-001", "", Some("deployment-key"));
-    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
-    let input = media::StudioImageInput {
-        model,
-        prompt: "a lighthouse",
-        optional_params: &optional,
-        api_key: listed.api_key.as_ref(),
-        api_base: None,
-        created: 7,
-        timeout: Duration::from_secs(9),
-    };
+    let input = generation_input(&listed, &optional, None);
     let (generated, _) = media::image_answer(&client, &settings, &input, input.timeout)
         .await
         .unwrap();
@@ -269,17 +264,8 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
-    let input = media::StudioImageInput {
-        model,
-        prompt: "a lighthouse",
-        optional_params: &optional,
-        api_key: listed.api_key.as_ref(),
-        api_base: None,
-        created: 7,
-        timeout: Duration::from_secs(9),
-    };
+    let input = generation_input(&listed, &optional, None);
     let (reply, body) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
@@ -293,8 +279,7 @@ async fn an_imagen_reply_is_projected_into_the_openai_image_response() {
 
 const GEMINI_IMAGE_REPLY: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1},{"modality":"IMAGE","tokenCount":2}],"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":2}]}}"#;
 
-#[tokio::test]
-async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
+async fn gemini_image_answer() -> (ImageGenerationReply, OutboundRequest) {
     let capture = Capture::new(GEMINI_IMAGE_REPLY);
     let settings = dispatch(Some("https://gemini.example"), None, None);
     let listed = deployment(
@@ -302,22 +287,17 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
         "https://deployment.example",
         Some("deployment-key"),
     );
-    let model = studio(&listed).unwrap();
     let optional = IndexMap::new();
-    let input = media::StudioImageInput {
-        model,
-        prompt: "a lighthouse",
-        optional_params: &optional,
-        api_key: listed.api_key.as_ref(),
-        api_base: None,
-        created: 7,
-        timeout: Duration::from_secs(9),
-    };
+    let input = generation_input(&listed, &optional, None);
     let (reply, _) = media::image_answer(&capture, &settings, &input, input.timeout)
         .await
         .unwrap();
+    (reply, capture.take())
+}
 
-    let sent = capture.take();
+#[tokio::test]
+async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
+    let (reply, sent) = gemini_image_answer().await;
     assert_eq!(
         sent.url.as_str(),
         "https://gemini.example/models/gemini-2.5-flash-image:generateContent"
@@ -332,7 +312,6 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
         .unwrap();
     assert_eq!(part.get("text").unwrap().as_str(), Some("a lighthouse"));
     assert!(body.get("generationConfig").is_some());
-
     let image = &reply.data[0];
     assert_eq!(
         image
@@ -342,6 +321,11 @@ async fn a_gemini_image_answer_keeps_its_signature_and_usage() {
             .get("thought_signature"),
         Some(&Json::Text(String::from("c2ln")))
     );
+}
+
+#[tokio::test]
+async fn the_gemini_image_answer_reports_its_usage() {
+    let (reply, _) = gemini_image_answer().await;
     let usage = &reply.usage;
     assert_eq!(usage.input_tokens, 3);
     assert_eq!(usage.input_tokens_details.image_tokens, 2);
@@ -634,8 +618,7 @@ fn transcription_input<'request>(
 const COMPLETED_REPLY: &str = r#"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hello","annotations":[{"type":"word_info","text":"hello","start_offset":"0s","end_offset":"0.5s","speaker":"1"}]}]}],"usage":{"total_tokens":12,"total_input_tokens":10,"total_output_tokens":2,"input_tokens_by_modality":[{"modality":"audio","tokens":7}]}}"#;
 const EMPTY_COMPLETED_REPLY: &str = r#"{"status":"completed","steps":[]}"#;
 
-#[tokio::test]
-async fn the_studio_transcription_call_posts_an_interaction() {
+async fn studio_transcription_answer() -> (media::StudioTranscriptionReply, OutboundRequest) {
     let clip = audio();
     let data = transcription_form();
     let settings = dispatch(
@@ -644,15 +627,24 @@ async fn the_studio_transcription_call_posts_an_interaction() {
         Some("environment-key"),
     );
     let listed = deployment("gemini/gemini-2.5-flash", "", Some("deployment-key"));
-    let model = studio(&listed).unwrap();
     let capture = Capture::new(EMPTY_COMPLETED_REPLY);
-    let input = transcription_input(model, &clip, &data, listed.api_key.as_ref(), None);
+    let input = transcription_input(
+        studio(&listed).unwrap(),
+        &clip,
+        &data,
+        listed.api_key.as_ref(),
+        None,
+    );
     let reply = media::transcribe(&capture, &settings, &input)
         .await
         .unwrap();
-    assert_eq!(reply.response.text.as_deref(), Some(""));
+    (reply, capture.take())
+}
 
-    let sent = capture.take();
+#[tokio::test]
+async fn the_studio_transcription_call_posts_an_interaction() {
+    let (reply, sent) = studio_transcription_answer().await;
+    assert_eq!(reply.response.text.as_deref(), Some(""));
     assert_eq!(sent.method.as_str(), "POST");
     assert_eq!(
         sent.url.as_str(),
@@ -662,6 +654,11 @@ async fn the_studio_transcription_call_posts_an_interaction() {
     assert_eq!(header(&sent.headers, "content-type"), "application/json");
     assert_eq!(header(&sent.headers, "api-revision"), "2026-05-20");
     assert_eq!(sent.deadline, Duration::from_secs(11));
+}
+
+#[tokio::test]
+async fn the_studio_transcription_body_carries_the_audio_and_language() {
+    let (_, sent) = studio_transcription_answer().await;
     let body = json_body(&sent);
     assert_eq!(
         body.get("model").unwrap().as_str(),
@@ -708,7 +705,7 @@ async fn the_studio_transcription_reply_projects_its_words_and_usage() {
     let words = extra.get("words").unwrap().as_array().unwrap();
     assert_eq!(words[0].get("word").unwrap().as_str(), Some("hello"));
     assert_eq!(words[0].get("speaker").unwrap().as_str(), Some("1"));
-    assert_eq!(extra.get("duration").unwrap().as_f64(), Some(0.5));
+    assert_eq!(extra.get("duration").unwrap().as_f64(), Some(0.5_f64));
     let usage = extra.get("usage").unwrap().as_object().unwrap();
     assert_eq!(usage.get("total_tokens").unwrap().as_i64(), Some(12));
     assert_eq!(usage.get("input_tokens").unwrap().as_i64(), Some(10));

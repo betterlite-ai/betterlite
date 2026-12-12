@@ -192,16 +192,7 @@ fn interactions_project_the_upstream_headers_the_way_b206_reads_them() {
     );
 }
 
-// B1330's countTokens call runs through the native counter with the boot key and the caller's contents.
-#[tokio::test]
-async fn the_native_counter_runs_the_studio_count_tokens_call() {
-    let capture = Capture::new(r#"{"totalTokens":7}"#);
-    let settings = StudioSettings {
-        environment_key: Some(secret("studio-key")),
-        generic_api_key: None,
-        api_base: String::from(DEFAULT_API_BASE),
-    };
-    let contents = wire_json(r#"[{"role":"user","parts":[{"text":"hello"}]}]"#);
+fn count_call(contents: &WireJson) -> CountTokensCall<'_> {
     let vertex = VertexParams {
         project: None,
         ai_project: None,
@@ -210,10 +201,10 @@ async fn the_native_counter_runs_the_studio_count_tokens_call() {
         credentials: None,
         ai_credentials: None,
     };
-    let call = CountTokensCall {
+    CountTokensCall {
         model_to_use: "gemini-2.5-flash",
         messages: &[],
-        contents: Some(&contents),
+        contents: Some(contents),
         deployment: DeploymentParams {
             model: Some("gemini/gemini-2.5-flash"),
             api_key: None,
@@ -226,7 +217,20 @@ async fn the_native_counter_runs_the_studio_count_tokens_call() {
         request_model: "gemini-2.5-flash",
         tools: None,
         system: None,
+    }
+}
+
+// B1330's countTokens call runs through the native counter with the boot key and the caller's contents.
+#[tokio::test]
+async fn the_native_counter_runs_the_studio_count_tokens_call() {
+    let capture = Capture::new(r#"{"totalTokens":7}"#);
+    let settings = StudioSettings {
+        environment_key: Some(secret("studio-key")),
+        generic_api_key: None,
+        api_base: String::from(DEFAULT_API_BASE),
     };
+    let contents = wire_json(r#"[{"role":"user","parts":[{"text":"hello"}]}]"#);
+    let call = count_call(&contents);
     let counter = StudioTokenCounter { settings };
     let reply = counter
         .count_tokens(&capture, &call, Duration::from_secs(10))
@@ -245,10 +249,8 @@ async fn the_native_counter_runs_the_studio_count_tokens_call() {
     );
     assert_eq!(captured.deadline, Duration::from_secs(10));
     let body = super::json_body(&captured);
-    assert_eq!(
-        body.get("contents"),
-        Some(&serde_json::json!([{"role": "user", "parts": [{"text": "hello"}]}]))
-    );
+    let expected = serde_json::to_value(&contents).unwrap();
+    assert_eq!(body.get("contents"), Some(&expected));
 }
 
 // B1331's GET /v1beta/models runs through the native model list and keeps the gemini/ prefixing.
