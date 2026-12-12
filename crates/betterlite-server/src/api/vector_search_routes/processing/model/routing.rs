@@ -139,13 +139,13 @@ pub(in crate::api::vector_search_routes::processing) fn route_model(
     let caller = KeyModelFields::from_key(key).map_err(|_error| unknown())?;
     let team_id = caller.team_id.as_deref().filter(|team| !team.is_empty());
     let overrides = ["api_key", "api_base", "user_config", "router_settings_override"];
-    let mut mapped = None;
-    if requested.is_none() && let Some(team) = team_id
+    let mapped = if requested.is_none()
+        && let Some(team) = team_id
         && !overrides.iter().any(|field| data.contains_key(*field))
     {
-        mapped = queries.map_team_model(None, team)
-            .map_err(|error| ProviderFailure::status(400, error.to_string()))?;
-    }
+        queries.map_team_model(None, team)
+            .map_err(|error| ProviderFailure::status(400, error.to_string()))?
+    } else { None };
     let Some(model) = requested.or(mapped.as_deref()).filter(|name| !name.is_empty()) else {
         return Ok(());
     };
