@@ -1,8 +1,8 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::response::Response;
-use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_auth::auth_prefetch::permission::lookup::{
     ObjectPermissionSource, PermissionError, PermissionStores, get_object_permission,
 };
@@ -17,7 +17,7 @@ use betterlite_auth::auth_resource_grants::rows::ManagedVectorStoreTable;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::credentials::CredentialItem;
 use betterlite_core::api::managed_store_access::assertion::assert_can_access_vector_store;
 use betterlite_core::api::managed_store_access::lookup::{
     ManagedStoreLookup, get_managed_vector_store,
@@ -26,14 +26,21 @@ use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError;
-use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
-use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
+use betterlite_core::api::vector_store_registry::store::{
+    VectorStoreCredentials, VectorStoreRegistry,
+};
+use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_setup::credentials::{Credential, CredentialLookup};
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
@@ -51,9 +58,46 @@ pub(crate) enum RegistryError {
     Access,
 }
 
+// The configured credential_list, secret in memory and text-only: a credential value the SDK loader cannot send is left out
+pub(crate) struct ConfigCredentials(Vec<Credential>);
+
+impl ConfigCredentials {
+    #[rustfmt::skip]
+    fn new(items: &[CredentialItem]) -> Self {
+        let credentials = items.iter().map(|item| Credential {
+            credential_name: item.credential_name.clone(),
+            credential_values: item.credential_values.0.iter().filter_map(|(name, value)| match value.expose_json() {
+                JsonData::String(text) => Some((name.clone(), SecretString::from(text))),
+                JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => None,
+            }).collect(),
+        }).collect();
+        Self(credentials)
+    }
+}
+
+impl CredentialLookup for ConfigCredentials {
+    fn find_credential(&self, credential_name: &str) -> Option<&Credential> {
+        self.0
+            .iter()
+            .find(|credential| credential.credential_name == credential_name)
+    }
+}
+
+impl VectorStoreCredentials for ConfigCredentials {
+    #[rustfmt::skip]
+    fn credential_values(&self, credential_name: &str) -> JsonObject {
+        self.find_credential(credential_name).map_or_else(JsonObject::new, |credential| {
+            credential.credential_values.iter().map(|(name, value)| (name.clone(), Json::Text(value.expose_secret().to_owned()))).collect()
+        })
+    }
+}
+
 pub(crate) struct Stores {
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
+    pub(crate) credentials: Arc<ConfigCredentials>,
+    pub(crate) next_id: fn() -> Uuid,
+    pub(crate) deadline: Duration,
     teams: TeamLookup,
     pub(super) users: Arc<UserLookup>,
     cache: Arc<GatewayCache>,
@@ -61,25 +105,21 @@ pub(crate) struct Stores {
 }
 
 impl Stores {
-    pub(crate) fn new(
-        state: &Arc<ServerState>,
-        db: Option<Arc<PostgresStore>>,
-    ) -> Result<Self, RegistryError> {
-        let registry = load_registry(state)?;
+    #[rustfmt::skip]
+    pub(crate) fn new(state: &Arc<ServerState>, db: Option<Arc<PostgresStore>>) -> Result<Self, RegistryError> {
+        let (registry, credentials) = load_registry(state)?;
         let tasks = &state.auth_key_lookup.tasks;
         let settings = &state.end_user_identity.validation.settings;
         let cache = Slot::composed(&state.auth_key_lookup)
             .map(|ports| Arc::clone(&ports.cache))
             .or_else(|| production_cache(&settings.cache))
             .ok_or(RegistryError::Access)?;
-        let users =
-            user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
+        let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let mut teams = empty_team_lookup();
         if let Some(store) = &db {
             teams = team_lookup(store, settings.deadline_seconds, tasks.clone());
             if let Some(database) = &mut teams.database {
-                let reader: Arc<dyn ObjectPermissionStore> =
-                    Arc::new(permission_store(store, settings, tasks));
+                let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
                 database.permission_reader = Arc::clone(&reader);
                 database.permission_writer = reader;
             }
@@ -88,14 +128,13 @@ impl Stores {
         Ok(Self {
             registry,
             database: db.map(PostgresVectorDatabase::new),
+            credentials: Arc::clone(&credentials),
+            next_id: state.executor.next_id,
+            deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
             teams,
             users,
             cache,
-            reads: ReadContext {
-                default_deadline_seconds: settings.deadline_seconds,
-                tracker: Arc::new(tracker()),
-                tasks: tasks.clone(),
-            },
+            reads: ReadContext { default_deadline_seconds: settings.deadline_seconds, tracker: Arc::new(tracker()), tasks: tasks.clone() },
         })
     }
 
@@ -111,10 +150,11 @@ impl Stores {
             cache: self.cache.as_ref(),
             rows: self,
         };
-        let Some(store) = get_managed_vector_store(&lookup, id)
+        let managed = tokio::time::timeout(self.deadline, get_managed_vector_store(&lookup, id))
             .await
-            .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?
-        else {
+            .map_err(|_elapsed| Box::new(super::timeout_response()))?
+            .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
+        let Some(store) = managed else {
             return Ok(());
         };
         if let Some(key) = auth {
@@ -123,8 +163,10 @@ impl Stores {
                 teams: &self.teams,
                 session_teams: self.users.as_ref(),
             };
-            assert_can_access_vector_store(&access, &store, key, None)
+            let assertion = assert_can_access_vector_store(&access, &store, key, None);
+            tokio::time::timeout(self.deadline, assertion)
                 .await
+                .map_err(|_elapsed| Box::new(super::timeout_response()))?
                 .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
         }
         data.extend(registration(&store).map_err(|_error| Box::new(internal_error()))?);
@@ -132,25 +174,28 @@ impl Stores {
     }
 }
 
-fn load_registry(state: &ServerState) -> Result<VectorStoreRegistry, VectorStoreRegistryError> {
-    let mut entries = Vec::new();
-    for row in &state.config.sections.credential_list.credentials {
-        let mut values = Object::new();
-        for (name, value) in &row.credential_values.0 {
-            values.insert(name.clone(), serde_json::to_value(value.expose_json())?);
-        }
-        entries.push(CredentialEntry {
-            credential_name: row.credential_name.clone(),
-            credential_values: serde_json::from_value(JsonValue::Object(values))?,
-        });
-    }
+fn load_registry(
+    state: &ServerState,
+) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
+    let credentials = Arc::new(ConfigCredentials::new(
+        &state.config.sections.credential_list.credentials,
+    ));
+    let clock = state.executor.clock;
+    let stored: Arc<dyn VectorStoreCredentials> = Arc::clone(&credentials);
     let mut registry = VectorStoreRegistry {
-        credentials: Arc::new(CredentialSnapshot::new(entries)),
+        credentials: stored,
         stores: Vec::new(),
-        clock: Arc::new(Utc::now),
+        clock: Arc::new(move || epoch_seconds(clock())),
     };
     registry.load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)?;
-    Ok(registry)
+    Ok((registry, credentials))
+}
+
+pub(super) fn epoch_seconds(seconds: u64) -> DateTime<Utc> {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|value| DateTime::from_timestamp(value, 0))
+        .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 pub(crate) fn registration(store: &ManagedVectorStore) -> Result<Object, serde_json::Error> {

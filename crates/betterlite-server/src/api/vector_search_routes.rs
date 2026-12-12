@@ -31,6 +31,8 @@ use crate::api::vector_management_read::caller::CallerView;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
+use crate::error_body::json_error;
+use crate::error_handlers::request::ErrorRequest;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
@@ -44,6 +46,38 @@ struct Routes {
     stores: Result<Stores, RegistryError>,
     step: Admission,
     version: Option<String>,
+}
+
+impl Routes {
+    pub(super) fn error_request<'request>(
+        &'request self,
+        parts: &'request Parts,
+    ) -> ErrorRequest<'request> {
+        ErrorRequest {
+            method: &parts.method,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices: self.server.proxy_diagnostics.notices.as_ref(),
+            include_call_id_in_error_body: self
+                .server
+                .config
+                .sections
+                .error_body_call_id
+                .include_call_id_in_error_body,
+        }
+    }
+}
+
+pub(super) fn timeout_response() -> Response {
+    json_error(
+        StatusCode::REQUEST_TIMEOUT,
+        "request timed out",
+        "invalid_request_error",
+        "408",
+    )
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
@@ -105,7 +139,7 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     };
     if path == INDEX_PATH {
         let payload = (parts.method == Method::POST).then_some(body.as_ref());
-        return indexes::handle(stores.database.as_ref(), &auth, payload).await;
+        return indexes::handle(&state, stores, &parts, &auth, payload).await;
     }
     Box::pin(dispatch(&state, stores, &auth, &parts, (&path, &body))).await
 }

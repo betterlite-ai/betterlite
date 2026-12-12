@@ -1,4 +1,5 @@
 use axum::Json;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -6,6 +7,8 @@ use betterlite_auth::vector_index_admin::{IndexOperation, require_index_admin};
 use betterlite_core::api::vector_store_registry::repository::VectorStoreDatabase as _;
 use betterlite_db::auxiliary_repository::bindings::ManagedVectorStoreIndexTable;
 use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
+use betterlite_db::database_faults::native::{is_native_transport_error, native_sqlstate};
+use betterlite_db::database_faults::{DbError as FaultError, ErrorType};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_openai::api::vector_store_records::records::pydantic::{
@@ -15,10 +18,11 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::json_body::decode_body;
 use deadpool_postgres::GenericClient as _;
 use tokio_postgres::types::Json as SqlJson;
-use uuid::Uuid;
 
+use super::{Routes, Stores, timeout_response};
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
+use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 
 const LOOKUP: &str = r#"SELECT 1 FROM "LiteLLM_ManagedVectorStoreIndexTable" WHERE index_name=$1"#;
 const INSERT: &str = r#"INSERT INTO "LiteLLM_ManagedVectorStoreIndexTable" AS entry
@@ -26,7 +30,9 @@ const INSERT: &str = r#"INSERT INTO "LiteLLM_ManagedVectorStoreIndexTable" AS en
 VALUES ($1,$2,$3,$4,$5,$5,CURRENT_TIMESTAMP) RETURNING row_to_json(entry)::text"#;
 
 pub(super) async fn handle(
-    database: Option<&PostgresVectorDatabase>,
+    state: &Routes,
+    stores: &Stores,
+    parts: &Parts,
     key: &UserAPIKeyAuth,
     body: Option<&[u8]>,
 ) -> Response {
@@ -42,30 +48,63 @@ pub(super) async fn handle(
     if let Err(error) = require_index_admin(key, operation) {
         return detail_response(403, &error.to_string());
     }
-    let Some(db) = database else {
+    let Some(db) = stores.database.as_ref() else {
         return detail_response(500, CommonProxyErrors::DbNotConnectedError.as_str());
     };
     if let Some(input) = request {
-        return match create(db, &input, key_identity(key).user_id).await {
-            Ok(Some(row)) => Json(row).into_response(),
-            Ok(None) => detail_response(400, &format!("Index {} already exists", input.index_name)),
-            Err(_error) => internal_error(),
+        let id = (stores.next_id)().to_string();
+        return match tokio::time::timeout(
+            stores.deadline,
+            create(db, &input, key_identity(key).user_id, id),
+        )
+        .await
+        {
+            Ok(Ok(Some(row))) => Json(row).into_response(),
+            Ok(Ok(None)) => {
+                detail_response(400, &format!("Index {} already exists", input.index_name))
+            }
+            Ok(Err(error)) => store_failure(state, parts, &error),
+            Err(_elapsed) => timeout_response(),
         };
     }
-    match db.indexes().await {
-        Ok(data) => Json(IndexListResponse {
+    match tokio::time::timeout(stores.deadline, db.indexes()).await {
+        Ok(Ok(data)) => Json(IndexListResponse {
             object: IndexListObject::List,
             data,
         })
         .into_response(),
-        Err(_error) => internal_error(),
+        Ok(Err(error)) => store_failure(state, parts, &error),
+        Err(_elapsed) => timeout_response(),
     }
+}
+
+// B872: a repository failure keeps the original error, so the shared classifier answers an outage with its 503
+#[rustfmt::skip]
+fn store_failure(state: &Routes, parts: &Parts, error: &TableError) -> Response {
+    let fault = match error {
+        TableError::Database(source) if is_native_transport_error(source) => Some(FaultError {
+            error_type: ErrorType::Connect,
+            message: source.to_string(),
+            code: native_sqlstate(source).map(|code| code.code().to_owned()),
+            meta_code: None,
+            traceback_modules: Vec::new(),
+            cause: None,
+        }),
+        TableError::Database(_) | TableError::Batch(_) | TableError::Row(_) | TableError::MissingRow
+        | TableError::RowCount { .. } | TableError::Publish { .. } => None,
+    };
+    let Some(fault) = &fault else { return internal_error(); };
+    let message = error.to_string();
+    let cause: &(dyn std::error::Error + 'static) = fault;
+    let exception = UnhandledFailure { exception_type: "TableError", message: &message, cause: Some(cause) };
+    unhandled_error_response(state.error_request(parts), &exception)
 }
 
 async fn create(
     db: &PostgresVectorDatabase,
     input: &IndexCreateRequest,
     owner: Option<&str>,
+    id: String,
 ) -> Result<Option<LiteLlmManagedVectorStoreIndex>, TableError> {
     let repo = PrismaTableRepository::new(
         Some(db.client()),
@@ -83,7 +122,6 @@ async fn create(
     if found.is_some() {
         return Ok(None);
     }
-    let id = Uuid::new_v4().to_string();
     let info = input.index_info.as_ref().map(SqlJson);
     let params = SqlJson(&input.litellm_params);
     let writer = access.write.session().await?;
