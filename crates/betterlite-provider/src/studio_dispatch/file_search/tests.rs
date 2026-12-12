@@ -148,7 +148,7 @@ async fn studio_wire_transport() {
 }
 
 #[test]
-fn explicit_content_type_survives_authentication_headers() {
+fn exact_content_type_survives_authentication_headers() {
     let config = FileSearch {
         settings: Settings::default(),
         local: LocalTimeContext {
@@ -157,7 +157,7 @@ fn explicit_content_type_survives_authentication_headers() {
     };
     let mut caller = Headers::new();
     caller.insert(
-        "content-type".to_owned(),
+        "Content-Type".to_owned(),
         SecretString::from("application/vnd.custom+json"),
     );
     let headers = config.headers(
@@ -167,10 +167,11 @@ fn explicit_content_type_survives_authentication_headers() {
     );
     assert_eq!(
         headers
-            .get("content-type")
+            .get("Content-Type")
             .map(secrecy::ExposeSecret::expose_secret),
         Some("application/vnd.custom+json")
     );
+    assert_eq!(headers.get("content-type"), None);
     assert_eq!(
         headers
             .get("x-goog-api-key")
