@@ -1,0 +1,17 @@
+kind: http_scenario
+name: deepgram-transcription-aliases
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: deepgram/nova-2, api_key: dg-key, api_base: "{{upstream}}"}
+  general_settings: {master_key: sk-test}
+env: {DEEPGRAM_API_KEY: dg-key}
+steps:
+  - name: versioned-transcription
+    request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}, {name: diarize, text: "true"}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {metadata: {duration: 1}, results: {channels: [{alternatives: [{transcript: hello, confidence: 0.9}]}]}}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: []}
+  - name: unversioned-transcription
+    request: {method: POST, path: /audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}, {name: diarize, text: "true"}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {metadata: {duration: 1}, results: {channels: [{alternatives: [{transcript: hello, confidence: 0.9}]}]}}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [authorization], body: whole, ignore: []}

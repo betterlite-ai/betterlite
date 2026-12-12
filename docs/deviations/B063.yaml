@@ -1,0 +1,15 @@
+task: B063
+deviations:
+  - what: SSO login never queries the billable user count or rejects a deployment above five users.
+    why: betterlite has no paid tier or free-user ceiling.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L977-L995
+  - what: The CLI start, completion and polling endpoints return 404.
+    why: B1613 and B1614 add these routes after the browser login services land.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L704-L750
+  - what: The SAML callback returns 404.
+    why: B1626 adds assertion verification and the callback after the login and metadata routes land.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2170
+  - what: The generic provider reads the stored role and team mappings from one row snapshot per exchange.
+    why: A concurrent update between the two lookups could combine permissions from different configurations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L1504-L1505
+kept_bugs: []
