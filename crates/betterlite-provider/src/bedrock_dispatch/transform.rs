@@ -64,10 +64,8 @@ pub(crate) struct Body {
 
 impl ModelInfoLookup for AnthropicRuntime {
     type Error = ModelRecordError;
-    fn bedrock_model_info(
-        &self,
-        model: &str,
-    ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
+#[rustfmt::skip]
+    fn bedrock_model_info( &self, model: &str, ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
         let entry = self
             .map
             .entries
@@ -103,12 +101,8 @@ fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, Op
     Ok(Payload::Body(body))
 }
 
-pub(crate) async fn assemble<'env>(
-    input: &'env Inputs<'_>,
-    shared: &'env AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &'env CatalogSources<'env>,
-) -> Result<Payload, OperationError> {
+#[rustfmt::skip]
+pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Payload, OperationError> {
     let mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;
@@ -148,10 +142,8 @@ pub(crate) async fn assemble<'env>(
 }
 
 // Direct Mantle uses OpenAI chat content while the Bedrock mantle route uses Claude Invoke.
-async fn openai(
-    input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
-) -> Result<IndexMap<String, Json>, OperationError> {
+#[rustfmt::skip]
+async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, ) -> Result<IndexMap<String, Json>, OperationError> {
     let call = input.call;
     let options = convert(&call.optional)?;
     let parent = content(input, &options);
@@ -187,10 +179,8 @@ async fn openai(
     convert(body)
 }
 
-pub(super) fn claude<'call>(
-    input: &'call Inputs<'_>,
-    shared: &'call AnthropicRuntime,
-) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
+#[rustfmt::skip]
+pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicRuntime, ) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
     let call = input.call;
     Ok(ClaudeInvokeRequest {
         model: &call.model,
@@ -208,13 +198,8 @@ pub(super) fn claude<'call>(
     })
 }
 
-async fn invoke<'env>(
-    input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>,
-    settings: ConverseSettings<'_>,
-) -> Result<IndexMap<String, Json>, OperationError> {
+#[rustfmt::skip]
+async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<IndexMap<String, Json>, OperationError> {
     let template = claude(input, shared)?;
     let matrix = shared.beta.matrix().await;
     let prompts = PromptDeps {
@@ -254,10 +239,8 @@ async fn invoke<'env>(
     convert(result)
 }
 
-fn invoke_call(
-    input: &Inputs<'_>,
-    template: &ClaudeInvokeRequest<'_>,
-) -> Result<(Call, CohereDefaults), OperationError> {
+#[rustfmt::skip]
+fn invoke_call( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>, ) -> Result<(Call, CohereDefaults), OperationError> {
     let mut call = Call {
         model: input.call.model.clone(),
         messages: convert(&input.chat.request.messages)?,

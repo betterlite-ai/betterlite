@@ -1,9 +1,10 @@
-use crate::bedrock_dispatch::gateway::error_payload;
+use crate::bedrock_dispatch::gateway::{error_body, mapped};
 use betterlite_anthropic::stream_decode::error::DecodeError;
 use betterlite_bedrock::{
     agentcore_stream::{AgentCoreStreamError, transport::Chunks},
     bedrock_http_stream::stream::StreamFailure,
 };
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat_choices::stream::StreamError;
 use betterlite_openai::stream::SseError;
@@ -56,16 +57,12 @@ pub(super) fn relay(frames: BoxStream<'static, Result<Vec<u8>, Failure>>) -> Chu
 }
 
 fn failure_event(error: &Failure) -> Vec<u8> {
-    let status = match error {
-        Failure::Chunk(StreamError::Provider { status, .. })
-        | Failure::Agent(AgentCoreStreamError::Provider { status, .. }) => *status,
-        Failure::Event(source) => source.status().unwrap_or(500),
-        Failure::Input(_)
-        | Failure::Chunk(_)
-        | Failure::Claude(_)
-        | Failure::Agent(_)
-        | Failure::Decode(_)
-        | Failure::Encode(_) => 500,
+    // A provider's own status goes through _map_bedrock_exception; a decode or encode failure is betterlite's own 500.
+    #[rustfmt::skip]
+    let (status, kind) = match error {
+        Failure::Chunk(StreamError::Provider { status, .. }) | Failure::Agent(AgentCoreStreamError::Provider { status, .. }) => mapped(*status),
+        Failure::Event(source) => source.status().map_or((500, openai_error_type_for(500)), mapped),
+        Failure::Input(_) | Failure::Chunk(_) | Failure::Claude(_) | Failure::Agent(_) | Failure::Decode(_) | Failure::Encode(_) => (500, openai_error_type_for(500)),
     };
     tracing::warn!(status,kind=?discriminant(error),"Bedrock stream failed");
     let message = if matches!(error, Failure::Decode(_)) {
@@ -73,6 +70,6 @@ fn failure_event(error: &Failure) -> Vec<u8> {
     } else {
         "Bedrock stream failed"
     };
-    let event = error_payload(status, message);
+    let event = error_body(status, kind, message, true);
     format!("data: {event}\n\n").into_bytes()
 }

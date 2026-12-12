@@ -43,11 +43,8 @@ impl ModelFamilyProbe for Probe<'_> {
     }
 }
 
-pub(super) fn select(
-    model: &str,
-    route: BedrockRoute,
-    catalog: &CatalogCapabilities,
-) -> Result<Tag, DispatchError> {
+#[rustfmt::skip]
+pub(super) fn select( model: &str, route: BedrockRoute, catalog: &CatalogCapabilities, ) -> Result<Tag, DispatchError> {
     let facts = BedrockFacts {
         route: route_fact(route),
         invoke_provider: invoke_provider(model).map(family_fact),
@@ -92,10 +89,8 @@ project!(route_fact, BedrockRoute => Route, Converse, Invoke, ClaudePlatform, Co
 project!(family_fact, Family => Invoke, Cohere, Anthropic, Mistral, Amazon, Meta, Llama,
     Ai21, Nova, DeepseekR1, Qwen3, Qwen2, Twelvelabs, Openai, Stability, Moonshot);
 
-pub(super) fn catalog_entries(
-    runtime: &AnthropicRuntime,
-    plan: &mut BedrockPlanRequest,
-) -> Result<(), OperationError> {
+#[rustfmt::skip]
+pub(super) fn catalog_entries( runtime: &AnthropicRuntime, plan: &mut BedrockPlanRequest, ) -> Result<(), OperationError> {
     let base = get_bedrock_base_model(&plan.model);
     let (_, mantle) = split_region_prefix(&plan.model);
     for model in [&base, &plan.model] {

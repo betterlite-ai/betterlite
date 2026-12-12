@@ -55,11 +55,8 @@ pub(super) struct Identity<'runtime>(
     pub(super) &'runtime AwsSettings,
 );
 impl CredentialSource for Identity<'_> {
-    async fn resolve(
-        &self,
-        _settings: AwsSettings,
-        region: String,
-    ) -> Result<Credentials, CredentialError> {
+    #[rustfmt::skip]
+    async fn resolve( &self, _settings: AwsSettings, region: String, ) -> Result<Credentials, CredentialError> {
         self.0.resolve(self.1.clone(), region).boxed().await
     }
 }
@@ -123,19 +120,14 @@ impl RerankTransport for Buffered {
             body: reply.body,
         })
     }
-    async fn post_with_logging(
-        &self,
-        request: RerankHttpRequest,
-        _logging: &LoggingState,
-    ) -> Result<RerankHttpReply, TransferError> {
+#[rustfmt::skip]
+    async fn post_with_logging( &self, request: RerankHttpRequest, _logging: &LoggingState, ) -> Result<RerankHttpReply, TransferError> {
         self.post(request).await
     }
 }
 #[rustfmt::skip]
-pub(super) async fn prepare<'env>(
-    input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>,
-) -> Result<Signed, OperationError> {
+#[rustfmt::skip]
+pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let sources=runtime.sources; let now=(sources.now)();
@@ -167,10 +159,8 @@ fn failure(error: ConverseCallError) -> OperationError {
     classified(error.status(), error)
 }
 
-pub(super) fn call_settings<'call>(
-    input: &'call Inputs<'_>,
-    shared: &AnthropicRuntime,
-) -> ConverseSettings<'call> {
+#[rustfmt::skip]
+pub(super) fn call_settings<'call>( input: &'call Inputs<'_>, shared: &AnthropicRuntime, ) -> ConverseSettings<'call> {
     ConverseSettings {
         global_drop: input.deployment.global_drop_params,
         messages: ConverseMessageSettings {

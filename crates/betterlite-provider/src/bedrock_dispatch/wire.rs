@@ -42,10 +42,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use url::Url;
 
-pub(super) fn http(
-    signed: AwsSignedRequest,
-    deadline: Duration,
-) -> Result<PreparedChat, OperationError> {
+#[rustfmt::skip]
+pub(super) fn http( signed: AwsSignedRequest, deadline: Duration, ) -> Result<PreparedChat, OperationError> {
     let mut headers = HeaderMap::new();
     for (name, text) in signed.headers {
         let key = HeaderName::try_from(name.as_str()).map_err(rejected)?;
@@ -74,10 +72,8 @@ pub(crate) struct Signed {
     pub(crate) json_mode: Option<bool>,
     pub(crate) plan: Option<Box<CallPlan>>,
 }
-pub(super) async fn request(
-    shared: &AnthropicRuntime,
-    inputs: &Inputs<'_>,
-) -> Result<Signed, OperationError> {
+#[rustfmt::skip]
+pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
     let runtime = inputs.runtime;
     let settings = runtime
         .settings
@@ -93,10 +89,12 @@ pub(super) async fn request(
             Payload::Body(body) => {
                 let mode = body.json_mode;
                 let signed = sign(inputs, settings, region_inputs, body).boxed().await?;
-                // The native Invoke wrapper sends Ai21 to the buffered endpoint and fakes its stream from the URL.
+                // The OpenAI-like surfaces honor the caller's fake_stream option; the native Invoke wrapper fakes an Ai21 stream from the URL.
                 #[rustfmt::skip]
-                let fake = !matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::ClaudePlatform | Tag::Mantle) && inputs.call.stream.0 && signed.url.contains("ai21");
-                (signed, mode, fake)
+                let explicit = inputs.call.stream.0 && inputs.call.fake_stream.0 && matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions);
+                #[rustfmt::skip]
+                let native = !matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::ClaudePlatform | Tag::Mantle) && inputs.call.stream.0 && signed.url.contains("ai21");
+                (signed, mode, explicit || native)
             }
             Payload::Signed(signed) => return Ok(signed),
         }
@@ -110,12 +108,7 @@ pub(super) async fn request(
 }
 
 #[rustfmt::skip]
-async fn sign(
-    inputs: &Inputs<'_>,
-    settings: &AwsSettings,
-    region_inputs: RegionInputs<'_>,
-    payload: Body,
-) -> Result<AwsSignedRequest, OperationError> {
+async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: RegionInputs<'_>, payload: Body, ) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let runtime = inputs.runtime;
     let now = (runtime.sources.now)();

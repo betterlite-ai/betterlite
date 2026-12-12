@@ -14,12 +14,8 @@ use indexmap::IndexSet;
 use std::collections::BTreeMap;
 
 // The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
-pub(super) fn parameters(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    stream: bool,
-    provider: BedrockChat,
-) -> Result<Call, OperationError> {
+#[rustfmt::skip]
+pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
     let mut optional: ParamMap = convert(fields)?;
@@ -43,6 +39,7 @@ pub(super) fn parameters(
         .transpose()?
         .flatten()
         .unwrap_or_default();
+    let fake_stream = matches!(optional.get("fake_stream"), Some(ParamValue::Bool(true)));
     filter(&mut optional, &plan, stream);
     Ok(Call {
         plan,
@@ -52,6 +49,7 @@ pub(super) fn parameters(
         optional,
         metadata: ParamMap::new(),
         stream,
+        fake_stream,
         provider,
     })
 }
@@ -74,12 +72,8 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, stream: bool) {
     }
 }
 
-pub(super) fn configure(
-    shared: &AnthropicRuntime,
-    runtime: &BedrockRuntime,
-    index: usize,
-    input: &mut Call,
-) -> Result<(), OperationError> {
+#[rustfmt::skip]
+pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
     let endpoints = &runtime.endpoints;
     input.plan.settings = BedrockAwsSettings {
@@ -98,10 +92,8 @@ pub(super) fn configure(
     selection::catalog_entries(shared, &mut input.plan)
 }
 
-fn merged_headers(
-    optional: &mut ParamMap,
-    model: &str,
-) -> Result<BTreeMap<String, String>, OperationError> {
+#[rustfmt::skip]
+fn merged_headers( optional: &mut ParamMap, model: &str, ) -> Result<BTreeMap<String, String>, OperationError> {
     if !matches!(
         optional.get("aws_bedrock_runtime_endpoint"),
         None | Some(ParamValue::Null)
@@ -124,11 +116,8 @@ fn merged_headers(
 }
 
 // get_llm_provider's second pass: a converse_like model is re-routed on its stripped name alone.
-pub(super) fn resolve(
-    input: Call,
-    runtime: &BedrockRuntime,
-    catalog: &CatalogCapabilities,
-) -> Result<Completion, OperationError> {
+#[rustfmt::skip]
+pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogCapabilities, ) -> Result<Completion, OperationError> {
     let mut plan = input.plan.clone();
     let mut completion = compose(input, &runtime.globals, catalog).map_err(rejected)?;
     if completion.route == BedrockRoute::ConverseLike {

@@ -16,12 +16,8 @@ use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-async fn validate<'env>(
-    input: &Inputs<'_>,
-    template: &ClaudeInvokeRequest<'_>,
-    env: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>,
-) -> Result<AnthropicHeaders, OperationError> {
+#[rustfmt::skip]
+async fn validate<'env>( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<AnthropicHeaders, OperationError> {
     let platform = &input.runtime.platform;
     let workspace = WorkspaceSources {
         deployment: platform
@@ -49,10 +45,8 @@ async fn validate<'env>(
     .await
     .map_err(|error| classified(error.status_code(), error))
 }
-fn overrides(
-    input: &Inputs<'_>,
-    template: &mut ClaudeInvokeRequest<'_>,
-) -> Result<(), OperationError> {
+#[rustfmt::skip]
+fn overrides( input: &Inputs<'_>, template: &mut ClaudeInvokeRequest<'_>, ) -> Result<(), OperationError> {
     if template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
         return Ok(());
     }
@@ -69,13 +63,8 @@ fn overrides(
     }
     Ok(())
 }
-pub(super) async fn platform<'env>(
-    input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>,
-    headers: &mut BTreeMap<String, String>,
-) -> Result<IndexMap<String, Json>, OperationError> {
+#[rustfmt::skip]
+pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, headers: &mut BTreeMap<String, String>, ) -> Result<IndexMap<String, Json>, OperationError> {
     let mut template = claude(input, shared)?;
     overrides(input, &mut template)?;
     let validated = validate(input, &template, env, catalogs).await?;

@@ -20,6 +20,11 @@ use betterlite_openai::chat_choices::{stream::chunk_parser, wire::StreamReply};
 use betterlite_openai::stream::SseParser;
 use betterlite_prompts::bedrock_tools::name::ToolNameMap;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::stream_chunk_shaping::{
+    ChunkShaper,
+    decision::{is_chunk_non_empty, strip_role_from_delta},
+    records::{ChunkResponseObject, JsonObject, StreamChunk},
+};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream::BoxStream};
 use http::header::CONTENT_TYPE;
 use serde::Serialize;
@@ -173,17 +178,21 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Chunks, OperationError> {
 pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationError> {
     let runtime = inner.shared.bedrock.as_ref().ok_or_else(unavailable)?;
     let clock = runtime.sources.clock;
-    let json_mode = inner
-        .carried
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .json_mode;
-    let response = serde_json::from_slice(body).map_err(rejected)?;
-    let chunks = ChunkStream::Fake(FakeStream {
-        response,
-        json_mode,
-        is_done: false,
-    });
+    let (json_mode, converted) = {
+        let mut carried = inner.carried.lock().unwrap_or_else(PoisonError::into_inner);
+        (carried.json_mode, carried.fake.take())
+    };
+    // The native Invoke wrapper converted the buffered Converse body; the OpenAI-like surfaces stream their answer.
+    let chunks = if let Some(fake) = converted {
+        ChunkStream::Fake(fake)
+    } else {
+        let response = serde_json::from_slice(body).map_err(rejected)?;
+        ChunkStream::Fake(FakeStream {
+            response,
+            json_mode,
+            is_done: false,
+        })
+    };
     let replies = chunks.map(move |item| project(item?, clock));
     Ok(finish(
         replies.boxed(),
@@ -208,37 +217,41 @@ fn project(chunk: InvokeChunk, clock: DecoderClock) -> Result<StreamReply, Failu
 type Replies = BoxStream<'static, Result<StreamReply, Failure>>;
 
 #[rustfmt::skip]
-fn apply_identity(reply: &mut StreamReply, identity: &mut Option<(String, i64)>, sent_first: &mut bool) {
-    let (id, created) = identity.get_or_insert_with(|| (reply.id.clone(), reply.created));
+fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
+    let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
     reply.id.clone_from(id);
-    reply.created = *created;
-    if *sent_first { for choice in &mut reply.choices { choice.delta.role = None; } }
-    if !*sent_first && let Some(choice) = reply.choices.first_mut() { choice.delta.role = Some(String::from("assistant")); *sent_first = true; }
+    reply.created = *shaper.created.get_or_insert(reply.created);
 }
 
 #[rustfmt::skip]
-fn stamp_identity(stop: &mut StreamReply, identity: Option<&(String, i64)>) {
-    if let Some((id, created)) = identity { stop.id.clone_from(id); stop.created = *created; }
+fn stamp_identity(stop: &mut StreamReply, shaper: &ChunkShaper) {
+    if let Some(id) = &shaper.response_id { stop.id.clone_from(id); }
+    if let Some(created) = shaper.created { stop.created = created; }
 }
 
-// A provider may close the stream without a finish reason; the wrapper keeps one id and creation time and gives the first chunk the assistant role.
+// The shared shaper decides what the client sees: a delta the reasoning splitter held back sends nothing, the first
+// visible chunk carries the assistant role, and a provider may close the stream without a finish reason.
 #[rustfmt::skip]
 fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
     relay(
         async_stream::stream! {
-            let mut identity: Option<(String, i64)> = None;
-            let mut sent_first = false;
+            let mut shaper = ChunkShaper::new(model.clone(), Some(String::from("bedrock")), false, JsonObject::new());
             let mut done = false;
             while let Some(result) = replies.next().await {
                 let mut reply = match result { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
                 reply.model.get_or_insert_with(|| model.clone());
-                apply_identity(&mut reply, &mut identity, &mut sent_first);
+                match visible(&mut shaper, &mut reply) {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(error) => { yield Err(error); return; }
+                }
+                apply_identity(&mut reply, &mut shaper);
                 done |= reply.choices.iter().any(|choice| choice.finish_reason.is_some());
                 match encode(&reply) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
             }
             if !done {
                 let mut stop = match projection::stop(model, clock) { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
-                stamp_identity(&mut stop, identity.as_ref());
+                stamp_identity(&mut stop, &shaper);
                 match encode(&stop) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
             }
             yield Ok(DONE.to_vec());
@@ -247,20 +260,30 @@ fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
     )
 }
 
-fn encode<T>(chunk: &T) -> Result<Vec<u8>, Failure>
-where
-    T: Serialize,
-{
+#[rustfmt::skip]
+fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
+    let mut chunk: StreamChunk = serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?).map_err(Failure::Decode)?;
+    let delta = chunk.choices.first().map_or_else(Default::default, |choice| choice.delta.clone());
+    let finishes = reply.choices.iter().any(|choice| choice.finish_reason.is_some());
+    if !finishes && !is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default()) {
+        return Ok(reply.usage.is_some());
+    }
+    strip_role_from_delta(shaper, &mut chunk);
+    let role = chunk.choices.first().and_then(|choice| choice.delta.role.clone());
+    if let Some(choice) = reply.choices.first_mut() { choice.delta.role = role; }
+    Ok(true)
+}
+
+#[rustfmt::skip]
+fn encode<T>(chunk: &T) -> Result<Vec<u8>, Failure> where T: Serialize, {
     let mut bytes = b"data: ".to_vec();
     serde_json::to_writer(&mut bytes, chunk).map_err(Failure::Encode)?;
     bytes.extend_from_slice(b"\n\n");
     Ok(bytes)
 }
 
-fn sse_batch(
-    parser: &mut SseParser,
-    item: Option<Result<Vec<u8>, HttpError>>,
-) -> Result<Vec<Vec<u8>>, InputError> {
+#[rustfmt::skip]
+fn sse_batch( parser: &mut SseParser, item: Option<Result<Vec<u8>, HttpError>>, ) -> Result<Vec<Vec<u8>>, InputError> {
     match item.transpose()? {
         Some(bytes) => parser.push(&bytes).map_err(InputError::Sse),
         None => Ok(parser.finish()),

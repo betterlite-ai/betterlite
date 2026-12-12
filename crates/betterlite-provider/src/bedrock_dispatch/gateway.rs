@@ -11,6 +11,7 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use betterlite_bedrock::agentcore_stream::transport::StreamHead;
 use betterlite_bedrock::converse_call::prepare::CallPlan;
+use betterlite_bedrock::invoke_events::fake::FakeStream;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
@@ -23,18 +24,18 @@ use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
 
 #[derive(Clone)]
+#[rustfmt::skip]
 pub(crate) struct Prepared {
-    pub(crate) completion: Completion,
-    pub(crate) chat: ChatOperation,
-    pub(crate) shared: Arc<AnthropicRuntime>,
-    pub(crate) index: usize,
+    pub(crate) completion: Completion, pub(crate) chat: ChatOperation, pub(crate) shared: Arc<AnthropicRuntime>, pub(crate) index: usize,
     // The signed plan and mapped JSON mode reach decode, which runs after execute returned.
     pub(crate) carried: Arc<Mutex<Carried>>,
 }
 #[derive(Default)]
+#[rustfmt::skip]
 pub(crate) struct Carried {
-    pub(crate) plan: Option<Box<CallPlan>>,
-    pub(crate) json_mode: Option<bool>,
+    pub(crate) plan: Option<Box<CallPlan>>, pub(crate) json_mode: Option<bool>,
+    // The simulated Invoke stream converts the buffered body before decode runs.
+    pub(crate) fake: Option<FakeStream>,
 }
 impl fmt::Debug for Prepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -76,10 +77,9 @@ pub(super) fn classified<E>(status: Option<u16>, error: E) -> OperationError whe
 
 #[derive(thiserror::Error)]
 #[error("Bedrock service failure ({status})")]
+#[rustfmt::skip]
 pub struct ServiceFailure {
-    pub(super) status: u16,
-    #[source]
-    pub(super) cause: Error,
+    pub(super) status: u16, #[source] pub(super) cause: Error,
 }
 impl fmt::Debug for ServiceFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,8 +91,8 @@ impl fmt::Debug for ServiceFailure {
 impl ServiceFailure {
     #[must_use]
     pub fn response(&self) -> UpstreamResponse {
-        let status = self.status;
-        let payload = error_payload(status, &self.to_string());
+        let (status, _kind) = mapped(self.status);
+        let payload = error_payload(self.status, &self.to_string(), false);
         UpstreamResponse {
             status,
             headers: HeaderMap::new(),
@@ -134,12 +134,8 @@ fn unsupported() -> OperationError {
 }
 impl Adapter for BedrockChat {
     const NAME: &'static str = "bedrock";
-    fn prepare(
-        &self,
-        operation: &OperationRequest,
-        deployment: &Deployment,
-        catalog: &CatalogCapabilities,
-    ) -> Result<PreparedRequest, OperationError> {
+#[rustfmt::skip]
+    fn prepare( &self, operation: &OperationRequest, deployment: &Deployment, catalog: &CatalogCapabilities, ) -> Result<PreparedRequest, OperationError> {
         let (chat, stream) = match operation.kind() {
             RequestKind::Chat(chat) => (chat, false),
             RequestKind::Stream(chat) => (chat, true),
@@ -168,12 +164,8 @@ impl Adapter for BedrockChat {
         ))))
     }
 
-    async fn execute(
-        &self,
-        client: &ProxiedClient,
-        prepared: &PreparedRequest,
-        deployment: &Deployment,
-    ) -> Result<Upstream, OperationError> {
+#[rustfmt::skip]
+    async fn execute( &self, client: &ProxiedClient, prepared: &PreparedRequest, deployment: &Deployment, ) -> Result<Upstream, OperationError> {
         if *self == Self::Nova {
             return OpenAi.execute(client, prepared, deployment).await;
         }
@@ -195,27 +187,41 @@ impl Adapter for BedrockChat {
         let request = wire::http(signed.request, deployment.timeout)?;
         let streaming = inputs.call.stream.0 && !signed.fake;
         let mut upstream = request.send(client, streaming).await?;
-        let state = Carried {
+        let mut state = Carried {
             plan: signed.plan,
             json_mode: signed.json_mode,
+            fake: None,
         };
         if let Upstream::Buffered(raw) = &mut upstream
             && raw.status < 400
         {
-            let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
-            raw.body = reply::decode(&inputs, shared, raw, data, &state)
-                .boxed()
-                .await?;
+            // The native Invoke wrapper fakes an Ai21 stream by converting the buffered Converse answer.
+            if signed.fake
+                && !matches!(
+                    inputs.call.tag,
+                    Tag::Converse | Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::Mantle
+                )
+            {
+                state.fake = Some(reply::fake_stream(
+                    &inputs,
+                    shared,
+                    &request.http.body,
+                    raw,
+                    state.json_mode,
+                )?);
+            } else {
+                let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
+                raw.body = reply::decode(&inputs, shared, raw, data, &state)
+                    .boxed()
+                    .await?;
+            }
         }
         *inner.carried.lock().unwrap_or_else(PoisonError::into_inner) = state;
         Ok(upstream)
     }
 
-    fn decode(
-        &self,
-        prepared: &PreparedRequest,
-        upstream: Upstream,
-    ) -> Result<OperationResult, OperationError> {
+#[rustfmt::skip]
+    fn decode( &self, prepared: &PreparedRequest, upstream: Upstream, ) -> Result<OperationResult, OperationError> {
         if *self == Self::Nova {
             return OpenAi.decode(prepared, upstream);
         }
@@ -248,26 +254,39 @@ impl Adapter for BedrockChat {
 }
 
 #[derive(serde::Serialize)]
+#[rustfmt::skip]
 struct Envelope<'message> {
     error: ErrorBody<'message>,
 }
-
 #[derive(serde::Serialize)]
+#[rustfmt::skip]
 struct ErrorBody<'message> {
-    message: &'message str,
-    #[serde(rename = "type")]
-    kind: &'static str,
-    param: (),
+    message: &'message str, #[serde(rename = "type")] kind: &'static str, param: (),
     code: String,
+    // Marks the gateway's own failure, whose message is safe to relay; a raw provider event never carries this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] trusted: bool,
+}
+
+// LiteLLM's _map_bedrock_exception: a runtime 500 answers 503, a 422 answers 400, and 429 is the throttling error.
+#[rustfmt::skip]
+pub fn mapped(status: u16) -> (u16, &'static str) {
+    match status {
+        422 => (400, "invalid_request_error"),
+        429 => (429, "throttling_error"),
+        500 => (503, "internal_server_error"),
+        _ => (status, openai_error_type_for(status)),
+    }
 }
 
 // ProxyException.code is str(status): buffered and SSE errors both carry the status as text.
-pub(super) fn error_payload(status: u16, message: &str) -> String {
-    let error = ErrorBody {
-        message,
-        kind: openai_error_type_for(status),
-        param: (),
-        code: status.to_string(),
-    };
+#[rustfmt::skip]
+pub(super) fn error_body(status: u16, kind: &'static str, message: &str, trusted: bool) -> String {
+    let error = ErrorBody { message, kind, param: (), code: status.to_string(), trusted };
     serde_json::to_string(&Envelope { error }).unwrap_or_default()
+}
+
+// A provider status reaches the client through _map_bedrock_exception; an internal failure keeps its own 500.
+pub(super) fn error_payload(status: u16, message: &str, trusted: bool) -> String {
+    let (status, kind) = mapped(status);
+    error_body(status, kind, message, trusted)
 }

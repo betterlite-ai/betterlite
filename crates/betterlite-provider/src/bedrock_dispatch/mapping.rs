@@ -65,9 +65,6 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
             });
         }
     };
-    if let Some(extra) = &mut extra_body {
-        extra.retain(|name, _| !listed.dropped_fields.contains(name));
-    }
     let (requested, existing): (ParamMap, ParamMap) = options
         .into_iter()
         .partition(|(name, _)| names.contains(&name.as_str()));
@@ -80,12 +77,8 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     })
 }
 
-pub(super) async fn parameters<'env>(
-    input: &'env Inputs<'_>,
-    shared: &'env AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &'env CatalogSources<'env>,
-) -> Result<Completion, OperationError> {
+#[rustfmt::skip]
+pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Completion, OperationError> {
     // The direct Mantle route is OpenAI-like (max_completion_tokens becomes max_tokens); both configs inherit the GPT list, which carries no reasoning_effort.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let config = MantleChatConfig::new(None).openai;
@@ -125,16 +118,20 @@ pub(super) async fn parameters<'env>(
     finish(input.call, mapped, extra_body, &policy)
 }
 
-fn finish(
-    call: &Completion,
-    mut mapped: ParamMap,
-    extra_body: Option<ParamMap>,
-    policy: &ParameterPolicy,
-) -> Result<Completion, OperationError> {
+#[rustfmt::skip]
+fn finish( call: &Completion, mut mapped: ParamMap, extra_body: Option<ParamMap>, policy: &ParameterPolicy, ) -> Result<Completion, OperationError> {
     if let Some(extra) = extra_body {
         mapped.insert("extra_body".to_owned(), ParamValue::Mapping(extra));
     }
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
+    // The native Chat Completions surface always carries the effective stream flag; a simulated stream drops it.
+    if call.tag == Tag::RuntimeChatCompletions {
+        if call.fake_stream.0 && call.stream.0 {
+            mapped.shift_remove("stream");
+        } else {
+            mapped.insert("stream".to_owned(), ParamValue::Bool(call.stream.0));
+        }
+    }
     let mut result = call.clone();
     if result.tag != Tag::Converse {
         result.json_mode = mapped
@@ -226,13 +223,8 @@ pub(super) fn family_names(tag: Tag) -> &'static [&'static str] {
     CHAT_STANDARD_PARAMETER_NAMES
 }
 
-pub(super) fn map_family(
-    tag: Tag,
-    model: &str,
-    requested: ParamMap,
-    mut existing: ParamMap,
-    drop: DropParams,
-) -> Result<ParamMap, OperationError> {
+#[rustfmt::skip]
+pub(super) fn map_family( tag: Tag, model: &str, requested: ParamMap, mut existing: ParamMap, drop: DropParams, ) -> Result<ParamMap, OperationError> {
     if let Some(family) = family(tag) {
         let request = classic::MappingRequest {
             family,

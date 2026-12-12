@@ -83,6 +83,8 @@ pub struct Call {
     pub optional: ParamMap,
     pub metadata: ParamMap,
     pub stream: bool,
+    // The caller's own fake_stream option; only the OpenAI-like surfaces honor it.
+    pub fake_stream: bool,
 }
 #[derive(Default)]
 pub struct Globals {
@@ -117,6 +119,7 @@ pub struct Completion {
     pub json_mode: Option<bool>,
     pub extra_body: Option<ParamMap>,
     pub stream: CompletionFlag,
+    pub fake_stream: CompletionFlag,
     pub target: Option<BedrockPrepared>,
     pub price_map: ParamMap,
 }
@@ -173,6 +176,7 @@ pub fn compose(
         json_mode: None,
         extra_body: None,
         stream: CompletionFlag(input.stream),
+        fake_stream: CompletionFlag(input.fake_stream),
     })
 }
 

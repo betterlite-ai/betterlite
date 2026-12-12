@@ -14,11 +14,8 @@ use betterlite_bedrock::{
 use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_prompts::arguments::json::{Json, Object};
 
-pub(super) fn prepare(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    call: &Completion,
-) -> Result<PreparedRequest, OperationError> {
+#[rustfmt::skip]
+pub(super) fn prepare( chat: &ChatOperation, deployment: &Deployment, call: &Completion, ) -> Result<PreparedRequest, OperationError> {
     let mut options = call.optional.clone();
     let custom = options.shift_remove("custom_endpoint") == Some(ParamValue::Bool(true));
     let (url, headers) = validate_environment(
@@ -47,12 +44,8 @@ pub(super) fn prepare(
     })
 }
 
-fn nova_body(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    url: &str,
-    mut options: ParamMap,
-) -> Result<Object, OperationError> {
+#[rustfmt::skip]
+fn nova_body( chat: &ChatOperation, deployment: &Deployment, url: &str, mut options: ParamMap, ) -> Result<Object, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _) = parameter_policy(&fields, deployment)?;
     let names = &direct::SUPPORTED_OPENAI_PARAMS;
@@ -65,9 +58,6 @@ fn nova_body(
                 "base_model" | "max_retries" | "model_id" | "fake_stream" | "json_mode"
             )
     });
-    if let Some(ParamValue::Mapping(extra)) = options.get_mut("extra_body") {
-        extra.retain(|name, _| !listed.dropped_fields.contains(name));
-    }
     let (requested, existing) = options
         .into_iter()
         .partition(|(name, _)| names.contains(&name.as_str()));

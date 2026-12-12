@@ -14,10 +14,8 @@ pub struct Frozen {
 }
 
 // The native binding owns the client. Never deserialize a client from an HTTP request.
-pub fn extract<F>(client: &mut Option<F>, settings: &mut AwsSettings) -> Result<(), ExtractionError>
-where
-    F: FnOnce() -> Result<Frozen, ExtractionError>,
-{
+#[rustfmt::skip]
+pub fn extract<F>(client: &mut Option<F>, settings: &mut AwsSettings) -> Result<(), ExtractionError> where F: FnOnce() -> Result<Frozen, ExtractionError>, {
     let Some(freeze) = client.take() else {
         return Ok(());
     };

@@ -58,11 +58,8 @@ fn guardrail(call: &mut Completion) -> Result<Params, OperationError> {
 }
 
 // Dedicated Converse handles metadata in its request body.
-pub(super) fn validate(
-    call: &mut Completion,
-    runtime: &BedrockRuntime,
-    index: usize,
-) -> Result<(), OperationError> {
+#[rustfmt::skip]
+pub(super) fn validate( call: &mut Completion, runtime: &BedrockRuntime, index: usize, ) -> Result<(), OperationError> {
     let policy = runtime.policy.as_ref();
     let fields = metadata(&call.metadata);
     let headers = convert(&call.headers)?;
@@ -97,11 +94,8 @@ pub(super) fn validate(
 }
 
 // AgentCore declares no supported OpenAI parameters.
-pub(super) fn agentcore(
-    call: &mut Completion,
-    chat: &ChatOperation,
-    deployment: &Deployment,
-) -> Result<(), OperationError> {
+#[rustfmt::skip]
+pub(super) fn agentcore( call: &mut Completion, chat: &ChatOperation, deployment: &Deployment, ) -> Result<(), OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _) = parameter_policy(&fields, deployment)?;
     let listed = listed_parameters(&fields, &[], &call.model, deployment)?;
@@ -111,14 +105,12 @@ pub(super) fn agentcore(
         call.optional.shift_remove(name);
     }
     drop_nested_paths(&mut call.optional, &policy.additional_drop_params)?;
-    // The HTTP composition merges extra_body over the transformed AgentCore payload before signing.
-    let mut extra: Option<ParamMap> = match call.optional.shift_remove("extra_body") {
+    // The HTTP composition merges extra_body over the transformed AgentCore payload before signing. A top-level drop
+    // name never reaches inside extra_body: only an explicit nested path does.
+    let extra: Option<ParamMap> = match call.optional.shift_remove("extra_body") {
         None => None,
         Some(value) => Some(convert(value)?),
     };
-    if let Some(retained) = &mut extra {
-        retained.retain(|name, _| !listed.dropped_fields.contains(name));
-    }
     call.extra_body = extra;
     Ok(())
 }

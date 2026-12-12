@@ -12,6 +12,9 @@ use betterlite_anthropic::response::{self, ResponseRequest, wire::ResponseEnvelo
 use betterlite_bedrock::{
     agentcore_response::transform::{RawResponse, transform_agentcore_response},
     agentcore_stream::adapter::header_pairs,
+    bedrock_http_stream::fake::{self, FakeCall},
+    converse_response::request::RawReply,
+    invoke_events::fake::FakeStream,
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
     qwen_deepseek::{
         QwenProjection,
@@ -32,6 +35,7 @@ use betterlite_openai::{
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use std::str;
 use std::time::UNIX_EPOCH;
 
 type Fields = IndexMap<String, Json>;
@@ -64,6 +68,22 @@ pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
         fields.insert("model".to_owned(),Json::Text(alias.clone()));
     }
     serde_json::to_vec(&fields).map_err(malformed)
+}
+
+// The native Invoke wrapper fakes an Ai21 stream by running the Converse transform on the buffered answer.
+#[rustfmt::skip]
+pub(super) fn fake_stream(input:&Inputs<'_>,shared:&AnthropicRuntime,data:&[u8],raw:&UpstreamResponse,json_mode:Option<bool>)->Result<FakeStream,OperationError>{
+    let sources=input.runtime.sources;
+    let clock=sources.clock;
+    let id=format!("chatcmpl-{}",(clock.next_id)());
+    let now=(sources.now)();
+    let model=&input.call.model;
+    let (mut state,env)=logging::state(&logging::TracingSink,&shared.redactor,model,&id,DateTime::<Utc>::from(now).fixed_offset()).map_err(malformed)?;
+    let mut log=LogContext{state:&mut state,env:&env};
+    let headers=header_pairs(&raw.headers);
+    let messages=convert(&input.chat.request.messages)?;
+    let call=FakeCall{model,messages:&messages,data:str::from_utf8(data).map_err(malformed)?,json_mode,now};
+    fake::buffered(&call,&RawReply{headers:&headers,body:&raw.body},&mut log,&sources).map_err(malformed)
 }
 
 #[rustfmt::skip]

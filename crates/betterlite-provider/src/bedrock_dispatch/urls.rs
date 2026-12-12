@@ -18,12 +18,8 @@ use betterlite_bedrock::openai_invoke::{
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 
-pub(super) fn destination(
-    call: &Completion,
-    runtime: &BedrockRuntime,
-    regions: RegionInputs<'_>,
-    optional_params: &Params,
-) -> Result<String, OperationError> {
+#[rustfmt::skip]
+pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, optional_params: &Params, ) -> Result<String, OperationError> {
     let api_base = call.api_base.as_deref();
     let model = &call.model;
     let stream = call.stream.0;
@@ -52,12 +48,8 @@ pub(super) fn destination(
     Ok(target.endpoint_url)
 }
 
-fn special_url(
-    call: &Completion,
-    runtime: &BedrockRuntime,
-    regions: RegionInputs<'_>,
-    options: &Params,
-) -> Result<String, OperationError> {
+#[rustfmt::skip]
+fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, options: &Params, ) -> Result<String, OperationError> {
     let api_base = call.api_base.as_deref();
     if call.tag == Tag::ClaudePlatform {
         let request = UrlInputs {

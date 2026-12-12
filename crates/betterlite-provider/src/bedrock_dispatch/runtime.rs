@@ -125,10 +125,8 @@ pub fn user_urls(config: &Config) -> UserUrlFetcher<SystemResolver> {
     }
 }
 
-pub(super) fn regions<'aws>(
-    runtime: &'aws BedrockRuntime,
-    settings: &'aws AwsSettings,
-) -> RegionInputs<'aws> {
+#[rustfmt::skip]
+pub(super) fn regions<'aws>( runtime: &'aws BedrockRuntime, settings: &'aws AwsSettings, ) -> RegionInputs<'aws> {
     let endpoints = &runtime.endpoints;
     RegionInputs {
         environment_region_name: settings
@@ -152,10 +150,8 @@ pub(super) fn mantle_globals(runtime: &BedrockRuntime, regions: RegionInputs<'_>
     }
 }
 
-pub(super) fn signing_options(
-    call: &Completion,
-    settings: &AwsSettings,
-) -> Result<Params, OperationError> {
+#[rustfmt::skip]
+pub(super) fn signing_options( call: &Completion, settings: &AwsSettings, ) -> Result<Params, OperationError> {
     let mut options = Params::new();
     if let Some(region) = &settings.region_name {
         options.insert(
