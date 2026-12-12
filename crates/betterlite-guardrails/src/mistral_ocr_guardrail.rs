@@ -113,3 +113,8 @@ impl BaseTranslation for OcrHandler {
         Ok(response)
     }
 }
+
+use betterlite_core::xai_mistral::native::OcrTranslations;
+impl OcrTranslations for OcrHandler {
+    const HANDLERS: [(CallType, Self); 2] = TRANSLATIONS;
+}

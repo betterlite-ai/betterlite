@@ -7,6 +7,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::EmbeddingRequest;
 use http::HeaderMap;
+use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn listed(model: &str) -> Deployment {

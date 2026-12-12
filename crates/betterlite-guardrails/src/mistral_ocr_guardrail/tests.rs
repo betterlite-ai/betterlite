@@ -130,3 +130,50 @@ async fn skips_blank_pages_and_user() {
     );
     assert!(data.is_empty());
 }
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
+use betterlite_core::xai_mistral::NativeError;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use std::collections::BTreeMap;
+
+#[tokio::test]
+async fn dispatch_selects_both_ocr_translations() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: documents\n    litellm_params: {model: mistral/ocr}\n")
+    .unwrap();
+    let target = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    let id = target.model_id.clone();
+    let mut other = target.clone();
+    other.litellm_model = "xai/up".to_owned();
+    other.model_id = "other".to_owned();
+    let dispatch = Dispatch::new(
+        vec![target, other],
+        Arc::new(NoRules),
+        Arc::new(TracingCallLog),
+    );
+    for kind in [CallType::Ocr, CallType::Aocr] {
+        let handler = dispatch.ocr::<OcrHandler>(&id, kind).unwrap();
+        let mut data: Data =
+            serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
+        handler
+            .process_input_messages(&mut data, &hook(), Some(&mut GuardrailLogTarget::default()))
+            .await
+            .unwrap();
+        assert!(data.contains_key("seen"));
+        assert!(matches!(
+            dispatch.ocr::<OcrHandler>("other", kind),
+            Err(NativeError::Unsupported)
+        ));
+    }
+    assert!(matches!(
+        dispatch.ocr::<OcrHandler>(&id, CallType::Completion),
+        Err(NativeError::Unsupported)
+    ));
+}

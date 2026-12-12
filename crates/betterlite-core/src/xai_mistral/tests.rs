@@ -884,3 +884,59 @@ async fn oauth_selects_cached_tokens_only_without_a_key() {
         );
     }
 }
+
+use betterlite_config::tls::Verification;
+use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_openai::realtime::connect::RealtimeConnectSettings;
+use betterlite_openai::realtime::logging::{RealtimeLogRecord, RealtimeLogger};
+
+struct RealtimeLog;
+impl RealtimeLogger for RealtimeLog {
+    fn pre_call(&mut self, record: RealtimeLogRecord<'_>) -> Result<(), PrePostError> {
+        assert_eq!(
+            record.headers.get("Authorization").unwrap(),
+            "Bearer configured-key"
+        );
+        assert_eq!(
+            record.query_params.get("model").unwrap().as_deref(),
+            Some("up")
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn realtime_uses_the_deployment_and_patches_sessions() {
+    let settings = RealtimeConnectSettings {
+        api_base: None,
+        api_key: None,
+        model: "alias",
+        query_params: None,
+        beta_realtime: true,
+        ssl_verification: &Verification::Enabled,
+        max_message_size_bytes: 1024,
+    };
+    let dispatch = gateway("xai");
+    let plan = dispatch
+        .xai_connection("id", &settings, &mut RealtimeLog)
+        .unwrap();
+    assert!(!plan.headers.contains_key("OpenAI-Beta"));
+    assert!(plan.url.contains("127.0.0.1:9"));
+    assert_eq!(plan.max_message_size_bytes, 1024);
+    let session = serde_json::from_str(r#"{"turn_detection":{"type":"server_vad"}}"#).unwrap();
+    let patched = dispatch.xai_session("id", session).unwrap();
+    assert!(
+        serde_json::to_string(&patched)
+            .unwrap()
+            .contains(r#""create_response":true"#)
+    );
+    let mistral = gateway("mistral");
+    assert!(matches!(
+        mistral.xai_session("id", Json::Null),
+        Err(NativeError::Unsupported)
+    ));
+    assert!(matches!(
+        mistral.xai_connection("id", &settings, &mut RealtimeLog),
+        Err(NativeError::Unsupported)
+    ));
+}
