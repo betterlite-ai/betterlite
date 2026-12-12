@@ -1,12 +1,16 @@
 mod tests;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::resolve::resolve_string;
 use crate::sections::Section;
 use crate::sections::settings::SettingsStore;
 use crate::types::Config;
 use serde::Deserialize;
 
 const COMPLETE_URI: &str = "allow_cli_sso_verification_uri_complete";
+const COMPLETE_URI_PATH: &str = "general_settings.allow_cli_sso_verification_uri_complete";
+const FORWARDED_FOR: &str = "use_x_forwarded_for";
+const FORWARDED_FOR_PATH: &str = "general_settings.use_x_forwarded_for";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -17,8 +21,15 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct General {
     #[serde(rename = "allow_cli_sso_verification_uri_complete")]
-    complete_uri: Option<bool>,
-    use_x_forwarded_for: Option<bool>,
+    complete_uri: Option<RawFlag>,
+    use_x_forwarded_for: Option<RawFlag>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawFlag {
+    Boolean(bool),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,15 +41,34 @@ pub struct Settings {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, _lookup: &L) -> Result<Self::Settings, ConfigError>
+    fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
         let general = self.general_settings;
         Ok(Settings {
-            complete_uri: general.complete_uri.unwrap_or_default(),
-            use_x_forwarded_for: general.use_x_forwarded_for.unwrap_or_default(),
+            complete_uri: configured_flag(general.complete_uri, COMPLETE_URI_PATH, lookup)?,
+            use_x_forwarded_for: configured_flag(
+                general.use_x_forwarded_for,
+                FORWARDED_FOR_PATH,
+                lookup,
+            )?,
         })
+    }
+}
+
+fn configured_flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match value {
+        None => Ok(false),
+        Some(RawFlag::Boolean(flag)) => Ok(flag),
+        Some(RawFlag::Text(text)) => {
+            let name = text.strip_prefix("os.environ/").unwrap_or(path).to_owned();
+            let resolved = resolve_string(text, path, lookup)?;
+            Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
+        }
     }
 }
 
@@ -47,7 +77,7 @@ impl Settings {
         let mut settings = config.sections.cli_login_flow;
         for (key, flag) in [
             (COMPLETE_URI, &mut settings.complete_uri),
-            ("use_x_forwarded_for", &mut settings.use_x_forwarded_for),
+            (FORWARDED_FOR, &mut settings.use_x_forwarded_for),
         ] {
             if config.document.general_settings.contains_key(key) {
                 continue;

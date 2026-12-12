@@ -34,6 +34,19 @@ fn loads_flow_settings(#[case] general: &str, #[case] enabled: bool) {
     assert_eq!(settings.use_x_forwarded_for, enabled);
 }
 
+#[rstest]
+#[case::enabled("true", true)]
+#[case::empty_counts_as_unset("", false)]
+fn loads_flow_settings_from_environment(#[case] value: &str, #[case] enabled: bool) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("CLI_PREFILL".to_owned(), value.to_owned())]),
+    }
+    .load("general_settings: {allow_cli_sso_verification_uri_complete: os.environ/CLI_PREFILL}")
+    .unwrap();
+    assert_eq!(config.sections.cli_login_flow.complete_uri, enabled);
+    assert!(!config.sections.cli_login_flow.use_x_forwarded_for);
+}
+
 #[test]
 fn loads_flow_settings_yaml_wins() {
     let mut store = SettingsStore::from(Section::GeneralSettings);
