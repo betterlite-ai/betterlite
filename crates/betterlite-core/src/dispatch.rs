@@ -30,7 +30,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use betterlite_context::call_context::CallContext;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 
 use crate::operation::call_types;
 use crate::operation::{CallResult, Entry, Operation};
@@ -160,10 +160,22 @@ impl Dispatch {
         call_id: &str,
         context: &CallContext<'_, Metadata, Client>,
     ) -> Result<ChatDeployment, DispatchError> {
-        let deployment = self.deployment(model_id)?;
+        let mut bounded = self.deployment(model_id)?.clone();
+        // from_chat consumes the adapter prefix. This shared adapter also needs the
+        // provider-qualified name, even for custom upstream names such as org/model.
+        if let Provider::Unsupported { model } = &mut bounded.provider
+            && let Some((slug, _)) = model.split_once('/')
+            && matches!(
+                slug,
+                "xai" | "mistral" | "codestral" | "text-completion-codestral"
+            )
+        {
+            let adapter = slug.strip_prefix("text-completion-").unwrap_or(slug);
+            *model = format!("{adapter}/{model}");
+        }
         let state = context.view().state;
         let Some(deadline) = state.deadline else {
-            return Ok(deployment.clone());
+            return Ok(bounded);
         };
         let remaining = deadline
             .duration_since(state.billing_time)
@@ -175,7 +187,6 @@ impl Dispatch {
                 call_id: call_id.to_owned(),
             });
         }
-        let mut bounded = deployment.clone();
         bounded.timeout = bounded.timeout.min(remaining);
         Ok(bounded)
     }

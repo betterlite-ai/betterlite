@@ -1,0 +1,149 @@
+use super::{
+    ChatOperation, Deployment, Object, OperationError, PreparedChat, ProxiedClient, Upstream,
+    chat_request_fields, convert, failed, success, unavailable,
+};
+use crate::api::rerank_operations::logging::logging_state;
+use async_trait::async_trait;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_chat_dispatch::{
+    error::DispatchError,
+    handler::completion,
+    input::{BridgeCall, StreamStamps},
+    port::{
+        Answer, BridgeOutput, BridgeResponse, ResponsePayload, ResponsesCall, ResponsesExecution,
+    },
+};
+use betterlite_core::api::response_chat_result::records::ModelResponse;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
+use betterlite_openai::xai_responses;
+use chrono::Utc;
+use indexmap::IndexMap;
+use std::sync::OnceLock;
+use uuid::Uuid;
+
+pub(super) fn kwargs(
+    chat: &ChatOperation,
+    model: &str,
+    stream: bool,
+) -> Result<Vec<u8>, OperationError> {
+    let fields = chat_request_fields(&chat.request)?;
+    let mut args = IndexMap::from([
+        ("model", Json::Text(model.to_owned())),
+        ("custom_llm_provider", Json::Text("xai".to_owned())),
+        ("messages", convert(fields.messages)?),
+        ("optional_params", convert(fields.params)?),
+        ("stream", Json::Bool(stream)),
+        ("acompletion", Json::Bool(true)),
+    ]);
+    for field in ["litellm_params", "headers", "model_response", "logging_obj"] {
+        args.insert(field, Json::Object(IndexMap::new()));
+    }
+    serde_json::to_vec(&args).map_err(failed)
+}
+
+struct Search<'call> {
+    client: &'call ProxiedClient,
+    chat: &'call PreparedChat,
+    response: OnceLock<UpstreamResponse>,
+}
+
+#[async_trait]
+impl ResponsesExecution<ProxiedClient> for Search<'_> {
+    type Error = OperationError;
+    async fn aresponses(
+        &self,
+        call: ResponsesCall<'_, ProxiedClient>,
+    ) -> Result<Answer, OperationError> {
+        let mut outgoing = self.chat.clone();
+        let mut body: Object = convert(call.params)?;
+        let model = call.params.model.trim_start_matches("xai/");
+        body.insert("model".to_owned(), convert(model)?);
+        xai_responses::map_openai_params(&mut body);
+        outgoing.http.body = serde_json::to_vec(&body).map_err(failed)?;
+        let Upstream::Buffered(raw) = outgoing
+            .send(call.client.unwrap_or(self.client), false)
+            .await?
+        else {
+            return Err(unavailable());
+        };
+        let mut response = success(raw)?;
+        let mut reply = serde_json::from_slice(&response.body).map_err(failed)?;
+        xai_responses::restate_response_usage(&mut reply);
+        response.body.clear();
+        self.response.set(response).map_err(|_| unavailable())?;
+        Ok(Answer::Response(Box::new(BridgeResponse {
+            payload: ResponsePayload::Typed(Box::new(reply)),
+            existing_hidden: Object::new(),
+            stream_hidden: Object::new(),
+        })))
+    }
+
+    async fn responses(
+        &self,
+        call: ResponsesCall<'_, ProxiedClient>,
+    ) -> Result<Answer, OperationError> {
+        if call.client.is_none() {
+            return Err(unavailable());
+        }
+        self.aresponses(call).await
+    }
+}
+
+pub(super) async fn execute(
+    chat: &PreparedChat,
+    client: &ProxiedClient,
+    deployment: &Deployment,
+    model: &str,
+) -> Result<Upstream, OperationError> {
+    let search = Search {
+        chat,
+        client,
+        response: OnceLock::new(),
+    };
+    let runtime = deployment.anthropic.as_deref().ok_or_else(unavailable)?;
+    let args = serde_json::from_slice(&chat.http.body).map_err(failed)?;
+    let id = Uuid::new_v4().to_string();
+    let logging =
+        logging_state(&runtime.redactor, "acompletion", model, &id, &args).map_err(failed)?;
+    let model_response = ModelResponse {
+        id,
+        created: Utc::now().timestamp(),
+        model: Some(model.to_owned()),
+        object: "chat.completion".to_owned(),
+        system_fingerprint: None,
+        choices: Vec::new(),
+        usage: None,
+        extra: Object::new(),
+        hidden_params: Object::new(),
+    };
+    let call = BridgeCall {
+        kwargs: &args,
+        model_response,
+        logging,
+        client: Some(client),
+        limits: ApiLimits::default(),
+        reasoning_auto_summary: false,
+        post_stream: None,
+        stamps: StreamStamps::default(),
+    };
+    deliver(search, call).await
+}
+
+async fn deliver(
+    search: Search<'_>,
+    call: BridgeCall<'_, ProxiedClient>,
+) -> Result<Upstream, OperationError> {
+    let output = completion(&search, call)
+        .await
+        .map_err(|error| match error {
+            DispatchError::Provider(original) => original,
+            other => failed(other),
+        })?;
+    let BridgeOutput::Response(reply) = output else {
+        return Err(unavailable());
+    };
+    let mut upstream = search.response.into_inner().ok_or_else(unavailable)?;
+    upstream.body = serde_json::to_vec(&reply).map_err(failed)?;
+    Ok(Upstream::Buffered(upstream))
+}

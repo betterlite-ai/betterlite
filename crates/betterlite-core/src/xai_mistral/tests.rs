@@ -62,3 +62,34 @@ fn encoding_only_including_null() {
         r#"{"encoding_format":null}"#
     );
 }
+
+use crate::dispatch::tests::support::{RecordingLog, Trace, context, deployment};
+use crate::dispatch::{Dispatch, NoRules};
+use betterlite_openai::chat::deployment::Provider;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+#[test]
+fn shared_adapter_keeps_the_qualified_model() {
+    for slug in ["mistral", "codestral", "xai", "text-completion-codestral"] {
+        let mut target = deployment("id", Duration::from_secs(8));
+        target.litellm_model = format!("{slug}/org/m");
+        target.provider = Provider::Unsupported {
+            model: target.litellm_model.clone(),
+        };
+        let dispatch = Dispatch::new(
+            vec![target],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(Trace::default())),
+        );
+        let call = dispatch
+            .bounded_deployment("id", "call", &context(None, UNIX_EPOCH))
+            .unwrap();
+        let Provider::Unsupported { model } = call.provider else {
+            panic!("expected a custom deployment")
+        };
+        let prefix = slug.strip_prefix("text-completion-").unwrap_or(slug);
+        assert_eq!(model, format!("{prefix}/{slug}/org/m"));
+        assert_eq!(call.litellm_model, format!("{slug}/org/m"));
+    }
+}
