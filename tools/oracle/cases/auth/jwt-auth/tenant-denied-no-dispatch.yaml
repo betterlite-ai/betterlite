@@ -1,0 +1,43 @@
+# The JWT carries an email outside the enforced domain: LiteLLM and betterlite answer the same 403
+# auth_error before the request can reach a tenant or a provider, so no completion is scripted.
+name: auth-jwt-auth-tenant-denied-no-dispatch
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      user_email_jwt_field: email
+      user_allowed_email_domain: denied.test
+  model_list:
+    - model_name: jwt-tenant-model
+      litellm_params:
+        model: openai/jwt-tenant-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env:
+  JWT_AUDIENCE: "litellm-proxy"
+  JWT_PUBLIC_KEY_URL: "{{upstream}}/jwks"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6Im9yYWNsZS1lbWFpbC1rZXkiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6InVzZXJAZWxzZXdoZXJlLnRlc3QiLCJhdWQiOiJsaXRlbGxtLXByb3h5IiwiZXhwIjo0MTAyNDQ0ODAwLCJpYXQiOjE2MDAwMDAwMDAsIm5iZiI6MTYwMDAwMDAwMH0.y42acocpa47RrpvieSamdc1C_iRs4pVCA7Rl5VchBbJwT92TT4HzhHNmYHq-R-6yVfEwprsEMOM3gFjckykM41N3gZLdrI3-qQO_gIvAkRlaW6rNJyWktAhkNPmPNbegRWUbeY1whkZX6FD8nJOS0tsPpW_P_6V-WdQunv5QHOjMLzjGvAh4bO1yNaKvohapIr5o1GmcaGm_r0rj1Pl6cu0Hc-HsTB3ucQqADGgnULjmdlL6xU22legG8WHF5yu5Fzuh-KzXO7RyJDcIaYev52t3k92nQWwAbN-zwl7CAfl3UL-LplVsAmvsa1QVNsALTwACdGfBHs89COU-QXPOww
+  body:
+    model: jwt-tenant-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  # the provider publishes the key the token was signed with; the denial must land before any completion
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"keys": [{"kty":"RSA","kid":"oracle-email-key","n":"zMkdv9W9c2c48dFGRFirw89r-1QcJkNNf1TDwTEceU5jsaq7KNB0OAM8LKGYoiRKtHvqw87ShddO0VO4GW7p_N3mxpZ369wgBLWE-iDlTs97cPZAryh0Pmux8CVwH2TDB8o5sgdMtGCDn6YiGHeznE9bifYz00e5XvFlGl9iyU8iY8xNZVpXD0XvdVVkhVOvFfXIQO57P_mXhCscAlcVAf_weBE1cQGDG-q1zBXGktNQg2rLKJWEiDJkgoXQZfDE4gYOokLKALaR4PwyL94NwEusKAv8yZWkGD5PSIezKVT2RGaJS6a01_zPnNVLfKe-KxLsCiujiWXTsUCu-5CtCw","e":"AQAB"}]}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

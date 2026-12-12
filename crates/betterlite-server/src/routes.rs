@@ -100,15 +100,15 @@ mod tag_reads;
 mod tag_writes;
 mod team_activity;
 mod team_callbacks;
-mod team_create;
+pub(crate) mod team_create;
 mod team_delete;
 mod team_info;
 mod team_lists;
 mod team_logging_controls;
 mod team_member_bulk;
-mod team_member_delete;
+pub(crate) mod team_member_delete;
 mod team_member_resets;
-mod team_member_writes;
+pub(crate) mod team_member_writes;
 mod team_merge_patch;
 pub(crate) mod team_models;
 mod team_state;
@@ -254,7 +254,6 @@ macro_rules! stub_router {
             .merge(file_read::routes($state))
             .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
-            .merge(login::routes($state))
             .merge(model_group_budget::routes($state))
             .merge(model_info_v2::routes($state))
             .merge(model_public_settings::routes($state))
@@ -311,6 +310,7 @@ pub(crate) fn router(
         .layer(Extension(state))
         .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &public_state));
+    router = router.merge(login::routes(&public_state));
     app::wrap(router, &public_state)
 }
 

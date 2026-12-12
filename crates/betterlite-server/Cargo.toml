@@ -73,6 +73,7 @@ betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 caseless = "0.2.2"
 chrono = { workspace = true, features = ["clock"] }
+cookie = "0.18.3"
 deadpool-postgres.workspace = true
 form_urlencoded = "1.2.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }

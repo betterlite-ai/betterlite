@@ -1,0 +1,16 @@
+kind: helper
+name: sso-session-policy-name-fallback-before-email
+call:
+  sso_session_policy:
+    mapping: false
+    identity:
+      id: null
+      email: User@Example.org
+      first_name: Ada
+      last_name: Lee
+      team_ids: []
+    general_settings:
+      ui_access_mode: null
+    environment: {ALLOWED_EMAIL_DOMAINS: example.org}
+env: {}
+compare: {ignore: []}

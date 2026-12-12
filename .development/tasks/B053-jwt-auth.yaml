@@ -81,6 +81,29 @@ description: >-
   B1100 registers state/jwt_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_auth.rs and leave state.rs as it is.
 scope:
   paths:
+    - tools/postgres-fixture/src/tests.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/seed.rs
+    - "crates/betterlite-server/src/state/auth_backend_dispatch.rs"
+    - crates/betterlite-server/src/routes/team_create.rs
+    - crates/betterlite-server/src/routes.rs
+    - "crates/betterlite-server/src/routes/team_member_delete.rs"
+    - "crates/betterlite-server/src/routes/team_member_delete/engine.rs"
+    - "crates/betterlite-server-management/src/scim_access_reconciliation/membership/ports.rs"
+    - "crates/betterlite-server/src/routes/team_member_writes.rs"
+    - "crates/betterlite-server/src/routes/team_member_writes/engine.rs"
+    - crates/betterlite-server/src/state/jwt_provisioning/**
+    - crates/betterlite-server/src/state/jwt_provisioning.rs
+    - crates/betterlite-server/src/state/jwt_team_authorization/**
+    - crates/betterlite-server/src/state/jwt_team_authorization.rs
+    - crates/betterlite-auth/src/resolved_key/auth.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests/**
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/mapping.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/standard.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/errors.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/ports.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/claims.rs
     - crates/betterlite-server-management/src/jwt_auth.rs
     - crates/betterlite-server-management/src/jwt_auth/**
     - crates/betterlite-server/Cargo.toml
@@ -144,6 +167,7 @@ dod:
     proof:
       - behavior-tests
 checks:
+  mutants_tests: 'test(/auth_backend_dispatch::/) | test(/jwt_/) | test(/master_database_auth::/) | test(/resolved_key::/) | test(/scim_access_reconciliation::/) | test(/^routes::team_(create|member_delete|member_writes)::/)'
   optional:
     - mutants
   commands:
@@ -239,6 +263,6 @@ pitfalls:
   - Managed-agent JWTs do not inherit administrator scope from ordinary role claims.
   - The custom validator is litellm_jwtauth.custom_validate, not general_settings.custom_validate.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0
 review_level: security

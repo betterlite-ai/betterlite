@@ -1,0 +1,13 @@
+litellm_settings:
+  default_internal_user_params:
+    models:
+      - gpt-4o
+    max_budget: 10.0
+    budget_duration: 30d
+    tpm_limit: 100
+  max_internal_user_budget: 12.5
+  internal_user_budget_duration: 1d
+general_settings:
+  role_permissions:
+    - role: internal_user
+      models: [gpt-4o-mini]

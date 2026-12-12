@@ -24,6 +24,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
 use std::sync::Arc;
@@ -178,7 +179,8 @@ fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
 pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
     match vertex_slug(deployment)? {
         "vertex_ai" => Some(VertexEntry::Normal),
-        "vertex_ai_beta" => Some(VertexEntry::Beta),
+        // Gemini chat is B031's beta entry with provider=gemini, selected in the dispatch by the model prefix
+        "vertex_ai_beta" | "gemini" => Some(VertexEntry::Beta),
         _ => None,
     }
 }
@@ -191,9 +193,15 @@ pub(crate) fn vertex_operation(
     model: String,
 ) -> Option<OperationRequest> {
     let entry = vertex_entry(deployment)?;
+    // the dispatch tells a Studio deployment by the prefix LiteLLM's get_llm_provider strips
+    let dispatched_model = if vertex_slug(deployment) == Some("gemini") {
+        format!("{MODEL_PREFIX}{model}")
+    } else {
+        model
+    };
     let call = VertexChatRequest {
         entry,
-        model,
+        model: dispatched_model,
         request: request.clone(),
         project: deployment.vertex_project.clone(),
         location: deployment.vertex_location.clone(),

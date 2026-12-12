@@ -248,7 +248,7 @@ impl ValidationTeamSource for DatabaseTeams {
 }
 
 // The master branch never calls the resolver, so this reports the absent database only if a composition asks for a key without one.
-struct MissingResolver;
+pub(crate) struct MissingResolver;
 
 #[async_trait]
 impl MasterKeyResolver for MissingResolver {

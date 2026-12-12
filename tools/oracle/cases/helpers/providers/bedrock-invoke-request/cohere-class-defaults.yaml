@@ -1,0 +1,103 @@
+{
+  "kind": "helper",
+  "name": "bedrock-invoke-cohere-class-defaults",
+  "call": {
+    "bedrock_invoke_request": {
+      "constructors": {
+        "attributes": [
+          {
+            "name": "_single",
+            "value": "kept"
+          },
+          {
+            "name": "max_tokens",
+            "value": 4
+          }
+        ],
+        "rows": [
+          {
+            "calls": []
+          },
+          {
+            "calls": [
+              {
+                "documents": [],
+                "search_queries_only": false,
+                "preamble": "",
+                "max_tokens": 0,
+                "temperature": 0,
+                "p": 0,
+                "k": 0,
+                "prompt_truncation": "",
+                "frequency_penalty": 0,
+                "presence_penalty": 0,
+                "seed": 0,
+                "return_prompt": false,
+                "stop_sequences": [],
+                "raw_prompting": false
+              }
+            ]
+          },
+          {
+            "calls": [
+              {
+                "documents": [],
+                "search_queries_only": false,
+                "preamble": "",
+                "max_tokens": 0,
+                "temperature": 0,
+                "p": 0,
+                "k": 0,
+                "prompt_truncation": "",
+                "frequency_penalty": 0,
+                "presence_penalty": 0,
+                "seed": 0,
+                "return_prompt": false,
+                "stop_sequences": [],
+                "raw_prompting": false
+              },
+              {
+                "max_tokens": 9,
+                "preamble": "later"
+              }
+            ]
+          },
+          {
+            "calls": [
+              {},
+              {
+                "seed": 0,
+                "return_prompt": false
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "calls": [
+    {
+      "bedrock_invoke_request": {
+        "constructors": {
+          "attributes": [],
+          "rows": [
+            {
+              "calls": [
+                {
+                  "seed": 0
+                }
+              ]
+            },
+            {
+              "calls": []
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

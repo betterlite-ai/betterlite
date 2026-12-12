@@ -23,7 +23,6 @@ use betterlite_server_management::user_contracts::bulk_update::BulkUpdateUserReq
 use betterlite_server_management::user_contracts::decode_bulk_user_request;
 use betterlite_server_management::user_update::service::{UpdateCaller, UpdateSettings};
 use chrono::Utc;
-use tokio_util::task::TaskTracker;
 
 use self::state::BulkState;
 use crate::auth::auth_identity::AuthContext;
@@ -47,7 +46,6 @@ pub(crate) fn routes(server: &Arc<ServerState>) -> Router {
 async fn handler(
     State(state): State<Arc<BulkState>>,
     auth: Option<Extension<AuthContext>>,
-    Extension(tasks): Extension<TaskTracker>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -61,7 +59,7 @@ async fn handler(
     let changed_by = headers
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok());
-    match Box::pin(execute(&state, &request, &context, changed_by, tasks)).await {
+    match Box::pin(execute(&state, &request, &context, changed_by)).await {
         Ok(result) => result,
         Err(error) => response::error(&error),
     }
@@ -73,7 +71,6 @@ async fn execute(
     request: &BulkUpdateUserRequest,
     context: &AuthContext,
     changed_by: Option<&str>,
-    tasks: TaskTracker,
 ) -> Result<Response, BulkError> {
     let auth = default_management_auth(context.principal.source_key.0.as_ref())
         .map_err(|_error| BulkError::ResponseShape)?;
@@ -85,7 +82,6 @@ async fn execute(
         auth.clone(),
         caller.identity(),
         changed_by.map(str::to_owned),
-        tasks,
     );
     let backend = PostgresBulk {
         users: &effects,

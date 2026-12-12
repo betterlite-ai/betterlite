@@ -32,8 +32,22 @@ use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
+
+#[test]
+fn update_team_route_audits_through_the_shared_pipeline() {
+    let state = state_for(&shared_config());
+    let route = TeamUpdateRouteState::build(&state);
+    let audit = route
+        .audit
+        .as_ref()
+        .expect("a writer store makes the route audit");
+    let parts = AuditSinkSlot::parts(&state);
+    assert!(Arc::ptr_eq(audit, &parts.sink));
+    assert!(Arc::ptr_eq(&route.audit_spawner, &parts.spawner));
+}
 
 const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;
 
