@@ -5,7 +5,6 @@ use betterlite_config::sections::key_event_sinks::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secret_managers::secret_contracts::{
     BaseSecretManager, SecretFuture,
     options::{DeleteOptions, SecretOptions, SecretWrite},
@@ -24,21 +23,16 @@ use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_update_write::effects::UpdatedDelivery;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::routes::key_block::deps::key_audit;
 use crate::state::ServerState;
-use tokio_util::task::TaskTracker;
+use crate::state::audit_sink;
 
 pub(super) struct UpdatedEventDispatch {
     audit: KeyEventAudit,
     settings: Settings,
 }
-pub(super) fn configured(
-    state: &Arc<ServerState>,
-    store: &PostgresStore,
-    tasks: &TaskTracker,
-) -> UpdatedEventDispatch {
+pub(super) fn configured(state: &Arc<ServerState>) -> UpdatedEventDispatch {
     UpdatedEventDispatch {
-        audit: key_audit(state, store, tasks),
+        audit: audit_sink::Slot::parts(state).key_audit(),
         settings: state.config.sections.key_event_sinks.clone(),
     }
 }

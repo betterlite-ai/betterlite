@@ -3,31 +3,21 @@ mod tests;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry,
-    AuditLogCallback, AuditTaskSpawner, TrackerSpawner,
-};
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
-use betterlite_server_base::audit_events::sink::{
-    AuditEventSink, ObjectAuditLog, SystemAuditClock,
-};
+use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 use betterlite_server_base::key_fields::decode::to_object;
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
-use betterlite_server_management::key_events::audit::{KeyEventAudit, SinkScheduler};
+use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::user_bulk_create::audit::{AuditError, CreationAudit};
 use betterlite_server_management::user_bulk_create::ports::AuditRow;
 use betterlite_server_management::user_bulk_delete::audit::{
     UserAuditFailure, UserDeletionAudit, user_row_dump,
 };
-use tokio_util::task::TaskTracker;
 
-use super::Backend;
+use crate::state::ServerState;
+use crate::state::audit_sink;
 
 pub(super) struct Audits {
     pub users: Users,
@@ -36,59 +26,11 @@ pub(super) struct Audits {
 
 pub(super) struct Users(Arc<AuditEventSink>);
 
-pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
-    let audit = backend.server.config.sections.audit_events.clone();
-    let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-        config: audit.clone(),
-        callbacks: audit
-            .audit_log_callbacks
-            .iter()
-            .cloned()
-            .map(AuditCallbackConfig::Named)
-            .collect(),
-    });
-    let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-        tasks: tasks.clone(),
-    });
-    let new_id = backend.dependencies.new_id;
-    let sink = Arc::new(AuditEventSink {
-        settings: Arc::clone(&settings),
-        callbacks: Arc::new(AuditCallbackDispatcher::new(
-            Arc::new(Unconfigured),
-            Arc::clone(&spawner),
-        )),
-        repository: Arc::new(PostgresAuditLogRepository {
-            store: backend.store.as_ref().clone(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::new(move || new_id().to_string()),
-    });
+pub(super) fn build(state: &Arc<ServerState>) -> Audits {
+    let parts = audit_sink::Slot::parts(state);
     Audits {
-        keys: KeyEventAudit {
-            settings,
-            clock: Arc::new(SystemAuditClock),
-            new_id: Arc::new(move || new_id().to_string()),
-            scheduler: Arc::new(SinkScheduler {
-                sink: Arc::clone(&sink),
-                spawner,
-            }),
-            litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
-        },
-        users: Users(sink),
-    }
-}
-
-// Bulk create and delete refuse configured callbacks before this sink is built, so this registry only serves audit-disabled requests.
-struct Unconfigured;
-impl AuditCallbackRegistry for Unconfigured {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
+        users: Users(Arc::clone(&parts.sink)),
+        keys: parts.key_audit(),
     }
 }
 

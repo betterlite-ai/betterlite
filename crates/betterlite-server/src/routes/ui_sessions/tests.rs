@@ -17,12 +17,8 @@ use betterlite_config::sections::password_policy::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_availability::projection::ServiceUnavailable;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::audit_events::record::AuditLogRecord;
-use betterlite_server_base::audit_events::sink::AuditLogRepository as _;
-use betterlite_server_base::audit_events::sink::{AuditRepositoryError, ObjectAuditLog};
+use betterlite_server_base::audit_events::sink::ObjectAuditLog;
 use betterlite_server_management::password_policy::error::PasswordError;
 use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionError};
 use betterlite_server_management::ui_sessions::logout::clear_session_cookie;
@@ -30,7 +26,6 @@ use betterlite_server_management::ui_sessions::ports::{
     BreachScreening, PasswordHashing, SessionArchive, UiSessionAudit, UiSessionRows, UserPasswords,
 };
 use chrono::Utc;
-use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
 use serde::Serialize;
 use tower::ServiceExt as _;
@@ -40,6 +35,8 @@ use super::flow::{SessionCall, change_password, invoke};
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::audit_sink::Slot as AuditSinkSlot;
+use crate::state::auth_key_lookup::tests::shared_config;
 
 struct EmptyPasswords;
 
@@ -354,35 +351,13 @@ fn breach_checker_is_built_from_the_environment() {
     assert!(enabled.enabled);
 }
 
-// The audit repository follows the writer store resolved at startup: absent before a database connects, present after.
-#[tokio::test]
-async fn lazy_audit_repository_follows_the_writer_store() {
-    let without_db = super::state::LazyAuditRepository { store: None };
-    assert!(!without_db.available());
-    let record = AuditLogRecord {
-        id: "audit-1".to_owned(),
-        updated_at: Utc::now().fixed_offset(),
-        changed_by: None,
-        changed_by_api_key: None,
-        action: AuditAction::Updated,
-        table_name: AuditTable::User,
-        object_id: "u1".to_owned(),
-        before_value: None,
-        updated_values: None,
-    };
-    assert!(matches!(
-        without_db.insert_audit_log(&record).await,
-        Err(AuditRepositoryError::Unavailable)
+#[test]
+fn ui_sessions_route_audits_through_the_shared_pipeline() {
+    let server = state_for(&shared_config());
+    let built = UiSessionState::from_server(&server);
+    let parts = AuditSinkSlot::parts(&server);
+    assert!(std::ptr::addr_eq(
+        Arc::as_ptr(&built.audit),
+        Arc::as_ptr(&parts.sink)
     ));
-    let config: tokio_postgres::Config = "postgresql://postgres:postgres@127.0.0.1:1/postgres"
-        .parse()
-        .unwrap();
-    let pool = Pool::builder(Manager::new(config, tokio_postgres::NoTls))
-        .max_size(1)
-        .build()
-        .unwrap();
-    let with_db = super::state::LazyAuditRepository {
-        store: Some(PostgresStore { pool: Some(pool) }),
-    };
-    assert!(with_db.available());
 }

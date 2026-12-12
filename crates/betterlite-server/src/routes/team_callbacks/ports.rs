@@ -7,7 +7,6 @@ use axum::extract::RawPathParams;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
-use betterlite_config::sections::audit_events::Settings as AuditPolicy;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_repository::table::TokenValue;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -18,15 +17,8 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::audit_events::callbacks::TrackerSpawner;
-use betterlite_server_base::audit_events::record::AuditLogRecord;
-use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
-use betterlite_server_base::audit_events::sink::{
-    AuditLogRepository as _, AuditRepositoryError, SystemAuditClock,
-};
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::error::TeamAccessError;
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::team_callback_policy::audit::{
     TeamAuditWriter, TeamCallbackAudit,
@@ -38,8 +30,11 @@ use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_limits::write::write_team_update;
 use chrono::Utc;
 use serde::Serialize;
-use tokio_util::task::TaskTracker;
-use uuid::Uuid;
+
+use crate::state::ServerState;
+use crate::state::audit_sink;
+
+mod tests;
 
 // get_data(table_name="team", query_type="find_unique") and the update that includes object_permission
 pub(crate) struct PostgresTeamCallbackStore {
@@ -116,37 +111,15 @@ impl OrgRoles for DenyAllOrgRoles {
     }
 }
 
-pub(crate) struct RepositoryAuditWriter {
-    pub(crate) repository: PostgresAuditLogRepository,
-}
-
-#[async_trait]
-impl TeamAuditWriter for RepositoryAuditWriter {
-    async fn write(&self, record: AuditLogRecord) -> Result<(), AuditRepositoryError> {
-        if !self.repository.available() {
-            return Err(AuditRepositoryError::Unavailable);
-        }
-        self.repository.insert_audit_log(&record).await
-    }
-}
-
-pub(crate) fn team_callback_audit(
-    settings: AuditPolicy,
-    store: PostgresStore,
-) -> TeamCallbackAudit {
+pub(crate) fn team_callback_audit(state: &Arc<ServerState>) -> TeamCallbackAudit {
+    let parts = audit_sink::Slot::parts(state);
+    let writer: Arc<dyn TeamAuditWriter> = Arc::clone(&parts.sink);
     TeamCallbackAudit {
-        settings: Arc::new(ConfiguredAuditSettings {
-            config: settings,
-            callbacks: Vec::new(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::new(|| Uuid::new_v4().to_string()),
-        writer: Arc::new(RepositoryAuditWriter {
-            repository: PostgresAuditLogRepository { store },
-        }),
-        spawner: Arc::new(TrackerSpawner {
-            tasks: TaskTracker::new(),
-        }),
+        settings: Arc::clone(&parts.settings),
+        clock: Arc::clone(&parts.clock),
+        new_id: Arc::clone(&parts.new_id),
+        writer,
+        spawner: Arc::clone(&parts.spawner),
         litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
     }
 }

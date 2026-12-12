@@ -158,9 +158,9 @@ where
             .state
             .database
             .as_deref()
-            .map(|store| SupervisedUpdateEvents {
+            .map(|_store| SupervisedUpdateEvents {
                 tasks: call.tasks,
-                delivery: Arc::new(events::configured(&call.state.server, store, call.tasks)),
+                delivery: Arc::new(events::configured(&call.state.server)),
             }),
     }
 }

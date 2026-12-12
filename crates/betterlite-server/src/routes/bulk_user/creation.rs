@@ -69,7 +69,7 @@ impl<'call> Creation<'call> {
             actor,
             access,
             clock,
-            audits: build(self.backend, call.tasks),
+            audits: build(&self.backend.server),
             budgets,
             table: PostgresUserTable {
                 store: self.backend.store.as_ref().clone(),

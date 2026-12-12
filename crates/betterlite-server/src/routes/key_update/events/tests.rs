@@ -8,7 +8,6 @@ use betterlite_config::sections::audit_events::Settings as AuditConfig;
 use betterlite_config::sections::key_event_sinks::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::hash::hash_token;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
@@ -26,6 +25,7 @@ use tokio_util::task::TaskTracker;
 
 use super::{NoSecretManager, UpdatedEventDispatch, configured, updated};
 use crate::routes::tests::state_for;
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use betterlite_secret_managers::secret_contracts::BaseSecretManager as _;
 use betterlite_secret_managers::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretWrite,
@@ -127,10 +127,13 @@ fn configured_event_settings() {
         .load("general_settings:\n  key_management_settings:\n    store_virtual_keys: true\n    prefix_for_stored_virtual_keys: custom/\n")
         .unwrap();
     let state = state_for(&config);
-    let delivery = configured(&state, &PostgresStore { pool: None }, &TaskTracker::new());
+    let delivery = configured(&state);
     assert!(delivery.settings.store_virtual_keys);
     assert_eq!(delivery.settings.prefix_for_stored_virtual_keys, "custom/");
     assert!(delivery.audit.settings.is_audit_logging_enabled(None));
+    let parts = AuditSinkSlot::parts(&state);
+    assert!(Arc::ptr_eq(&delivery.audit.settings, &parts.settings));
+    assert!(Arc::ptr_eq(&delivery.audit.scheduler, &parts.scheduler));
 }
 
 fn dispatcher(records: &Arc<Records>) -> Arc<dyn UpdatedDelivery> {

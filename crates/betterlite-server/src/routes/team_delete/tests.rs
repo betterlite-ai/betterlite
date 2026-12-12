@@ -12,12 +12,28 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDeleteRejection};
 
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::delete_teams;
 use super::engine::build;
 use super::respond;
+
+#[test]
+fn delete_route_audits_through_the_shared_pipeline() {
+    let state = state_for(&shared_config());
+    let engine = build(&state);
+    let audit = engine
+        .audit
+        .as_ref()
+        .expect("a writer store makes the route audit");
+    let parts = AuditSinkSlot::parts(&state);
+    assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
+    assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
+    assert!(Arc::ptr_eq(&audit.key_audit.settings, &parts.settings));
+    assert!(Arc::ptr_eq(&audit.key_audit.scheduler, &parts.scheduler));
+}
 
 async fn with_dev_token(body: Bytes) -> Response {
     let state = state_for(&empty_config());
