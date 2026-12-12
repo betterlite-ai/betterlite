@@ -90,14 +90,6 @@ pub(crate) fn failure_headers(
     });
     let source = upstream.or(provider_headers);
     let mut headers = source.map_or_else(HeaderMap::new, forwardable_failure_headers);
-    // create_response's first-chunk failure keeps the resolved model id as a header of its own.
-    if let Some(picked) = deployment
-        && let Some(value) = source.and_then(|headers| headers.get("x-litellm-model-id"))
-        && value.as_bytes() == picked.model_id.as_bytes()
-    {
-        headers.remove("llm_provider-x-litellm-model-id");
-        headers.insert("x-litellm-model-id", value.clone());
-    }
     if let Ok(value) = HeaderValue::from_str(call_id) {
         headers.insert("x-litellm-call-id", value);
     }

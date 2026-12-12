@@ -289,7 +289,15 @@ pub(crate) fn failure(
                 .map(str::to_owned),
         },
     };
-    let headers = failure_headers(Some(error), None, call.id, deployment);
+    let mut headers = failure_headers(Some(error), None, call.id, deployment);
+    // create_response's first-chunk failure keeps the resolved model id as a header of its own.
+    if let (ChatError::Provider { response }, Some(picked)) = (error, deployment)
+        && let Some(value) = response.headers.get("x-litellm-model-id")
+        && value.as_bytes() == picked.model_id.as_bytes()
+    {
+        headers.remove("llm_provider-x-litellm-model-id");
+        headers.insert("x-litellm-model-id", value.clone());
+    }
     (status, headers, Json(body)).into_response()
 }
 
