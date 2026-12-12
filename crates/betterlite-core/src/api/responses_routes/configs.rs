@@ -24,6 +24,7 @@ use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::responses_provider_selection::provider_config::{ConfigLookup, NativeConfig};
 use crate::api::responses_read_http::config::NoWorkloadIdentity;
 use crate::api::subscription_dispatch::SubscriptionRuntime;
+use crate::compatible_providers_m_z::map_sail_params;
 
 mod subscription;
 
@@ -156,10 +157,13 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
     fn map_params(
         &self,
         params: &Params,
-        _model: &str,
-        _drop_params: bool,
+        model: &str,
+        drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
+        if self.json_provider == Some(ProviderId::Sail) {
+            mapped = map_sail_params(&mapped, model, drop_params)?;
+        }
         let registry = JSONProviderRegistry::load();
         if let Some(provider) = self.json_provider
             && let Some(descriptor) = registry.get(&provider.to_string())

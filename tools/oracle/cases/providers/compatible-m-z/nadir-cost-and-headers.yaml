@@ -1,0 +1,27 @@
+kind: http_scenario
+name: nadir-cost-and-headers
+config: |
+  general_settings: {master_key: oracle-master}
+  litellm_settings: {headers: {x-tenant: litellm-tenant}}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: nadir
+      litellm_params: {"model": "nadir/nadir-chat", "api_base": "{{upstream}}/v1", "api_key": "oracle-nadir"}
+env: {}
+steps:
+  - name: litellm-headers-fill-in
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nadir", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-tenant"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: upstream-401
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "nadir", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 401, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "authentication_error", "param": null, "code": "invalid_api_key"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-tenant"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
