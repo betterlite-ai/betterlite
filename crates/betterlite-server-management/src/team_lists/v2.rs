@@ -233,8 +233,7 @@ fn records_of(rows: &[Row]) -> Result<Vec<TeamRecord>, TeamListQueryError> {
     for row in rows {
         let text: String = row.try_get(0).map_err(backend)?;
         let mut record = TeamRecord::parse(text.as_bytes())?.ok_or(TeamRecordError::NotAnObject)?;
-        // Creation and archival can store JSON text in JSONB. Decode before counting members
-        // or validating a deleted row, keeping the deletion audit columns intact.
+        // Team creation and archival can store JSON strings in JSONB columns.
         for name in JSON_ENCODED_TEAM_FIELDS {
             let Some(value) = record.fields.get_mut(name) else {
                 continue;
