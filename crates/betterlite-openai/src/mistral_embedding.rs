@@ -2,7 +2,7 @@ use crate::openai_base_config::Object;
 use serde::Serialize;
 
 #[derive(Debug, Default, Serialize)]
-pub struct MistralEmbeddingConfig {}
+pub struct MistralEmbeddingConfig(Object);
 
 impl MistralEmbeddingConfig {
     pub const SUPPORTED_PARAMS: [&'static str; 1] = ["encoding_format"];
