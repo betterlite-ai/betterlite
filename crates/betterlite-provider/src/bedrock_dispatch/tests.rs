@@ -65,9 +65,13 @@ fn converse() {
     );
 }
 fn invoke() {
-    let globals = Globals::default();
+    let mut globals = Globals::default();
+    globals
+        .prompts
+        .insert("key".to_owned(), ParamValue::Bool(true));
     let direct = compose(call("invoke/foo"), &globals, &catalog()).unwrap();
     assert_eq!(direct.model, "invoke/foo");
+    assert!(direct.prompts.is_empty());
     assert!(!direct.shared_session);
     assert!(!direct.explicit_config);
     let nested = compose(

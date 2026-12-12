@@ -124,34 +124,16 @@ pub fn compose(
             (BedrockRoute::Invoke, Tag::Nova, None)
         }
         BedrockChat::Runtime => {
-            let prepared = dispatch(&BedrockOperation::Plan(Box::new(input.plan.clone())))?;
-            let route = match &prepared {
-                BedrockPrepared::Invoke { .. } => BedrockRoute::Invoke,
-                BedrockPrepared::Routed { operation, .. } => *operation,
-            };
+            let (route, prepared) = runtime_route(&input.plan)?;
             let tag = selection::select(&input.plan.model, route, catalog)?;
             (route, tag, Some(prepared))
         }
     };
-    let model = match route {
-        BedrockRoute::ClaudePlatform => model_routes::get_claude_platform_model(&input.plan.model),
-        BedrockRoute::Converse => {
-            if input.prompts.is_empty() {
-                input.prompts.clone_from(&globals.prompts);
-            }
-            model_routes::without_bedrock_route_prefix(&input.plan.model)
-        }
-        BedrockRoute::ConverseLike => input.plan.model.replace("converse_like/", ""),
-        BedrockRoute::Invoke
-        | BedrockRoute::Agent
-        | BedrockRoute::Agentcore
-        | BedrockRoute::AsyncInvoke
-        | BedrockRoute::Openai
-        | BedrockRoute::Mantle
-        | BedrockRoute::ChatCompletions => input.plan.model,
-    };
+    if route == BedrockRoute::Converse && input.prompts.is_empty() {
+        input.prompts.clone_from(&globals.prompts);
+    }
     Ok(Completion {
-        model,
+        model: model_name(route, &input.plan),
         route,
         tag,
         target,
@@ -166,6 +148,32 @@ pub fn compose(
         optional: input.optional,
         stream: input.stream,
     })
+}
+
+fn runtime_route(
+    plan: &BedrockPlanRequest,
+) -> Result<(BedrockRoute, BedrockPrepared), DispatchError> {
+    let prepared = dispatch(&BedrockOperation::Plan(Box::new(plan.clone())))?;
+    let route = match &prepared {
+        BedrockPrepared::Invoke { .. } => BedrockRoute::Invoke,
+        BedrockPrepared::Routed { operation, .. } => *operation,
+    };
+    Ok((route, prepared))
+}
+
+fn model_name(route: BedrockRoute, plan: &BedrockPlanRequest) -> String {
+    match route {
+        BedrockRoute::ClaudePlatform => model_routes::get_claude_platform_model(&plan.model),
+        BedrockRoute::Converse => model_routes::without_bedrock_route_prefix(&plan.model),
+        BedrockRoute::ConverseLike => plan.model.replace("converse_like/", ""),
+        BedrockRoute::Invoke
+        | BedrockRoute::Agent
+        | BedrockRoute::Agentcore
+        | BedrockRoute::AsyncInvoke
+        | BedrockRoute::Openai
+        | BedrockRoute::Mantle
+        | BedrockRoute::ChatCompletions => plan.model.clone(),
+    }
 }
 
 fn mantle(input: &mut Call, globals: &Globals) -> Result<(), DispatchError> {
