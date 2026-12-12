@@ -32,7 +32,7 @@ use futures_util::stream::{self, BoxStream};
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
-use crate::routes::completions::streaming::chunks::error_event;
+use crate::routes::completions::streaming::chunks::{error_event, without_null_error};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
 use crate::server::chat_setup::provider_call::frame;
 use crate::stream_chunks::serialize::serialize_chunk;
@@ -63,11 +63,12 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
-            if let Some(error) = error_event(&event) {
+            if let Some((_, error)) = error_event(&event) {
                 let text = serde_json::to_string(&error).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
                 return Ok(true);
             }
+            let event = without_null_error(event);
             if let Some(chunk) =
                 frame(&event, &self.model, self.include_usage).map_err(io::Error::other)?
             {

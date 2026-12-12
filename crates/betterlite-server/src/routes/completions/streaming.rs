@@ -113,7 +113,10 @@ pub(crate) async fn provider_stream(
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
     let decoded = provider.decode(&prepared, answer).map_err(chat_error)?;
-    Ok((committed(decoded).await?, upstream_headers))
+    Ok((
+        committed(decoded, deployment, &upstream_headers).await?,
+        upstream_headers,
+    ))
 }
 
 // the chat route's auto-injected usage options have no place in a bridged completion's provider body
@@ -232,9 +235,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,
-        self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),
-        azure:&calls.state.azure_runtime.composition};
+    let route=StreamRoute{usage:StreamUsage::Text,anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
