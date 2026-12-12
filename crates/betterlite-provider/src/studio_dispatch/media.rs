@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
+use betterlite_core::operation::image_edit::ImageEditResult;
 use betterlite_core::operation::image_generation::ImageGenerationResult;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::vertex_errors::map_vertex_exception;
@@ -126,6 +127,41 @@ where
     let reply = image::image_reply(input.model, &response, input.created)?;
     let body = to_wire(&reply)?;
     Ok(ImageGenerationResult { body, reply })
+}
+
+pub struct StudioImageEditInput<'request> {
+    pub model: &'request str,
+    // litellm.aimage_edit takes the prompt as a positional argument, and an empty one appends no part
+    pub prompt: Option<&'request str>,
+    pub images: Vec<Vec<u8>>,
+    pub optional_params: &'request IndexMap<String, Json>,
+    pub api_key: Option<&'request SecretString>,
+    pub api_base: Option<&'request str>,
+    pub created: i64,
+    pub timeout: Duration,
+}
+
+// B1351's edit call sent over B173's client, then projected into the OpenAI image reply.
+pub async fn edit_image<Transport>(
+    transport: &Transport,
+    settings: &VertexDispatchSettings,
+    input: &StudioImageEditInput<'_>,
+) -> Result<ImageEditResult, StudioFailure>
+where
+    Transport: TranscriptionTransport,
+{
+    let call = image::edit_call(settings, input)?;
+    let response = send_call(
+        transport,
+        &call.url,
+        &call.headers,
+        call.body,
+        input.timeout,
+    )
+    .await?;
+    let reply = image::edit_reply(&response, input.created)?;
+    let body = to_wire(&reply)?;
+    Ok(ImageEditResult { reply, body })
 }
 
 pub struct StudioTranscriptionInput<'request> {

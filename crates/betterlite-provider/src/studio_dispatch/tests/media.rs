@@ -454,6 +454,155 @@ async fn a_studio_image_usage_that_is_not_an_object_falls_back_to_500() {
     );
 }
 
+fn edit_input<'request>(
+    listed: &'request ChatDeployment,
+    optional: &'request IndexMap<String, Json>,
+    api_base: Option<&'request str>,
+) -> media::StudioImageEditInput<'request> {
+    media::StudioImageEditInput {
+        model: studio(listed).unwrap(),
+        prompt: Some("add a hat"),
+        images: vec![b"GIF89a".to_vec()],
+        optional_params: optional,
+        api_key: listed.api_key.as_ref(),
+        api_base,
+        created: 7,
+        timeout: Duration::from_secs(9),
+    }
+}
+
+async fn edit_failure(
+    capture: &Capture,
+    settings: &VertexDispatchSettings,
+    listed: &ChatDeployment,
+) -> media::StudioFailure {
+    let optional = IndexMap::new();
+    let input = edit_input(listed, &optional, None);
+    media::edit_image(capture, settings, &input)
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn the_studio_image_edit_call_posts_a_generate_content_request() {
+    let capture =
+        Capture::new(r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="}}]}}]}"#);
+    let settings = dispatch(None, None, Some("environment-key"));
+    let listed = deployment(
+        "gemini/gemini-2.5-flash-image",
+        "https://deployment.example",
+        Some("deployment-key"),
+    );
+    let optional = IndexMap::new();
+    let input = edit_input(&listed, &optional, Some("https://deployment.example"));
+    media::edit_image(&capture, &settings, &input)
+        .await
+        .unwrap();
+
+    let sent = capture.take();
+    assert_eq!(sent.method.as_str(), "POST");
+    assert_eq!(
+        sent.url.as_str(),
+        "https://deployment.example/models/gemini-2.5-flash-image:generateContent"
+    );
+    assert_eq!(header(&sent.headers, "x-goog-api-key"), "deployment-key");
+    assert_eq!(header(&sent.headers, "content-type"), "application/json");
+    assert_eq!(sent.deadline, Duration::from_secs(9));
+    let body = json_body(&sent);
+    let parts = body.get("contents").unwrap().as_array().unwrap()[0]
+        .get("parts")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let inline = parts[0].as_object().unwrap().get("inlineData").unwrap();
+    assert_eq!(inline.get("mimeType").unwrap().as_str(), Some("image/gif"));
+    assert_eq!(inline.get("data").unwrap().as_str(), Some("R0lGODlh"));
+    assert_eq!(parts[1].get("text").unwrap().as_str(), Some("add a hat"));
+    assert!(body.get("generationConfig").is_some());
+}
+
+const GEMINI_EDIT_REPLY: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGk="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
+const GEMINI_EDIT_REPLY_BODY: &str = r#"{"background":null,"created":7,"data":[{"b64_json":"aGk=","provider_specific_fields":null,"revised_prompt":null,"url":null}],"output_format":null,"quality":null,"size":null,"usage":{"completion_tokens":2,"completion_tokens_details":{"image_tokens":2,"text_tokens":0},"input_tokens":3,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":2,"output_tokens_details":{"image_tokens":2,"text_tokens":0},"prompt_tokens":3,"prompt_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":5}}"#;
+
+#[tokio::test]
+async fn a_gemini_edit_answer_is_projected_without_its_signature() {
+    let capture = Capture::new(GEMINI_EDIT_REPLY);
+    let settings = dispatch(Some("https://gemini.example"), None, None);
+    let listed = deployment(
+        "gemini/gemini-2.5-flash-image",
+        "https://deployment.example",
+        Some("deployment-key"),
+    );
+    let optional = IndexMap::new();
+    let input = edit_input(&listed, &optional, None);
+    let edited = media::edit_image(&capture, &settings, &input)
+        .await
+        .unwrap();
+
+    assert_eq!(edited.reply.created, 7);
+    assert_eq!(edited.reply.data[0].b64_json.as_deref(), Some("aGk="));
+    assert!(edited.reply.data[0].provider_specific_fields.is_none());
+    assert_eq!(
+        capture.take().url.as_str(),
+        "https://gemini.example/models/gemini-2.5-flash-image:generateContent"
+    );
+    let usage = &edited.reply.usage;
+    assert_eq!(usage.input_tokens, 3);
+    assert_eq!(usage.output_tokens, 2);
+    assert_eq!(usage.total_tokens, 5);
+    assert_eq!(usage.prompt_tokens, Some(3));
+    assert_eq!(usage.completion_tokens, Some(2));
+    assert_eq!(
+        serde_json::to_string(&edited.body).unwrap(),
+        GEMINI_EDIT_REPLY_BODY
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_studio_edit_key_is_an_authentication_failure() {
+    let capture = Capture::with_status(400, REJECTED_KEY_REPLY);
+    let settings = dispatch(None, None, None);
+    let listed = deployment(
+        "gemini/gemini-2.5-flash-image",
+        "https://deployment.example",
+        Some("deployment-key"),
+    );
+    let failure = edit_failure(&capture, &settings, &listed).await;
+    assert_eq!(failure.status, 401);
+    assert_eq!(failure.message, REJECTED_KEY_REPLY);
+}
+
+#[tokio::test]
+async fn a_non_json_studio_edit_answer_falls_back_to_500() {
+    let capture = Capture::new("not json");
+    let settings = dispatch(None, None, None);
+    let listed = deployment(
+        "gemini/gemini-2.5-flash-image",
+        "https://deployment.example",
+        Some("deployment-key"),
+    );
+    let failure = edit_failure(&capture, &settings, &listed).await;
+    assert_eq!(failure.status, 500);
+    assert_eq!(failure.message, "the Google image reply is not JSON");
+}
+
+#[tokio::test]
+async fn a_studio_edit_usage_that_is_not_an_object_falls_back_to_500() {
+    let capture = Capture::new(r#"{"candidates":[],"usageMetadata":3}"#);
+    let settings = dispatch(None, None, None);
+    let listed = deployment(
+        "gemini/gemini-2.5-flash-image",
+        "https://deployment.example",
+        Some("deployment-key"),
+    );
+    let failure = edit_failure(&capture, &settings, &listed).await;
+    assert_eq!(failure.status, 500);
+    assert_eq!(
+        failure.message,
+        "the Studio image usageMetadata is not an object"
+    );
+}
+
 fn transcription_form() -> IndexMap<String, Json> {
     IndexMap::from([
         (

@@ -1,6 +1,7 @@
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::studio_bindings::image::{
-    ImageGenerationRequest as BindingRequest, NativeImageCall, StudioImageGeneration as _,
+    ImageEditRequest as BindingEditRequest, ImageGenerationRequest as BindingRequest,
+    NativeImageCall, StudioImageEdit as _, StudioImageGeneration as _,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
@@ -8,7 +9,9 @@ use betterlite_openai::api::image_contracts::records::ImageInputTokens;
 use betterlite_openai::image_generation::reply::{
     ImageDatum, ImageGenerationReply, ImageUsage, ImageUsageDetails,
 };
+use betterlite_vertex::studio_image_edit::response::transform_image_edit_response;
 use betterlite_vertex::studio_image_generation::error::StudioImageError;
+use betterlite_vertex::studio_image_generation::response::ImageGenerationResponse;
 // ast-grep-ignore: no-long-names
 use betterlite_vertex::studio_image_generation::response::transform_image_generation_response;
 use betterlite_vertex::studio_image_generation::settings::{
@@ -20,7 +23,7 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::native::image::GeminiImages;
-use super::{StudioFailure, StudioImageInput, bounded, to_wire};
+use super::{StudioFailure, StudioImageEditInput, StudioImageInput, bounded, to_wire};
 
 pub(super) fn image_call(
     settings: &VertexDispatchSettings,
@@ -37,6 +40,25 @@ pub(super) fn image_call(
             api_key: input.api_key.cloned(),
             api_base: image_api_base(settings, input.api_base).map(str::to_owned),
             image_size_support: None,
+        })
+        .map_err(StudioFailure::binding)
+}
+
+pub(super) fn edit_call(
+    settings: &VertexDispatchSettings,
+    input: &StudioImageEditInput<'_>,
+) -> Result<NativeImageCall, StudioFailure> {
+    let adapter = GeminiImages {
+        settings: image_settings(settings),
+    };
+    adapter
+        .edit(&BindingEditRequest {
+            model: input.model.to_owned(),
+            prompt: input.prompt.map(str::to_owned),
+            images: input.images.clone(),
+            optional_params: to_wire(input.optional_params)?,
+            api_key: input.api_key.cloned(),
+            api_base: image_api_base(settings, input.api_base).map(str::to_owned),
         })
         .map_err(StudioFailure::binding)
 }
@@ -73,18 +95,7 @@ pub(super) fn image_reply(
     // ast-grep-ignore: no-long-names
     let generated = transform_image_generation_response(model, response);
     let transformed = generated.map_err(image_transform_failure)?;
-    Ok(ImageGenerationReply {
-        created,
-        data: transformed.data.into_iter().map(image_datum).collect(),
-        usage: transformed
-            .usage
-            .as_ref()
-            .map_or_else(ImageUsage::default, image_usage),
-        background: None,
-        quality: None,
-        output_format: None,
-        size: None,
-    })
+    Ok(reply_body(created, transformed))
 }
 
 // A body that does not parse keeps the provider's status; a 2xx one is not a route status, so it falls back to 500.
@@ -95,6 +106,35 @@ fn image_transform_failure(error: StudioImageError) -> StudioFailure {
             message: error.to_string(),
         },
         None => StudioFailure::internal(error.to_string()),
+    }
+}
+
+pub(super) fn edit_reply(
+    response: &UpstreamResponse,
+    created: i64,
+) -> Result<ImageGenerationReply, StudioFailure> {
+    if !(200..300).contains(&response.status) {
+        return Err(StudioFailure::upstream(response.status, &response.body));
+    }
+    // a transform failure on a 2xx reply is LiteLLM's local error, which the proxy answers as a 500
+    let transformed = transform_image_edit_response(response)
+        .map_err(|error| StudioFailure::internal(error.to_string()))?;
+    Ok(reply_body(created, transformed))
+}
+
+// ImageResponse always carries created and usage, and an ImageDatum carries all four of its fields.
+fn reply_body(created: i64, transformed: ImageGenerationResponse) -> ImageGenerationReply {
+    ImageGenerationReply {
+        created,
+        data: transformed.data.into_iter().map(image_datum).collect(),
+        usage: transformed
+            .usage
+            .as_ref()
+            .map_or_else(ImageUsage::default, image_usage),
+        background: None,
+        quality: None,
+        output_format: None,
+        size: None,
     }
 }
 
