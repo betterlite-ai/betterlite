@@ -6,4 +6,10 @@ deviations:
   - what: The gateway rejects a request-supplied aws_bedrock_runtime_endpoint. AgentCore takes the deployment api_base as its explicit endpoint override.
     why: A request URL could otherwise redirect a signed call and its credentials to a caller-controlled host.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/agentcore/transformation.py#L90-L101
+  - what: A provider's stream error text and param are replaced by a fixed message and null param, and its status is mapped before either the first-frame JSON error or the late SSE error frame is written.
+    why: LiteLLM relays getattr(e, "message", error_msg) and the param, where a provider can put credentials or internal diagnostics. Betterlite keeps the mapped status, type and code but never forwards provider-controlled text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10061-L10067
+  - what: A stream whose first event is a provider error answers a typed JSON error envelope with the mapped status, type and code, not the provider's own error object.
+    why: LiteLLM answers _extract_error_from_sse_chunk(first_chunk), including the provider's message and any nested fields. Betterlite builds the same status-coded response from its typed envelope so no provider-controlled field reaches the client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1022-L1036
 kept_bugs: []
