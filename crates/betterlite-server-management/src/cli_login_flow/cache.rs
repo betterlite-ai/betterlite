@@ -1,0 +1,182 @@
+use super::{Error, Flow, TTL, decode_cli_flow, valid_id};
+use crate::sso_login_entry::verifier::VerifierStore;
+use async_trait::async_trait;
+use betterlite_cache::backend::memory::{MemoryCacheOps as _, local::LocalMemoryOps};
+use betterlite_context::local_ttl_cache::{CacheValue, LocalTtlCache};
+use betterlite_models::decisions::Json;
+use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis::redis_cache::error::RedisCacheError;
+use chrono::{DateTime, Utc};
+use num_traits::ToPrimitive as _;
+use std::sync::{Arc, Mutex};
+
+#[async_trait]
+pub trait Store: Send + Sync {
+    async fn read(&self, key: &str) -> Result<Option<String>, Error>;
+    async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error>;
+    async fn increment(&self, key: &str, ttl: u32) -> Result<u32, Error>;
+}
+
+#[derive(Clone)]
+pub struct Stores {
+    pub local: Option<Arc<dyn Store>>,
+    pub redis: Option<Arc<dyn Store>>,
+}
+
+impl Stores {
+    fn authority(&self) -> Result<&dyn Store, Error> {
+        self.redis
+            .as_deref()
+            .or(self.local.as_deref())
+            .ok_or(Error::Unavailable)
+    }
+
+    pub async fn load(&self, id: &str) -> Result<Flow, Error> {
+        if id.starts_with("sk-") {
+            return Err(Error::Legacy);
+        }
+        if !valid_id(id) {
+            return Err(Error::InvalidId);
+        }
+        let store = self.authority()?;
+        let key = format!("cli_sso_session:flow:{id}");
+        let stored = match store.read(&key).await {
+            Ok(value) => value,
+            Err(Error::Circuit) => None,
+            Err(error) => return Err(error),
+        };
+        stored
+            .and_then(|json| decode_cli_flow(json.as_bytes()).ok())
+            .ok_or_else(|| {
+                tracing::warn!(
+                    login_id = id,
+                    "CLI login session missing. Replicas need shared Redis storage."
+                );
+                Error::Expired
+            })
+    }
+
+    pub async fn save(&self, id: &str, flow: &Flow) -> Result<(), Error> {
+        let store = self.authority()?;
+        let key = format!("cli_sso_session:flow:{id}");
+        store.write(&key, serde_json::to_string(flow)?, TTL).await
+    }
+
+    pub(super) async fn admit(&self, key: &str) -> Result<(), Error> {
+        let store = self.authority()?;
+        if store.increment(key, 60).await? > 30 {
+            return Err(Error::Throttled);
+        }
+        Ok(())
+    }
+}
+
+pub struct Local {
+    flows: Mutex<LocalTtlCache>,
+    counters: LocalMemoryOps,
+}
+
+impl Local {
+    pub fn from_clock(clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Option<Arc<Self>> {
+        let read_seconds = move || clock().timestamp().to_f64().unwrap_or(f64::NAN);
+        match Self::new(Arc::new(read_seconds)) {
+            Ok(cache) => Some(Arc::new(cache)),
+            Err(error) => {
+                tracing::error!(%error, "Local CLI cache initialization failed");
+                None
+            }
+        }
+    }
+
+    pub fn new(clock: Arc<dyn Fn() -> f64 + Send + Sync>) -> Result<Self, Error> {
+        let flows = LocalTtlCache::with_clock(None, None, None, 1024, Arc::clone(&clock))?;
+        Ok(Self {
+            flows: Mutex::new(flows),
+            counters: LocalMemoryOps::new(1024, clock)?,
+        })
+    }
+}
+
+#[async_trait]
+impl Store for Local {
+    async fn read(&self, key: &str) -> Result<Option<String>, Error> {
+        let value = self
+            .flows
+            .lock()
+            .map_err(|_poisoned| Error::Unavailable)?
+            .get(key)?;
+        value
+            .map(|stored| serde_json::to_string(&stored))
+            .transpose()
+            .map_err(Error::Json)
+    }
+
+    async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error> {
+        let mut flows = self.flows.lock().map_err(|_poisoned| Error::Unavailable)?;
+        // LocalTtlCache keeps an existing expiry. Replace under one lock to restart the flow's TTL.
+        flows.delete(key);
+        flows.set(key, CacheValue::Text(json), Some(f64::from(ttl)))?;
+        drop(flows);
+        Ok(())
+    }
+
+    async fn increment(&self, key: &str, ttl: u32) -> Result<u32, Error> {
+        self.counters
+            .increment_cache(key, 1.0_f64, Some(f64::from(ttl)))?
+            .to_u32()
+            .ok_or(Error::Unavailable)
+    }
+}
+
+pub struct Shared(pub Arc<dyn VerifierStore>);
+
+#[async_trait]
+impl Store for Shared {
+    async fn read(&self, key: &str) -> Result<Option<String>, Error> {
+        let redis = self.0.shared_cache().ok_or(Error::Unavailable)?;
+        match redis.async_get_cache(key).await {
+            Ok(Some(CachedValue::Text(text))) => Ok(Some(text)),
+            Ok(Some(value)) => Ok(Some(serde_json::to_string(&cached_json(value))?)),
+            Ok(None) => Ok(None),
+            Err(RedisCacheError::Breaker(_)) => Err(Error::Circuit),
+            Err(error) => Err(Error::Redis(error)),
+        }
+    }
+
+    async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error> {
+        let redis = self.0.shared_cache().ok_or(Error::Unavailable)?;
+        let stored = redis
+            .values
+            .async_set_cache(Some(key), &json, Some(f64::from(ttl)), false)
+            .await?;
+        if stored != Some(true) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    async fn increment(&self, key: &str, ttl: u32) -> Result<u32, Error> {
+        let redis = self.0.shared_cache().ok_or(Error::Unavailable)?;
+        redis
+            .async_increment(key, 1.0_f64, Some(i64::from(ttl)), false)
+            .await?
+            .to_u32()
+            .ok_or(Error::Unavailable)
+    }
+}
+
+fn cached_json(value: CachedValue) -> Json {
+    match value {
+        CachedValue::Null => Json::Null,
+        CachedValue::Boolean(flag) => Json::Bool(flag),
+        CachedValue::Number(number) => Json::Number(number),
+        CachedValue::Text(text) => Json::Text(text),
+        CachedValue::Array(items) => Json::List(items.into_iter().map(cached_json).collect()),
+        CachedValue::Object(fields) => Json::Object(
+            fields
+                .into_iter()
+                .map(|(name, item)| (name, cached_json(item)))
+                .collect(),
+        ),
+    }
+}

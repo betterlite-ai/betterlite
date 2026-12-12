@@ -1,0 +1,6 @@
+task: B1613
+deviations:
+  - what: An invalid UTF-8 completion body returns HTTP 400.
+    why: LiteLLM lets the decoding exception escape as a server error for malformed client input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L762
+kept_bugs: []
