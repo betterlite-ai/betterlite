@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::oneshot;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -95,7 +96,7 @@ async fn the_spawner_runs_on_the_server_tracker() {
     let tracker = TaskTracker::new();
     Slot::install(&state, &tracker).await;
     let parts = Slot::parts(&state);
-    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+    let (release, wait) = oneshot::channel::<()>();
     let ran = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&ran);
     let task: AuditCallbackFuture = Box::pin(async move {

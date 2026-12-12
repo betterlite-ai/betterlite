@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use crate::routes::tests::state_for;
@@ -17,7 +18,7 @@ fn team_callbacks_route_audits_through_the_shared_pipeline() {
     assert!(Arc::ptr_eq(&audit.clock, &parts.clock));
     assert!(Arc::ptr_eq(&audit.new_id, &parts.new_id));
     assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
-    assert!(std::ptr::addr_eq(
+    assert!(addr_eq(
         Arc::as_ptr(&audit.writer),
         Arc::as_ptr(&parts.sink)
     ));

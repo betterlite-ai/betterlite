@@ -39,7 +39,7 @@ impl UiSessionState {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
         let audit_parts = audit_sink::Slot::parts(state);
-        let audit: Arc<dyn UiSessionAudit> = audit_parts.sink.clone();
+        let audit: Arc<dyn UiSessionAudit> = Arc::clone(&audit_parts.sink);
         let passwords = store.as_ref().map(|writer| -> Arc<dyn UserPasswords> {
             Arc::new(PostgresUiSessions {
                 store: Arc::clone(writer),

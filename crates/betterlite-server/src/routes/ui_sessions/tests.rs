@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -356,8 +357,5 @@ fn ui_sessions_route_audits_through_the_shared_pipeline() {
     let server = state_for(&shared_config());
     let built = UiSessionState::from_server(&server);
     let parts = AuditSinkSlot::parts(&server);
-    assert!(std::ptr::addr_eq(
-        Arc::as_ptr(&built.audit),
-        Arc::as_ptr(&parts.sink)
-    ));
+    assert!(addr_eq(Arc::as_ptr(&built.audit), Arc::as_ptr(&parts.sink)));
 }
