@@ -139,11 +139,6 @@ impl Slot {
         }
     }
 
-    // The composition root hands over the server's tracker before the routes mount; a route mounted in a test keeps the slot's own.
-    pub(crate) fn adopt(&self, tasks: TaskTracker) {
-        *self.tasks.lock().unwrap_or_else(PoisonError::into_inner) = tasks;
-    }
-
     // Reads what the one build stored; a route mounted in a test builds it, since a test never runs the server's install.
     pub(crate) fn parts(state: &Arc<ServerState>) -> Arc<Parts> {
         let slot = &state.audit_sink;
@@ -164,16 +159,15 @@ impl Slot {
         built
     }
 
-    // The install builds once off the async thread, since opening the store's pool blocks; every route then shares what it built.
+    // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn install(state: &Arc<ServerState>) {
-        let server = Arc::clone(state);
-        let tasks = state
+    pub(crate) async fn install(state: &Arc<ServerState>, tasks: TaskTracker) {
+        *state
             .audit_sink
             .tasks
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(PoisonError::into_inner) = tasks.clone();
+        let server = Arc::clone(state);
         if tasks
             .spawn_blocking(move || Self::parts(&server))
             .await
