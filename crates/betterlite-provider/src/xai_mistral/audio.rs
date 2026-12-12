@@ -17,6 +17,7 @@ use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::mistral_audio::{error::MistralAudioError, speech, transcription};
@@ -34,6 +35,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub struct Audio<'call> {
+    pub base: Option<&'call str>,
     pub redactor: &'call Redactor,
     pub client: &'call ProxiedClient,
     pub config: &'call Config,
@@ -56,7 +58,22 @@ pub enum AudioError {
     Json(#[from] serde_json::Error),
 }
 
-impl Audio<'_> {
+impl<'call> Audio<'call> {
+    pub fn bind(
+        executor: &'call ChatExecutor,
+        config: &'call Config,
+        deployment: &'call ChatDeployment,
+    ) -> Self {
+        let base = Some(deployment.api_base.as_str()).filter(|value| !value.is_empty());
+        Self {
+            base,
+            client: &executor.client,
+            redactor: &executor.redactor,
+            config,
+            deployment,
+        }
+    }
+
     #[must_use]
     pub fn failure(&self, error: &AudioError) -> Box<ProxyException> {
         let status_code = match error {
@@ -133,9 +150,7 @@ impl Audio<'_> {
             self.deployment.api_key.as_ref(),
             &self.config.sections.mistral_resources,
         )?;
-        let url = speech::complete_url(
-            Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
-        );
+        let url = speech::complete_url(self.base);
         let body = RequestBody::Json(serde_json::to_vec(&data.dict_body)?);
         let answer = self
             .send(&url, header_map(&auth.into_iter().collect())?, body)
@@ -158,10 +173,7 @@ impl Audio<'_> {
         file: &ProcessedAudioFile,
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
         let settings = &self.config.sections.xai_identity;
-        let base = xai_stt::stt_url(
-            Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
-            settings,
-        );
+        let base = xai_stt::stt_url(self.base, settings);
         let auth = xai_stt::authorization_headers(
             HeaderMap::new(),
             self.deployment.api_key.as_ref(),
@@ -201,9 +213,7 @@ impl Audio<'_> {
                     self.deployment.api_key.as_ref(),
                     &self.config.sections.mistral_resources,
                 );
-                let url = transcription::complete_url(
-                    Some(self.deployment.api_base.as_str()).filter(|value| !value.is_empty()),
-                );
+                let url = transcription::complete_url(self.base);
                 let mapped = transcription::transcription_request(model, file, &options)?;
                 let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
                 let body = multipart(

@@ -245,6 +245,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech() {
         )
         .unwrap();
         let provider = Audio {
+            base: Some(&deployment.api_base),
             client: &client,
             redactor: &redactor,
             config: &config,
