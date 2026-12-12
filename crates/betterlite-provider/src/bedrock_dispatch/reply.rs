@@ -43,9 +43,9 @@ pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     let (mut state,env)=logging::state(&logging::TracingSink,&shared.redactor,model,&id,now).map_err(malformed)?;
     let log=LogContext{state:&mut state,env:&env};
     let headers=header_pairs(&raw.headers);
-    let mut fields:Fields=if let Some(plan)=plan{
+    let mut fields:Fields=if let Some(call_plan)=plan{
         let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
-        convert(converse::response(input,shared,plan,reply,log)?)?
+        convert(converse::response(input,shared,call_plan,reply,log)?)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
         compatible(input,raw,data,log)?
     }else{
@@ -63,15 +63,16 @@ pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
 
 #[rustfmt::skip]
 fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
+    let LogContext{state,env}=log;
     let clock=input.runtime.sources.clock;
     let options=ReplyOptions{json_mode:false,provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
     let args=LogInput{messages:convert(&input.chat.request.messages)?,data:RawBody::Object(data)};
     if input.call.target.is_none(){
-        let reply=compatible_wire::transform_response(&raw.body,&options,log.state,log.env,args).map_err(malformed)?;
+        let reply=compatible_wire::transform_response(&raw.body,&options,state,env,args).map_err(malformed)?;
         return convert(reply.response.for_client(None));
     }
     let request=ReplyInput{options,provider_headers:&header_pairs(&raw.headers).into_iter().collect(),existing_additional_headers:&AdditionalHeaders::default()};
-    let result=buffered::transform_response(&raw.body,log.state,log.env,args,&request).map_err(malformed)?;
+    let result=buffered::transform_response(&raw.body,state,env,args,&request).map_err(malformed)?;
     let mut fields:Fields=convert(result.response.for_client(None))?;
     if let Some(Json::List(choices))=fields.get_mut("choices"){
         for (choice,source) in choices.iter_mut().zip(result.choices){

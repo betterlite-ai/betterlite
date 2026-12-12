@@ -77,7 +77,7 @@ fn filtered_params() {
     let mut request = ChatRequest::parse(source).unwrap();
     request.passthrough.insert(
         "extra_headers".to_owned(),
-        serde_json::json!({"x-merge":"new"}),
+        serde_json::from_str(r#"{"x-merge":"new"}"#).unwrap(),
     );
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         request,
@@ -131,7 +131,7 @@ fn stream_response(encoded: &str) -> Vec<u8> {
         &[("content-type", media)],
         " ".repeat(body.len()).as_str(),
     );
-    response.truncate(response.len() - body.len());
+    response.truncate(response.len().saturating_sub(body.len()));
     response.extend(body);
     response
 }

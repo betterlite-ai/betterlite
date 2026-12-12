@@ -49,6 +49,26 @@ async fn validate<'env>(
     .await
     .map_err(|error| classified(error.status_code(), error))
 }
+fn overrides(
+    input: &Inputs<'_>,
+    template: &mut ClaudeInvokeRequest<'_>,
+) -> Result<(), OperationError> {
+    if template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
+        return Ok(());
+    }
+    let platform = &input.runtime.platform;
+    let configured = platform
+        .deployments
+        .get(input.index)
+        .and_then(|entry| entry.unsupported_params.as_ref())
+        .or(platform.litellm_settings.unsupported_params.as_ref());
+    if let Some(names) = resolve_unsupported_override(configured, None, true).names {
+        template
+            .litellm_params
+            .insert(OVERRIDE_PARAMS_KEY.to_owned(), convert(names)?);
+    }
+    Ok(())
+}
 pub(super) async fn platform<'env>(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
@@ -57,19 +77,7 @@ pub(super) async fn platform<'env>(
     headers: &mut BTreeMap<String, String>,
 ) -> Result<IndexMap<String, Json>, OperationError> {
     let mut template = claude(input, shared)?;
-    if !template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
-        let platform = &input.runtime.platform;
-        let configured = platform
-            .deployments
-            .get(input.index)
-            .and_then(|entry| entry.unsupported_params.as_ref())
-            .or(platform.litellm_settings.unsupported_params.as_ref());
-        if let Some(names) = resolve_unsupported_override(configured, None, true).names {
-            template
-                .litellm_params
-                .insert(OVERRIDE_PARAMS_KEY.to_owned(), convert(names)?);
-        }
-    }
+    overrides(input, &mut template)?;
     let validated = validate(input, &template, env, catalogs).await?;
     let transform = chat::ChatRequest {
         model: template.model,

@@ -117,7 +117,7 @@ pub(super) fn validate(
 }
 
 struct Requested {
-    requested: ParamMap,
+    selected: ParamMap,
     existing: ParamMap,
     policy: ParameterPolicy,
     drop_flags: DropParams,
@@ -140,7 +140,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
         .into_iter()
         .partition(|(name, _)| names.contains(&name.as_str()));
     Ok(Requested {
-        requested,
+        selected: requested,
         existing,
         policy,
         drop_flags,
@@ -161,31 +161,31 @@ pub(super) async fn parameters<'env>(
     let parent=ChatParams{config:&config,catalog:&input.runtime.catalog,replace_max_completion_tokens:false};
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
-    let Requested{requested, mut existing,policy,drop_flags}=split(input,&names)?;
+    let Requested{selected, mut existing,policy,drop_flags}=split(input,&names)?;
     let model = &input.call.model;
     #[rustfmt::skip]
     let mut mapped=match input.call.tag{
         Tag::Converse|Tag::Nova=>{
-            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&requested,catalogs,budgets:&shared.budgets,lookup:shared,packaged:&shared.catalog};
+            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:shared,packaged:&shared.catalog};
             map_openai_params(&request,&mut existing,env,&mut IndexMap::new()).await.map_err(|error|classified(error.status_code(),error))?;
             existing
         }
         Tag::OpenAi=>{
             let mut options=convert(existing)?;
-            parent.map(model,&convert(requested)?,&mut options);
+            parent.map(model,&convert(selected)?,&mut options);
             convert(options)?
         }
         Tag::RuntimeChatCompletions=>{
-            let request=Mapping{parent,model,requested:&requested,existing:&existing,settings:&input.runtime.drops,drop_params:policy.drop_params};
+            let request=Mapping{parent,model,requested:&selected,existing:&existing,settings:&input.runtime.drops,drop_params:policy.drop_params};
             params::map_params(request,env).await.map_err(rejected)?
         }
         Tag::AnthropicClaude=>{
             let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalog,lookup:shared};
             let mut options=convert(existing)?;
-            claude::map_openai_params(&request,&convert(requested)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
+            claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore|Tag::ClaudePlatform|Tag::Mantle)=>map_family(tag,model,requested,existing,drop_flags)?,
+        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore|Tag::ClaudePlatform|Tag::Mantle)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
     let mut mapped_call = input.call.clone();

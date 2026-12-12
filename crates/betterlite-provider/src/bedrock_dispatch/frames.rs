@@ -1,7 +1,6 @@
 use super::gateway::{Prepared, rejected, unavailable};
 use super::runtime::Sources;
 use crate::{operation::OperationError, prepared::body::convert};
-use async_stream::try_stream;
 use betterlite_anthropic::stream_decode::{decode_anthropic_event, error::DecodeError};
 use betterlite_bedrock::{
     agentcore_response::reply::decode_agentcore_reply,
@@ -62,32 +61,41 @@ enum Failure {
 type Frames = BoxStream<'static, Result<Vec<u8>, Failure>>;
 
 // After the response head has been sent, provider errors travel as error events.
-fn relay(frames: Frames) -> Chunks {
+#[rustfmt::skip]
+fn relay(frames:Frames)->Chunks{
     frames.map(|result|match result{
         Ok(bytes)=>Ok(bytes),
         Err(Failure::Transport(error)|Failure::Event(StreamFailure::Read(error))|Failure::Agent(AgentCoreStreamError::Body(error)))=>Err(error),
-        Err(error)=>{
-            let status=match &error{
-                Failure::Chunk(StreamError::Provider{status,..})|Failure::Agent(AgentCoreStreamError::Provider{status,..})=>*status,
-                Failure::Event(source)=>source.status().unwrap_or(502),
-                Failure::Encode(_)=>500,
-                Failure::Sse(_)|Failure::Chunk(_)|Failure::Claude(_)|Failure::Agent(_)|Failure::Transport(_)|Failure::Decode(_)=>502,
-            };
-            tracing::warn!(status,kind=?discriminant(&error),"Bedrock stream failed");
-            Ok(format!("data: {{\"error\":{{\"message\":\"Bedrock stream failed\",\"code\":{status}}}}}\n\n").into_bytes())
-        }
+        Err(error)=>Ok(failure_event(&error)),
     }).boxed()
 }
-
+#[rustfmt::skip]
+fn failure_event(error:&Failure)->Vec<u8>{
+    let status=match error{
+        Failure::Chunk(StreamError::Provider{status,..})|Failure::Agent(AgentCoreStreamError::Provider{status,..})=>*status,
+        Failure::Event(source)=>source.status().unwrap_or(502),
+        Failure::Encode(_)=>500,
+        Failure::Sse(_)|Failure::Chunk(_)|Failure::Claude(_)|Failure::Agent(_)|Failure::Transport(_)|Failure::Decode(_)=>502,
+    };
+    tracing::warn!(status,kind=?discriminant(error),"Bedrock stream failed");
+    format!("data: {{\"error\":{{\"message\":\"Bedrock stream failed\",\"code\":{status}}}}}\n\n").into_bytes()
+}
 fn events(chunks: Chunks) -> Frames {
-    try_stream! {
+    async_stream::stream! {
         let mut parser=SseParser::default();
         let mut source=chunks.map(Some).chain(stream::once(ready(None)));
         while let Some(item)=source.next().await{
-            let batch=match item{Some(chunk)=>parser.push(&chunk?)?,None=>parser.finish()};
+            let batch=match item{
+                Some(Ok(chunk))=>match parser.push(&chunk){
+                    Ok(batch)=>batch,
+                    Err(error)=>{yield Err(Failure::Sse(error));return;}
+                },
+                Some(Err(error))=>{yield Err(Failure::Transport(error));return;},
+                None=>parser.finish(),
+            };
             for event in batch{
                 if event==b"[DONE]"{return;}
-                yield event;
+                yield Ok(event);
             }
         }
     }
@@ -95,17 +103,18 @@ fn events(chunks: Chunks) -> Frames {
 }
 
 pub(super) fn reasoning(chunks: Chunks, clock: DecoderClock) -> Chunks {
-    relay(try_stream!{
+    relay(async_stream::stream!{
         let response=ResponseStream::from(StreamInput{stream:events(chunks),sync_stream:false,json_mode:None});
         let mut handler=response.handler;
         let mut input=response.input.stream;
         while let Some(item)=input.next().await{
-            let raw=serde_json::from_slice(&item?).map_err(Failure::Decode)?;
-            let mut chunk=chunk_parser(&raw,clock.next_id,clock.now)?;
+            let bytes=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
+            let raw=match serde_json::from_slice(&bytes){Ok(raw)=>raw,Err(error)=>{yield Err(Failure::Decode(error));return;}};
+            let mut chunk=match chunk_parser(&raw,clock.next_id,clock.now){Ok(chunk)=>chunk,Err(error)=>{yield Err(Failure::Chunk(error));return;}};
             handler.chunk_parser(&mut chunk);
-            yield encode(&chunk)?;
+            match encode(&chunk){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
         }
-        yield DONE.to_vec();
+        yield Ok(DONE.to_vec());
     }.boxed())
 }
 
@@ -128,24 +137,32 @@ pub(super) fn stream(inner:&Prepared,head:StreamHead)->Result<Chunks,OperationEr
         let flags=StreamFlags{sync_stream:false,json_mode};
         let counter=CollectedCounter{engine:shared.engine.clone()};
         let mut iterator=get_model_response_iterator(events(head.chunks),flags,counter,&sources,shared.max_event_bytes);
-        return Ok(relay(try_stream!{
+        return Ok(relay(async_stream::stream!{
             while let Some(item)=iterator.source.next().await{
-                if let Some(chunk)=decode_anthropic_event(&mut iterator.converter,&item?,iterator.max_event_bytes,&mut iterator.accumulated_bytes)?{
-                    yield encode(&chunk)?;
+                let bytes=match item{Ok(bytes)=>bytes,Err(error)=>{yield Err(error);return;}};
+                let decoded=match decode_anthropic_event(&mut iterator.converter,&bytes,iterator.max_event_bytes,&mut iterator.accumulated_bytes){
+                    Ok(decoded)=>decoded,
+                    Err(error)=>{yield Err(Failure::Claude(error));return;}
+                };
+                if let Some(chunk)=decoded{
+                    match encode(&chunk){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
                 }
             }
-            yield DONE.to_vec();
+            yield Ok(DONE.to_vec());
         }.boxed()));
     }
     let provider=if call.tag==Tag::Converse{None}else{invoke_provider(&model).map(BedrockInvokeProvider::name)};
     let client=shared.bedrock.as_ref().ok_or_else(unavailable)?.remote.client.clone();
-    Ok(relay(try_stream!{
+    Ok(relay(async_stream::stream!{
         let request=FramedCall{model:&model,json_mode,provider,sync:false};
         let deps=StreamDeps{supplied:None,default:Arc::new(client.clone()),ids:Arc::new(sources),clock:sources.clock,redactor:&shared.redactor,timeout:client.limits.read_timeout,now:(sources.now)()};
         let mut chunks=framed(&request,&deps,head).chunks;
         let id=format!("chatcmpl-{}",(sources.clock.next_id)());
-        while let Some(item)=chunks.next().await{yield project(item?,&model,&id,sources.clock)?;}
-        yield DONE.to_vec();
+        while let Some(item)=chunks.next().await{
+            let chunk=match item{Ok(chunk)=>chunk,Err(error)=>{yield Err(Failure::Event(error));return;}};
+            match project(chunk,&model,&id,sources.clock){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
+        }
+        yield Ok(DONE.to_vec());
     }.boxed()))
 }
 
@@ -155,13 +172,14 @@ pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationErr
     let model = inner.completion.model.clone();
     let response = serde_json::from_slice(body).map_err(rejected)?;
     Ok(relay(
-        try_stream! {
+        async_stream::stream! {
             let mut chunks=ChunkStream::Fake(FakeStream{response,json_mode:None,is_done:false});
             let id=format!("chatcmpl-{}",(clock.next_id)());
             while let Some(item) = chunks.next().await {
-                yield project(item?, &model, &id, clock)?;
+                let chunk=match item{Ok(chunk)=>chunk,Err(error)=>{yield Err(Failure::Event(error));return;}};
+                match project(chunk, &model, &id, clock){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
             }
-            yield DONE.to_vec();
+            yield Ok(DONE.to_vec());
         }
         .boxed(),
     ))
@@ -221,19 +239,22 @@ where
 }
 
 fn agent(head: StreamHead, model: String, sources: Sources, limit: usize) -> Chunks {
-    relay(try_stream!{
+    relay(async_stream::stream!{
             let mut decoder=if head.headers.get(CONTENT_TYPE).is_some_and(|content|content.as_bytes().starts_with(b"application/json")){
-                let data=head.chunks.try_fold(Vec::new(),|mut data,part|{
+                let data=match head.chunks.try_fold(Vec::new(),|mut data,part|{
                     if data.len().saturating_add(part.len())>limit{return ready(Err(HttpError::TooLarge{limit}));}
                     data.extend(part);
                     ready(Ok(data))
-                }).await?;
-                let answer=decode_agentcore_reply(&data,Some("application/json")).map_err(AgentCoreStreamError::Reply)?;
+                }).await{Ok(data)=>data,Err(error)=>{yield Err(Failure::Transport(error));return;}};
+                let answer=match decode_agentcore_reply(&data,Some("application/json")).map_err(AgentCoreStreamError::Reply){Ok(answer)=>answer,Err(error)=>{yield Err(Failure::Agent(error));return;}};
                 AgentCoreStream::ready(&model,Arc::new(sources),&answer.content)
             }else{
                 AgentCoreStream{provider:PROVIDER,model,ids:Arc::new(sources),chunks:Some(head.chunks),buffer:Vec::new(),pending:VecDeque::new(),failure:None}
             };
-            while let Some(item)=decoder.next_chunk().await?{yield encode(&item)?;}
-            yield DONE.to_vec();
+            loop{
+                let item=match decoder.next_chunk().await{Ok(Some(item))=>item,Ok(None)=>break,Err(error)=>{yield Err(Failure::Agent(error));return;}};
+                match encode(&item){Ok(bytes)=>{yield Ok(bytes);} Err(error)=>{yield Err(error);return;}}
+            }
+            yield Ok(DONE.to_vec());
         }.boxed())
 }

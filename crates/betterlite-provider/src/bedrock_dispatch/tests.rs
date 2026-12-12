@@ -6,17 +6,18 @@ use crate::azure_dispatch::call::Composition;
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
 use betterlite_bedrock::{
     mantle_settings::error::MantleSettingsError, openai_invoke::auth::AuthError,
     signing::error::SigningError,
 };
 use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::{bedrock_mantle_inputs, bedrock_nova_chat};
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn catalog() -> CatalogCapabilities {
@@ -120,9 +121,14 @@ fn native() {
 fn mantle() {
     let mut input = call("gpt");
     input.provider = BedrockChat::Mantle;
-    let mut globals = Globals::default();
-    globals.api_base = Some("global".to_owned());
-    globals.api_key = Some(SecretString::from("global"));
+    let mut globals = Globals {
+        api_base: Some("global".to_owned()),
+        api_key: Some(SecretString::from("global")),
+        nova: bedrock_nova_chat::Settings::default(),
+        mantle: bedrock_mantle_inputs::Settings::default(),
+        headers: BTreeMap::new(),
+        prompts: ParamMap::new(),
+    };
     globals
         .headers
         .insert("x-test".to_owned(), "default".to_owned());
@@ -146,8 +152,14 @@ fn nova() {
     input
         .headers
         .insert("header".to_owned(), "caller".to_owned());
-    let mut globals = Globals::default();
-    globals.api_key = Some(SecretString::from("global"));
+    let mut globals = Globals {
+        api_base: None,
+        api_key: Some(SecretString::from("global")),
+        nova: bedrock_nova_chat::Settings::default(),
+        mantle: bedrock_mantle_inputs::Settings::default(),
+        headers: BTreeMap::new(),
+        prompts: ParamMap::new(),
+    };
     globals.nova.api_key_environment = Some(SecretString::from("env"));
     let out = compose(input.clone(), &globals, &catalog()).unwrap();
     assert_eq!(

@@ -132,7 +132,7 @@ pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
     let mut request = ChatRequest::parse(source).unwrap();
     request.passthrough.insert(
         "extra_headers".to_owned(),
-        serde_json::json!({"x-test":"kept"}),
+        serde_json::from_str(r#"{"x-test":"kept"}"#).unwrap(),
     );
     let chat = Box::new(ChatOperation {
         request,

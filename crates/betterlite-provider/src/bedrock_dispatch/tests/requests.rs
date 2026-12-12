@@ -28,7 +28,7 @@ pub(super) fn with_params(
     let mut request = ChatRequest::parse(source.as_bytes()).unwrap();
     request.passthrough.insert(
         "extra_headers".to_owned(),
-        serde_json::json!({"x-merged":"trusted"}),
+        serde_json::from_str(r#"{"x-merged":"trusted"}"#).unwrap(),
     );
     let chat = ChatOperation {
         model: inputs.model.clone(),
@@ -289,8 +289,10 @@ fn runtime_auth() {
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("missing runtime")
     };
-    assert_eq!(
-        inner.completion.headers.get("Authorization").unwrap(),
-        "Bearer trusted"
-    );
+    let authorization = inner
+        .completion
+        .headers
+        .get("Authorization")
+        .map(String::as_str);
+    assert_eq!(authorization, Some("Bearer trusted"));
 }

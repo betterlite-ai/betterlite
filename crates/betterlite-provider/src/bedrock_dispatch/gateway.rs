@@ -49,27 +49,23 @@ impl<E> fmt::Debug for Invalid<E> {
     }
 }
 
-pub(super) fn rejected<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
+#[rustfmt::skip]
+pub(super) fn rejected<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
     let source = serde_json::Error::io(Error::other(Invalid(error)));
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
-pub(super) fn malformed<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
+#[rustfmt::skip]
+pub(super) fn malformed<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
     OperationError::Decode {
         operation: "Bedrock chat",
         source: serde_json::Error::io(Error::other(Invalid(error))),
     }
 }
-pub(super) fn classified<E: Cause + Send + Sync + 'static>(
-    status: Option<u16>,
-    error: E,
-) -> OperationError {
-    match status {
-        Some(401) => OperationError::MissingApiKey,
-        Some(408) => OperationError::Timeout,
-        Some(_) | None => rejected(error),
-    }
+#[rustfmt::skip]
+pub(super) fn classified<E>(status: Option<u16>, error: E) -> OperationError where E: Cause + Send + Sync + 'static {
+    match status { Some(401) => OperationError::MissingApiKey, Some(408) => OperationError::Timeout, Some(_) | None => rejected(error) }
 }
 pub(super) fn unavailable() -> OperationError {
     OperationError::UnavailableAdapter {
