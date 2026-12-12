@@ -17,18 +17,14 @@ use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
 use betterlite_bedrock::{
     agentcore_stream::transport::StreamHead, converse_response::environment::should_fake_stream,
 };
-use betterlite_models::params::ParameterError;
-use futures_util::FutureExt as _;
-use std::error::Error as Cause;
-use std::sync::Arc;
-
 use betterlite_http::proxy::ProxiedClient;
-
+use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::FutureExt as _;
 use indexmap::IndexSet;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Error;
+use std::{error::Error as Cause, io::Error, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Prepared {
@@ -53,24 +49,28 @@ impl<E> fmt::Debug for Invalid<E> {
     }
 }
 
-pub(super) fn rejected<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
+pub(super) fn rejected<E>(error: E) -> OperationError
+where
+    E: Cause + Send + Sync + 'static,
+{
     let source = serde_json::Error::io(Error::other(Invalid(error)));
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
-pub(super) fn malformed<E: Cause + Send + Sync + 'static>(error: E) -> OperationError {
-    let source = serde_json::Error::io(Error::other(Invalid(error)));
+pub(super) fn malformed<E>(error: E) -> OperationError
+where
+    E: Cause + Send + Sync + 'static,
+{
     OperationError::Decode {
         operation: "Bedrock chat",
-        source,
+        source: serde_json::Error::io(Error::other(Invalid(error))),
     }
 }
-
-pub(super) fn classified<E: Cause + Send + Sync + 'static>(
-    status: Option<u16>,
-    error: E,
-) -> OperationError {
+pub(super) fn classified<E>(status: Option<u16>, error: E) -> OperationError
+where
+    E: Cause + Send + Sync + 'static,
+{
     match status {
         Some(401) => OperationError::MissingApiKey,
         Some(408) => OperationError::Timeout,

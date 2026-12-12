@@ -164,7 +164,7 @@ fn failure(error: ConverseCallError) -> OperationError {
 }
 
 #[rustfmt::skip]
-fn call_input<'a>(input:&'a Inputs<'_>, settings:ConverseSettings<'a>,messages:&'a [Message],headers:&'a [(String,String)])->Result<ConverseCall<'a>,OperationError>{
+fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'request>,messages:&'request [Message],headers:&'request [(String,String)])->Result<ConverseCall<'request>,OperationError>{
     let call=input.call;
     let runtime=input.runtime;
     let sources=runtime.sources;

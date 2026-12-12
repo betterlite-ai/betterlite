@@ -261,10 +261,10 @@ fn invoke_call(
     Ok((call, cohere))
 }
 
-pub(super) fn call_settings<'a>(
-    input: &'a Inputs<'_>,
+pub(super) fn call_settings<'call>(
+    input: &'call Inputs<'_>,
     shared: &AnthropicRuntime,
-) -> ConverseSettings<'a> {
+) -> ConverseSettings<'call> {
     ConverseSettings {
         global_drop: input.deployment.global_drop_params,
         messages: ConverseMessageSettings {

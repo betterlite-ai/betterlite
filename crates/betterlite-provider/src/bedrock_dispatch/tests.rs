@@ -1,11 +1,16 @@
 #![cfg(test)]
 
+use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
+use betterlite_bedrock::{
+    mantle_settings::error::MantleSettingsError, openai_invoke::auth::AuthError,
+    signing::error::SigningError,
+};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -260,6 +265,18 @@ fn bedrock_provider_secret_safe_failure() {
     let failure = legacy::extract(&mut client, &mut AwsSettings::default()).unwrap_err();
     assert!(client.is_none());
     assert!(!format!("{failure:?}").contains("private-secret"));
+}
+
+#[test]
+fn signing_failures() {
+    let runtime = auth_failure(AuthError::Signing(SigningError::NoCredentials));
+    assert!(matches!(runtime, OperationError::MissingApiKey));
+    let mantle = mantle_failure(MantleSettingsError::Auth {
+        source: Box::new(SigningError::MissingRegion),
+    });
+    assert!(matches!(mantle, OperationError::MissingApiKey));
+    let rejected = mantle_failure(MantleSettingsError::Field { field: "api_base" });
+    assert!(matches!(rejected, OperationError::Parameters { .. }));
 }
 
 mod bindings;

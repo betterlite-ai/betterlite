@@ -104,6 +104,7 @@ pub(super) async fn request(
     })
 }
 
+#[rustfmt::skip]
 async fn sign(
     inputs: &Inputs<'_>,
     settings: &AwsSettings,
@@ -117,42 +118,56 @@ async fn sign(
     let url = destination(call, runtime, region_inputs, &options)?;
     let headers = &pairs(&payload.headers);
     let credentials = &runtime.credentials;
-    #[rustfmt::skip]
     let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
     let api_key = call.api_key.as_ref();
     let model = Some(call.model.as_str());
     let configured_bearer = settings.bearer_token.as_ref();
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
-    #[rustfmt::skip]
-    if matches!(call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions){
-        let surface=if call.tag==Tag::OpenAi{Surface::Invoke}else{Surface::Runtime};
-        let request=SignRequest{headers,optional_params:&options,request_data,api_base:&url,api_key,configured_bearer,model,stream,fake_stream:None,region_inputs,now};
-        let signer=AwsSigner{credentials:Identity(credentials,settings)};
-        return auth::sign_request(surface,request,&signer).await.map_err(|error|match error{auth::AuthError::Signing(source)=>signing(source),other @ (auth::AuthError::Region(_)|auth::AuthError::Metadata(_))=>rejected(other)});
+    if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
+        let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
+        let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
+            api_key, configured_bearer, model, stream, fake_stream: None, region_inputs, now };
+        let signer = AwsSigner { credentials: Identity(credentials, settings) };
+        return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
     }
-    #[rustfmt::skip]
-    if call.tag==Tag::Mantle && call.target.is_none(){
-        let mut globals=mantle_globals(runtime,region_inputs);
-        if configured_bearer.is_some(){globals.aws_bearer_token=configured_bearer.cloned();}
-        let request=mantle::SignRequest{headers,optional_params:&convert(options)?,request_data,api_base:&url,api_key,model,stream,fake_stream:None,globals:&globals,now};
-        return mantle::sign_request(request,resolve).await.map_err(|error|{
-            if let MantleSettingsError::Auth{source}=error{return signing(*source);}
-            if let MantleSettingsError::Signing(source)=error{return signing(source);}
-            rejected(error)
-        });
+    if call.tag == Tag::Mantle && call.target.is_none() {
+        let mut globals = mantle_globals(runtime, region_inputs);
+        if configured_bearer.is_some() {
+            globals.aws_bearer_token = configured_bearer.cloned();
+        }
+        let request = mantle::SignRequest { headers, optional_params: &convert(options)?, request_data,
+            api_base: &url, api_key, model, stream, fake_stream: None, globals: &globals, now };
+        return mantle::sign_request(request, resolve).await.map_err(mantle_failure);
     }
     let platform = call.tag == Tag::ClaudePlatform;
-    #[rustfmt::skip]
-    if platform && resolve_api_key(api_key,&runtime.platform.environment).is_some(){
-        return Ok(AwsSignedRequest{method:"POST".to_owned(),url,headers:payload.headers.into_iter().collect(),body:serde_json::to_vec(request_data).map_err(rejected)?});
+    if platform && resolve_api_key(api_key, &runtime.platform.environment).is_some() {
+        let body = serde_json::to_vec(request_data).map_err(rejected)?;
+        return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body });
     }
-    #[rustfmt::skip]
-    let request=ServiceRequest{service:if platform{ServiceName::AwsExternalAnthropic}else{ServiceName::Bedrock},headers,optional_params:&options.into_iter().collect(),request_data,api_base:&url,model,api_key,configured_bearer,region_inputs,now};
-    sign_service_request(request, resolve)
-        .await
-        .map_err(signing)
+    let service = if platform { ServiceName::AwsExternalAnthropic } else { ServiceName::Bedrock };
+    let request = ServiceRequest { service, headers, optional_params: &options.into_iter().collect(),
+        request_data, api_base: &url, model, api_key, configured_bearer, region_inputs, now };
+    sign_service_request(request, resolve).await.map_err(signing)
 }
+
+pub(super) fn auth_failure(error: auth::AuthError) -> OperationError {
+    match error {
+        auth::AuthError::Signing(source) => signing(source),
+        other @ (auth::AuthError::Region(_) | auth::AuthError::Metadata(_)) => rejected(other),
+    }
+}
+
+pub(super) fn mantle_failure(error: MantleSettingsError) -> OperationError {
+    if let MantleSettingsError::Auth { source } = error {
+        return signing(*source);
+    }
+    if let MantleSettingsError::Signing(source) = error {
+        return signing(source);
+    }
+    rejected(error)
+}
+
 pub(super) fn signing(error: SigningError) -> OperationError {
     if matches!(
         error,
@@ -189,10 +204,9 @@ async fn agentcore(
         now: (inputs.runtime.sources.now)(),
         generated_session_id: (inputs.runtime.sources.clock.next_id)(),
     };
+    let credentials = &inputs.runtime.credentials;
     prepare_request(request, |_, region| {
-        inputs
-            .runtime
-            .credentials
+        credentials
             .resolve(settings.clone(), region.to_owned())
             .boxed()
     })
@@ -220,7 +234,6 @@ fn destination(
 ) -> Result<String, OperationError> {
     let api_base = call.api_base.as_deref();
     let model = &call.model;
-
     let stream = call.stream.0;
     let environment = InvokeEnvironment {
         region_name: regions.environment_region_name,

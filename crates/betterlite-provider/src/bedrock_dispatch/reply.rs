@@ -83,10 +83,10 @@ fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext
     Ok(fields)
 }
 
-struct Native<'a> {
-    input: &'a Inputs<'a>,
-    shared: &'a AnthropicRuntime,
-    raw: &'a UpstreamResponse,
+struct Native<'request> {
+    input: &'request Inputs<'request>,
+    shared: &'request AnthropicRuntime,
+    raw: &'request UpstreamResponse,
     data: Fields,
     headers: Vec<(String, String)>,
 }
@@ -97,13 +97,13 @@ impl Native<'_> {
         let call=self.input.call;
         let sources=self.input.runtime.sources;
         let messages=&self.input.chat.request.messages;
-        let counted:Vec<_>=convert(messages)?;
+        let prompt_messages:Vec<_>=convert(messages)?;
         let model=&call.model;
         let status=self.raw.status;
         if call.tag==Tag::AgentCore{
             let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
             let mut answer:ChatResponse=convert(seed)?;
-            transform_agentcore_response(model,&raw,&counted,&mut answer,&self.shared.counter).await.map_err(malformed)?;
+            transform_agentcore_response(model,&raw,&prompt_messages,&mut answer,&self.shared.counter).await.map_err(malformed)?;
             return convert(answer);
         }
         let counter=CollectedCounter{engine:self.shared.engine.clone()};
@@ -121,7 +121,7 @@ impl Native<'_> {
         }
         let raw=RawInvokeReply{status,headers:&self.headers,body};
         let now=(sources.now)().duration_since(UNIX_EPOCH).map_err(malformed)?.as_secs_f64();
-        let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&counted,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:None,disable_add_prefix_to_prompt,now,ids:&sources,log};
+        let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&prompt_messages,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:None,disable_add_prefix_to_prompt,now,ids:&sources,log};
         if matches!(call.tag,Tag::Qwen2|Tag::Qwen3){
             let projection=if call.tag==Tag::Qwen2{QwenProjection::Qwen2}else{QwenProjection::Qwen3};
             return convert(transform_qwen_response(projection,args,&raw,seed).map_err(malformed)?);

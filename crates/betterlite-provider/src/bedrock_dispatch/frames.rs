@@ -150,20 +150,17 @@ pub(super) fn stream(inner:&Prepared,head:StreamHead)->Result<Chunks,OperationEr
 }
 
 pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationError> {
-    let clock = inner
-        .shared
-        .bedrock
-        .as_ref()
-        .ok_or_else(unavailable)?
-        .sources
-        .clock;
+    let runtime = inner.shared.bedrock.as_ref().ok_or_else(unavailable)?;
+    let clock = runtime.sources.clock;
     let model = inner.completion.model.clone();
     let response = serde_json::from_slice(body).map_err(rejected)?;
     Ok(relay(
         try_stream! {
             let mut chunks=ChunkStream::Fake(FakeStream{response,json_mode:None,is_done:false});
             let id=format!("chatcmpl-{}",(clock.next_id)());
-            while let Some(item)=chunks.next().await{yield project(item?,&model,&id,clock)?;}
+            while let Some(item) = chunks.next().await {
+                yield project(item?, &model, &id, clock)?;
+            }
             yield DONE.to_vec();
         }
         .boxed(),
@@ -171,9 +168,9 @@ pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationErr
 }
 
 #[derive(Serialize)]
-struct Frame<'a, D, U> {
-    id: &'a str,
-    model: &'a str,
+struct Frame<'frame, D, U> {
+    id: &'frame str,
+    model: &'frame str,
     created: i64,
     object: &'static str,
     choices: [Choice<D>; 1],
@@ -213,7 +210,10 @@ fn project(chunk:InvokeChunk,model:&str,id:&str,clock:DecoderClock)->Result<Vec<
     }
 }
 
-fn encode<T: Serialize>(chunk: &T) -> Result<Vec<u8>, Failure> {
+fn encode<T>(chunk: &T) -> Result<Vec<u8>, Failure>
+where
+    T: Serialize,
+{
     let mut bytes = b"data: ".to_vec();
     serde_json::to_writer(&mut bytes, chunk).map_err(Failure::Encode)?;
     bytes.extend_from_slice(b"\n\n");
