@@ -155,8 +155,8 @@ pub(super) async fn prepare<'env>(
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;
-    let json_mode=plan.json_mode;
-    let fake=plan.fake_stream;
+    let response = plan.response_settings();
+    let (json_mode, fake) = (response.json_mode, response.fake_stream);
     let signed=gateway.signed.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or_else(unavailable)?;
     Ok(Signed{request:signed,plan:Some(Box::new(plan)),fake,json_mode})
 }

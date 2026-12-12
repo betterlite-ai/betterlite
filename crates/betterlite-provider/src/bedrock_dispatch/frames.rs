@@ -71,11 +71,11 @@ pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Chunks, Opera
     }
     let carried = inner.carried.lock().unwrap_or_else(PoisonError::into_inner);
     let json_mode = carried.json_mode;
-    let mappings = carried
-        .plan
-        .as_ref()
-        .map_or_else(ToolNameMap::new, |plan| plan.tool_name_mappings.clone());
+    let mappings = carried.plan.as_ref().map_or_else(ToolNameMap::new, |plan| {
+        plan.response_settings().tool_name_mappings.clone()
+    });
     drop(carried);
+
     if matches!(call.tag, Tag::ClaudePlatform | Tag::Mantle) {
         return Ok(claude(head, inner, sources, json_mode));
     }
