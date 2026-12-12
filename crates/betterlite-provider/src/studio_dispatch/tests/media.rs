@@ -789,14 +789,14 @@ async fn the_studio_transcription_key_prefers_the_deployment_then_the_environmen
     );
 
     let keyless = deployment("gemini/gemini-2.5-flash", "", None);
-    let model = studio(&keyless).unwrap();
-    let capture = Capture::new(EMPTY_COMPLETED_REPLY);
-    let input = transcription_input(model, &clip, &data, None, None);
-    media::transcribe(&capture, &settings, &input)
+    let keyless_model = studio(&keyless).unwrap();
+    let keyless_capture = Capture::new(EMPTY_COMPLETED_REPLY);
+    let keyless_input = transcription_input(keyless_model, &clip, &data, None, None);
+    media::transcribe(&keyless_capture, &settings, &keyless_input)
         .await
         .unwrap();
     assert_eq!(
-        header(&capture.take().headers, "x-goog-api-key"),
+        header(&keyless_capture.take().headers, "x-goog-api-key"),
         "environment-key"
     );
 }
@@ -812,7 +812,8 @@ async fn the_studio_transcription_without_a_key_answers_401() {
     let input = transcription_input(model, &clip, &data, None, None);
     let failure = media::transcribe(&capture, &settings, &input)
         .await
-        .unwrap_err();
+        .err()
+        .expect("the transcription failure");
     assert_eq!(failure.status, 401);
     assert_eq!(
         failure.message,
@@ -834,23 +835,29 @@ async fn a_studio_transcription_rejection_is_classified_from_the_answer_text() {
     let input = transcription_input(model, &clip, &data, None, None);
 
     let rejected = Capture::with_status(400, REJECTED_KEY_REPLY);
-    let failure = media::transcribe(&rejected, &settings, &input)
+    let rejected_failure = media::transcribe(&rejected, &settings, &input)
         .await
-        .unwrap_err();
-    assert_eq!(failure.status, 401);
-    assert_eq!(failure.message, REJECTED_KEY_REPLY);
+        .err()
+        .expect("the transcription failure");
+    assert_eq!(rejected_failure.status, 401);
+    assert_eq!(rejected_failure.message, REJECTED_KEY_REPLY);
 
     let incomplete = Capture::new(r#"{"status":"failed"}"#);
-    let failure = media::transcribe(&incomplete, &settings, &input)
+    let incomplete_failure = media::transcribe(&incomplete, &settings, &input)
         .await
-        .unwrap_err();
-    assert_eq!(failure.status, 500);
-    assert!(failure.message.contains("did not complete"));
+        .err()
+        .expect("the transcription failure");
+    assert_eq!(incomplete_failure.status, 500);
+    assert!(incomplete_failure.message.contains("did not complete"));
 
     let not_json = Capture::new("not json");
-    let failure = media::transcribe(&not_json, &settings, &input)
+    let not_json_failure = media::transcribe(&not_json, &settings, &input)
         .await
-        .unwrap_err();
-    assert_eq!(failure.status, 500);
-    assert_eq!(failure.message, "the Gemini Interactions reply is not JSON");
+        .err()
+        .expect("the transcription failure");
+    assert_eq!(not_json_failure.status, 500);
+    assert_eq!(
+        not_json_failure.message,
+        "the Gemini Interactions reply is not JSON"
+    );
 }

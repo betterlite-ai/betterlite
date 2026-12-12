@@ -123,11 +123,10 @@ where
     let reply = gemini_embedding_call(&call, &dependencies)
         .await
         .map_err(failure)?;
-    let mut slot = prepared
+    *prepared
         .reply
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    *slot = Some(reply);
+        .unwrap_or_else(PoisonError::into_inner) = Some(reply);
     Ok(())
 }
 
@@ -135,12 +134,12 @@ pub(super) fn decode(
     prepared: &PreparedEmbedding,
     _upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    let reply = prepared
+    let stored = prepared
         .reply
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
-    let Some(reply) = reply else {
+    let Some(reply) = stored else {
         return Err(OperationError::Decode {
             operation: "gemini embedding",
             source: serde_json::Error::io(io::Error::other(

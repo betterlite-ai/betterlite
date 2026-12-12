@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::DEFAULT_API_BASE;
 use betterlite_models::decisions::Json as WireJson;
-use betterlite_prompts::arguments::json::Json;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::google_token_counter::counter::CountTokensCall;
 use betterlite_vertex::google_token_counter::deployment::DeploymentParams;
@@ -11,7 +10,7 @@ use betterlite_vertex::studio_interactions::request::{InteractionOptions, Target
 use betterlite_vertex::studio_interactions::urls::Lifecycle;
 use indexmap::IndexMap;
 
-use super::super::native::interactions::{GeminiInteractions, InteractionCreate};
+use super::super::native::interactions::{GeminiInteractions, InteractionCreate, LifecycleRequest};
 use super::super::native::metadata::{StudioTokenCounter, get_models};
 use super::{
     Capture, RequestBody, StudioSettings, assert_studio_headers, secret, transcription_settings,
@@ -56,7 +55,13 @@ fn interactions_build_the_studio_url_headers_and_lifecycle_paths() {
     );
     assert_studio_headers(&create.headers);
     let cancel = adapter
-        .lifecycle(Lifecycle::Cancel, "int_1", &caller, None, &params)
+        .lifecycle(&LifecycleRequest {
+            action: Lifecycle::Cancel,
+            interaction_id: "int_1",
+            caller: &caller,
+            api_base: None,
+            params: &params,
+        })
         .unwrap();
     assert_eq!(
         cancel.url,
@@ -162,15 +167,15 @@ fn interactions_project_the_upstream_headers_the_way_b206_reads_them() {
     let projected = response.hidden_params.additional_headers.unwrap();
     assert_eq!(
         projected.get("llm_provider-x-request-id"),
-        Some(&Json::Text(String::from("req-1")))
+        Some(&WireJson::Text(String::from("req-1")))
     );
     assert_eq!(
         projected.get("x-ratelimit-remaining-requests"),
-        Some(&Json::Text(String::from("9")))
+        Some(&WireJson::Text(String::from("9")))
     );
     assert_eq!(
         projected.get("llm_provider-x-ratelimit-remaining-requests"),
-        Some(&Json::Text(String::from("9")))
+        Some(&WireJson::Text(String::from("9")))
     );
 }
 

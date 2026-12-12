@@ -46,7 +46,8 @@ impl StudioImageGeneration for Generation {
         Ok(NativeImageCall {
             url: format!("{}/{}", request.model, request.prompt),
             headers: BTreeMap::new(),
-            body: serde_json::to_vec(&request.optional_params).unwrap(),
+            body: serde_json::to_vec(&request.optional_params)
+                .map_err(|source| StudioBindingError::Encode { source })?,
         })
     }
 }

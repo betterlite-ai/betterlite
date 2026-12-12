@@ -40,7 +40,7 @@ impl<'request> StudioImageOperation for StudioImageInput<'request> {
                 api_base: image_api_base(settings, self.api_base).map(str::to_owned),
                 image_size_support: None,
             })
-            .map_err(StudioFailure::binding)
+            .map_err(|error| StudioFailure::binding(&error))
     }
 
     fn image_reply(
@@ -52,7 +52,7 @@ impl<'request> StudioImageOperation for StudioImageInput<'request> {
         }
         // ast-grep-ignore: no-long-names
         let generated = transform_image_generation_response(self.model, response);
-        let transformed = generated.map_err(image_transform_failure)?;
+        let transformed = generated.map_err(|error| image_transform_failure(&error))?;
         Ok(reply_body(self.created, transformed))
     }
 }
@@ -79,7 +79,7 @@ pub(super) fn image_api_base<'base>(
 }
 
 // A body that does not parse keeps the provider's status; a 2xx one is not a route status, so it falls back to 500.
-fn image_transform_failure(error: StudioImageError) -> StudioFailure {
+fn image_transform_failure(error: &StudioImageError) -> StudioFailure {
     match error.upstream_answer() {
         Some((status, _headers)) => StudioFailure {
             status: bounded(status),

@@ -27,12 +27,12 @@ const NON_PROVIDER_PARAMS: [&str; 9] = [
 // LiteLLM maps dimensions and input_type first, then copies every other passed kwarg over that mapping.
 pub(super) fn optional_params(
     fields: &IndexMap<String, JsonValue>,
-    dimensions: Option<u32>,
+    request_dimensions: Option<u32>,
     policy: &ParameterPolicy,
 ) -> Result<Extra, OperationError> {
     let mapped: Extra = convert(fields)?;
     let mut optional = Extra::new();
-    if let Some(dimensions) = dimensions.filter(|_value| !dropped(policy, "dimensions")) {
+    if let Some(dimensions) = request_dimensions.filter(|_value| !dropped(policy, "dimensions")) {
         optional.insert(
             String::from("outputDimensionality"),
             Json::Number(serde_json::Number::from(dimensions)),
@@ -78,9 +78,13 @@ fn header_map(
         None | Some(JsonValue::Null) => Ok(BTreeMap::new()),
         Some(JsonValue::Object(fields)) => fields
             .iter()
-            .map(|(header, value)| match value {
+            .map(|(header, field)| match field {
                 JsonValue::Text(text) => Ok((header.clone(), text.clone())),
-                other => Err(OperationError::Parameters {
+                other @ (JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_)) => Err(OperationError::Parameters {
                     source: ParameterError::Encode {
                         source: serde_json::Error::io(io::Error::other(format!(
                             "the {kind} header {header} is {other:?}, not text"

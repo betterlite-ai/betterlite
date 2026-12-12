@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "each named behavior test states one LiteLLM Studio scenario end to end"
+)]
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -54,6 +58,7 @@ use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, Ope
 use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
+use crate::provider::Adapter;
 use crate::vertex_dispatch::VertexAiRequest;
 use crate::vertex_dispatch::gemini::studio_capability;
 
@@ -652,13 +657,13 @@ fn image_generation_prefers_the_call_key_over_the_gemini_environment_key() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("call-key")
     );
     assert_eq!(
         call.headers
             .get("Content-Type")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("application/json")
     );
     let body: StudioObject = serde_json::from_slice(&call.body).unwrap();
@@ -674,7 +679,7 @@ fn image_generation_falls_back_to_the_gemini_environment_key() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("environment-key")
     );
 }
@@ -734,7 +739,7 @@ fn image_edits_read_their_mime_through_the_core_injection() {
     assert_eq!(
         call.headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("studio-key")
     );
     let body = String::from_utf8(call.body).unwrap();
@@ -776,13 +781,13 @@ fn assert_studio_headers(headers: &RequestHeaders) {
     assert_eq!(
         headers
             .get("x-goog-api-key")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("studio-key")
     );
     assert_eq!(
         headers
             .get("Api-Revision")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("2026-05-20")
     );
 }

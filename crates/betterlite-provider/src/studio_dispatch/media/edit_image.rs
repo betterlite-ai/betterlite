@@ -27,7 +27,7 @@ impl<'request> StudioImageOperation for StudioImageEditInput<'request> {
                 api_key: self.api_key.cloned(),
                 api_base: image_api_base(settings, self.api_base).map(str::to_owned),
             })
-            .map_err(StudioFailure::binding)
+            .map_err(|error| StudioFailure::binding(&error))
     }
 
     fn image_reply(

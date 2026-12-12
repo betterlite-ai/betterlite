@@ -35,7 +35,7 @@ pub(super) fn transcription_call(
             api_key: input.api_key,
             api_base: input.api_base,
         })
-        .map_err(transcription_failure)
+        .map_err(|error| transcription_failure(&error))
 }
 
 // GeminiModelInfo.get_api_key reads the explicit key, then GOOGLE_API_KEY, then GEMINI_API_KEY.
@@ -60,7 +60,7 @@ pub(super) fn audio_body(call: &TranscriptionCall) -> Result<Vec<u8>, StudioFail
 }
 
 // LiteLLM raises GeminiError for every transcription failure, and it carries the status.
-fn transcription_failure(error: StudioTranscriptionError) -> StudioFailure {
+fn transcription_failure(error: &StudioTranscriptionError) -> StudioFailure {
     StudioFailure {
         status: error.status_code().map_or(500, bounded),
         message: error.to_string(),
@@ -73,7 +73,8 @@ pub(super) fn transcription_reply(
     if !(200..300).contains(&response.status) {
         return Err(StudioFailure::upstream(response.status, &response.body));
     }
-    let decoded = decode_studio_transcription(response).map_err(transcription_failure)?;
+    let decoded =
+        decode_studio_transcription(response).map_err(|error| transcription_failure(&error))?;
     let projected = set_provider_response_headers(
         &AdditionalHeaders::default(),
         &flatten_headers(&response.headers),

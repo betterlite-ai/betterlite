@@ -167,10 +167,10 @@ pub(crate) fn studio_capability(
     model: &str,
     entry: VertexEntry,
 ) -> (&str, VertexCapabilityProvider) {
-    match model.strip_prefix(MODEL_PREFIX) {
-        Some(model) => (model, VertexCapabilityProvider::Gemini),
-        None => (model, provider(entry)),
-    }
+    model.strip_prefix(MODEL_PREFIX).map_or_else(
+        || (model, provider(entry)),
+        |stripped| (stripped, VertexCapabilityProvider::Gemini),
+    )
 }
 
 const fn provider(entry: VertexEntry) -> VertexCapabilityProvider {

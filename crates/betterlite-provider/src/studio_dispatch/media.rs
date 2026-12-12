@@ -38,7 +38,7 @@ pub struct StudioFailure {
 
 impl StudioFailure {
     // LiteLLM wraps a locally raised failure, a missing key or an unparsable body included, as a 500.
-    fn internal(message: String) -> Self {
+    const fn internal(message: String) -> Self {
         Self {
             status: 500,
             message,
@@ -59,8 +59,8 @@ impl StudioFailure {
         }
     }
 
-    fn binding(error: StudioBindingError) -> Self {
-        let status = match &error {
+    fn binding(error: &StudioBindingError) -> Self {
+        let status = match error {
             StudioBindingError::Parameters { .. } => 400,
             StudioBindingError::NotBuilt { .. }
             | StudioBindingError::Credential { .. }
@@ -194,7 +194,7 @@ where
 {
     let request = outbound_request(
         url,
-        header_map(headers).map_err(StudioFailure::binding)?,
+        header_map(headers).map_err(|error| StudioFailure::binding(&error))?,
         body,
         deadline,
     )?;
@@ -210,10 +210,10 @@ fn outbound_request(
     body: Vec<u8>,
     deadline: Duration,
 ) -> Result<OutboundRequest, StudioFailure> {
-    let url = Url::parse(url).map_err(|source| StudioFailure::internal(source.to_string()))?;
+    let parsed = Url::parse(url).map_err(|source| StudioFailure::internal(source.to_string()))?;
     Ok(OutboundRequest {
         method: Method::POST,
-        url,
+        url: parsed,
         query: Vec::new(),
         headers,
         body: RequestBody::Json(body),

@@ -40,6 +40,15 @@ pub struct InteractionCreate<'call> {
     pub options: &'call InteractionOptions,
 }
 
+// The caller fields B1370's lifecycle url and header transforms read.
+pub struct LifecycleRequest<'call> {
+    pub action: Lifecycle,
+    pub interaction_id: &'call str,
+    pub caller: &'call IndexMap<String, String>,
+    pub api_base: Option<&'call str>,
+    pub params: &'call StudioParams,
+}
+
 impl GeminiInteractions {
     // B1370's transform turns the caller's model, input and options into the create body and the stream flag.
     pub fn create(
@@ -60,15 +69,18 @@ impl GeminiInteractions {
 
     pub fn lifecycle(
         &self,
-        action: Lifecycle,
-        interaction_id: &str,
-        caller: &IndexMap<String, String>,
-        api_base: Option<&str>,
-        params: &StudioParams,
+        request: &LifecycleRequest<'_>,
     ) -> Result<LifecycleCall, StudioInteractionError> {
-        let url = lifecycle_request(action, interaction_id, api_base, params, &self.settings)?;
-        let headers = validate_environment(caller, Some(params), &self.settings);
-        Ok(LifecycleCall { url, headers })
+        Ok(LifecycleCall {
+            url: lifecycle_request(
+                request.action,
+                request.interaction_id,
+                request.api_base,
+                request.params,
+                &self.settings,
+            )?,
+            headers: validate_environment(request.caller, Some(request.params), &self.settings),
+        })
     }
 
     // Every upstream name gains llm_provider-, and the six OpenAI names repeat bare, as B206 reads them.

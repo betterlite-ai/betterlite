@@ -1,3 +1,8 @@
+#![expect(
+    clippy::pub_use,
+    reason = "B035 exposes the Studio native capability leaves that the later API tasks consume"
+)]
+
 pub mod agents;
 pub mod content;
 pub mod guardrails;
