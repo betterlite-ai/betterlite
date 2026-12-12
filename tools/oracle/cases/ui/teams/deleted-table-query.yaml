@@ -13,17 +13,33 @@ database:
 steps:
   - request: &archive {method: GET, path: "/v2/team/list?page=1&page_size=25&status=deleted",
       headers: &session {authorization: Bearer sk-admin, content-type: application/json}, body: null}
-    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: POST, path: /team/delete, headers: *session, body: {team_ids: [retired]}}
-    captures: [{name: removed, source: {body: {pointer: /deleted_teams/0}}}]
-    compare: *json
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: [
+      {pointer: /deleted_teams, reference: [retired], rust: [retired], why: Only the selected team was removed, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4489"}]}
   - request: *archive
-    captures:
-      - {name: archived, source: {body: {pointer: /teams/0/team_id}}}
-      - {name: actor, source: {body: {pointer: /teams/0/deleted_by}}}
-      - {name: instant, source: {body: {pointer: /teams/0/deleted_at}}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
-      {pointer: /teams/0/id, why: Each archive record gets a new UUID},
-      {pointer: /teams/0/created_at, why: Independent fixture clocks},
-      {pointer: /teams/0/updated_at, why: Independent fixture clocks},
-      {pointer: /teams/0/deleted_at, why: Independent deletion clocks}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/id, why: Each archive record gets a new UUID}
+        - {pointer: /teams/0/created_at, why: Independent fixture clocks}
+        - {pointer: /teams/0/updated_at, why: Independent fixture clocks}
+        - {pointer: /teams/0/deleted_at, why: Independent deletion clocks}
+      expected_difference:
+        - pointer: /total
+          reference: 1
+          rust: 1
+          why: The live team must not count towards the archive total.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5776
+        - pointer: /teams/0/team_id
+          reference: retired
+          rust: retired
+          why: The table must identify the deleted team by its original ID.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5473
+        - pointer: /teams/0/deleted_by
+          reference: owner
+          rust: owner
+          why: The archive attributes the deletion to the signed-in admin.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4656

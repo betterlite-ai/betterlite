@@ -60,7 +60,7 @@ beforeEach(() => {
       });
       if (pathname === "/v2/team/list") {
         if (searchParams.has("status"))
-          return reply({ teams: [{ ...team, deleted_at: "2026-01-01T00:00:00Z", deleted_by: "owner" }], total: 1 });
+          return reply({ teams: [{ ...team, deleted_at: "2026-01-01T12:00:00", deleted_by: "owner" }], total: 1 });
         if (searchParams.get("search") === "empty") return reply({ teams: [team], total: 1, page: 1, page_size: 100 });
         return reply(page(Number(searchParams.get("page"))));
       }
@@ -123,7 +123,7 @@ it("pages through scoped aliases within the selected organization", async () => 
 
 it("renders the archive with just the deleted status and its own page size", async () => {
   renderWithProviders(<DeletedTeamsPage />);
-  expect(await screen.findByText("Core")).toBeInTheDocument();
+  expect(await screen.findByRole("row", { name: /Core.*Jan 1, 2026.*owner/ })).toBeInTheDocument();
   expect(calls).toEqual([get("/v2/team/list?page=1&page_size=25&status=deleted")]);
   expect(screen.queryByText(/Enterprise/)).not.toBeInTheDocument();
 });
