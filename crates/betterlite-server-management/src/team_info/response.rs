@@ -76,18 +76,16 @@ where
     };
     fields.insert(
         "temp_budget_expiry".to_owned(),
-        match expiry {
-            Some(time) => JsonData::String(pydantic_timestamp(time)),
-            None => JsonData::Null,
-        },
+        expiry.map_or(JsonData::Null, |time| {
+            JsonData::String(pydantic_timestamp(time))
+        }),
     );
     if let MembershipBudget::Full(row) = present {
         fields.insert(
             "budget_reset_at".to_owned(),
-            match row.budget_reset_at {
-                Some(time) => JsonData::String(pydantic_timestamp(time)),
-                None => JsonData::Null,
-            },
+            row.budget_reset_at.map_or(JsonData::Null, |time| {
+                JsonData::String(pydantic_timestamp(time))
+            }),
         );
         fields.insert(
             "created_at".to_owned(),
