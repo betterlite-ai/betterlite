@@ -14,7 +14,7 @@ use crate::server::connections::{
 };
 use crate::server::filter::filter_route;
 use crate::shutdown::build_shutdown_signal;
-use crate::state::{ServerState, auth_key_lookup::Slot};
+use crate::state::{ServerState, audit_sink, auth_key_lookup::Slot};
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
@@ -206,6 +206,8 @@ pub(crate) async fn application(
     installed.vertex_chat = vertex_chat;
     let executor = Arc::new(installed);
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
+    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
+    audit_sink::Slot::install(&state, tasks).await;
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);

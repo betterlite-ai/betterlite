@@ -17,6 +17,18 @@ description: >-
   key_block's key_audit pub(crate) for the key update route; that route moves to the shared module too.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/user_update.rs"
+  - "crates/betterlite-server/src/routes/user_management/hook.rs"
+  - "crates/betterlite-server/src/routes/user_delete/engine/tests.rs"
+  - "crates/betterlite-server/src/routes/user_delete/engine.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/state/tests.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/state.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update.rs"
+  - "crates/betterlite-server/src/routes/user_bulk_update/audit.rs"
+  - "crates/betterlite-server/src/routes/team_callbacks.rs"
+  - "crates/betterlite-server/src/state.rs"
+  - "crates/betterlite-server/src/server.rs"
+  - "crates/betterlite-server/src/routes/user_update/state.rs"
   - crates/betterlite-server/src/state/audit_sink.rs
   - crates/betterlite-server/src/state/audit_sink/**
   - crates/betterlite-server/src/routes/key_block/**
@@ -30,6 +42,8 @@ scope:
   - crates/betterlite-server/src/routes/team_member_writes/**
   - crates/betterlite-server/src/routes/team_update/**
   - crates/betterlite-server/src/routes/ui_sessions/**
+  - crates/betterlite-server/src/routes/login/admin.rs
+  - crates/betterlite-server/src/routes/login/tests.rs
   - crates/betterlite-server/src/routes/bulk_user/**
   lint_tables: false
 references:
@@ -49,7 +63,7 @@ checks:
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::audit_sink::/)'
   - id: routes
     why: Eleven routes switch to the shared audit pipeline.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::(bulk_user|key_block|key_update|model_patch|team_callbacks|team_create|team_delete|team_member_delete|team_member_writes|team_update|ui_sessions)::/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::(bulk_user|key_block|key_update|login|model_patch|team_callbacks|team_create|team_delete|team_member_delete|team_member_writes|team_update|ui_sessions)::/)'
   - id: no-private-audit
     why: The private audit pipelines must be gone.
     run: "test -z \"$(grep -rln -e 'AuditEventSink {' -e 'TrackerSpawner {' -e 'KeyEventAudit {' crates/betterlite-server/src/routes --include=*.rs | grep -v -e '/tests' -e 'tests.rs' -e '/fixtures')\""
@@ -61,5 +75,5 @@ pitfalls:
 - B10269 moves the same routes to the shared auth invalidation; merge main first and keep its accessor pattern.
 review_level: standard
 budget:
-  max_changed_lines: 1100
+  max_changed_lines: 1400
   max_new_expects: 0

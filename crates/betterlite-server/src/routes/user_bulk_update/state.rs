@@ -9,7 +9,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
-use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
+use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_management::password_policy::breach::{
     BreachChecker, HIBP_RANGE_API_BASE, HIBP_TIMEOUT,
@@ -19,13 +19,12 @@ use betterlite_server_management::ui_sessions::ports::{BreachScreening, Password
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
 use betterlite_server_management::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 use jiff::tz::TimeZoneDatabase;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use super::audit::audit_sink;
 use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::end_user_identity::wall_clock;
 
@@ -76,13 +75,10 @@ impl BulkState {
         auth: UserAPIKeyAuth,
         caller: CallerIdentity,
         changed_by: Option<String>,
-        tasks: TaskTracker,
     ) -> PostgresUserUpdates {
-        let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner { tasks });
-        let audit = self
-            .store
-            .as_ref()
-            .map(|store| audit_sink(store, &self.server, Arc::clone(&audit_spawner)));
+        let parts = audit_sink::Slot::parts(&self.server);
+        let audit = self.store.as_ref().map(|_writer| Arc::clone(&parts.sink));
+        let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::clone(&parts.spawner);
         let breach: Arc<dyn BreachScreening> = Arc::<BreachChecker>::clone(&self.checker);
         PostgresUserUpdates {
             store: self.store.clone(),

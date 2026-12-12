@@ -13,6 +13,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::routes::tests::{empty_config, state_for};
 use crate::routes::user_delete::{Wiring, call_service};
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 
 use super::{audit_stack, local_invalidation};
 
@@ -36,7 +37,11 @@ async fn call_service_reports_the_session_error() {
         tasks: TaskTracker::new(),
     };
     let invalidation = local_invalidation(&state).expect("the route installs a local invalidation");
-    let (audit, key_audit) = audit_stack(&store, &state);
+    let parts = AuditSinkSlot::parts(&state);
+    let (audit, key_audit) = audit_stack(&state);
+    assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
+    assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
+    assert!(Arc::ptr_eq(&key_audit.scheduler, &parts.scheduler));
     let wiring = Wiring {
         store: store.as_ref(),
         jwt: &jwt,

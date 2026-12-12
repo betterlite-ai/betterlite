@@ -1,5 +1,6 @@
 use super::state::LoginState;
 use crate::key_persistence::writes::{WriteError, user_write};
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -8,7 +9,6 @@ use betterlite_db::key_user_writes::columns::UserWrite;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
-use betterlite_server_base::audit_events::callbacks::TrackerSpawner;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::password_login::error::LoginError;
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginError> {
     let caller_auth = admin_identity()?;
+    let parts = audit_sink::Slot::parts(&state.server);
     let hashing = Arc::clone(&state.hashing);
     let breach = Arc::clone(&state.breach);
     Ok(PostgresUserUpdates {
@@ -45,9 +46,7 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
         caller_auth,
         changed_by: None,
         audit: None,
-        audit_spawner: Arc::new(TrackerSpawner {
-            tasks: state.server.auth_key_lookup.tasks.clone(),
-        }),
+        audit_spawner: Arc::clone(&parts.spawner),
         caller: CallerIdentity::default(),
         proxy_admin_name: None,
         invalidation: Slot::composed(&state.server.auth_key_lookup)
