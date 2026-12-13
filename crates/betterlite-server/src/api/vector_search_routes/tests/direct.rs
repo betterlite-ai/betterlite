@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
-use tokio::task::spawn_blocking;
+use tokio::task::JoinSet;
 
 use super::{
     CREATE, ConfigLoader, RESULT, SEARCH, assert_error, context, empty_config, gateway, post,
@@ -137,10 +137,9 @@ async fn override_limits_slow_search(#[case] timeout: Option<&str>, #[case] expe
             .insert("x-litellm-timeout", HeaderValue::from_str(seconds).unwrap());
     }
     send(&app, request, expected).await;
-    let wire = spawn_blocking(move || server.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert_eq!(wire.line, "POST /v1/vector_stores/vs_a/search HTTP/1.1");
 }
 

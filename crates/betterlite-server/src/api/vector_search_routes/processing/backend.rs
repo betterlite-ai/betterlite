@@ -75,16 +75,16 @@ pub(in crate::api::vector_search_routes) fn apply(
     };
     let raw = lowercased_headers(headers).into_iter().collect();
     let forwarded = clean_headers(&raw, &auth);
-    let mut principal = PrincipalFacts::default();
-    if settings.add_user_information {
+    let principal = if settings.add_user_information {
         let mut encoded =
             serde_json::to_value(key).map_err(|source| RequestHeadersError::Encode { source })?;
         if let JsonValue::Object(fields) = &mut encoded {
             fields.retain(|_name, value| !value.is_null());
         }
-        principal = serde_json::from_value(encoded)
-            .map_err(|source| RequestHeadersError::Encode { source })?;
-    }
+        serde_json::from_value(encoded).map_err(|source| RequestHeadersError::Encode { source })?
+    } else {
+        PrincipalFacts::default()
+    };
     let mut timeouts = RequestData::new();
     for field in ["timeout", "request_timeout", "stream_timeout"] {
         if let Some(value) = data.get(field) {
