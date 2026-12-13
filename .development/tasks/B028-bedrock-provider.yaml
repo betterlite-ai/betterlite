@@ -156,6 +156,12 @@ scope:
   - crates/betterlite-streaming/src/stream_usage_assembly/accumulate.rs
   - crates/betterlite-streaming/src/stream_usage_assembly/tests.rs
   - crates/betterlite-streaming/src/stream_usage_assembly/tests/**
+  - crates/betterlite-http/Cargo.toml
+  - crates/betterlite-http/src/proxy/limits.rs
+  - crates/betterlite-http/src/proxy/limits/**
+  - crates/betterlite-server-passthrough/Cargo.toml
+  - crates/betterlite-server-passthrough/src/pass_through_logging/success_completion/exchange.rs
+  - crates/betterlite-server-passthrough/src/pass_through_logging/success_completion/tests/text.rs
   - crates/betterlite-provider/src/bedrock_dispatch/**
   - crates/betterlite-provider/src/provider.rs
   - crates/betterlite-provider/src/prepared.rs
