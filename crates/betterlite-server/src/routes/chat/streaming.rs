@@ -1,4 +1,5 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
+use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -39,7 +40,7 @@ use tokio::sync::OnceCell;
 
 use super::CallContext;
 use super::headers::stream_headers;
-use crate::routes::completions::streaming::chunks::{Origin, bedrock_bytes, first_answer};
+use crate::routes::completions::streaming::chunks::{Origin, first_answer};
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
@@ -176,7 +177,7 @@ impl ChatCall for ChatCalls {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
         #[rustfmt::skip]
-        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { bedrock_bytes(stream) } else { relayed_stream(result)? };
+        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { frame_bytes(stream) } else { relayed_stream(result)? };
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
         Ok(answer)
@@ -284,7 +285,11 @@ pub(super) async fn render_stream(
     let bedrock = matches!(origin, Origin::Bedrock);
     let frames = relay_bytes(answer.body, request, origin);
     if bedrock {
-        return first_answer(frames.boxed(), &headers, call.include_in_body).await;
+        // first_chunk_answer's streaming branch adds the buffering headers back; a JSON error keeps the deployment set.
+        let mut resolved = headers;
+        resolved.remove("cache-control");
+        resolved.remove("x-accel-buffering");
+        return first_answer(frames.boxed(), &resolved, call.include_in_body).await;
     }
     (headers, Body::from_stream(frames)).into_response()
 }

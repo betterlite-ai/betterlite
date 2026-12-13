@@ -115,12 +115,10 @@ async fn nulls_dropped() {
     let event_text = text.strip_suffix(DONE_FRAME).expect("done frame");
     let event: Json =
         serde_json::from_str(event_text.trim_start_matches("data: ").trim_end()).expect("event");
-    assert_eq!(
-        event,
-        chunk(
-            r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"text-model","choices":[{"index":0,"text":" Hello"}],"usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}"#
-        )
+    let expected = chunk(
+        r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"text-model","choices":[{"index":0,"text":" Hello"}],"usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}"#,
     );
+    assert_eq!(event, expected);
 }
 
 async fn done_last() {
@@ -190,24 +188,9 @@ async fn stream_headers() {
     )
     .await;
     let headers = response.headers();
-    assert_eq!(
-        headers
-            .get("content-type")
-            .and_then(|value| value.to_str().ok()),
-        Some("text/event-stream; charset=utf-8")
-    );
-    assert_eq!(
-        headers
-            .get("cache-control")
-            .and_then(|value| value.to_str().ok()),
-        Some("no-cache")
-    );
-    assert_eq!(
-        headers
-            .get("x-accel-buffering")
-            .and_then(|value| value.to_str().ok()),
-        Some("no")
-    );
+    assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(headers["x-accel-buffering"], "no");
 }
 
 #[test]
@@ -355,12 +338,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
     )
     .await
     .expect("provider stream");
-    assert_eq!(
-        headers
-            .get("content-type")
-            .and_then(|value| value.to_str().ok()),
-        Some("text/event-stream")
-    );
+    assert_eq!(headers["content-type"], "text/event-stream");
     let OperationResult::Stream(stream) = result else {
         panic!("the provider answers a stream");
     };
@@ -387,11 +365,7 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
         "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
         "data: [DONE]\n\n"
     );
-    let (status, _, body, _) = streamed_answer(
-        r#"{"model":"chat-model","prompt":"hi","stream":true}"#,
-        events,
-    )
-    .await;
+    let (status, _, body, _) = streamed_answer(TEXT_REQUEST, events).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body).unwrap();
     let output = frames(&text);
@@ -400,7 +374,8 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
     assert!(output[1].contains(r#""type":null"#), "{text}");
     assert!(output[1].contains(r#""code":"500""#), "{text}");
     assert!(output[1].contains(r#""param":null"#));
-    assert!(!text.contains("upstream failed"), "{text}");
+    let failed = r#""message":"upstream failed""#;
+    assert!(output[1].contains(failed), "{text}");
     assert!(!text.contains("[DONE]"));
 }
 
@@ -412,11 +387,7 @@ async fn chat_stream_answer_sanitizes_a_provider_error_event() {
         "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n",
         "data: [DONE]\n\n"
     );
-    let (status, _, body, _) = streamed_answer(
-        r#"{"model":"chat-model","prompt":"hi","stream":true}"#,
-        events,
-    )
-    .await;
+    let (status, _, body, _) = streamed_answer(TEXT_REQUEST, events).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body).unwrap();
     let output = frames(&text);
@@ -424,7 +395,8 @@ async fn chat_stream_answer_sanitizes_a_provider_error_event() {
     assert!(output[0].contains("kept"));
     assert!(output[1].contains(r#""type":null"#), "{text}");
     assert!(output[1].contains(r#""code":"500""#), "{text}");
-    assert!(!text.contains("upstream failed"), "{text}");
+    let failed = r#""message":"upstream failed""#;
+    assert!(output[1].contains(failed), "{text}");
     assert!(!text.contains("private-param"));
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
@@ -487,7 +459,7 @@ async fn provider_answer(
 ) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
-    let application = provider_application(address, model, include).await;
+    let application = provider_application(address, model, "", include).await;
     let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
@@ -505,16 +477,52 @@ async fn provider_answer(
     (status, headers, bytes, sent)
 }
 
+// the route's answer for one deployment whose litellm_params declare a custom_llm_provider
+async fn overridden(
+    body: &str,
+    reply: &str,
+    model: &str,
+    custom: &str,
+    path: &str,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let application = provider_application(address, model, custom, false).await;
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .expect("request");
+    let (answered, _sent) = tokio::join!(application.oneshot(request), answering(listener, reply));
+    let response = answered.expect("response");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body")
+        .to_vec();
+    (status, headers, bytes)
+}
+
 // the application whose one chat deployment sends to the loopback listener at this address
-async fn provider_application(address: SocketAddr, model: &str, include: bool) -> Router {
+async fn provider_application(
+    address: SocketAddr,
+    model: &str,
+    custom: &str,
+    include: bool,
+) -> Router {
     let environment = BTreeMap::new();
-    let region = if model == BEDROCK {
+    let region = if custom == "bedrock" || model == BEDROCK {
         "aws_region_name: us-east-1, "
     } else {
         ""
     };
+    let declared = if custom.is_empty() {
+        String::new()
+    } else {
+        format!("custom_llm_provider: {custom}, ")
+    };
     let source = format!(
-        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}api_base: 'http://{address}/v1', api_key: k}}}}\n"
+        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}{declared}api_base: 'http://{address}/v1', api_key: k}}}}\n"
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -634,12 +642,7 @@ async fn a_chat_deployment_recovers_the_output_limit_on_the_completions_route() 
     let (status, headers, body, sent) =
         output_limit_answer(r#"{"model":"chat-model","prompt":"hello world"}"#).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers
-            .get("llm_provider-x-request-id")
-            .and_then(|value| value.to_str().ok()),
-        Some("upstream-answer")
-    );
+    assert_eq!(headers["llm_provider-x-request-id"], "upstream-answer");
     let reply: RecoveredCompletion = serde_json::from_slice(&body).expect("reply");
     assert!(reply.id.starts_with("chatcmpl-"), "{}", reply.id);
     assert_eq!(reply.object, "text_completion");
@@ -650,11 +653,7 @@ async fn a_chat_deployment_recovers_the_output_limit_on_the_completions_route() 
     assert_eq!(reply.choices[0].index, 0);
     assert_eq!(reply.choices[0].logprobs, Json::Null);
     assert_eq!(reply.choices[0].finish_reason, "length");
-    assert!(
-        reply.usage.prompt_tokens > 0,
-        "{}",
-        reply.usage.prompt_tokens
-    );
+    assert!(reply.usage.prompt_tokens > 0);
     assert_eq!(reply.usage.completion_tokens, 0);
     assert_eq!(reply.usage.total_tokens, reply.usage.prompt_tokens);
     assert_eq!(reply.usage.completion_tokens_details, Json::Null);
@@ -796,10 +795,7 @@ async fn stalled_bedrock_body(#[case] opening: &str, #[case] status: StatusCode)
     .unwrap();
     let response = answer.unwrap();
     assert_eq!(response.status(), status);
-    assert_eq!(
-        response.headers()["x-litellm-model-name"],
-        "bedrock/chat_completions/test"
-    );
+    assert_eq!(response.headers()["x-litellm-model-name"], BEDROCK);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains(r#""code":"408""#), "{text}");
@@ -834,6 +830,9 @@ async fn bedrock_error_response(
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code.as_u16(), status, "{text}");
     assert_eq!(headers["content-type"], "application/json");
+    // a JSON error never carries the buffering headers an SSE response adds
+    assert!(!headers.contains_key("cache-control"), "{headers:?}");
+    assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
     assert_eq!(headers["x-litellm-model-name"], BEDROCK);
     assert!(text.contains(r#""type":null"#), "{text}");
     assert!(text.contains(&format!(r#""code":"{status}""#)));
@@ -845,6 +844,51 @@ async fn bedrock_error_response(
     let id = headers["x-litellm-call-id"].to_str().unwrap();
     assert!(!id.is_empty());
     assert_eq!(text_field(error, "litellm_call_id"), include.then_some(id));
+}
+
+// The origin follows the provider dispatch resolved, so a custom_llm_provider override outranks the model prefix.
+#[rstest]
+#[case::bedrock_completions("bedrock", "chat_completions/test", "/v1/completions", TEXT_REQUEST)]
+#[case::bedrock_chat(
+    "bedrock",
+    "chat_completions/test",
+    "/v1/chat/completions",
+    CHAT_REQUEST
+)]
+#[case::openai_completions("openai", "bedrock/foo", "/v1/completions", TEXT_REQUEST)]
+#[case::openai_chat("openai", "bedrock/foo", "/v1/chat/completions", CHAT_REQUEST)]
+#[tokio::test]
+async fn custom_llm_provider_selects_the_stream_origin(
+    #[case] custom: &str,
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] request: &str,
+) {
+    // the typed Bedrock decoder answers its own envelope; the raw OpenAI event carries a key the sanitizer drops
+    let events = if custom == "bedrock" {
+        "data: {\"error\":{\"message\":\"Bedrock stream failed\",\"code\":422}}\n\n"
+    } else {
+        "data: {\"error\":{\"message\":\"Request timed out\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":422,\"api_key\":\"sk-private\"}}\n\n"
+    };
+    let reply = provider_reply("200 OK", "text/event-stream", events);
+    let (code, headers, bytes) = overridden(request, &reply, model, custom, path).await;
+    let text = String::from_utf8(bytes).expect("utf8");
+    if code == StatusCode::UNPROCESSABLE_ENTITY {
+        // the Bedrock decoder answered its typed first-frame error as JSON
+        assert_eq!(headers["content-type"], "application/json");
+        assert!(!headers.contains_key("cache-control"), "{headers:?}");
+        assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
+        assert!(text.contains("Bedrock stream failed"), "{text}");
+        assert!(text.contains(r#""code":"422""#), "{text}");
+    } else {
+        // the shared dispatcher maps the raw event: the timeout answers 408 and the key-bearing fields leave
+        assert_eq!(code.as_u16(), 200, "{path}: {text}");
+        assert!(text.contains("408"), "{path}: {text}");
+        assert!(text.contains("Request timed out"), "{path}: {text}");
+        assert!(text.contains(r#""type":null"#), "{path}: {text}");
+        assert!(text.contains(r#""param":null"#), "{path}: {text}");
+        assert!(!text.contains("sk-private"), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -884,7 +928,7 @@ async fn bedrock_text_completion_stream_delivers_frame_bytes() {
         .await;
     assert_eq!(delivered.len(), 1);
     let text = serde_json::to_string(&delivered[0]).expect("chunk json");
-    assert!(text.contains(r#""text":"hello""#), "{text}");
+    assert_eq!(chunk_content(&delivered[0]), Some("hello"), "{text}");
 }
 
 #[tokio::test]
@@ -908,7 +952,32 @@ async fn bedrock_usage_summary() {
     assert_eq!(text.matches(r#""usage":"#).count(), 1);
     assert!(emitted[2].contains(r#""cached_tokens":2"#), "{text}");
     assert!(emitted[2].contains(r#""total_tokens":7"#));
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":4}"#;
+    assert!(emitted[2].contains(details), "{text}");
     assert_eq!(emitted[3], "data: [DONE]");
+}
+
+// The summary keeps a nested cache detail the typed chunk reader cannot decode, and the stream still ends cleanly.
+#[tokio::test]
+async fn bedrock_usage_keeps_nested_cache_creation_details() {
+    let events = concat!(
+        r#"data: {"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2,"cache_creation_token_details":{"ephemeral_5m_input_tokens":2}}}}"#,
+        "\n\n",
+        r#"data: {"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#,
+        "\n\n"
+    );
+    let request = r#"{"model":"chat-model","prompt":"hi","stream":true,"stream_options":{"include_usage":true}}"#;
+    let reply = provider_reply("200 OK", "text/event-stream", events);
+    let (status, _, bytes, _) =
+        provider_answer(request, &reply, BEDROCK, "/v1/completions", false).await;
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.contains(r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":2}"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""total_tokens":7"#), "{text}");
+    assert!(text.ends_with(DONE_FRAME), "{text}");
 }
 
 #[tokio::test]

@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::server::chat_setup::provider_call::{CallError, frame};
+use crate::server::chat_setup::provider_call::CallError;
+use crate::server::error::stream_error_envelope;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::{
@@ -11,8 +13,7 @@ use axum::{
 };
 use betterlite_core::operation::text_completion::TextCompletionFailure;
 use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField, is_unsafe_header_name};
-use betterlite_error::error::TaxonomyError;
+use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_models::decisions::Json;
@@ -21,15 +22,19 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_stream::decode_chat_events;
-use betterlite_provider::bedrock_dispatch::{BedrockChatResult, Frames};
+use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::BedrockChat;
+use betterlite_provider::bedrock_dispatch::BedrockChatResult;
+use betterlite_provider::bedrock_dispatch::frames::projection::{bedrock_frame, relayed};
+use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
+use betterlite_provider::provider::Provider as DispatchProvider;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::{
-    messages_first_chunk::answer::{first_chunk_answer, sse_stream_headers},
+    messages_first_chunk::answer::first_chunk_answer,
     shared_stream::{call::StreamAbort, sse::Emitted},
 };
 use futures_util::stream::{self, BoxStream, StreamExt as _};
-use serde::{Deserialize, de::IgnoredAny};
 
 use super::pump::{FrameSource, Pump, next_frame};
 
@@ -81,22 +86,20 @@ pub(crate) enum Origin {
     Provider(String),
 }
 
+// The provider dispatch resolved picks the origin, so a custom_llm_provider override outranks the model prefix.
 impl From<&ChatDeployment> for Origin {
     fn from(deployment: &ChatDeployment) -> Self {
-        match deployment.litellm_model.split_once('/') {
-            Some(("bedrock" | "bedrock_mantle", _)) => Self::Bedrock,
-            Some((slug, _)) => Self::Provider(slug.to_owned()),
-            None => Self::Provider(String::from("openai")),
+        let composition = Arc::new(Composition::default());
+        match DispatchProvider::from_deployment(deployment, &composition).ok() {
+            Some(
+                DispatchProvider::Bedrock(_)
+                | DispatchProvider::BedrockChat(BedrockChat::Runtime | BedrockChat::Mantle),
+            ) => Self::Bedrock,
+            Some(provider) => Self::Provider(provider.name().to_owned()),
+            // an unresolved slug failed at prepare, so no provider stream reaches a renderer
+            None => Self::Provider(String::new()),
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Envelope {
-    error: Option<IgnoredAny>,
-    // Provider-specific fields are left to the route's existing chunk decoder.
-    #[serde(flatten)]
-    chunk: JsonObject,
 }
 
 pub(crate) enum Event {
@@ -113,46 +116,19 @@ impl Event {
         if bytes == b"[DONE]" {
             return Ok(Self::Chunk(bytes.to_vec()));
         }
-        let Envelope {
-            error: reported,
-            chunk,
-        } = serde_json::from_slice(bytes)?;
-        if reported.is_none() {
+        let mut chunk: JsonObject = serde_json::from_slice(bytes)?;
+        let Some(reported) = chunk.shift_remove("error") else {
+            return serde_json::to_vec(&chunk).map(Self::Chunk);
+        };
+        if matches!(reported, Json::Null) {
             return serde_json::to_vec(&chunk).map(Self::Chunk);
         }
         // Only the typed Bedrock decoder has already classified and sanitized this frame.
         let Origin::Provider(provider) = origin else {
             return Ok(Self::Failed(bytes.to_vec()));
         };
-        let failure = TaxonomyError::Transport {
-            provider: provider.clone(),
-            model: Some(model.to_owned()),
-            cause: io::Error::other("the provider failed while streaming"),
-        };
-        let metadata = failure.classify().metadata();
-        let error = ErrorObject {
-            message: String::from("the provider failed while streaming"),
-            error_type: metadata.error_type,
-            param: metadata.param,
-            code: WireField::Text(metadata.status_code.to_string()),
-        };
-        serde_json::to_vec(&ErrorResponse { error }).map(Self::Failed)
+        serde_json::to_vec(&stream_error_envelope(provider, model, &reported)).map(Self::Failed)
     }
-}
-
-pub(crate) fn bedrock_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
-    frames
-        .map(|frame| match frame {
-            Ok(bytes) => Ok(bytes),
-            Err(failure) => {
-                let text = serde_json::to_string(&failure.body).unwrap_or_else(|error| {
-                    tracing::error!(%error, "could not encode a Bedrock stream failure");
-                    String::new()
-                });
-                Ok(format!("data: {text}\n\n").into_bytes())
-            }
-        })
-        .boxed()
 }
 
 pub(crate) async fn first_answer(
@@ -177,7 +153,8 @@ pub(crate) async fn first_answer(
             })
         })
         .boxed();
-    match first_chunk_answer(frames, sse_stream_headers(headers), None, include_call_id).await {
+    // first_chunk_answer adds the buffering headers on its streaming branch only, so a JSON error keeps the resolved set.
+    match first_chunk_answer(frames, headers, None, include_call_id).await {
         ProducedResponse::Plain(response) => response,
         ProducedResponse::Streaming(streamed) => (
             streamed.status,
@@ -231,7 +208,7 @@ impl ChatChunks {
     ) -> Result<Self, CallError<ChatError>> {
         let (bytes, origin) =
             if let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = result {
-                (bedrock_bytes(frames), Origin::Bedrock)
+                (frame_bytes(frames), Origin::Bedrock)
             } else if let OperationResult::Stream(stream) = result {
                 (stream.body_stream(), Origin::from(deployment))
             } else {
@@ -258,13 +235,10 @@ impl ChatChunks {
                 ),
             ChunkUsage::Direct(usage, Origin::Bedrock) => {
                 if bytes != b"[DONE]"
-                    && let Some(chunk) = frame(&bytes, &self.model, usage)
-                        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?
+                    && let Some(chunk) = bedrock_frame(&bytes, &self.model, usage)
+                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?
                 {
-                    let value = serde_json::to_vec(&chunk)
-                        .and_then(|encoded| serde_json::from_slice(&encoded))
-                        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
-                    pending.push_back(value);
+                    pending.push_back(chunk);
                 }
             }
             ChunkUsage::Anthropic => pending.push_back(chunk_frame(&bytes, &self.model)?),
@@ -281,4 +255,18 @@ fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextCompletionFailure>
         fields.insert(String::from("model"), Json::Text(model.to_owned()));
     }
     Ok(frame)
+}
+
+// One relayed event as the chunk the client parses; the two origins differ only in how the usage object is read.
+pub(crate) fn client_frame(
+    event: &[u8],
+    model: &str,
+    include_usage: bool,
+    origin: &Origin,
+) -> Result<Option<Json>, io::Error> {
+    match origin {
+        Origin::Bedrock => bedrock_frame(event, model, include_usage),
+        Origin::Provider(_) => relayed(event, model, include_usage),
+    }
+    .map_err(io::Error::other)
 }

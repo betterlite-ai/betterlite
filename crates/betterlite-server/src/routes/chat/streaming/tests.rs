@@ -603,7 +603,10 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
     let written = relayed("", failure).await;
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
-    assert!(!written.contains("upstream failed"), "{written}");
+    assert!(
+        written.contains(r#""message":"upstream failed""#),
+        "{written}"
+    );
     assert!(written.contains(r#""reasoning_content":"why""#));
     assert!(!written.contains("[DONE]"), "{written}");
 }
@@ -624,7 +627,7 @@ async fn relay_bytes_sanitizes_a_provider_error_event() {
     let written = relayed("", failure).await;
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
-    assert!(!written.contains("boom"), "{written}");
+    assert!(written.contains(r#""message":"boom""#), "{written}");
     assert!(!written.contains("private-param"));
     assert!(!written.contains("provider_details"), "{written}");
     assert!(!written.contains("private-value"), "{written}");
@@ -796,8 +799,9 @@ async fn bedrock_initial_failure_is_json() {
     );
     assert_eq!(headers["x-litellm-version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(headers["content-type"], "application/json");
-    assert_eq!(headers["cache-control"], "no-cache");
-    assert_eq!(headers["x-accel-buffering"], "no");
+    // a JSON error never carries the buffering headers an SSE response adds
+    assert!(!headers.contains_key("cache-control"), "{headers:?}");
+    assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
     assert!(!headers.contains_key("llm_provider-set-cookie"));
 }
 
@@ -986,6 +990,6 @@ async fn openai_stream_failure() {
     assert!(text.contains(r#""content":"hi""#));
     assert!(text.contains(r#""code":"500""#), "{text}");
     assert!(text.contains(r#""type":null"#));
-    assert!(!text.contains("private-value"));
+    assert!(text.contains("ThrottlingException private-value"), "{text}");
     assert!(!text.contains("[DONE]"));
 }
