@@ -1,6 +1,7 @@
 use super::{Deployment, OperationError, failed};
+use crate::provider::subscription::provider_error;
 use betterlite_config::sections::{
-    Section as _, codestral_credentials, mistral_credentials, settings::JsonValue, xai_identity,
+    Section as _, codestral_credentials, mistral_credentials, xai_identity,
 };
 use betterlite_openai::xai_chat;
 use std::collections::BTreeMap;
@@ -49,18 +50,22 @@ use super::{
     PreparedChat, PreparedHttp, PreparedRequest, TransformRetry, XaiMistralPrepared,
     authorization_value,
 };
-use betterlite_openai::{
-    xai_batches::transformation::get_xai_api_base, xai_identity::models_request,
-};
+use betterlite_openai::xai_identity::models_request;
 use http::{HeaderMap, HeaderValue, Method, header::AUTHORIZATION};
 use secrecy::ExposeSecret as _;
 
 pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationError> {
+    let empty = BTreeMap::new();
+    let environment = target
+        .self_hosted
+        .as_deref()
+        .map_or(&empty, |state| &state.environment);
     let settings = xai_identity::Raw::default()
-        .convert(&BTreeMap::new())
+        .convert(environment)
         .map_err(|error| failed(error.to_string()))?;
-    let base = get_xai_api_base(Some(&target.api_base), &settings);
-    let plan = models_request(target.api_key.as_ref(), Some(&base), &settings)
+    // discovery appends /v1/models literally, so only the deployment's own base belongs here
+    let base = Some(target.api_base.as_str()).filter(|base| !base.is_empty());
+    let plan = models_request(target.api_key.as_ref(), base, &settings)
         .map_err(|error| failed(error.to_string()))?;
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -86,6 +91,7 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
         xai: true,
         search: None,
         failure: None,
+        oauth: false,
     }))
 }
 
@@ -95,35 +101,34 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
 use std::borrow::Cow;
 
+// LiteLLM merges headers and extra_headers before the call, with extra_headers winning a collision
+pub(super) fn supplied_headers(chat: &ChatOperation) -> Result<Headers, OperationError> {
+    let mut merged = Headers::new();
+    for name in ["headers", "extra_headers"] {
+        let Some(value) = chat.request.passthrough.get(name) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let fields: Headers = convert(value)?;
+        merged.extend(fields);
+    }
+    Ok(merged)
+}
+
 pub(super) fn headers(
     deployment: &Deployment,
     chat: &ChatOperation,
-    xai: bool,
 ) -> Result<HeaderMap, OperationError> {
-    let passthrough = &chat.request.passthrough;
-    let supplied = passthrough
-        .get("headers")
-        .or_else(|| passthrough.get("extra_headers"));
-    let options: Option<Headers> = convert(supplied)?;
     let mut headers =
-        header_map(&options.unwrap_or_default()).map_err(|error| failed(error.to_string()))?;
+        header_map(&supplied_headers(chat)?).map_err(|error| failed(error.to_string()))?;
     if let Some(key) = deployment.credential() {
         headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
         return Ok(headers);
     }
     if let Some(value) = headers.get_mut(AUTHORIZATION) {
         value.set_sensitive(true);
-        return Ok(headers);
-    }
-    if !xai
-        || !chat
-            .request
-            .passthrough
-            .get("use_xai_oauth")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false)
-    {
-        return Err(OperationError::MissingApiKey);
     }
     Ok(headers)
 }
@@ -134,7 +139,7 @@ pub(super) async fn sign<'call>(
     client: &ProxiedClient,
 ) -> Result<Cow<'call, PreparedChat>, OperationError> {
     let chat = plan.chat.as_ref();
-    if chat.http.headers.contains_key(AUTHORIZATION) {
+    if !plan.oauth || chat.http.headers.contains_key(AUTHORIZATION) {
         return Ok(Cow::Borrowed(chat));
     }
     let (url, credential) = oauth_target(deployment, client).await?;
@@ -169,7 +174,7 @@ async fn oauth_target(
         oauth: &mut tokens,
     })
     .await
-    .map_err(|error| failed(error.to_string()))?;
+    .map_err(|error| provider_error(401, &error))?;
     let credential = headers
         .get("Authorization")
         .ok_or(OperationError::MissingApiKey)?;

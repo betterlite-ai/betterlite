@@ -29,15 +29,12 @@ impl fmt::Debug for Failure {
 
 impl Failure {
     pub(super) fn new(chat: &ChatOperation, model: &str) -> Result<Self, OperationError> {
-        let fields = &chat.request.passthrough;
-        let supplied = fields
-            .get("headers")
-            .or_else(|| fields.get("extra_headers"));
+        let supplied = super::target::supplied_headers(chat)?;
         Ok(Self {
             model: model.to_owned(),
             input: convert(&chat.request.messages)?,
             args: AdditionalArgs {
-                headers: convert(supplied)?,
+                headers: (!supplied.is_empty()).then_some(supplied),
                 api_base: None,
                 complete_input_dict: None,
                 request_str: None,

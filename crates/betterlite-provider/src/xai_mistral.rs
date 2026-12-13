@@ -10,13 +10,19 @@ use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
     success,
 };
-use crate::prepared::body::{authorization_value, chat_request_fields, convert};
+use crate::prepared::body::{
+    authorization_value, chat_request_fields, convert, parameter_policy, request_fields,
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::provider::subscription::failure as failed;
 use crate::transform_retry::TransformRetry;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::params::ParameterError;
+use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
+use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
@@ -30,6 +36,7 @@ use betterlite_openai::xai_login::{
 use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_prompts::arguments::json::{Json, Object as Body};
 use http::Method;
+use serde::Serialize;
 use std::sync::Arc;
 use url::Url;
 
@@ -45,6 +52,8 @@ pub struct XaiMistralPrepared {
     chat: Box<PreparedChat>,
     xai: bool,
     stream: bool,
+    // the call selected xAI OAuth credentials instead of an API key
+    oauth: bool,
     search: Option<String>,
     failure: Option<Arc<failure::Failure>>,
 }
@@ -80,6 +89,45 @@ fn unavailable() -> OperationError {
     }
 }
 
+// LiteLLM checks every embedding name against Mistral's encoding_format-only list before mapping
+fn validate_embedding_fields<T: Serialize>(
+    request: &T,
+    model: &str,
+    deployment: &Deployment,
+) -> Result<(), OperationError> {
+    let fields = request_fields(request, "embeddings")?;
+    let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
+    let mut unsupported = Vec::new();
+    for name in EMBEDDING_STANDARD_NAMES {
+        if MistralEmbeddingConfig::SUPPORTED_PARAMS.contains(name) {
+            continue;
+        }
+        if fields
+            .get(*name)
+            .is_none_or(|value| matches!(value, JsonValue::Null))
+        {
+            continue;
+        }
+        if policy
+            .additional_drop_params
+            .iter()
+            .any(|dropped| dropped.as_str() == *name)
+        {
+            continue;
+        }
+        unsupported.push((*name).to_owned());
+    }
+    if unsupported.is_empty() || policy.drop_params {
+        return Ok(());
+    }
+    Err(OperationError::Parameters {
+        source: ParameterError::Unsupported {
+            model: model.to_owned(),
+            names: unsupported,
+        },
+    })
+}
+
 impl Adapter for XaiMistral {
     const NAME: &'static str = "xai_mistral";
     fn prepare(
@@ -92,16 +140,17 @@ impl Adapter for XaiMistral {
         if !matches!(slug, "mistral" | "codestral" | "xai") {
             return Err(unavailable());
         }
-        let resolved = target::resolve(deployment, slug)?;
         if slug == "xai" && matches!(request, OperationRequest::XaiMistral(_)) {
-            return target::models(&resolved);
+            return target::models(deployment);
         }
+        let resolved = target::resolve(deployment, slug)?;
         match request.kind() {
             RequestKind::Chat(chat) => prepare_chat(chat, &resolved, model, slug, false),
             RequestKind::Stream(chat) => prepare_chat(chat, &resolved, model, slug, true),
             RequestKind::Embedding(input) if slug == "mistral" => {
                 let mut embedding = input.clone();
                 model.clone_into(&mut embedding.model);
+                validate_embedding_fields(&input.request, model, &resolved)?;
                 let mut fields = Object::new();
                 MistralEmbeddingConfig::map_openai_params(&convert(&input.request)?, &mut fields);
                 embedding.request.encoding_format =
@@ -204,6 +253,13 @@ fn prepare_chat(
             .get("web_search_options")
             .is_some_and(|options| !options.is_null()))
     .then(|| model.replace("responses/", ""));
+    let oauth = xai
+        && chat
+            .request
+            .passthrough
+            .get("use_xai_oauth")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
     let failure = if xai && search.is_none() {
         Some(Arc::new(failure::Failure::new(chat, model)?))
     } else {
@@ -224,6 +280,7 @@ fn prepare_chat(
         chat: Box::new(prepared),
         xai,
         stream,
+        oauth,
         search,
         failure,
     }))
@@ -244,7 +301,9 @@ fn payload(
         data.insert("stream".to_owned(), Json::Bool(true));
     }
     let body = serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?;
-    Ok((deployment.endpoint.clone(), body))
+    let url = Url::parse(&complete_url(Some(&deployment.api_base)))
+        .map_err(|error| failed(error.to_string()))?;
+    Ok((url, body))
 }
 
 fn prepare_http(
@@ -254,7 +313,7 @@ fn prepare_http(
     search: Option<&str>,
     stream: bool,
 ) -> Result<PreparedHttp, OperationError> {
-    let headers = target::headers(deployment, chat, deployment.model.starts_with("xai/"))?;
+    let headers = target::headers(deployment, chat)?;
     let (url, body) = payload(chat, deployment, model, search, stream)?;
     Ok(PreparedHttp {
         method: Method::POST,
