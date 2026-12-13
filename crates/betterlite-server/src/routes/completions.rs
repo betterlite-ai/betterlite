@@ -195,29 +195,46 @@ async fn execute(
 ) -> Response {
     let asked_model = request.model.clone();
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = operation(state, request, deployment, call_id);
+    let operation = dispatch_operation(state, request, deployment, call_id);
     let context = DispatchContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });
-    let answer = Answer {
-        deployment,
-        call_id,
-        started,
-        include: state.include_call_id,
-    };
-    match state.dispatch.execute(operation, &context).await {
+    let mut result = match state.dispatch.execute(operation, &context).await {
+        Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            streaming::render(stream, deployment, call_id, started)
+            return streaming::render(stream, deployment, call_id, started);
         }
-        outcome => answer.completion(state, outcome, asked_model, endpoint),
+        Ok(_) => {
+            let unbuilt = DispatchError::NotBuilt {
+                entry: "text_stream",
+            };
+            return render(&failure_answer(unbuilt), call_id, state.include_call_id);
+        }
+        Err(error) => return render(&failure_answer(error), call_id, state.include_call_id),
+    };
+    // common_request_processing._override_openai_response_model answers the model the client named
+    if let Some(model) = asked_model {
+        result.response.model = Some(model);
     }
+    // the completion handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
+    if matches!(endpoint, CompletionEndpoint::Text) {
+        let headers = success_headers(
+            &HeaderMap::new(),
+            deployment,
+            call_id,
+            result.upstream_time,
+            started.elapsed(),
+        );
+        return (headers, Json(result.response)).into_response();
+    }
+    chat_response(&result, deployment, call_id, state, started)
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it
-fn operation(
+fn dispatch_operation(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
@@ -241,51 +258,6 @@ fn operation(
         Operation::TextStream(call)
     } else {
         Operation::TextCompletion(call)
-    }
-}
-
-// what a completion answer renders with, kept together so each step stays a short function
-struct Answer<'call> {
-    deployment: &'call ChatDeployment,
-    call_id: &'call str,
-    started: Instant,
-    include: bool,
-}
-
-impl Answer<'_> {
-    fn completion(
-        &self,
-        state: &CompletionState,
-        outcome: Result<CallResult, DispatchError>,
-        asked_model: Option<String>,
-        endpoint: CompletionEndpoint,
-    ) -> Response {
-        let mut result = match outcome {
-            Ok(CallResult::TextCompletion(completion)) => completion,
-            Ok(_) => {
-                let unbuilt = DispatchError::NotBuilt {
-                    entry: "text_stream",
-                };
-                return render(&failure_answer(unbuilt), self.call_id, self.include);
-            }
-            Err(error) => return render(&failure_answer(error), self.call_id, self.include),
-        };
-        // common_request_processing._override_openai_response_model answers the model the client named
-        if let Some(model) = asked_model {
-            result.response.model = Some(model);
-        }
-        // the completion handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
-        if matches!(endpoint, CompletionEndpoint::Text) {
-            let headers = success_headers(
-                &HeaderMap::new(),
-                self.deployment,
-                self.call_id,
-                result.upstream_time,
-                self.started.elapsed(),
-            );
-            return (headers, Json(result.response)).into_response();
-        }
-        chat_response(&result, self.deployment, self.call_id, state, self.started)
     }
 }
 
