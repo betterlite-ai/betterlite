@@ -36,9 +36,7 @@ use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
-use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_file_search::create::create_request;
-use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
@@ -83,7 +81,7 @@ pub(super) enum InvokeError {
 
 struct Runtime<'server> {
     transport: Pending<'server>,
-    studio: FileSearch,
+    studio: &'server FileSearch,
 }
 
 #[derive(Clone, Copy)]
@@ -194,10 +192,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let payload = data.studio_payload(route)?;
     let runtime = Runtime {
         transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
-        studio: FileSearch {
-            settings: stores.studio.clone(),
-            local: LocalTimeContext { zone: TimeZone::UTC },
-        },
+        studio: &stores.studio,
     };
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {

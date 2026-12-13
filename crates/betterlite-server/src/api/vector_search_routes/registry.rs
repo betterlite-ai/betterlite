@@ -15,7 +15,6 @@ use betterlite_auth::auth_resource_grants::rows::ManagedVectorStoreTable;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_core::api::managed_store_access::assertion::assert_can_access_vector_store;
 use betterlite_core::api::managed_store_access::lookup::{
     ManagedStoreLookup, get_managed_vector_store,
@@ -30,7 +29,10 @@ use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_provider::studio_dispatch::file_search::FileSearch;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
+use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
+use jiff::tz::TimeZone;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::time::timeout;
@@ -56,7 +58,7 @@ pub(crate) enum RegistryError {
 
 pub(crate) struct Stores {
     pub(super) clients: Clients,
-    pub(super) studio: StudioSettings,
+    pub(super) studio: FileSearch,
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
     pub(crate) credentials: Arc<ConfigCredentials>,
@@ -92,7 +94,10 @@ impl Stores {
         Ok(Self {
             registry,
             clients: Clients::default(),
-            studio: studio::settings(&state.config, &state.shared.environment),
+            studio: FileSearch {
+                settings: studio::settings(&state.config, &state.shared.environment),
+                local: LocalTimeContext { zone: TimeZone::UTC },
+            },
             database: db.map(PostgresVectorDatabase::new),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
