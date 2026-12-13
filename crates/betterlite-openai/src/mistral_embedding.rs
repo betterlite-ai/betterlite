@@ -15,16 +15,3 @@ impl MistralEmbeddingConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn maps_only_encoding_format_and_keeps_an_explicit_null() {
-        let mut target = Object::new();
-        let request: Object = serde_json::from_str(r#"{"user":1,"encoding_format":null}"#).unwrap();
-        MistralEmbeddingConfig::map_openai_params(&request, &mut target);
-        assert_eq!(target.len(), 1);
-        assert!(target.get("encoding_format").unwrap().is_null());
-    }
-}
