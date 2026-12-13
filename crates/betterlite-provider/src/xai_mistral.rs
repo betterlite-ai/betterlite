@@ -42,7 +42,6 @@ use serde::Serialize;
 use serde_json::Number;
 use std::str::FromStr as _;
 use std::sync::Arc;
-use url::Url;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;

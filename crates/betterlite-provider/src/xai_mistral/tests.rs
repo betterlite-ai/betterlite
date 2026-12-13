@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
+use url::Url;
 
 fn listed(model: &str) -> Deployment {
     let fields = [
