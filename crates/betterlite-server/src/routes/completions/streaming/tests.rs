@@ -806,34 +806,36 @@ const CHAT_REQUEST: &str =
 const BEDROCK: &str = "bedrock/chat_completions/test";
 
 #[rstest]
-#[case::unprocessable(422, 422, false)]
-#[case::unavailable(500, 503, true)]
+#[case::text_unprocessable("/v1/completions", TEXT_REQUEST, 422, 422, false)]
+#[case::text_unavailable("/v1/completions", TEXT_REQUEST, 500, 503, true)]
+#[case::chat_unprocessable("/v1/chat/completions", CHAT_REQUEST, 422, 422, false)]
+#[case::chat_unavailable("/v1/chat/completions", CHAT_REQUEST, 500, 503, true)]
 #[tokio::test]
-async fn bedrock_error_response(#[case] input: u16, #[case] status: u16, #[case] include: bool) {
+async fn bedrock_error_response(
+    #[case] path: &str,
+    #[case] request: &str,
+    #[case] input: u16,
+    #[case] status: u16,
+    #[case] include: bool,
+) {
     let events =
         format!("data: {{\"error\":{{\"message\":\"private-value\",\"code\":{input}}}}}\n\n");
     let reply = provider_reply("200 OK", "text/event-stream", &events);
-    for (path, request) in [
-        ("/v1/completions", TEXT_REQUEST),
-        ("/v1/chat/completions", CHAT_REQUEST),
-    ] {
-        let (code, headers, bytes, _) =
-            provider_answer(request, &reply, BEDROCK, path, include).await;
-        let text = String::from_utf8(bytes).unwrap();
-        assert_eq!(code.as_u16(), status, "{text}");
-        assert_eq!(headers["content-type"], "application/json");
-        assert_eq!(headers["x-litellm-model-name"], BEDROCK);
-        assert!(text.contains(r#""type":null"#), "{text}");
-        assert!(text.contains(&format!(r#""code":"{status}""#)));
-        assert!(!text.contains("private-value"));
-        let Json::Object(body) = chunk(&text) else {
-            panic!("expected error envelope")
-        };
-        let error = body.get("error").unwrap();
-        let id = headers["x-litellm-call-id"].to_str().unwrap();
-        assert!(!id.is_empty());
-        assert_eq!(text_field(error, "litellm_call_id"), include.then_some(id));
-    }
+    let (code, headers, bytes, _) = provider_answer(request, &reply, BEDROCK, path, include).await;
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(code.as_u16(), status, "{text}");
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["x-litellm-model-name"], BEDROCK);
+    assert!(text.contains(r#""type":null"#), "{text}");
+    assert!(text.contains(&format!(r#""code":"{status}""#)));
+    assert!(!text.contains("private-value"));
+    let Json::Object(body) = chunk(&text) else {
+        panic!("expected error envelope")
+    };
+    let error = body.get("error").unwrap();
+    let id = headers["x-litellm-call-id"].to_str().unwrap();
+    assert!(!id.is_empty());
+    assert_eq!(text_field(error, "litellm_call_id"), include.then_some(id));
 }
 
 #[tokio::test]
