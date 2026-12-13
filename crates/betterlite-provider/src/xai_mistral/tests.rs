@@ -1,4 +1,6 @@
 #![cfg(test)]
+mod bindings;
+
 use super::*;
 use crate::operation::EmbeddingOperation;
 use betterlite_http::proxy::UpstreamResponse;

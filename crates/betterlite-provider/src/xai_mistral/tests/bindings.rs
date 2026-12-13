@@ -1,0 +1,92 @@
+#![cfg(test)]
+use super::*;
+
+// the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
+#[test]
+fn mistral_chat_maps_parameters_extras_and_nested_tools() {
+    let deployment = listed("mistral/up");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2,"use_xai_oauth":true,"headers":{"x-id":"supplied"},"extra_body":{"x-custom":1},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","$id":"root","properties":{"where":{"type":"object","$id":"nested"}}}}}]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body.get("temperature").unwrap().as_f64(), Some(0.2_f64));
+    assert_eq!(body.get("x-custom").unwrap().as_i64(), Some(1_i64));
+    assert!(!body.contains_key("headers"));
+    assert!(!body.contains_key("use_xai_oauth"));
+    let tools = body.get("tools").unwrap().as_array().unwrap();
+    let function = tools.first().unwrap().get("function").unwrap();
+    let parameters = function.get("parameters").unwrap();
+    assert!(parameters.get("$id").is_none(), "{parameters}");
+    let nested = parameters.get("properties").unwrap().get("where").unwrap();
+    assert!(nested.get("$id").is_none(), "{parameters}");
+}
+
+// the deployment key signs the call even when the request opts into the OAuth login
+#[tokio::test]
+async fn a_configured_key_wins_over_the_oauth_login() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let wire = r#"{"id":"id","model":"grok","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], wire),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut deployment = listed("xai/grok");
+    deployment.api_base = format!("http://{}/v1", server.address);
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let upstream = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    assert!(matches!(upstream, Upstream::Buffered(_)));
+    let sent = server.finish().unwrap();
+    assert!(sent.head.contains("Bearer secret"));
+}
+
+// a name the deployment's additional_drop_params lists stops being unsupported
+#[test]
+fn embedding_drops_a_name_the_deployment_lists() {
+    let mut deployment = listed("mistral/vector");
+    deployment
+        .additional_drop_params
+        .push(String::from("dimensions"));
+    let operation = embedding("alias", br#"{"model":"alias","input":"a","dimensions":2}"#);
+    let PreparedRequest::Embedding(plan) = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap()
+    else {
+        panic!("expected embedding")
+    };
+    let body: Object = serde_json::from_slice(&plan.http.body).unwrap();
+    assert!(!body.contains_key("dimensions"));
+}
