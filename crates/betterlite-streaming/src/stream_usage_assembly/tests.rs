@@ -7,6 +7,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::UsageAssemblyError;
+use super::accumulate::absorb_cache_counters;
 use super::details::apply_grounding_request_counts;
 use super::wire::{CompletionTokensDetails, PromptTokensDetails};
 
@@ -276,6 +277,19 @@ async fn cache_counts_retain_earlier_values(redactor: &Arc<Redactor>) {
         Some(fixture_details(
             r#"{"cache_write_tokens":0,"cache_creation_tokens":0}"#
         ))
+    );
+}
+
+// A counter's first report sets it even at zero, since no earlier value exists to keep.
+#[test]
+fn absorb_cache_counters_keeps_a_first_explicit_zero() {
+    assert_eq!(
+        absorb_cache_counters(None, None, Some(0), Some(0), 0),
+        (Some(0), Some(0))
+    );
+    assert_eq!(
+        absorb_cache_counters(Some(7), None, Some(0), Some(0), 0),
+        (Some(7), Some(0))
     );
 }
 

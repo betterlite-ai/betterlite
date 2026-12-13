@@ -29,15 +29,31 @@ pub(crate) struct UsagePerChunk {
     cache_creation_token_details: Option<CacheCreationTokenDetails>,
 }
 
+// LiteLLM keeps each cache counter from the earlier usage event until a later one reports prompt-side usage.
 #[must_use]
-pub(crate) fn reports_prompt_side_usage(record: &RecordedUsage) -> bool {
-    record.prompt_tokens > 0
-        || record
-            .cache_creation_input_tokens
-            .is_some_and(|count| count > 0)
-        || record
-            .cache_read_input_tokens
-            .is_some_and(|count| count > 0)
+pub fn absorb_cache_counters(
+    current_creation: Option<i64>,
+    current_read: Option<i64>,
+    incoming_creation: Option<i64>,
+    incoming_read: Option<i64>,
+    incoming_prompt_tokens: i64,
+) -> (Option<i64>, Option<i64>) {
+    let reports_prompt_side = incoming_prompt_tokens > 0
+        || incoming_creation.is_some_and(|count| count > 0)
+        || incoming_read.is_some_and(|count| count > 0);
+    let mut creation = current_creation;
+    if let Some(count) = incoming_creation
+        && (reports_prompt_side || creation.is_none())
+    {
+        creation = Some(count);
+    }
+    let mut read = current_read;
+    if let Some(count) = incoming_read
+        && (reports_prompt_side || read.is_none())
+    {
+        read = Some(count);
+    }
+    (creation, read)
 }
 
 // A dict chunk only reads its usage key, while an SDK object with no usage attribute falls back to hidden params.
@@ -153,17 +169,15 @@ impl UsagePerChunk {
         if record.completion_tokens > 0 {
             self.completion_usage_updates = self.completion_usage_updates.saturating_add(1);
         }
-        let reports_prompt_side = reports_prompt_side_usage(record);
-        if let Some(count) = record.cache_creation_input_tokens
-            && (reports_prompt_side || self.cache_creation_input_tokens.is_none())
-        {
-            self.cache_creation_input_tokens = Some(count);
-        }
-        if let Some(count) = record.cache_read_input_tokens
-            && (reports_prompt_side || self.cache_read_input_tokens.is_none())
-        {
-            self.cache_read_input_tokens = Some(count);
-        }
+        let (creation, read) = absorb_cache_counters(
+            self.cache_creation_input_tokens,
+            self.cache_read_input_tokens,
+            record.cache_creation_input_tokens,
+            record.cache_read_input_tokens,
+            record.prompt_tokens,
+        );
+        self.cache_creation_input_tokens = creation;
+        self.cache_read_input_tokens = read;
     }
 
     fn absorb_details(&mut self, record: &RecordedUsage) {
