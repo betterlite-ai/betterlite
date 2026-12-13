@@ -51,5 +51,5 @@ pub fn xai_connection(
         api_key: target.api_key.as_ref().or(settings.api_key),
         ..*settings
     };
-    prepare_connection(&selected, logger).map_err(|error| NativeError::Request(Box::new(error)))
+    prepare_connection(&selected, logger).map_err(NativeError::from)
 }

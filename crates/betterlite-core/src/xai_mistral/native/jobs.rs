@@ -1,11 +1,11 @@
-use super::{Action, Error, HeaderMap, NativeError, ProxiedClient, Reply, Response, header_map};
+use super::{Action, HeaderMap, NativeError, ProxiedClient, Reply, Response, header_map};
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 
 pub(super) async fn execute(
     service: &XaiBatches<ProxiedClient>,
     context: CallContext<'_>,
     action: Action<'_>,
-) -> Result<Response, Error> {
+) -> Result<Response, NativeError> {
     let body = match action {
         Action::Create(data) => Reply::Batch(Box::new(service.create_batch(data, context).await?)),
         Action::Retrieve(id) => Reply::Batch(Box::new(service.retrieve_batch(id, context).await?)),
@@ -21,8 +21,8 @@ pub(super) async fn execute(
                 body: Reply::Bytes(result.body),
             });
         }
-        Action::Upload(_) | Action::Delete(_) | Action::Read(_) => {
-            return Err(Box::new(NativeError::Unsupported));
+        Action::Upload(_) | Action::Delete(_) | Action::List(_) | Action::Read(_) => {
+            return Err(NativeError::Unsupported);
         }
     };
     Ok(Response {

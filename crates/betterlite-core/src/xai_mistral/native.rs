@@ -1,8 +1,6 @@
 pub mod hooks;
 mod jobs;
 
-use std::error::Error as StdError;
-
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::batches::records::BatchObject;
@@ -24,8 +22,6 @@ use super::{
     resource, send,
 };
 
-type Error = Box<dyn StdError + Send + Sync>;
-
 pub struct Runtime<'call> {
     pub client: &'call ProxiedClient,
     pub config: &'call Config,
@@ -36,6 +32,8 @@ pub struct Runtime<'call> {
 pub enum Action<'request> {
     Upload(&'request FileUploadRequest),
     Delete(&'request str),
+    // the file collection, with the purpose filter the caller asked for
+    List(Option<&'request str>),
     Read(FilesTarget<'request>),
     Create(&'request CreateBatchRequest),
     Retrieve(&'request str),
@@ -69,7 +67,7 @@ pub async fn native(
     if xai
         && !matches!(
             action,
-            Action::Upload(_) | Action::Delete(_) | Action::Read(_)
+            Action::Upload(_) | Action::Delete(_) | Action::List(_) | Action::Read(_)
         )
     {
         let (service, context) = xai_batches(
@@ -79,9 +77,7 @@ pub async fn native(
             runtime.client.clone(),
             runtime.limits,
         )?;
-        return jobs::execute(&service, context, action)
-            .await
-            .map_err(NativeError::Request);
+        return jobs::execute(&service, context, action).await;
     }
     let now = Utc::now().timestamp();
     let reply = transfer(dispatch, id, action, runtime, now).await?;
@@ -105,6 +101,9 @@ async fn transfer(
     let target = dispatch.deployment(id)?;
     let config = runtime.config;
     Ok(match action {
+        Action::List(purpose) => {
+            read_resource(dispatch, id, Read::List(purpose), config, runtime.client).await?
+        }
         Action::Read(file) => {
             read_resource(dispatch, id, Read::File(file), config, runtime.client).await?
         }
@@ -145,13 +144,13 @@ fn batch(
     model: &str,
     data: &CreateBatchRequest,
     config: &Config,
-) -> Result<(Address, RequestBody), Error> {
+) -> Result<(Address, RequestBody), NativeError> {
     let settings = &config.sections.mistral_resources;
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
     let plan = create_batch(data, model, base, settings)?;
     let auth = auth_headers(&Headers::new(), target.api_key.as_ref(), settings)?;
     let body = RequestBody::Json(serde_json::to_vec(&plan.body)?);
-    Ok(((plan.url, header_map(&auth)?), body))
+    Ok(((plan.url, header_map(&auth)?, Vec::new()), body))
 }
 
 fn upload(
@@ -159,8 +158,9 @@ fn upload(
     data: &FileUploadRequest,
     config: &Config,
     now: i64,
-) -> Result<Option<(Address, Vec<MultipartPart>)>, Error> {
-    let Some((mut url, headers)) = resource(target, Read::File(FilesTarget::Collection), config)?
+) -> Result<Option<(Address, Vec<MultipartPart>)>, NativeError> {
+    let Some((mut url, headers, query)) =
+        resource(target, Read::File(FilesTarget::Collection), config)?
     else {
         return Ok(None);
     };
@@ -185,7 +185,7 @@ fn upload(
             },
         ]
     };
-    Ok(Some(((url, headers), parts)))
+    Ok(Some(((url, headers, query), parts)))
 }
 
 fn decode(
@@ -194,7 +194,7 @@ fn decode(
     xai: bool,
     now: i64,
     limits: &WireDecodeLimits,
-) -> Result<Reply, Error> {
+) -> Result<Reply, NativeError> {
     if reply.status >= 400 {
         return Ok(Reply::Bytes(reply.body));
     }
@@ -208,7 +208,7 @@ fn decode(
             };
             Reply::File(Box::new(record))
         }
-        Action::Read(FilesTarget::Collection) => Reply::List(if xai {
+        Action::List(_) | Action::Read(FilesTarget::Collection) => Reply::List(if xai {
             decode_file_reply(&reply, limits, |page| xai_files::to_file_list(&page, now))?
         } else {
             files::to_file_list(&decode_mistral_resource(bytes, limits)?, now)

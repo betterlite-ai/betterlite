@@ -8,7 +8,7 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::mistral_batches::transformation::retrieve_batch;
 use betterlite_openai::mistral_files::transformation::{file_url, list_request};
 use betterlite_openai::mistral_identity::auth_headers;
-use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::xai_batches::transformation::{
     get_xai_api_base, get_xai_auth_headers, xai_batches_url,
 };
@@ -39,7 +39,10 @@ use betterlite_prompts::factory::PromptFactory;
 use chrono::Utc;
 use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
-use std::{collections::BTreeMap, error::Error as StdError, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 pub mod native;
 pub mod oauth;
@@ -89,17 +92,25 @@ pub async fn fim(
     fim::validate_origin(&url, base, settings)?;
     let messages: Vec<_> = transcode(&input.prompt.messages())
         .map_err(|error| Failure::new(400, None, error.to_string()))?;
+    // main.py hands the handler no user headers, so the FIM call carries only its bearer credential
+    let headers = Headers::new();
+    // the proxy never fills the SDK's in-process register_prompt registry, so the planner sees no custom templates
+    let custom_prompts = BTreeMap::new();
+    // the body's timeout is the call's deadline; the deployment's applies only when the body names none
+    let seconds = input.timeout.unwrap_or(target.timeout_seconds);
+    let timeout = Duration::try_from_secs_f64(seconds)
+        .map_err(|error| Failure::new(400, None, format!("invalid timeout: {error}")))?;
     let request = CodestralRequest {
         api_key: key.as_ref(),
         api_base: Some(&url),
-        headers: &input.extra_headers.clone().unwrap_or_default(),
+        headers: &headers,
         messages: &messages,
         model,
         optional_params: &params,
-        custom_prompts: &BTreeMap::new(),
+        custom_prompts: &custom_prompts,
         settings: &CodestralSettings::default(),
         mode: Mode::Async,
-        timeout: target.timeout,
+        timeout,
     };
     let plan = prepare(&request, prompts, Utc::now(), &mut FimLog).await?;
     answer(CodestralCall { client }, plan).await
@@ -156,11 +167,36 @@ pub enum NativeError {
     #[error(transparent)]
     Url(#[from] url::ParseError),
     #[error(transparent)]
-    Request(#[from] Box<dyn StdError + Send + Sync>),
+    Header(#[from] http::Error),
+    #[error(transparent)]
+    Encode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Transport(#[from] betterlite_http::proxy::transport_error::TransportError),
+    #[error(transparent)]
+    Realtime(#[from] betterlite_openai::realtime::error::RealtimeError),
+    #[error(transparent)]
+    Deployment(#[from] betterlite_openai::chat::deployment::DeploymentError),
+    #[error(transparent)]
+    XaiOauth(#[from] betterlite_openai::xai_tokens::error::XaiOauthError),
+    #[error(transparent)]
+    XaiIdentity(#[from] betterlite_openai::xai_identity::error::XaiIdentityError),
+    #[error(transparent)]
+    XaiBatches(#[from] betterlite_openai::xai_batches::error::XaiBatchesError),
+    #[error(transparent)]
+    XaiFiles(#[from] betterlite_openai::xai_files::error::XaiFilesError),
+    #[error(transparent)]
+    MistralIdentity(#[from] betterlite_openai::mistral_identity::error::MistralIdentityError),
+    #[error(transparent)]
+    MistralDecode(#[from] betterlite_openai::mistral_files::decode::MistralDecodeError),
+    #[error(transparent)]
+    MistralFiles(#[from] betterlite_openai::mistral_files::error::MistralFilesError),
+    #[error(transparent)]
+    MistralBatches(#[from] betterlite_openai::mistral_batches::error::MistralBatchesError),
 }
 
 pub enum Read<'id> {
     Models,
+    List(Option<&'id str>),
     File(FilesTarget<'id>),
     Batch(&'id str),
 }
@@ -168,7 +204,7 @@ pub enum Read<'id> {
 async fn send(
     target: &ChatDeployment,
     client: &ProxiedClient,
-    (url, mut headers): Address,
+    (url, mut headers, query): Address,
     method: Method,
     body: RequestBody,
 ) -> Result<UpstreamResponse, NativeError> {
@@ -178,7 +214,7 @@ async fn send(
     let request = OutboundRequest {
         method,
         url: Url::parse(&url)?,
-        query: Vec::new(),
+        query,
         headers,
         body,
         deadline: target.timeout,
@@ -186,15 +222,15 @@ async fn send(
     client
         .send_buffered(request)
         .await
-        .map_err(|source| NativeError::Request(Box::new(source)))
+        .map_err(NativeError::from)
 }
 
-type Address = (String, HeaderMap);
+type Address = (String, HeaderMap, Vec<(String, String)>);
 fn resource(
     target: &ChatDeployment,
     read: Read<'_>,
     config: &Config,
-) -> Result<Option<Address>, Box<dyn StdError + Send + Sync>> {
+) -> Result<Option<Address>, NativeError> {
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
     let key = target.api_key.as_ref();
     let xai = &config.sections.xai_identity;
@@ -204,10 +240,20 @@ fn resource(
         (Some("xai"), operation) => {
             let url = match operation {
                 Read::Models => models_request(key, Some(&get_xai_api_base(base, xai)), xai)?.url,
+                Read::List(_) => files_url(base, FilesTarget::Collection, xai)?,
                 Read::File(file) => files_url(base, file, xai)?,
                 Read::Batch(job) => xai_batches_url(base, Some(job), "", xai)?,
             };
-            (url, get_xai_auth_headers(HeaderMap::new(), key, xai)?)
+            (
+                url,
+                get_xai_auth_headers(HeaderMap::new(), key, xai)?,
+                Vec::new(),
+            )
+        }
+        (Some("mistral"), Read::List(purpose)) => {
+            let (url, query) = list_request(purpose, base, resources)?;
+            let auth = auth_headers(&Headers::new(), key, resources)?;
+            (url, header_map(&auth)?, query)
         }
         (Some("mistral"), Read::File(file)) => {
             let url = match file {
@@ -216,11 +262,11 @@ fn resource(
                 FilesTarget::Content(id) => file_url(Some(id), "/content", base, resources)?,
             };
             let auth = auth_headers(&Headers::new(), key, resources)?;
-            (url, header_map(&auth)?)
+            (url, header_map(&auth)?, Vec::new())
         }
         (Some("mistral"), Read::Batch(job)) => {
             let request = retrieve_batch(job, base, key, resources)?;
-            (request.url, header_map(&request.headers)?)
+            (request.url, header_map(&request.headers)?, Vec::new())
         }
         _ => return Ok(None),
     };

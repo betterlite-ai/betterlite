@@ -134,18 +134,12 @@ pub async fn xai_chat_target(
     let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);
     let (url, key) = if use_oauth && provider.api_key.is_none() {
         let tokens = account.tokens(client, target.timeout);
-        let key = tokens
-            .0
-            .get_access_token()
-            .await
-            .map_err(|error| NativeError::Request(Box::new(error)))?;
+        let key = tokens.0.get_access_token().await?;
         (settings.api_base.clone(), Some(key))
     } else {
         (provider.api_base, provider.api_key)
     };
-    target
-        .override_base(&url)
-        .map_err(|error| NativeError::Request(Box::new(error)))?;
+    target.override_base(&url)?;
     target.api_key = key;
     Ok(target)
 }

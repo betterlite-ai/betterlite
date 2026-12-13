@@ -330,6 +330,9 @@ fn normalizes_one_connection_and_closes_at_the_cache_bound() {
 #[case::mistral_files("mistral", Read::File(FilesTarget::Collection), "/v1/files")]
 #[case::xai_batch("xai", Read::Batch("j"), "/v1/batches/j")]
 #[case::mistral_batch("mistral", Read::Batch("j"), "/v1/batch/jobs/j")]
+#[case::xai_list("xai", Read::List(Some("user_data")), "/v1/files")]
+#[case::mistral_list("mistral", Read::List(Some("user_data")), "/v1/files?purpose=ocr")]
+#[case::mistral_list_all("mistral", Read::List(None), "/v1/files")]
 #[case::mistral_content(
     "mistral",
     Read::File(FilesTarget::Content("f")),
@@ -374,6 +377,18 @@ async fn native_file_batch_and_model_plans(
         read_resource(&gateway("mistral"), "id", Read::Models, &config, &client).await,
         Err(NativeError::Unsupported)
     ));
+}
+
+#[tokio::test]
+async fn native_transport_failures_stay_typed() {
+    let client = proxied_client();
+    let target = deployment("id", Duration::from_secs(8));
+    let address = (String::from("not a url"), HeaderMap::new(), Vec::new());
+    let Err(error) = send(&target, &client, address, Method::GET, RequestBody::Empty).await else {
+        panic!("expected a URL failure")
+    };
+    assert!(matches!(error, NativeError::Url(_)));
+    assert!(!error.to_string().is_empty());
 }
 
 use betterlite_http_fixture::reply::reply;
@@ -676,6 +691,18 @@ const LIST: &str = r#"{"data":[{"id":"f"}]}"#;
     "GET /v1/files ",
     LIST
 )]
+#[case::mistral_purpose(
+    "mistral",
+    Fixture::Other(Action::List(Some("user_data"))),
+    "GET /v1/files?purpose=ocr ",
+    LIST
+)]
+#[case::xai_purpose(
+    "xai",
+    Fixture::Other(Action::List(Some("user_data"))),
+    "GET /v1/files ",
+    LIST
+)]
 #[case::content(
     "xai",
     Fixture::Other(Action::Read(FilesTarget::Content("f"))),
@@ -741,7 +768,7 @@ async fn native_writes_and_typed_replies(
             assert_eq!(record.id, "f");
         }
         (Action::Delete(_), Reply::Deleted(deleted)) => assert!(deleted.deleted),
-        (Action::Read(FilesTarget::Collection), Reply::List(records)) => {
+        (Action::List(_) | Action::Read(FilesTarget::Collection), Reply::List(records)) => {
             assert_eq!(records.first().unwrap().id, "f");
         }
         (Action::Read(FilesTarget::Content(_)), Reply::Bytes(bytes)) => {
