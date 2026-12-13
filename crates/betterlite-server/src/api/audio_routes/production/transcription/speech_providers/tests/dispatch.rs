@@ -26,7 +26,7 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
-    AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
+    AudioCalls, AudioFailure, HttpFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::api::audio_routes::production::ProductionCalls;
@@ -322,14 +322,16 @@ impl AudioCalls for RecordingCalls {
         &self,
         _call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        Err(AudioFailure::Other(generic_failure(
-            String::from("the transcription call was not expected"),
-            None,
-            None,
-            None,
-            None,
-        )))
+        Err(unexpected_transcription())
     }
+}
+
+fn unexpected_transcription() -> AudioFailure {
+    AudioFailure::Http(Box::new(HttpFailure {
+        status: 500,
+        detail: String::from("the speech route never transcribes"),
+        headers: HeaderMap::new(),
+    }))
 }
 
 #[tokio::test]
