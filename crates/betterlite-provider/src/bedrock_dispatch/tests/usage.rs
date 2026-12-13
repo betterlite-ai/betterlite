@@ -114,6 +114,21 @@ fn cache_counters_survive_the_graft() {
     assert!(text.contains(r#""cache_read_input_tokens":3"#), "{text}");
 }
 
+// A modality length LiteLLM reports as a number keeps every digit the provider sent; reading it as a float would round it.
+#[test]
+fn modality_lengths_keep_their_digits() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"video_length_seconds":12.345678901234567890123,"audio_length_seconds":0.5}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        text.contains(r#""video_length_seconds":12.345678901234567890123"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""audio_length_seconds":0.5"#), "{text}");
+}
+
 // The usage object leaves a Bedrock frame unless the client's stream_options asked for it.
 #[test]
 fn usage_is_omitted_unless_requested() {
