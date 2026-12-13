@@ -336,11 +336,9 @@ fn unexpected_transcription() -> AudioFailure {
 
 #[tokio::test]
 async fn speech_route_refuses_ref_audio_before_the_provider() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("model_list:\n  - model_name: voice\n    litellm_params: {model: 'mistral/voxtral-mini-tts-2603', api_base: 'http://127.0.0.1:9/v1', api_key: mistral-key}\n")
-    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
+        .load("model_list:\n  - model_name: voice\n    litellm_params: {model: 'mistral/voxtral-mini-tts-2603', api_base: 'http://127.0.0.1:9/v1', api_key: mistral-key}\n")
+        .unwrap();
     let calls = Arc::new(RecordingCalls {
         spoken: AtomicBool::new(false),
     });
@@ -372,11 +370,7 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
         Some(&Json::Text(String::from("ref_audio")))
     );
     assert_eq!(error.get("code"), Some(&Json::Text(String::from("400"))));
-    assert_eq!(
-        error.get("message"),
-        Some(&Json::Text(String::from(
-            "the speech endpoint does not support the parameter ref_audio"
-        )))
-    );
+    let message = String::from("the speech endpoint does not support the parameter ref_audio");
+    assert_eq!(error.get("message"), Some(&Json::Text(message)));
     assert!(!calls.spoken.load(Ordering::SeqCst));
 }
