@@ -1,16 +1,9 @@
-mod reply;
-
-use std::collections::BTreeMap;
-
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
-use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::ProxyFailure;
+use crate::api::vector_store_routes::projection::{self, FailureReply, error_response};
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
@@ -23,13 +16,9 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_search_execution::error::SearchError;
 use betterlite_core::api::vector_store_http_create_read::error::CreateReadError;
-use betterlite_core::api::vector_store_http_write::error::WriteError;
+use betterlite_core::api::vector_store_http_write::error::{HeaderMap, WriteError};
 use betterlite_core::api::vector_store_search::error::{
     SdkRaise, VectorStoreSearchError as SdkError, failure,
-};
-use betterlite_error::envelope::{WireField, allowed_response_headers};
-use betterlite_error::proxy_exception::{
-    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
@@ -74,7 +63,7 @@ pub(super) async fn run(
     let logging = &mut processed.logging;
     let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
     match result {
-        Ok(body) => reply::success(state, key, route_type, &processed, body),
+        Ok(body) => projection::success(state, key, route_type, &processed, body),
         Err(error) => sdk_failure(state, key, request, &error, &logging.litellm_call_id),
     }
 }
@@ -94,7 +83,7 @@ fn arguments(
             reply,
             request,
             &ProviderFailure::status(failure.status(), message),
-            &BTreeMap::new(),
+            None,
             fields.unwrap_or_default(),
         )));
     }
@@ -184,78 +173,30 @@ fn sdk_failure(
         &FailureReply { state, key, id },
         request,
         &provider,
-        &provider_headers(error),
+        provider_headers(error),
         ErrorFields::new(),
     )
 }
 
-struct FailureReply<'reply> {
-    state: &'reply Routes,
-    key: &'reply UserAPIKeyAuth,
-    id: &'reply str,
-}
-
-// _handle_llm_api_exception: the response's own headers as a projection, Retry-After kept bare, then the proxy's headers
-#[rustfmt::skip]
-fn error_response(
-    reply: &FailureReply<'_>,
-    request: &Parts,
-    failure: &ProviderFailure,
-    provider_headers: &BTreeMap<String, String>,
-    provider_specific_fields: ErrorFields,
-) -> Response {
-    let mut headers = allowed_response_headers(&BTreeMap::new(), provider_headers);
-    if let Some((_name, value)) = provider_headers.iter().find(|(name, _value)| name.eq_ignore_ascii_case("retry-after")) {
-        headers.insert("retry-after".to_owned(), value.clone());
+const fn provider_headers(error: &SdkError) -> Option<&HeaderMap> {
+    match error {
+        SdkError::Search {
+            source: SearchError::Provider(exception),
+            ..
+        }
+        | SdkError::Create {
+            source: CreateReadError::Write(WriteError::Provider(exception)),
+            ..
+        } => Some(&exception.headers),
+        SdkError::Unsupported { .. }
+        | SdkError::InvalidProvider { .. }
+        | SdkError::UnresolvedProvider { .. }
+        | SdkError::InvalidEmbeddingExecutor
+        | SdkError::Field { .. }
+        | SdkError::Logging(_)
+        | SdkError::Timeout(_)
+        | SdkError::Encode(_)
+        | SdkError::Search { .. }
+        | SdkError::Create { .. } => None,
     }
-    headers.extend(error_headers(reply.state, reply.key, reply.id));
-    // A provider status outside 400-599 would answer success, so use the proxy's 500.
-    let status = if (400..=599).contains(&failure.status) { failure.status } else { 500 };
-    let error_type = wire_text(&failure.error_type).unwrap_or_else(|| openai_error_type_for(status).to_owned());
-    let exception = ProxyException::new(ProxyExceptionInit {
-        message: failure.message.clone(), error_type, param: wire_text(&failure.param),
-        code: ExceptionCode::Status(i64::from(status)), headers, openai_code: wire_text(&failure.code),
-        provider_specific_fields,
-    });
-    proxy_exception_response(reply.state.error_request(request), ProxyFailure::Exception(&exception))
-}
-
-// get_custom_headers for a failed call: cost 0, the proxy version, the call id and the key's limits, with no timing
-#[rustfmt::skip]
-fn error_headers(state: &Routes, key: &UserAPIKeyAuth, id: &str) -> BTreeMap<String, String> {
-    let view = KeyHeaderView::from_key(key).unwrap_or_default();
-    let input = CustomHeadersInput {
-        model_region: view.allowed_model_region.clone(), key: view, call_id: Some(id.to_owned()),
-        version: state.version.clone(), response_cost: Some(JsonValue::from(0_i64)),
-        model_id: None, cache_key: None, api_base: None, hidden_params: Object::new(),
-        fastest_batch: None, request_data: Object::new(), timeout: None, logging: None,
-        read_timing_from_logging: false, extra: Vec::new(),
-    };
-    custom_headers(&input, state.server.config.sections.detailed_timing)
-        .into_iter()
-        .filter_map(|(name, value)| Some((name?.as_str().to_owned(), value.to_str().ok()?.to_owned())))
-        .collect()
-}
-
-#[rustfmt::skip]
-pub(super) fn wire_text(value: &WireField) -> Option<String> {
-    match value {
-        WireField::Text(text) if text != "None" => Some(text.clone()),
-        WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,
-    }
-}
-
-#[rustfmt::skip]
-fn provider_headers(error: &SdkError) -> BTreeMap<String, String> {
-    let headers = match error {
-        SdkError::Search { source: SearchError::Provider(exception), .. }
-        | SdkError::Create { source: CreateReadError::Write(WriteError::Provider(exception)), .. } => &exception.headers,
-        SdkError::Unsupported { .. } | SdkError::InvalidProvider { .. } | SdkError::UnresolvedProvider { .. }
-        | SdkError::InvalidEmbeddingExecutor | SdkError::Field { .. } | SdkError::Logging(_) | SdkError::Timeout(_)
-        | SdkError::Encode(_) | SdkError::Search { .. } | SdkError::Create { .. } => return BTreeMap::new(),
-    };
-    headers.iter().filter_map(|(name, value)| {
-        let Field::Text(text) = value else { return None; };
-        Some((name.clone(), text.clone()))
-    }).collect()
 }

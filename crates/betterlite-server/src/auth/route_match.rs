@@ -1,4 +1,6 @@
+use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
@@ -204,11 +206,21 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
+    if let Some(response) = search_method_error(&route, request.method()) {
+        return response;
+    }
     let method = request.method().as_str().to_owned();
     if let Err(error) = admit(&route, &method) {
         return error.into_response();
     }
-    let admitted = mark_admitted(request);
+    let mut admitted = mark_admitted(request);
+    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
+    if matches!(
+        Operation::resolve(&route, &method),
+        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
+    ) {
+        *admitted.body_mut() = Body::empty();
+    }
     if vector_route(&route, &method) {
         return vector_auth(admitted, next).await;
     }
@@ -218,8 +230,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
 fn vector_route(path: &str, method: &str) -> bool {
     match (method, path) {
         ("GET" | "POST", INDEX_PATH) | ("POST", "/vector_stores" | "/v1/vector_stores") => true,
-        ("POST", candidate) => search_id(candidate).is_some(),
-        _ => false,
+        ("POST", candidate) if search_id(candidate).is_some() => true,
+        _ => Operation::resolve(path, method).is_some(),
     }
 }
 
