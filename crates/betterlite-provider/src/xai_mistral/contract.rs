@@ -10,7 +10,7 @@ use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use crate::operation::OperationError;
 use crate::prepared::PreparedChat;
 use crate::prepared::deployment::Deployment;
-use crate::provider::Adapter;
+use crate::provider::Adapter as _;
 
 use super::XaiMistral;
 use super::failure;
@@ -117,7 +117,7 @@ pub(super) enum NativeKind {
 }
 
 impl NativeKind {
-    pub(super) fn of(action: &dispatch::Action) -> Self {
+    pub(super) const fn of(action: &dispatch::Action) -> Self {
         match action {
             dispatch::Action::Ocr(_) => Self::Ocr,
             dispatch::Action::RealtimeSession(_) | dispatch::Action::RealtimeEvent { .. } => {
@@ -137,7 +137,7 @@ impl NativeKind {
         }
     }
 
-    fn operation(self) -> &'static str {
+    const fn operation(self) -> &'static str {
         match self {
             Self::Ocr => "ocr",
             Self::Realtime => "realtime",

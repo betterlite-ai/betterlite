@@ -10,6 +10,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::xai_mistral::dispatch::{self, Action};
 use betterlite_core::xai_mistral::native::Reply;
 use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use secrecy::SecretString;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-use crate::xai_mistral::contract::{XaiMistralPrepared, XaiMistralRuntime};
+use crate::xai_mistral::contract::XaiMistralRuntime;
 
 const MODEL_ID: &str = "dep-1";
 

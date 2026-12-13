@@ -51,8 +51,8 @@ pub(super) fn kwargs(
 // main.py moves reasoningSummary and reasoning_summary into reasoning_effort before the bridge reads the options
 fn with_reasoning_summary(optional: &Body) -> Result<Body, OperationError> {
     let params: Params = convert(optional)?;
-    let (mut stripped, summary) = strip_reasoning_aliases(&params);
-    let Some(summary) = summary else {
+    let (mut stripped, alias) = strip_reasoning_aliases(&params);
+    let Some(summary) = alias else {
         return convert(stripped);
     };
     let effort = stripped.remove("reasoning_effort");
@@ -62,9 +62,9 @@ fn with_reasoning_summary(optional: &Body) -> Result<Body, OperationError> {
             fields.insert(String::from("summary"), summary);
             JsonValue::Object(fields)
         }
-        Some(effort) => {
+        Some(existing) => {
             let mut fields = IndexMap::new();
-            fields.insert(String::from("effort"), effort);
+            fields.insert(String::from("effort"), existing);
             fields.insert(String::from("summary"), summary);
             JsonValue::Object(fields)
         }

@@ -14,12 +14,14 @@ use betterlite_context::non_default_params::pre_process::{
     PreProcessRequest, base_pre_process_params,
 };
 use betterlite_core::xai_mistral::Efforts;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterMapping;
 use betterlite_openai::chat_content::{ChatContent, RefuseDownloads};
 use betterlite_openai::mistral_chat::request;
 use betterlite_openai::mistral_options;
 use betterlite_openai::xai_chat::{params, request as grok};
 use betterlite_prompts::arguments::json::Json;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use crate::prepared::body::{drop_nested_paths, listed_parameters, parameter_policy};
@@ -44,29 +46,15 @@ pub(super) fn optional_params(
     // _apply_openai_param_overrides reads the values as the caller sent them, before the provider map renames a name
     let mut non_default: Params = convert(&mapping.standard)?;
     let optional = map_params(mapping, model, supports, deployment)?;
-    // get_non_default_completion_params: the OpenAI names and LiteLLM's own stay out of the provider extras
-    let passed = non_default_kwargs(&convert(&fields)?, Endpoint::Completion);
-    // base_pre_process_non_default_params: the credential names of one provider never travel to another
     let slug = deployment
         .model
         .split_once('/')
         .map_or("mistral", |(slug, _model)| slug);
-    let empty = Params::new();
-    let filtered = base_pre_process_params(
-        &PreProcessRequest {
-            passed_params: &empty,
-            special_params: &passed,
-            custom_llm_provider: slug,
-            additional_drop_params: &policy.additional_drop_params,
-            provider_config: None,
-        },
-        DEFAULT_CHAT_COMPLETION_PARAMS,
-        &[],
-    );
+    let filtered = cross_provider_extras(&fields, &policy.additional_drop_params, slug)?;
     // the names add_provider_specific_params_to_optional_params counts as OpenAI's own; anything else is an extra
     let openai_params: Vec<&str> = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace().collect();
     let request = ProviderSpecificRequest {
-        passed_params: &filtered.passed_params,
+        passed_params: &filtered,
         // LiteLLM's compatible-provider list holds codestral as well as xai, so the slug decides the branch
         custom_llm_provider: slug,
         openai_params: &openai_params,
@@ -82,6 +70,28 @@ pub(super) fn optional_params(
     // the drop paths run while extra_body is still nested, exactly where LiteLLM deletes them
     drop_nested_paths(&mut body, &policy.additional_drop_params)?;
     Ok(body)
+}
+
+// get_non_default_completion_params keeps LiteLLM's own names out, then base_pre_process_non_default_params keeps another provider's credentials out
+fn cross_provider_extras(
+    fields: &IndexMap<String, JsonValue>,
+    drop_paths: &[String],
+    slug: &str,
+) -> Result<Params, OperationError> {
+    let passed = non_default_kwargs(&convert(fields)?, Endpoint::Completion);
+    let empty = Params::new();
+    Ok(base_pre_process_params(
+        &PreProcessRequest {
+            passed_params: &empty,
+            special_params: &passed,
+            custom_llm_provider: slug,
+            additional_drop_params: drop_paths,
+            provider_config: None,
+        },
+        DEFAULT_CHAT_COMPLETION_PARAMS,
+        &[],
+    )
+    .passed_params)
 }
 
 fn supported_names(deployment: &Deployment, model: &str, supports: bool) -> Vec<&'static str> {

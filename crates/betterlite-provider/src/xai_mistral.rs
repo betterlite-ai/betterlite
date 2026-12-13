@@ -8,8 +8,8 @@ mod tests;
 
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
-    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
-    success,
+    ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
+    OperationResult, RequestKind, success,
 };
 use crate::prepared::body::{
     authorization_value, chat_request_fields, convert, parameter_policy, request_fields,
@@ -47,7 +47,7 @@ pub struct XaiMistral;
 
 pub mod contract;
 use contract::{NativeKind, native_error};
-pub use contract::{XaiMistralPrepared, XaiMistralRequest, XaiMistralResult};
+pub(crate) use contract::{XaiMistralPrepared, XaiMistralRequest, XaiMistralResult};
 
 impl XaiMistral {
     pub fn auth<F, C, T, B, O>(
@@ -114,6 +114,38 @@ where
     })
 }
 
+// LiteLLM maps the embedding names, then the OpenAI transport builds the request the deployment sends
+fn prepare_embedding(
+    input: &EmbeddingOperation,
+    deployment: &Deployment,
+    model: &str,
+    catalog: &CatalogCapabilities,
+) -> Result<PreparedRequest, OperationError> {
+    let mut embedding = input.clone();
+    model.clone_into(&mut embedding.model);
+    validate_embedding_fields(&input.request, model, deployment)?;
+    let mut fields = Object::new();
+    MistralEmbeddingConfig::map_openai_params(&convert(&input.request)?, &mut fields);
+    let (policy, _) = parameter_policy(&request_fields(&input.request, "embeddings")?, deployment)?;
+    embedding.request.encoding_format = if policy
+        .additional_drop_params
+        .iter()
+        .any(|name| name == "encoding_format")
+    {
+        None
+    } else {
+        fields.remove("encoding_format").map(convert).transpose()?
+    };
+    embedding.request.user = None;
+    embedding.request.dimensions = None;
+    embedding.request.passthrough.clear();
+    OpenAi.prepare(
+        &OperationRequest::Embedding(Box::new(embedding)),
+        deployment,
+        catalog,
+    )
+}
+
 impl Adapter for XaiMistral {
     const NAME: &'static str = "xai_mistral";
     fn prepare(
@@ -141,30 +173,7 @@ impl Adapter for XaiMistral {
             RequestKind::Chat(chat) => prepare::prepare_chat(chat, &resolved, model, slug, false),
             RequestKind::Stream(chat) => prepare::prepare_chat(chat, &resolved, model, slug, true),
             RequestKind::Embedding(input) if slug == "mistral" => {
-                let mut embedding = input.clone();
-                model.clone_into(&mut embedding.model);
-                validate_embedding_fields(&input.request, model, &resolved)?;
-                let mut fields = Object::new();
-                MistralEmbeddingConfig::map_openai_params(&convert(&input.request)?, &mut fields);
-                let (policy, _) =
-                    parameter_policy(&request_fields(&input.request, "embeddings")?, &resolved)?;
-                embedding.request.encoding_format = if policy
-                    .additional_drop_params
-                    .iter()
-                    .any(|name| name == "encoding_format")
-                {
-                    None
-                } else {
-                    fields.remove("encoding_format").map(convert).transpose()?
-                };
-                embedding.request.user = None;
-                embedding.request.dimensions = None;
-                embedding.request.passthrough.clear();
-                OpenAi.prepare(
-                    &OperationRequest::Embedding(Box::new(embedding)),
-                    &resolved,
-                    catalog,
-                )
+                prepare_embedding(input, &resolved, model, catalog)
             }
             RequestKind::Embedding(_) | RequestKind::Other => Err(unavailable()),
         }
