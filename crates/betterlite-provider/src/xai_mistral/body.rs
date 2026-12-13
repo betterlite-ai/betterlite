@@ -49,7 +49,7 @@ pub(super) fn chat_body(
         .map_err(|error| failed(error.to_string()))?;
         insert_extras(&mut output, extras)?;
         apply_overrides(&mut output, &fields, deployment)?;
-        Ok(output)
+        return Ok(output);
     }
     let supported = mistral_options::supported_openai_params(model, supports);
     let (mapped, extras) = accepted(listed_parameters(&fields, &supported, model, deployment)?)?;
