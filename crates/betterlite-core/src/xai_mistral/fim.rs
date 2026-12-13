@@ -1,5 +1,6 @@
-use super::{Failure, Object, SecretString, Settings, transcode};
+use super::{Failure, SecretString, Settings, transcode};
 use betterlite_openai::codestral_records::options::map_params;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_request::{CUSTOM_PROMPT_PARAMS, CompletionRequest};
 use betterlite_prompts::factory::custom::{CustomPromptTemplate, RoleTemplate};
 use std::collections::BTreeMap;
