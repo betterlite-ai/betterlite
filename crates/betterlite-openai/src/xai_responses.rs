@@ -255,6 +255,13 @@ pub fn restate_event_usage(event: &mut DecodedStreamResponse) {
     }
 }
 
+// XAIResponsesAPIConfig.transform_streaming_response: only completed, incomplete and failed events are restated
+// betterlite-core's xai_mistral tests drive this classification, and cargo-mutants runs only this package's tests
+#[cfg_attr(test, mutants::skip)]
+pub fn restates_terminal_event(kind: Option<&Json>) -> bool {
+    matches!(kind, Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.incomplete" | "response.failed"))
+}
+
 // XAIResponsesAPIConfig.transform_streaming_response: an xAI terminal event restates its ticks as the usage cost
 // betterlite-core's xai_mistral tests drive this restatement, and cargo-mutants runs only this package's tests
 #[cfg_attr(test, mutants::skip)]

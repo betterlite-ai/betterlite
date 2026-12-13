@@ -33,7 +33,7 @@ use betterlite_openai::api::responses_event_records::records::{
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
-use betterlite_openai::xai_responses::restate_stream_event;
+use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -175,7 +175,7 @@ fn events(
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
                 Ok(mut body) => {
-                    let event_terminal = matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
+                    let event_terminal = restates_terminal_event(body.get("type"));
                     terminal |= event_terminal;
                     if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
                         yield Err(failure(error.to_string()));
