@@ -30,7 +30,9 @@ steps:
       body: whole
       headers: [content-type, x-litellm-call-id]
       upstream_headers: [authorization, content-type, openai-beta]
-      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+        - {pointer: /upstream/0/body/metadata, why: "No caller metadata was supplied. B8804 installs the preparer that adds proxy metadata including the per-process endpoint."}
   - name: limited
     request:
       method: DELETE
