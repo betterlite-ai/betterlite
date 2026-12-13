@@ -117,7 +117,7 @@ fn mapped_failure(reply: UpstreamResponse) -> UpstreamResponse {
     if reply.status < 400 {
         return reply;
     }
-    let cause = Error::other(String::from_utf8_lossy(&reply.body).into_owned());
+    let cause = Error::other(String::from_utf8(reply.body).unwrap_or_default());
     ServiceFailure {
         status: reply.status,
         cause,

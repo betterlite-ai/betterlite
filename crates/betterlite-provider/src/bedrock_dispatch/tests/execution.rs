@@ -20,6 +20,7 @@ use betterlite_config::sections::claude_platform_inputs::PlatformInputs;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -225,6 +226,11 @@ async fn transforms(#[case] model: &str, #[case] suffix: &str, #[case] stream: O
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn http_dispatch() {
+    successful_dispatch().await;
+    mapped_provider_error().await;
+}
+
+async fn successful_dispatch() {
     let body = r#"{"id":"chatcmpl-answer","model":"test","created":1,"object":"chat.completion","choices":[]}"#;
     let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
     let mut inputs = deployment();
@@ -238,19 +244,7 @@ pub(super) async fn http_dispatch() {
         .await
         .unwrap();
     let request = serving.finish().unwrap();
-    assert_eq!(request.line, "POST /openai/v1/chat/completions HTTP/1.1");
-    assert!(
-        request
-            .head
-            .to_lowercase()
-            .contains("authorization: bearer trusted")
-    );
-    let sent: ParamMap = serde_json::from_str(&request.body).unwrap();
-    assert!(sent.contains_key("messages"));
-    // the native chat completions surface carries the effective stream flag even when the call is buffered
-    assert_eq!(sent.get("stream"), Some(&ParamValue::Bool(false)));
-    assert!(!sent.contains_key("top_k"));
-    assert!(sent.contains_key("max_completion_tokens"));
+    signed_request(&request);
     let result = adapter.decode(&prepared, upstream).unwrap();
     let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) = result else {
         panic!("missing runtime response")
@@ -264,25 +258,36 @@ pub(super) async fn http_dispatch() {
         chat.get("model"),
         Some(&ParamValue::Text("client".to_owned()))
     );
-    // a provider error is mapped through _map_bedrock_exception: the client reads the mapped type with a null param
+}
+
+fn signed_request(request: &Request) {
+    assert_eq!(request.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    let head = request.head.to_lowercase();
+    assert!(head.contains("authorization: bearer trusted"), "{head}");
+    let sent: ParamMap = serde_json::from_str(&request.body).unwrap();
+    assert!(sent.contains_key("messages"));
+    // the native chat completions surface carries the effective stream flag even when the call is buffered
+    assert_eq!(sent.get("stream"), Some(&ParamValue::Bool(false)));
+    assert!(!sent.contains_key("top_k"));
+    assert!(sent.contains_key("max_completion_tokens"));
+}
+
+// a provider error is mapped through _map_bedrock_exception: the client reads the mapped type with a null param
+async fn mapped_provider_error() {
     let error_body = r#"{"error":{"message":"invalid request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
     let failing = serve(answer("400 Bad Request", &[], error_body), Duration::ZERO).unwrap();
-    let mut failing_inputs = deployment();
-    failing_inputs.api_base = format!("http://{}", failing.address);
-    failing_inputs.api_key = Some(SecretString::from("trusted"));
-    let failing_prepared = prepare(&failing_inputs, false);
-    let (_, failing_runtime, _) = failing_inputs.bedrock().unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", failing.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
     let upstream = adapter
-        .execute(
-            &failing_runtime.remote.client,
-            &failing_prepared,
-            &failing_inputs,
-        )
+        .execute(&runtime.remote.client, &prepared, &inputs)
         .await
         .unwrap();
     failing.finish().unwrap();
-    let Err(OperationError::Provider { response }) = adapter.decode(&failing_prepared, upstream)
-    else {
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
         panic!("missing provider failure")
     };
     assert_eq!(response.status, 400);
