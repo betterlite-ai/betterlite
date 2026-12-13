@@ -309,22 +309,34 @@ async fn normalizes_one_connection_and_closes_at_the_cache_bound() {
             .unwrap(),
         None
     );
-    let mut insert = |id: usize| {
+    for id in 0..4096_usize {
         let wire = format!(
             r#"{{"type":"response.content_part.added","item_id":"i{id}","part":{{"type":"text"}}}}"#
         );
+        assert!(
+            xai_event(
+                &dispatch,
+                "id",
+                &mut session,
+                serde_json::from_str(&wire).unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+    }
+    let overflow =
+        r#"{"type":"response.content_part.added","item_id":"i4096","part":{"type":"text"}}"#;
+    assert!(matches!(
         xai_event(
             &dispatch,
             "id",
             &mut session,
-            serde_json::from_str(&wire).unwrap(),
+            serde_json::from_str(overflow).unwrap(),
         )
-        .await
-    };
-    for id in 0..4096_usize {
-        assert!(insert(id).await.unwrap().is_some());
-    }
-    assert!(matches!(insert(4096).await, Err(NativeError::Close(1009))));
+        .await,
+        Err(NativeError::Close(1009))
+    ));
     assert!(matches!(
         xai_event(&gateway("mistral"), "id", &mut session, Json::Null).await,
         Err(NativeError::Unsupported)
