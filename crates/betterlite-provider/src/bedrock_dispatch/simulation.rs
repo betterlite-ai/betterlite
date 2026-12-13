@@ -32,7 +32,7 @@ use crate::{
     prepared::{PreparedChat, Upstream, body::convert},
 };
 
-pub(super) fn uses_invoke(call: &Completion) -> bool {
+pub(super) const fn uses_invoke(call: &Completion) -> bool {
     call.stream.0
         && !matches!(
             call.tag,
