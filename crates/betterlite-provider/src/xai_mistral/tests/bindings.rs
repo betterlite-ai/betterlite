@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::*;
-use std::net::TcpListener;
+use betterlite_test_ports::refused_port::RefusedPort;
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
 #[test]
@@ -127,11 +127,8 @@ fn a_complete_chat_endpoint_is_not_appended_again() {
 #[tokio::test]
 async fn a_missing_oauth_token_reports_401() {
     let dir = tempfile::tempdir().unwrap();
-    let address = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
-    let (client, deployment) = oauth_setup(address, dir.path());
+    let refused = RefusedPort::bind().unwrap();
+    let (client, deployment) = oauth_setup(refused.address, dir.path());
     let chat = ChatOperation {
         model: deployment.model.clone(),
         control: ControlOptions::default(),
