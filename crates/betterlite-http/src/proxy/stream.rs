@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_util::stream::BoxStream;
-use futures_util::{Stream, StreamExt as _};
+use futures_util::{Stream, StreamExt as _, TryStream};
 use reqwest::Client;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
@@ -32,6 +32,39 @@ impl Stream for LeasedStream {
 }
 
 impl StreamResponse {
+    pub fn into_parts(
+        self,
+    ) -> (
+        http::Response<()>,
+        Lease,
+        BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    ) {
+        let Self { response, lease } = self;
+        let mut head = http::Response::new(());
+        *head.status_mut() = response.status();
+        head.headers_mut().clone_from(response.headers());
+        let body = response
+            .bytes_stream()
+            .map(|chunk| {
+                chunk
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(HttpError::Request)
+            })
+            .boxed();
+        (head, lease, body)
+    }
+
+    #[must_use]
+    pub fn from_stream<S>(head: http::Response<()>, lease: Lease, stream: S) -> Self
+    where
+        S: TryStream<Ok = Vec<u8>, Error = std::io::Error> + Send + 'static,
+    {
+        Self {
+            response: reqwest::Response::from(head.map(reqwest::Body::wrap_stream(stream))),
+            lease,
+        }
+    }
+
     pub async fn buffered(mut self, limit: usize) -> Result<UpstreamResponse, TransportError> {
         let status = self.response.status().as_u16();
         let headers = mem::take(self.response.headers_mut());

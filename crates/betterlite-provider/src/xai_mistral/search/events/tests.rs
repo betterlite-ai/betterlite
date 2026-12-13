@@ -1,5 +1,7 @@
 #![cfg(test)]
 use super::*;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 
 #[tokio::test]
 async fn keeps_stream_metadata_and_finishes_a_partial_frame() {
@@ -8,9 +10,8 @@ async fn keeps_stream_metadata_and_finishes_a_partial_frame() {
         "request_id".to_owned(),
         super::super::convert("hello").unwrap(),
     );
-    let response = http::Response::new(Body::from("data: first\n\ndata: second"));
     let mut events = Events {
-        response: Response::from(response),
+        body: stream::iter([Ok::<_, HttpError>(b"data: first\n\ndata: second".to_vec())]).boxed(),
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: hidden.clone(),
@@ -26,7 +27,7 @@ async fn keeps_stream_metadata_and_finishes_a_partial_frame() {
 async fn search_stream_restates_terminal_cost_ticks() {
     let wire = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"created_at\":7,\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3,\"cost_in_usd_ticks\":5000000000}}}\n\n";
     let mut events = Events {
-        response: Response::from(http::Response::new(Body::from(wire))),
+        body: stream::iter([Ok::<_, HttpError>(wire.as_bytes().to_vec())]).boxed(),
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: Object::new(),

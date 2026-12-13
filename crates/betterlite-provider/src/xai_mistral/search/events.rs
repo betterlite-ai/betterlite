@@ -4,14 +4,15 @@ use betterlite_core::api::{
     messages_stream_split::errors::StreamFailure,
     response_chat_dispatch::port::{BridgeStream, ResponsesEventStream},
 };
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, stream::Lease};
 use betterlite_models::decisions::Json;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::xai_responses::restate_stream_event;
-use futures_util::stream;
+use futures_util::StreamExt as _;
+use futures_util::stream::{self, BoxStream};
 use http::header::CONTENT_LENGTH;
 use indexmap::IndexMap;
-use reqwest::{Body, Response};
 use std::{collections::VecDeque, io};
 
 pub(super) struct Connection {
@@ -20,7 +21,7 @@ pub(super) struct Connection {
 }
 
 struct Events {
-    response: Response,
+    body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
     hidden: Object,
@@ -31,14 +32,11 @@ pub(super) fn receive(
     stream: StreamResponse,
     xai: bool,
 ) -> (Box<dyn ResponsesEventStream>, Connection) {
-    let StreamResponse { response, lease } = stream;
-    let mut head = http::Response::new(());
-    *head.status_mut() = response.status();
-    head.headers_mut().clone_from(response.headers());
+    let (mut head, lease, body) = stream.into_parts();
     head.headers_mut().remove(CONTENT_LENGTH);
     let connection = Connection { head, lease };
     let events = Events {
-        response,
+        body,
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: Object::new(),
@@ -88,13 +86,13 @@ impl ResponsesEventStream for Events {
                     }
                 }));
             }
-            match self.response.chunk().await {
-                Err(error) => {
+            match self.body.next().await {
+                Some(Err(error)) => {
                     return Some(Err(StreamFailure::Unclassified {
                         text: error.to_string(),
                     }));
                 }
-                Ok(Some(chunk)) => match self.parser.push(&chunk) {
+                Some(Ok(chunk)) => match self.parser.push(&chunk) {
                     Ok(frames) => self.pending.extend(frames),
                     Err(error) => {
                         return Some(Err(StreamFailure::Unclassified {
@@ -102,7 +100,7 @@ impl ResponsesEventStream for Events {
                         }));
                     }
                 },
-                Ok(None) => {
+                None => {
                     self.pending.extend(self.parser.finish());
                     if self.pending.is_empty() {
                         return None;
@@ -132,11 +130,7 @@ impl Connection {
                 Some(events),
             )))
         });
-        let outgoing = self.head.map(|()| Body::wrap_stream(frames));
-        Upstream::Streaming(StreamResponse {
-            response: Response::from(outgoing),
-            lease: self.lease,
-        })
+        Upstream::Streaming(StreamResponse::from_stream(self.head, self.lease, frames))
     }
 }
 
