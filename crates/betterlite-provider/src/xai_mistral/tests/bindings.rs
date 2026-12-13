@@ -354,9 +354,9 @@ async fn a_missing_oauth_token_reports_401() {
     assert_eq!(response.status, 401);
 }
 
-// a literal top-level name that looks like a path is not the path the drop names, so the drop leaves it alone
+// LiteLLM filters every listed name before it deletes the nested paths, so a literal dotted key goes too
 #[test]
-fn a_literal_dotted_parameter_is_not_the_nested_drop_path() {
+fn a_literal_dotted_parameter_is_removed_by_the_flat_drop() {
     let mut deployment = listed("xai/grok");
     deployment
         .additional_drop_params
@@ -380,7 +380,37 @@ fn a_literal_dotted_parameter_is_not_the_nested_drop_path() {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
-    assert_eq!(body.get("logit_bias.1").unwrap().as_f64(), Some(0.5_f64));
+    assert!(!body.contains_key("logit_bias.1"), "{body:?}");
+}
+
+// utils.py keeps aws_* and vertex_* kwargs away from a provider that did not ask for them
+#[rstest]
+#[case::xai("xai/grok")]
+#[case::mistral("mistral/up")]
+fn chat_credentials_of_other_providers_stay_out_of_the_body(#[case] model: &str) {
+    let deployment = listed(model);
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"aws_secret_access_key":"aws-secret","vertex_credentials":"{\"token\":\"v\"}","top_k":5}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["top_k"].as_i64(), Some(5_i64));
+    assert!(!body.contains_key("aws_secret_access_key"), "{body:?}");
+    assert!(!body.contains_key("vertex_credentials"), "{body:?}");
 }
 
 // LiteLLM maps tool_choice before the allowed-name override runs, so the mapped value is not written back
@@ -588,6 +618,87 @@ fn search_bridge_carries_the_allowed_reasoning_effort() {
     assert_eq!(optional.get("reasoning_effort").unwrap(), "high");
 }
 
+// main.py moves either reasoning summary alias into reasoning_effort before the Responses bridge reads it
+#[rstest]
+#[case::snake(
+    br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoning_summary":"auto"}"#,
+    "auto"
+)]
+#[case::camel(
+    br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoningSummary":"concise"}"#,
+    "concise"
+)]
+#[case::extra_body(
+    br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"extra_body":{"reasoning_summary":"detailed"}}"#,
+    "detailed"
+)]
+fn search_bridge_moves_a_reasoning_summary_into_the_effort(
+    #[case] wire: &[u8],
+    #[case] summary: &str,
+) {
+    let deployment = listed("xai/responses/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(wire).unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let input = bridge_input(&kwargs).unwrap();
+    let optional = serde_json::to_value(&input.optional_params).unwrap();
+    assert_eq!(
+        optional["reasoning_effort"]["summary"], summary,
+        "{optional}"
+    );
+    assert!(optional.get("reasoning_summary").is_none(), "{optional}");
+    assert!(optional.get("reasoningSummary").is_none(), "{optional}");
+    assert!(
+        optional["extra_body"].get("reasoning_summary").is_none(),
+        "{optional}"
+    );
+}
+
+// a scalar effort the caller sent stays as the effort field beside the summary
+#[test]
+fn search_bridge_keeps_the_effort_beside_the_summary() {
+    let deployment = listed("xai/responses/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoning_effort":"low","reasoning_summary":"auto"}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let input = bridge_input(&kwargs).unwrap();
+    let optional = serde_json::to_value(&input.optional_params).unwrap();
+    assert_eq!(optional["reasoning_effort"]["effort"], "low", "{optional}");
+    assert_eq!(
+        optional["reasoning_effort"]["summary"], "auto",
+        "{optional}"
+    );
+}
+
 // the bridge reads the mapped options, so a nested drop path applies to the tools it sends
 #[test]
 fn search_bridge_applies_the_nested_drop_to_the_mapped_tools() {
@@ -699,18 +810,13 @@ fn url_userinfo_oauth() -> UrlUserinfoOauth {
 }
 
 // a URL userinfo header is not a provider API key, so the login still signs the call
-#[test]
-fn oauth_signs_a_call_whose_credential_is_a_url_userinfo_header() {
+#[tokio::test]
+async fn url_userinfo_oauth_sends_the_login_bearer() {
     let fixture = url_userinfo_oauth();
     let PreparedRequest::XaiMistral(plan) = &fixture.prepared else {
         panic!("wrong provider")
     };
     assert_eq!(plan.auth, XaiMistralAuth::OAuth);
-}
-
-#[tokio::test]
-async fn url_userinfo_oauth_sends_the_login_bearer() {
-    let fixture = url_userinfo_oauth();
     let upstream = XaiMistral
         .execute(&fixture.client, &fixture.prepared, &fixture.deployment)
         .await

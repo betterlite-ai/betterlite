@@ -5,6 +5,8 @@ use super::{
 };
 use crate::api::rerank_operations::logging::logging_state;
 use async_trait::async_trait;
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::reasoning_aliases::strip_reasoning_aliases;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_chat_dispatch::{
     error::DispatchError,
@@ -16,6 +18,7 @@ use betterlite_core::api::response_chat_dispatch::{
 };
 use betterlite_core::api::response_chat_result::records::ModelResponse;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::xai_responses;
 use chrono::Utc;
@@ -29,12 +32,13 @@ pub(super) fn kwargs(
     stream: bool,
     optional: &Body,
 ) -> Result<Vec<u8>, OperationError> {
+    let bridged = with_reasoning_summary(optional)?;
     let mut args = IndexMap::from([
         ("model", Json::Text(model.to_owned())),
         ("custom_llm_provider", Json::Text("xai".to_owned())),
         ("messages", convert(&chat.request.messages)?),
         // the validated and mapped options the bridge reads, never a rebuild from the raw fields
-        ("optional_params", convert(optional)?),
+        ("optional_params", convert(&bridged)?),
         ("stream", Json::Bool(stream)),
         ("acompletion", Json::Bool(true)),
     ]);
@@ -42,6 +46,31 @@ pub(super) fn kwargs(
         args.insert(field, Json::Object(IndexMap::new()));
     }
     serde_json::to_vec(&args).map_err(|source| OperationError::Encode { source })
+}
+
+// main.py moves reasoningSummary and reasoning_summary into reasoning_effort before the bridge reads the options
+fn with_reasoning_summary(optional: &Body) -> Result<Body, OperationError> {
+    let params: Params = convert(optional)?;
+    let (mut stripped, summary) = strip_reasoning_aliases(&params);
+    let Some(summary) = summary else {
+        return convert(stripped);
+    };
+    let effort = stripped.remove("reasoning_effort");
+    let merged = match effort {
+        Some(JsonValue::Null) | None => {
+            let mut fields = IndexMap::new();
+            fields.insert(String::from("summary"), summary);
+            JsonValue::Object(fields)
+        }
+        Some(effort) => {
+            let mut fields = IndexMap::new();
+            fields.insert(String::from("effort"), effort);
+            fields.insert(String::from("summary"), summary);
+            JsonValue::Object(fields)
+        }
+    };
+    stripped.insert(String::from("reasoning_effort"), merged);
+    convert(stripped)
 }
 
 struct Search<'call> {

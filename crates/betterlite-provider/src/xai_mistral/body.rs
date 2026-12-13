@@ -10,6 +10,9 @@ use betterlite_context::non_default_params::filters::{
     Endpoint, apply_openai_param_overrides, non_default_kwargs,
 };
 use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
+use betterlite_context::non_default_params::pre_process::{
+    PreProcessRequest, base_pre_process_params,
+};
 use betterlite_core::xai_mistral::Efforts;
 use betterlite_models::params::ParameterMapping;
 use betterlite_openai::chat_content::{ChatContent, RefuseDownloads};
@@ -39,26 +42,40 @@ pub(super) fn optional_params(
     supported.extend(extra_allowed.iter().copied());
     let mapping = listed_parameters(&fields, &supported, model, deployment)?;
     // _apply_openai_param_overrides reads the values as the caller sent them, before the provider map renames a name
-    let mut non_default: Params = convert(mapping.standard.clone())?;
+    let mut non_default: Params = convert(&mapping.standard)?;
     let optional = map_params(mapping, model, supports, deployment)?;
     // get_non_default_completion_params: the OpenAI names and LiteLLM's own stay out of the provider extras
     let passed = non_default_kwargs(&convert(&fields)?, Endpoint::Completion);
-    let drops = flat_drops(&policy.additional_drop_params);
+    // base_pre_process_non_default_params: the credential names of one provider never travel to another
+    let slug = deployment
+        .model
+        .split_once('/')
+        .map_or("mistral", |(slug, _model)| slug);
+    let empty = Params::new();
+    let filtered = base_pre_process_params(
+        &PreProcessRequest {
+            passed_params: &empty,
+            special_params: &passed,
+            custom_llm_provider: slug,
+            additional_drop_params: &policy.additional_drop_params,
+            provider_config: None,
+        },
+        DEFAULT_CHAT_COMPLETION_PARAMS,
+        &[],
+    );
     // the names add_provider_specific_params_to_optional_params counts as OpenAI's own; anything else is an extra
     let openai_params: Vec<&str> = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace().collect();
     let request = ProviderSpecificRequest {
-        passed_params: &passed,
+        passed_params: &filtered.passed_params,
         // LiteLLM's compatible-provider list holds codestral as well as xai, so the slug decides the branch
-        custom_llm_provider: deployment
-            .model
-            .split_once('/')
-            .map_or("mistral", |(slug, _model)| slug),
+        custom_llm_provider: slug,
         openai_params: &openai_params,
-        additional_drop_params: &drops,
+        // the full list filters the flat extras before the nested delete runs over them
+        additional_drop_params: &policy.additional_drop_params,
     };
     let with_params = add_provider_specific_params(optional, &request)
         .map_err(|error| provider_error(error.status_code(), &error))?;
-    let mut allowed = policy.allowed_openai_params.clone();
+    let mut allowed = policy.allowed_openai_params;
     allowed.extend(extra_allowed.iter().map(|name| (*name).to_owned()));
     let overridden = apply_openai_param_overrides(with_params, &mut non_default, &allowed);
     let mut body: Body = convert(overridden)?;
@@ -84,9 +101,8 @@ fn map_params(
 ) -> Result<Params, OperationError> {
     let mut standard = mapping.standard;
     // LiteLLM reads max_tokens before max_completion_tokens, so the latter wins; a BTreeMap orders them the other way
-    if let Some(value) = standard.get("max_completion_tokens").cloned() {
+    if let Some(value) = standard.remove("max_completion_tokens") {
         standard.insert(String::from("max_tokens"), value);
-        standard.remove("max_completion_tokens");
     }
     if deployment.model.starts_with("xai/") {
         let mut optional = Body::new();
@@ -105,15 +121,6 @@ fn map_params(
         max_recurse_depth(deployment),
     );
     convert(optional)
-}
-
-// a name shaped like a nested path is a path, so only the flat names reach the provider-extra filters
-fn flat_drops(drops: &[String]) -> Vec<String> {
-    drops
-        .iter()
-        .filter(|name| !name.contains('.') && !name.contains('['))
-        .cloned()
-        .collect()
 }
 
 pub(super) fn chat_body(
