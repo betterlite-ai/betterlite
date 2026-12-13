@@ -46,8 +46,8 @@ use std::str::FromStr as _;
 pub struct XaiMistral;
 
 pub mod contract;
+use contract::{NativeKind, native_error};
 pub use contract::{XaiMistralPrepared, XaiMistralRequest, XaiMistralResult};
-use contract::{native_error, serves};
 
 impl XaiMistral {
     pub fn auth<F, C, T, B, O>(
@@ -130,7 +130,7 @@ impl Adapter for XaiMistral {
             return match native {
                 XaiMistralRequest::Models if slug == "xai" => target::models(deployment),
                 XaiMistralRequest::Models => Err(unavailable()),
-                XaiMistralRequest::Native(action) if serves(slug, action) => Ok(
+                XaiMistralRequest::Native(action) if NativeKind::of(action).served_by(slug) => Ok(
                     PreparedRequest::XaiMistral(XaiMistralPrepared::Native(action.clone())),
                 ),
                 XaiMistralRequest::Native(action) => Err(native_error(action)),

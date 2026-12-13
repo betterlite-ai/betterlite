@@ -108,7 +108,7 @@ async fn native(action: Action, model: &str, api_base: &str) -> XaiMistralResult
     else {
         panic!("wrong result")
     };
-    XaiMistralResult::native(result)
+    XaiMistralResult::Native(Box::new(result))
 }
 
 #[tokio::test]

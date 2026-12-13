@@ -58,13 +58,6 @@ pub enum XaiMistralResult {
     Native(Box<dispatch::Result>),
 }
 
-impl XaiMistralResult {
-    #[must_use]
-    pub fn native(result: dispatch::Result) -> Self {
-        Self::Native(Box::new(result))
-    }
-}
-
 // the runtime the executing request hands a native action
 pub struct XaiMistralRuntime {
     pub config: Config,
@@ -116,7 +109,7 @@ impl XaiMistralPrepared {
 }
 
 #[derive(Clone, Copy)]
-enum NativeKind {
+pub(super) enum NativeKind {
     Ocr,
     Realtime,
     Files,
@@ -124,7 +117,7 @@ enum NativeKind {
 }
 
 impl NativeKind {
-    fn of(action: &dispatch::Action) -> Self {
+    pub(super) fn of(action: &dispatch::Action) -> Self {
         match action {
             dispatch::Action::Ocr(_) => Self::Ocr,
             dispatch::Action::RealtimeSession(_) | dispatch::Action::RealtimeEvent { .. } => {
@@ -153,18 +146,13 @@ impl NativeKind {
         }
     }
 
-    fn served_by(self, slug: &str) -> bool {
+    pub(super) fn served_by(self, slug: &str) -> bool {
         match self {
             Self::Ocr => slug == "mistral",
             Self::Realtime => slug == "xai",
             Self::Files | Self::Batches => matches!(slug, "xai" | "mistral"),
         }
     }
-}
-
-// LiteLLM serves files and batches from both providers, realtime only from xAI and OCR only from Mistral
-pub(super) fn serves(slug: &str, action: &dispatch::Action) -> bool {
-    NativeKind::of(action).served_by(slug)
 }
 
 pub(super) fn native_error(action: &dispatch::Action) -> OperationError {
