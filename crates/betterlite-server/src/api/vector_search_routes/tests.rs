@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod database;
+mod direct;
 mod regressions;
 mod transport;
 
