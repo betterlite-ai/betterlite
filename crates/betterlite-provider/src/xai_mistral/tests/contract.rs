@@ -201,6 +201,17 @@ async fn native_realtime_executes_through_the_dispatcher() {
 
 #[test]
 fn native_actions_check_the_provider_slug() {
+    let Err(error) = XaiMistral.prepare(
+        &OperationRequest::XaiMistral(XaiMistralRequest::Models),
+        &target("mistral/up"),
+        &catalog(),
+    ) else {
+        panic!("mistral model discovery is unsupported")
+    };
+    assert!(matches!(
+        error,
+        OperationError::UnavailableAdapter { provider } if provider == "xai_mistral"
+    ));
     let ocr = Action::Ocr(CallType::Ocr);
     let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(ocr)));
     let Err(error) = XaiMistral.prepare(&request, &target("xai/up"), &catalog()) else {
