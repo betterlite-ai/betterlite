@@ -84,12 +84,15 @@ impl Arguments {
         })
     }
 
-    pub(super) async fn invoke<Source: ClientSource<Client: WriteTransport>>(
+    pub(super) async fn invoke<Source>(
         self,
         provider: &Provider<'_, Source>,
         operation: Operation<'_>,
         logging: &Mutex<LoggingState>,
-    ) -> Result<Json, Failure> {
+    ) -> Result<Json, Failure>
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
         let params = WriteParams {
             api_key: self.api_key,
             api_base: self.api_base,

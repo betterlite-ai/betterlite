@@ -55,8 +55,11 @@ pub(super) struct Routes {
 impl ClientSource for sdk::Pending<'_> {
     type Client = Self;
 
-    fn client(&self, verify: Option<bool>) -> Result<Self, ClientError> {
-        Ok(Self { verify, ..*self })
+    fn client(&self, ssl_verify: Option<bool>) -> Result<Self, ClientError> {
+        Ok(Self {
+            verify: ssl_verify,
+            ..*self
+        })
     }
 }
 

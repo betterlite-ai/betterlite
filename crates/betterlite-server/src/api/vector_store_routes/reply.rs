@@ -46,26 +46,28 @@ pub(super) fn respond(
     prepared: &PreCallOutput,
     result: Result<Field, Failure>,
 ) -> Response {
-    let value = match result {
-        Ok(value) => value,
-        Err(Failure::MissingId) => return detail_response(400, &Failure::MissingId.to_string()),
-        Err(Failure::Unavailable) => return internal_error(),
+    match result {
+        Ok(value) => success(call, prepared, value),
+        Err(Failure::MissingId) => detail_response(400, &Failure::MissingId.to_string()),
+        Err(Failure::Unavailable) => internal_error(),
         Err(Failure::Read(error)) => {
-            let mut headers = BTreeMap::new();
-            if let VectorStoreReadError::Read(CreateReadError::Write(source)) = &error.error {
-                headers = provider_headers(source);
-            }
-            return exception(call, prepared, &error.class, headers);
+            let headers =
+                if let VectorStoreReadError::Read(CreateReadError::Write(source)) = &error.error {
+                    provider_headers(source)
+                } else {
+                    BTreeMap::new()
+                };
+            exception(call, prepared, &error.class, headers)
         }
         Err(Failure::Write(error)) => {
-            let mut headers = BTreeMap::new();
-            if let VectorStoreWriteError::Write(source) = &error.error {
-                headers = provider_headers(source);
-            }
-            return exception(call, prepared, &error.class, headers);
+            let headers = if let VectorStoreWriteError::Write(source) = &error.error {
+                provider_headers(source)
+            } else {
+                BTreeMap::new()
+            };
+            exception(call, prepared, &error.class, headers)
         }
-    };
-    success(call, prepared, value)
+    }
 }
 
 fn success(call: &Call<'_>, prepared: &PreCallOutput, value: Field) -> Response {
