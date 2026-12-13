@@ -141,6 +141,8 @@ description: >-
 scope:
   paths:
   - "crates/betterlite-server/src/routes/completions/streaming/chunks.rs"
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/completions.rs
   - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
   - "crates/betterlite-bedrock/src/invoke_events.rs"
   - "crates/betterlite-bedrock/src/converse_call/prepare.rs"
