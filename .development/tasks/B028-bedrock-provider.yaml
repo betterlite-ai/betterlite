@@ -140,6 +140,8 @@ description: >-
   slugs.
 scope:
   paths:
+  - "crates/betterlite-core/src/message_utilities/response_streams/text_completion.rs"
+  - "crates/betterlite-core/src/dispatch/text_stream.rs"
   - "crates/betterlite-server/src/routes/completions/streaming/chunks.rs"
   - crates/betterlite-server/src/routes/chat.rs
   - crates/betterlite-server/src/routes/completions.rs
