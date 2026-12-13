@@ -28,6 +28,13 @@ const TRUSTED_PILLAR_HEADERS_KEY: &str = "_pillar_response_headers_trusted";
 
 pub type RequestData = BTreeMap<String, GuardrailValue>;
 
+#[must_use]
+pub fn is_pillar_header(name: &str) -> bool {
+    const PREFIX: &str = "x-pillar-";
+    name.get(..PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(PREFIX))
+}
+
 // LiteLLM's GuardrailScanMetadata, stored in guardrail_scan_metadata and serialized into its header
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanEntry {
