@@ -43,35 +43,22 @@ pub struct XaiOauth<F, C, T> {
 
 impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
     pub fn new(settings: Settings, files: F, clock: C, transport: T, deadline: Duration) -> Self {
-        Self::with_refresh_lock(
+        Self {
+            auth_file: Path::new(&settings.token_dir).join(&settings.auth_file),
             settings,
             files,
             clock,
             transport,
             deadline,
-            Arc::new(Mutex::new(())),
-        )
+            refresh_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     // the runtime that serializes refreshes across its services owns the lock and hands it here
-    pub fn with_refresh_lock(
-        settings: Settings,
-        files: F,
-        clock: C,
-        transport: T,
-        deadline: Duration,
-        refresh_lock: Arc<Mutex<()>>,
-    ) -> Self {
-        let auth_file = Path::new(&settings.token_dir).join(&settings.auth_file);
-        Self {
-            settings,
-            files,
-            clock,
-            transport,
-            deadline,
-            auth_file,
-            refresh_lock,
-        }
+    #[must_use]
+    pub fn with_refresh_lock(mut self, refresh_lock: Arc<Mutex<()>>) -> Self {
+        self.refresh_lock = refresh_lock;
+        self
     }
 
     pub async fn get_access_token(&self) -> Result<SecretString, XaiOauthError> {

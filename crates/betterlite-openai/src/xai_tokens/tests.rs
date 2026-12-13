@@ -244,23 +244,26 @@ async fn services_sharing_the_runtime_lock_refresh_once() {
         seen: Mutex::new(Vec::new()),
     });
     let lock = Arc::new(AsyncMutex::new(()));
-    let first = XaiOauth::with_refresh_lock(
+    let first_service = XaiOauth::new(
         settings.clone(),
         LocalFiles,
         Fixed,
         Arc::clone(&script),
         Duration::from_secs(5),
-        Arc::clone(&lock),
-    );
-    let second = XaiOauth::with_refresh_lock(
+    )
+    .with_refresh_lock(Arc::clone(&lock));
+    let second_service = XaiOauth::new(
         settings,
         LocalFiles,
         Fixed,
         Arc::clone(&script),
         Duration::from_secs(5),
-        lock,
+    )
+    .with_refresh_lock(lock);
+    let (first, second) = tokio::join!(
+        first_service.get_access_token(),
+        second_service.get_access_token()
     );
-    let (first, second) = tokio::join!(first.get_access_token(), second.get_access_token());
     assert_eq!(first.unwrap().expose_secret(), "new-access");
     assert_eq!(second.unwrap().expose_secret(), "new-access");
     assert_eq!(script.seen.lock().unwrap().len(), 1);

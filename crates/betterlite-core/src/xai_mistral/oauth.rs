@@ -67,14 +67,14 @@ impl Account {
 
     #[must_use]
     pub fn tokens(&self, client: &ProxiedClient, timeout: Duration) -> Tokens {
-        let service = XaiOauth::with_refresh_lock(
+        let service = XaiOauth::new(
             self.oauth.clone(),
             LocalFiles,
             SystemClock,
             client.clone(),
             timeout,
-            Arc::clone(&self.refresh_lock),
-        );
+        )
+        .with_refresh_lock(Arc::clone(&self.refresh_lock));
         Tokens(service)
     }
 
