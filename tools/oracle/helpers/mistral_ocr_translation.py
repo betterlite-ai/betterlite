@@ -83,4 +83,6 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> li
 
 
 def run(input_value: Input) -> JsonValue:
-    return asyncio.run(translate(input_value, OCRHandler(), Fixture(input_value["texts"])))
+    handler = OCRHandler()
+    guard = Fixture(input_value["texts"])
+    return asyncio.run(translate(input_value, handler, guard))
