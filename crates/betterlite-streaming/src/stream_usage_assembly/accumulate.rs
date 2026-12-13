@@ -37,8 +37,8 @@ pub struct UsageCounts {
     pub cache_read: Option<i64>,
 }
 
-// LiteLLM keeps a count from the earlier usage event until a later one reports a positive count, and
-// keeps each cache counter until a later one reports prompt-side usage.
+// LiteLLM keeps a count until a later event reports a positive one, and a cache counter until one reports prompt-side usage.
+
 #[must_use]
 pub fn absorb_usage_counts(current: UsageCounts, incoming: UsageCounts) -> UsageCounts {
     let reports_prompt_side = incoming.prompt.is_some_and(|count| count > 0)
