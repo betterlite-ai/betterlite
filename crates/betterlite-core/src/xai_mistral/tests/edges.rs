@@ -299,6 +299,7 @@ async fn ocr_selects_the_registered_translation_for_mistral_only() {
     ));
 }
 
+use crate::dispatch::error::DispatchError;
 use crate::operation::{CallResult, Operation};
 use crate::xai_mistral::dispatch::{
     Action as DispatchAction, Request as DispatchRequest, Result as DispatchResult,
@@ -345,4 +346,82 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
         answered,
         CallResult::XaiMistralNative(DispatchResult::RealtimeEvent { event: None, .. })
     ));
+}
+
+// the dispatch entry threads the route's config, client and decode limits into a native file read
+#[tokio::test]
+async fn the_dispatch_entry_carries_the_native_runtime() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let server = serve(reply("200 OK", &[], BATCH), Duration::ZERO).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let answered = dispatch
+        .execute(
+            Operation::XaiMistralNative(DispatchRequest {
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(WireDecodeLimits {
+                    max_json_bytes: 1024,
+                    max_items: 128,
+                    max_event_bytes: 64,
+                }),
+                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
+            }),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+        .unwrap();
+    let CallResult::XaiMistralNative(DispatchResult::Files(response)) = answered else {
+        panic!("wrong result")
+    };
+    let Reply::Batch(job) = response.body else {
+        panic!("wrong reply")
+    };
+    assert_eq!(job.id, "batch_a");
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
+}
+
+// an entry without the route's runtime fails with the dispatch error that names the gap
+#[tokio::test]
+async fn the_dispatch_entry_reports_a_missing_native_runtime() {
+    let Err(error) = gateway("xai")
+        .execute(
+            Operation::XaiMistralNative(DispatchRequest {
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                action: DispatchAction::List(None),
+            }),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+    else {
+        panic!("expected a failure")
+    };
+    let DispatchError::Rejected {
+        status, message, ..
+    } = error
+    else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!(status, 500);
+    assert_eq!(
+        message,
+        "the native operation is missing its provider runtime"
+    );
 }
