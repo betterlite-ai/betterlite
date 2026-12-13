@@ -86,32 +86,29 @@ fn read_failure(error: HttpError, name: &str, requested: &str) -> gateway::Strea
         transport,
         TransportError::Deadline(_) | TransportError::Rejected(HttpError::Timeout)
     );
-    let cause = io::Error::other(transport);
     let issue = if timeout {
         TaxonomyError::Timeout {
             provider,
             model,
-            cause,
+            cause: io::Error::other(transport),
         }
     } else {
         TaxonomyError::Transport {
             provider,
             model,
-            cause,
+            cause: io::Error::other(transport),
         }
     };
     let metadata = issue.classify().metadata();
     let status = metadata.status_code;
-    let error = ErrorObject {
+    let object = ErrorObject {
         message: issue.to_string(),
         error_type: metadata.error_type,
         param: metadata.param,
         code: WireField::Text(status.to_string()),
     };
-    gateway::StreamFailure {
-        status,
-        body: ErrorResponse { error },
-    }
+    let body = ErrorResponse { error: object };
+    gateway::StreamFailure { status, body }
 }
 
 fn classify(error: &Failure, model: &str, provider: &str) -> gateway::StreamFailure {

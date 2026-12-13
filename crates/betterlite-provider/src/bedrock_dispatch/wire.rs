@@ -138,12 +138,10 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     if platform && resolve_api_key(api_key, &runtime.platform.environment).is_some() {
         let mut unsigned = payload.data;
         if payload.fake_stream { unsigned.shift_remove("stream"); }
-        let body = serde_json::to_vec(&unsigned).map_err(rejected)?;
-        return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body });
+        return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body: serde_json::to_vec(&unsigned).map_err(rejected)? });
     }
     let service = if platform { ServiceName::AwsExternalAnthropic } else { ServiceName::Bedrock };
-    let request = ServiceRequest { service, headers, optional_params: &options.into_iter().collect(),
-        request_data, api_base: &url, model, api_key, configured_bearer, region_inputs, now };
+    let request = ServiceRequest { service, headers, optional_params: &options.into_iter().collect(), request_data, api_base: &url, model, api_key, configured_bearer, region_inputs, now };
     sign_service_request(request, resolve).await.map_err(signing)
 }
 
