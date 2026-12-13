@@ -75,11 +75,10 @@ pub fn custom_prompts(
     Ok(BTreeMap::from([(model.to_owned(), template)]))
 }
 
-fn prompt_setting<T: DeserializeOwned>(
-    input: &CompletionRequest,
-    name: &str,
-    expected: &str,
-) -> Result<T, Failure> {
+fn prompt_setting<T>(input: &CompletionRequest, name: &str, expected: &str) -> Result<T, Failure>
+where
+    T: DeserializeOwned,
+{
     let Some(value) = input.passthrough.get(name) else {
         return Err(Failure::new(
             400,
