@@ -137,13 +137,13 @@ pub(super) async fn render(
     started: Instant,
     include_call_id: bool,
 ) -> Response {
-    let bedrock = matches!(Origin::from(deployment), Origin::Bedrock);
+    let empty = HeaderMap::new();
+    let upstream = match Origin::from(deployment) {
+        Origin::Bedrock => &answer.upstream_headers,
+        Origin::Provider(_) => &empty,
+    };
     let headers = success_headers(
-        if bedrock {
-            &answer.upstream_headers
-        } else {
-            &HeaderMap::new()
-        },
+        upstream,
         deployment,
         call_id,
         answer.upstream_time,
@@ -176,6 +176,16 @@ impl FrameSource<io::Error> for ChunkFrames {
         pending.push_back(Bytes::from(format!("data: {text}\n\n")));
         // a provider error event ends LiteLLM's stream on its own, without a [DONE]
         Ok(failed)
+    }
+}
+
+// The completions suite pumps a bare ChatChunks, so the trait keeps the plain form its wrapper-free reader needs.
+#[async_trait]
+impl FrameSource<TextCompletionFailure> for ChatChunks {
+    type Item = Json;
+
+    async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextCompletionFailure> {
+        self.fill_with(pending, None).await
     }
 }
 

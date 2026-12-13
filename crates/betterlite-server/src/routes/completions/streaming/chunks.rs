@@ -215,7 +215,7 @@ impl ChatChunks {
         })
     }
 
-    async fn fill_with(
+    pub(super) async fn fill_with(
         &mut self,
         pending: &mut VecDeque<Json>,
         fallback: Option<&Redactor>,
