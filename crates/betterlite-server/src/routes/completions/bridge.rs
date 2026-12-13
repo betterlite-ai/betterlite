@@ -9,9 +9,8 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_openai::completion_chat_bridge::{answer::text_completion_response, chat_request};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
