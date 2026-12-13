@@ -140,7 +140,6 @@ impl Connection {
 }
 
 use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
-use betterlite_models::decisions::Json;
 use betterlite_openai::{mistral_chat::stream::chunk_parser, xai_chat::stream::parse_chunk};
 use chrono::Utc;
 use uuid::Uuid;

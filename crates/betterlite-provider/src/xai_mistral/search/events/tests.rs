@@ -1,6 +1,5 @@
 #![cfg(test)]
 use super::*;
-use futures_util::StreamExt as _;
 use futures_util::stream;
 
 #[tokio::test]

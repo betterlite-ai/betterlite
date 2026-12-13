@@ -170,7 +170,7 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     );
-    let handler = ocr::<OcrHandler>(&dispatch, &id, kind).unwrap();
+    let handler = ocr::<OcrHandler>(&dispatch, &id, kind).await.unwrap();
     let mut data: Data =
         serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
     handler
@@ -179,11 +179,11 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         .unwrap();
     assert!(data.contains_key("seen"));
     assert!(matches!(
-        ocr::<OcrHandler>(&dispatch, "other", kind),
+        ocr::<OcrHandler>(&dispatch, "other", kind).await,
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        ocr::<OcrHandler>(&dispatch, &id, CallType::Completion),
+        ocr::<OcrHandler>(&dispatch, &id, CallType::Completion).await,
         Err(NativeError::Unsupported)
     ));
 }

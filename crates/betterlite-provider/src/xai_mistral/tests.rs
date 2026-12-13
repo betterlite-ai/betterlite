@@ -523,7 +523,7 @@ fn login_keeps_the_injected_ports() {
         transport: (),
         deadline: Duration::from_secs(8),
         auth_file: PathBuf::from("login.json"),
-        refresh_lock: Mutex::new(()),
+        refresh_lock: Arc::new(Mutex::new(())),
     };
     let login = XaiMistral::auth(oauth, "browser", "output");
     assert_eq!(login.browser, "browser");

@@ -30,7 +30,7 @@ pub(super) fn kwargs(
     deployment: &Deployment,
 ) -> Result<Vec<u8>, OperationError> {
     let mut fields = chat_request_fields(&chat.request)?;
-    let (policy, _) = super::body::parameter_policy(&fields.params, deployment)?;
+    let (policy, _) = super::parameter_policy(&fields.params, deployment)?;
     for name in policy.additional_drop_params {
         if !name.contains('.') && !name.contains('[') {
             fields.params.shift_remove(&name);

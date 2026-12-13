@@ -154,7 +154,7 @@ impl<'call> Audio<'call> {
     }
 
     pub async fn speak(&self, request: SpeechRequest<'_>) -> Result<SpeechResponse, AudioError> {
-        let options = convert(request.options)?;
+        let options: Object = convert(request.options)?;
         let voice = SpeechVoice::Name(request.voice.to_owned());
         let mut kwargs = Object::new();
         if let Some(ref_audio) = options.shift_remove("ref_audio") {

@@ -229,7 +229,7 @@ async fn execute(
 }
 
 // one dispatch context per request: a call id, a clock and no deadline until the request sets one
-fn dispatch_context() -> DispatchContext {
+fn dispatch_context() -> DispatchContext<'static> {
     DispatchContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
