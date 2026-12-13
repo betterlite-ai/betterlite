@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -341,7 +342,7 @@ async fn from_stream_serves_the_supplied_head_and_bytes() {
     head.headers_mut()
         .insert("x-made", HeaderValue::from_static("yes"));
     let body = stream::iter(vec![
-        Ok::<Vec<u8>, std::io::Error>(b"ab".to_vec()),
+        Ok::<Vec<u8>, io::Error>(b"ab".to_vec()),
         Ok(b"c".to_vec()),
     ]);
     let response = StreamResponse::from_stream(head, lease, body);
