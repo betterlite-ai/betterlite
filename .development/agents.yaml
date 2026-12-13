@@ -210,6 +210,12 @@ roles:
         effort: max
         attempts: 3
         timeout_minutes: 90
+      - runner: codex-worker
+        model: gpt-6.3-astra
+        effort: high
+        attempts: 3
+        timeout_minutes: 120
+        tasks: [B028, B036]
   reviewer:
     instructions: roles/reviewer.md
     ladder:
