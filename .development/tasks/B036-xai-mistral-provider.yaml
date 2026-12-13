@@ -159,7 +159,7 @@ oracle_cases:
   - tools/oracle/cases/helpers/mistral-ocr-translation/present-null-metadata.yaml
 deviations: []
 out_of_scope:
-  - "Request extra_headers on chat calls: ChatRequest::parse in crates/betterlite-openai/src/request.rs refuses extra_headers for every provider, while LiteLLM's completion merges them into the upstream headers (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349). B10282 fixes it for every provider, so this task keeps no extra_headers merge test."
+  - "Request extra_headers on chat calls: ChatRequest::parse in crates/betterlite-openai/src/request.rs refuses extra_headers for every provider, while LiteLLM's completion merges them into the upstream headers (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349). B10283 fixes it for every provider, so this task keeps no extra_headers merge test."
   - B1400–B1413 own the provider files listed by their covers; this entry retains package exports, documentation-only mistral/embedding.py, empty mistral_embedding_transformation.py, OCR translation and the listed shared-file spans.
   - B500's main.py callable inventory remains authoritative for all other dispatchers; only its three named provider dispatchers, Mistral embedding arm and the xAI bridge arm move here.
   - B500 and the OpenAI leaf tasks retain every other class/function in openai/openai.py; MistralEmbeddingConfig is the sole extraction.
