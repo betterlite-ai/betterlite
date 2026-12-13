@@ -32,8 +32,8 @@ use std::sync::{Arc, PoisonError};
 
 mod agent;
 mod failure;
-mod projection;
-use failure::{Failure, InputError, relay};
+pub mod projection;
+use failure::{Failure, InputError, disconnect, relay};
 use projection::{Frame, apply_identity, visible};
 
 const DONE: &[u8] = b"data: [DONE]\n\n";
@@ -237,7 +237,11 @@ fn finish(mut replies: Replies, model: String, clock: DecoderClock,provider:&'st
             let mut shaper = ChunkShaper::new(model.clone(), Some(String::from("bedrock")), false, JsonObject::new());
             let mut done = false;
             while let Some(result) = replies.next().await {
-                let mut reply = match result { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
+                let mut reply = match result {
+                    Ok(chunk) => chunk,
+                    Err(error) if done && disconnect(&error) => break,
+                    Err(error) => { yield Err(error); return; }
+                };
                 reply.model.get_or_insert_with(|| model.clone());
                 match visible(&mut shaper, &mut reply) {
                     Ok(false) => continue,

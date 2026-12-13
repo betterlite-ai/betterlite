@@ -50,6 +50,26 @@ pub(super) enum Failure {
     Encode(#[source] serde_json::Error),
 }
 
+// LiteLLM finalizes a stream whose finish reason arrived before the connection dropped; a timeout still fails.
+pub(super) fn disconnect(error: &Failure) -> bool {
+    let source = match error {
+        Failure::Input(InputError::Read(source))
+        | Failure::Event(StreamFailure::Read(source))
+        | Failure::Agent(AgentCoreStreamError::Body(source))
+        | Failure::Claude(DecodeError::Other {
+            source: InputError::Read(source),
+        }) => source,
+        Failure::Input(InputError::Sse(_))
+        | Failure::Event(_)
+        | Failure::Agent(_)
+        | Failure::Claude(_)
+        | Failure::Chunk(_)
+        | Failure::Decode(_)
+        | Failure::Encode(_) => return false,
+    };
+    matches!(source, HttpError::Request(_))
+}
+
 pub(super) fn relay(
     frames: BoxStream<'static, Result<Vec<u8>, Failure>>,
     model: String,

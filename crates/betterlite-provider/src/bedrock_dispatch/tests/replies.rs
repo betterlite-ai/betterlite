@@ -124,6 +124,65 @@ async fn stream_read_failure_is_terminal(#[case] error: HttpError, #[case] statu
     assert!(output.next().await.is_none());
 }
 
+// A timeout after the finish reason still fails: LiteLLM finalizes only a read or protocol disconnect.
+#[tokio::test]
+async fn timeout_after_finish_is_terminal() {
+    let finished = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_vec();
+    let chunks = stream::iter([Ok(finished), Err(HttpError::Timeout)]).boxed();
+    let mut output = frames::reasoning(
+        chunks,
+        "test".to_owned(),
+        DecoderClock {
+            next_id: Uuid::nil,
+            now: || 0,
+        },
+        false,
+        "bedrock",
+    );
+    output.next().await.unwrap().unwrap();
+    let failure = output.next().await.unwrap().unwrap_err();
+    assert_eq!(failure.status, 408);
+    assert!(output.next().await.is_none());
+}
+
+// LiteLLM finalizes a stream whose finish reason arrived before the body read failed, keeping its usage summary.
+#[tokio::test]
+async fn disconnect_after_finish_is_finalized() {
+    let events = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+    );
+    // the head declares eight bytes the connection never delivers, so the read fails after the finish
+    let promised = events.len() + 8;
+    let mut response = answer(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        &" ".repeat(promised),
+    );
+    response.truncate(response.len() - promised);
+    response.extend(events.as_bytes());
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains(r#""total_tokens":5"#), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
 #[tokio::test]
 async fn converse_tools() {
     let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"a1lookup","input":{"query":"hello"}}}]}},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5},"trace":{"guardrail":{"action":"NONE"}},"serviceTier":{"type":"priority"}}"#;
