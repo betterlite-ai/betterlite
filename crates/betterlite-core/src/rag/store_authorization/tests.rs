@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::AuthCacheError;
@@ -247,7 +247,10 @@ impl ManagedStoreRegistry for Registry {
         &self,
         vector_store_id: &str,
     ) -> Result<Option<LiteLlmManagedVectorStore>, io::Error> {
-        self.calls.lock().unwrap().push(vector_store_id.to_owned());
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(vector_store_id.to_owned());
         match vector_store_id {
             "missing" => Ok(None),
             "offline" => Err(io::Error::other("offline")),
@@ -260,7 +263,7 @@ impl ManagedStoreRegistry for Registry {
                 let record = format!(
                     r#"{{"vector_store_id":"{vector_store_id}","team_id":"{team}","litellm_params":"{{\"region\":\"east\"}}"}}"#
                 );
-                Ok(Some(serde_json::from_str(&record).unwrap()))
+                Ok(Some(serde_json::from_str(&record)?))
             }
         }
     }
@@ -364,15 +367,11 @@ impl Registry {
 #[tokio::test]
 async fn sorted_authorization() {
     let registry = Registry::default();
-    let result = registry
-        .authorize(
-            r#"{
+    let payload = r#"{
         "vector_store_id":"z",
         "nested":[{"vector_store_id":"a"},{"vector_store_id":"missing"},{"vector_store_id":"a"}]
-    }"#,
-        )
-        .await
-        .unwrap();
+    }"#;
+    let result = Box::pin(registry.authorize(payload)).await.unwrap();
     assert_eq!(*registry.calls.lock().unwrap(), ["a", "missing", "z"]);
     let stores: &BTreeMap<String, ManagedVectorStore> = result.as_ref();
     assert_eq!(stores.keys().collect::<Vec<_>>(), ["a", "z"]);
@@ -384,10 +383,8 @@ async fn sorted_authorization() {
 #[tokio::test]
 async fn validates_before_lookup() {
     let registry = Registry::default();
-    let error = registry
-        .authorize(r#"{"vector_store_id":"a","nested":{"vector_store_id":null}}"#)
-        .await
-        .unwrap_err();
+    let payload = r#"{"vector_store_id":"a","nested":{"vector_store_id":null}}"#;
+    let error = Box::pin(registry.authorize(payload)).await.unwrap_err();
     assert_eq!(error.status(), 400);
     assert_eq!(
         error.detail()["error"],
@@ -403,12 +400,9 @@ async fn validates_before_lookup() {
 #[tokio::test]
 async fn denial_aborts_authorization() {
     let registry = Registry::default();
-    let error = registry
-        .authorize(
-            r#"[{"vector_store_id":"z"},{"vector_store_id":"denied"},{"vector_store_id":"a"}]"#,
-        )
-        .await
-        .unwrap_err();
+    let payload =
+        r#"[{"vector_store_id":"z"},{"vector_store_id":"denied"},{"vector_store_id":"a"}]"#;
+    let error = Box::pin(registry.authorize(payload)).await.unwrap_err();
     assert_eq!(*registry.calls.lock().unwrap(), ["a", "denied"]);
     assert_eq!(error.status(), 403);
     assert_eq!(error.detail(), ACCESS_DENIED_DETAIL);
@@ -420,10 +414,9 @@ async fn denial_aborts_authorization() {
 
 #[tokio::test]
 async fn registry_failure_is_closed() {
-    let error = Registry::default()
-        .authorize(r#"{"vector_store_id":"offline"}"#)
-        .await
-        .unwrap_err();
+    let registry = Registry::default();
+    let payload = r#"{"vector_store_id":"offline"}"#;
+    let error = Box::pin(registry.authorize(payload)).await.unwrap_err();
     assert_eq!(error.status(), 500);
     assert_eq!(error.detail(), UNABLE_TO_VALIDATE_DETAIL);
     let AuthorizationError::Access(source) = error else {
