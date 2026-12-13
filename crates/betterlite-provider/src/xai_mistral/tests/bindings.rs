@@ -103,7 +103,7 @@ fn embedding_additional_drop_params_removes_supported_encoding_format() {
         .push(String::from("encoding_format"));
     let operation = embedding(
         "alias",
-        br#"{"model":"alias","input":"a","encoding_format":null}"#,
+        br#"{"model":"alias","input":"a","encoding_format":"base64"}"#,
     );
     let PreparedRequest::Embedding(plan) = XaiMistral
         .prepare(&operation, &deployment, &catalog())
@@ -167,6 +167,32 @@ fn xai_forwards_provider_extras_from_extra_body() {
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
     assert_eq!(body["search_parameters"]["mode"], "auto");
+}
+
+// LiteLLM reads max_tokens before max_completion_tokens, so the completion limit reaches an xAI call that sends both
+#[test]
+fn xai_prefers_max_completion_tokens_over_max_tokens() {
+    let deployment = listed("xai/grok");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"max_tokens":12,"max_completion_tokens":21}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["max_tokens"].as_i64(), Some(21_i64));
 }
 
 #[test]

@@ -101,20 +101,15 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
 use std::borrow::Cow;
 
-// LiteLLM merges headers and extra_headers before the call, with extra_headers winning a collision
+// LiteLLM merges the supplied headers into the call's, before its own credential takes the authorization slot
 pub(super) fn supplied_headers(chat: &ChatOperation) -> Result<Headers, OperationError> {
-    let mut merged = Headers::new();
-    for name in ["headers", "extra_headers"] {
-        let Some(value) = chat.request.passthrough.get(name) else {
-            continue;
-        };
-        if value.is_null() {
-            continue;
-        }
-        let fields: Headers = convert(value)?;
-        merged.extend(fields);
+    let Some(value) = chat.request.passthrough.get("headers") else {
+        return Ok(Headers::new());
+    };
+    if value.is_null() {
+        return Ok(Headers::new());
     }
-    Ok(merged)
+    convert(value)
 }
 
 pub(super) fn headers(

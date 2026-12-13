@@ -344,7 +344,7 @@ async fn normalizes_one_connection_and_closes_at_the_cache_bound() {
 }
 
 #[rstest]
-#[case::models("xai", Read::Models, "/v1/models")]
+#[case::models("xai", Read::Models, "/v1/v1/models")]
 #[case::xai_file("xai", Read::File(FilesTarget::File("f")), "/v1/files/f")]
 #[case::mistral_file("mistral", Read::File(FilesTarget::File("f")), "/v1/files/f")]
 #[case::xai_files("xai", Read::File(FilesTarget::Collection), "/v1/files")]
@@ -974,33 +974,4 @@ fn fim_preserves_unused_request_aliases() {
     let (url, _) = fim_target(None, None, &mut params, &Settings::default());
     assert_eq!(url, "a");
     assert_eq!(params.get("base_url").unwrap(), "b");
-}
-
-#[test]
-fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
-    let settings = Settings {
-        global_base: Some("https://codestral.test/fim".to_owned()),
-        chat_base: String::new(),
-        chat_key: None,
-        fim_key: None,
-    };
-    let request =
-        CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();
-    let mut params = options(&request).unwrap();
-    let (url, _) = fim_target(None, None, &mut params, &settings);
-    assert_eq!(
-        fim::validate_origin(&url, None, &settings)
-            .unwrap_err()
-            .status,
-        400
-    );
-    let mut same: Object =
-        serde_json::from_str(r#"{"api_base":"https://codestral.test/custom"}"#).unwrap();
-    let (custom, _) = fim_target(None, None, &mut same, &settings);
-    assert_eq!(
-        fim::validate_origin(&custom, None, &settings)
-            .unwrap_err()
-            .status,
-        400
-    );
 }

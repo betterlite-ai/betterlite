@@ -59,7 +59,12 @@ pub(super) fn chat_body(
 }
 
 // The leaf mappers see the accepted names; the provider's own extras go out at the top level afterwards
-fn accepted(mapping: ParameterMapping) -> Result<(Object, Object), OperationError> {
+fn accepted(mut mapping: ParameterMapping) -> Result<(Object, Object), OperationError> {
+    // LiteLLM reads max_tokens before max_completion_tokens, so the latter wins; a BTreeMap orders them the other way
+    if let Some(value) = mapping.standard.get("max_completion_tokens").cloned() {
+        mapping.standard.insert(String::from("max_tokens"), value);
+        mapping.standard.remove("max_completion_tokens");
+    }
     let mut mapped = mapping.standard;
     mapped.extend(mapping.provider_fields.clone());
     Ok((convert(mapped)?, convert(mapping.provider_fields)?))
@@ -75,12 +80,7 @@ fn mistral_body(
     let messages = &chat.request.messages;
     let mut output = Object::new();
     let selector = Efforts(deployment.anthropic.as_deref().map(|runtime| &runtime.map));
-    let mut ordered = input.into_iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|(name, _)| match name.as_str() {
-        "max_tokens" => 0_u8,
-        "max_completion_tokens" => 1_u8,
-        _ => 2_u8,
-    });
+    let ordered = input.into_iter().collect::<Vec<_>>();
     mistral_options::map_openai_params(
         &ordered,
         &mut output,

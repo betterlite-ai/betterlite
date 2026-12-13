@@ -16,9 +16,7 @@ use betterlite_openai::mistral_identity::error::MistralIdentityError;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::realtime::error::RealtimeError;
 use betterlite_openai::xai_batches::error::XaiBatchesError;
-use betterlite_openai::xai_batches::transformation::{
-    get_xai_api_base, get_xai_auth_headers, xai_batches_url,
-};
+use betterlite_openai::xai_batches::transformation::{get_xai_auth_headers, xai_batches_url};
 use betterlite_openai::xai_files::error::XaiFilesError;
 use betterlite_openai::xai_files::{FilesTarget, files_url};
 use betterlite_openai::xai_identity::error::XaiIdentityError;
@@ -250,7 +248,7 @@ fn resource(
     let address = match (slug, read) {
         (Some("xai"), operation) => {
             let url = match operation {
-                Read::Models => models_request(key, Some(&get_xai_api_base(base, xai)), xai)?.url,
+                Read::Models => models_request(key, base, xai)?.url,
                 Read::List(_) => files_url(base, FilesTarget::Collection, xai)?,
                 Read::File(file) => files_url(base, file, xai)?,
                 Read::Batch(job) => xai_batches_url(base, Some(job), "", xai)?,

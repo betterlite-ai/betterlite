@@ -87,18 +87,6 @@ struct CompletionState {
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
 }
 
-impl CompletionState {
-    // the per-request handle the route's dispatch calls run through
-    fn calls(&self) -> Arc<CompletionCalls> {
-        Arc::new(CompletionCalls {
-            state: Arc::clone(&self.state),
-            execution: Arc::clone(&self.execution),
-            counter: self.counter.clone(),
-            anthropic: self.anthropic.clone(),
-        })
-    }
-}
-
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
 struct CompletionCalls {
     state: Arc<ServerState>,
@@ -213,7 +201,25 @@ async fn execute(
 ) -> Response {
     let asked_model = request.model.clone();
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = text_operation(request, state.calls(), state, deployment, call_id);
+    let calls = Arc::new(CompletionCalls {
+        state: Arc::clone(&state.state),
+        execution: Arc::clone(&state.execution),
+        counter: state.counter.clone(),
+        anthropic: state.anthropic.clone(),
+    });
+    let streaming = request.stream == Some(true);
+    let call = TextCompletionRequest {
+        call_id: call_id.to_owned(),
+        model_id: deployment.model_id.clone(),
+        request: Box::new(request),
+        dispatch: Arc::clone(&state.dispatch),
+        calls,
+    };
+    let operation = if streaming {
+        Operation::TextStream(call)
+    } else {
+        Operation::TextCompletion(call)
+    };
     let context = DispatchContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
@@ -250,29 +256,6 @@ async fn execute(
         return (headers, Json(result.response)).into_response();
     }
     chat_response(&result, deployment, call_id, state, started)
-}
-
-// the dispatch operation for the route's parsed request: a stream or a buffered completion
-fn text_operation(
-    request: CompletionRequest,
-    calls: Arc<CompletionCalls>,
-    state: &CompletionState,
-    deployment: &ChatDeployment,
-    call_id: &str,
-) -> Operation {
-    let streaming = request.stream == Some(true);
-    let call = TextCompletionRequest {
-        call_id: call_id.to_owned(),
-        model_id: deployment.model_id.clone(),
-        request: Box::new(request),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-    };
-    if streaming {
-        Operation::TextStream(call)
-    } else {
-        Operation::TextCompletion(call)
-    }
 }
 
 // A chat answer keeps its provider headers, which the route repeats with llm_provider-

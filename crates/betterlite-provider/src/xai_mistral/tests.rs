@@ -745,6 +745,7 @@ async fn chat_oauth_uses_the_configured_origin() {
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     assert!(sent.head.contains("Bearer stored"));
+    assert!(!sent.head.contains("Bearer caller"));
     assert!(!sent.body.contains("use_xai_oauth"));
 }
 

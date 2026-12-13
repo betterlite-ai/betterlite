@@ -9,6 +9,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
+use betterlite_openai::xai_files::FilesTarget;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -50,15 +51,9 @@ impl Action {
             native::Action::Upload(data) => Self::Upload(data.clone()),
             native::Action::Delete(id) => Self::Delete(id.to_owned()),
             native::Action::List(purpose) => Self::List(purpose.map(str::to_owned)),
-            native::Action::Read(betterlite_openai::xai_files::FilesTarget::Collection) => {
-                Self::ReadCollection
-            }
-            native::Action::Read(betterlite_openai::xai_files::FilesTarget::File(id)) => {
-                Self::ReadFile(id.to_owned())
-            }
-            native::Action::Read(betterlite_openai::xai_files::FilesTarget::Content(id)) => {
-                Self::ReadContent(id.to_owned())
-            }
+            native::Action::Read(FilesTarget::Collection) => Self::ReadCollection,
+            native::Action::Read(FilesTarget::File(id)) => Self::ReadFile(id.to_owned()),
+            native::Action::Read(FilesTarget::Content(id)) => Self::ReadContent(id.to_owned()),
             native::Action::Create(data) => Self::CreateBatch(data.clone()),
             native::Action::Retrieve(id) => Self::RetrieveBatch(id.to_owned()),
             native::Action::Cancel(id) => Self::CancelBatch(id.to_owned()),
@@ -110,6 +105,31 @@ pub async fn invoke(
     }
 }
 
+// the provider runtime a direct action needs; the route builds it, and the in-process dispatcher passes none
+struct RuntimeInputs<'call> {
+    config: Option<&'call Config>,
+    client: Option<&'call ProxiedClient>,
+    limits: Option<&'call WireDecodeLimits>,
+}
+
+// every file and batch action reaches the native transport through the same runtime the route built
+async fn files(
+    dispatch: &Dispatch,
+    model_id: &str,
+    action: native::Action<'_>,
+    inputs: RuntimeInputs<'_>,
+) -> std::result::Result<Result, DispatchError> {
+    let runtime = native::Runtime {
+        client: inputs.client.ok_or_else(missing_native_context)?,
+        config: inputs.config.ok_or_else(missing_native_context)?,
+        limits: *inputs.limits.ok_or_else(missing_native_context)?,
+    };
+    let response = native::native_direct(dispatch, model_id, action, &runtime)
+        .await
+        .map_err(dispatch_error)?;
+    Ok(Result::Files(response))
+}
+
 pub async fn execute(
     dispatch: &Dispatch,
     request: Request,
@@ -121,194 +141,74 @@ pub async fn execute(
         limits,
         action,
     } = request;
-    let config = config.as_ref();
-    let client = client.as_ref();
-    let limits = limits.as_ref();
+    let inputs = RuntimeInputs {
+        config: config.as_ref(),
+        client: client.as_ref(),
+        limits: limits.as_ref(),
+    };
     let output = match action {
         Action::Upload(data) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Upload(&data), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Upload(&data), inputs).await?
         }
         Action::Delete(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Delete(&id), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Delete(&id), inputs).await?
         }
         Action::RetrieveBatch(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Retrieve(&id), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Retrieve(&id), inputs).await?
         }
         Action::List(purpose) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response = native::native_direct(
+            files(
                 dispatch,
                 &model_id,
                 native::Action::List(purpose.as_deref()),
-                &runtime,
+                inputs,
             )
-            .await
-            .map_err(dispatch_error)?;
-            Result::Files(response)
+            .await?
         }
         Action::ReadFile(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response = native::native_direct(
+            files(
                 dispatch,
                 &model_id,
-                native::Action::Read(betterlite_openai::xai_files::FilesTarget::File(&id)),
-                &runtime,
+                native::Action::Read(FilesTarget::File(&id)),
+                inputs,
             )
-            .await
-            .map_err(dispatch_error)?;
-            Result::Files(response)
+            .await?
         }
         Action::ReadContent(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response = native::native_direct(
+            files(
                 dispatch,
                 &model_id,
-                native::Action::Read(betterlite_openai::xai_files::FilesTarget::Content(&id)),
-                &runtime,
+                native::Action::Read(FilesTarget::Content(&id)),
+                inputs,
             )
-            .await
-            .map_err(dispatch_error)?;
-            Result::Files(response)
+            .await?
         }
         Action::ReadCollection => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response = native::native_direct(
+            files(
                 dispatch,
                 &model_id,
-                native::Action::Read(betterlite_openai::xai_files::FilesTarget::Collection),
-                &runtime,
+                native::Action::Read(FilesTarget::Collection),
+                inputs,
             )
-            .await
-            .map_err(dispatch_error)?;
-            Result::Files(response)
+            .await?
         }
         Action::CreateBatch(data) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Create(&data), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Create(&data), inputs).await?
         }
         Action::CancelBatch(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Cancel(&id), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Cancel(&id), inputs).await?
         }
         Action::ListBatches { after, limit } => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response = native::native_direct(
+            files(
                 dispatch,
                 &model_id,
                 native::Action::Batches(after.as_deref(), limit),
-                &runtime,
+                inputs,
             )
-            .await
-            .map_err(dispatch_error)?;
-            Result::Files(response)
+            .await?
         }
         Action::BatchResults(id) => {
-            let config = config.ok_or_else(missing_native_context)?;
-            let client = client.ok_or_else(missing_native_context)?;
-            let limits = *limits.ok_or_else(missing_native_context)?;
-            let runtime = native::Runtime {
-                client,
-                config,
-                limits,
-            };
-            let response =
-                native::native_direct(dispatch, &model_id, native::Action::Results(&id), &runtime)
-                    .await
-                    .map_err(dispatch_error)?;
-            Result::Files(response)
+            files(dispatch, &model_id, native::Action::Results(&id), inputs).await?
         }
         Action::Ocr(kind) => {
             let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, &model_id, kind)
