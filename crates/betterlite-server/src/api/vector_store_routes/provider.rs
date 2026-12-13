@@ -19,6 +19,7 @@ use betterlite_core::api::vector_store_read::service::{
     ReadCall, ReadConfig, ReadProvider, VectorStoreReadConfigs,
 };
 use betterlite_core::api::vector_store_search::provider::ResolvedProvider;
+use betterlite_core::api::vector_store_write::error::VectorStoreWriteError;
 use betterlite_core::api::vector_store_write::service::{Operation, WriteCall, WriteService};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
@@ -141,15 +142,16 @@ impl<Source: ClientSource<Client: WriteTransport>> ReadProvider for Provider<'_,
 impl<Source: ClientSource<Client: WriteTransport>> WriteService for Provider<'_, Source> {
     async fn write(&self, call: &WriteCall<'_>) -> Result<Json, WriteError> {
         if !matches!(call.config, VectorStoresConfigTag::OpenAI) {
+            // WriteService can only return WriteError. There was no provider status.
+            let unsupported = VectorStoreWriteError::Unsupported {
+                operation: call.operation,
+                provider: call.provider.to_string(),
+            };
             return Err(WriteError::Provider(BaseLlmException {
-                status_code: 400,
+                status_code: 500,
                 headers: HeaderMap::new(),
-                status_code_is_synthesized: false,
-                message: format!(
-                    "Vector store {} is not supported for {}",
-                    call.operation.label(),
-                    call.provider
-                ),
+                status_code_is_synthesized: true,
+                message: unsupported.to_string(),
             }));
         }
         let sections = &self.server.config.sections;

@@ -31,7 +31,7 @@ use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
-use crate::api::vector_store_routes::{Call, Operation, validate_destination};
+use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
@@ -68,6 +68,7 @@ impl Routes {
         &'request self,
         parts: &'request Parts,
     ) -> ErrorRequest<'request> {
+        let settings = &self.server.config.sections.error_body_call_id;
         ErrorRequest {
             method: &parts.method,
             path: parts.uri.path(),
@@ -76,12 +77,7 @@ impl Routes {
             span_logger: None,
             otel_v2: false,
             notices: self.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: self
-                .server
-                .config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
+            include_call_id_in_error_body: settings.include_call_id_in_error_body,
         }
     }
 
@@ -145,6 +141,9 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     let Some(path) = decoded_route_path(parts.uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some(response) = search_method_error(&path, &parts.method) {
+        return response;
+    }
     let auth = if let Some(token) = parts.extensions.get::<UserAPIKeyAuth>() {
         token.clone()
     } else if let Some(identity) = parts.extensions.get::<AuthContext>() {

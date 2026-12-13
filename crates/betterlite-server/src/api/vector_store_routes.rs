@@ -6,7 +6,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use axum::http::{Uri, request::Parts};
+use axum::http::{Method, Uri, header::ALLOW, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -21,7 +21,7 @@ use self::sdk::Arguments;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
-use super::vector_search_routes::{Routes, registry::Stores};
+use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
@@ -177,4 +177,13 @@ pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
         )));
     }
     Ok(())
+}
+
+// The shared wildcard must report a method mismatch before route admission or authentication.
+pub(crate) fn search_method_error(path: &str, method: &Method) -> Option<Response> {
+    if method == Method::POST || search_id(path).is_none() {
+        return None;
+    }
+    let response = detail_response(405, "Method Not Allowed");
+    Some(([(ALLOW, "POST")], response).into_response())
 }

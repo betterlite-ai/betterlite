@@ -54,7 +54,9 @@ fn gateway(status: &str, body: &str) -> (Router, Serving) {
 litellm_settings: {{api_base: 'http://{address}/v1', api_key: sk-provider}}
 vector_store_registry:
   - vector_store_name: managed
-    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_base: 'http://{address}/managed', api_key: sk-registered}}",
+    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_base: 'http://{address}/managed', api_key: sk-registered}}
+  - vector_store_name: unsupported
+    litellm_params: {{vector_store_id: vs_azure, custom_llm_provider: azure, api_base: 'http://{address}/azure'}}",
         address = server.address
     )).unwrap();
     let app = router(
@@ -582,7 +584,15 @@ async fn shared_router_keeps_search_and_create() {
     let app = routes(&state_for(&empty_config()), ProcessorSettings::default());
     let mut call = request(Method::GET, "/vector_stores/a/b/search", "");
     call.extensions_mut().insert(master_caller());
-    let (_, missing) = send(app, call, StatusCode::NOT_FOUND).await;
+    let (headers, denied_method) = send(app.clone(), call, StatusCode::METHOD_NOT_ALLOWED).await;
+    assert_eq!(headers.get("allow").unwrap(), "POST");
+    assert_eq!(
+        denied_method.get("detail"),
+        Some(&JsonValue::from("Method Not Allowed"))
+    );
+    let mut unknown = request(Method::GET, "/vector_stores/a/b/unknown", "");
+    unknown.extensions_mut().insert(master_caller());
+    let (_, missing) = send(app, unknown, StatusCode::NOT_FOUND).await;
     assert_eq!(missing.get("detail"), Some(&JsonValue::from("Not Found")));
 
     let create = request(Method::POST, "/vector_stores", r#"{"name":"notes"}"#);
@@ -594,5 +604,38 @@ async fn shared_router_keeps_search_and_create() {
     search.headers_mut().remove("authorization");
     let (_, denied) = send(mounted, search, StatusCode::UNAUTHORIZED).await;
     assert_error(&denied, "authentication_error", "401", &JsonValue::Null);
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::get(Method::GET, "/vector_stores/vs_a/search")]
+#[case::delete(Method::DELETE, "/v1/vector_stores/vs_a/search")]
+#[case::nested_get(Method::GET, "/v1/vector_stores/a/b/search")]
+#[case::nested_delete(Method::DELETE, "/vector_stores/a%2Fb/search")]
+#[tokio::test]
+async fn search_allows_only_post(#[case] method: Method, #[case] path: &str) {
+    let (app, server) = gateway("200 OK", STORE);
+    let call = request(method, path, "");
+    let (headers, body) = send(app, call, StatusCode::METHOD_NOT_ALLOWED).await;
+    assert_eq!(headers.get("allow").unwrap(), "POST");
+    assert_eq!(
+        body.get("detail"),
+        Some(&JsonValue::from("Method Not Allowed"))
+    );
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::update(Method::POST)]
+#[case::delete(Method::DELETE)]
+#[case::retrieve(Method::GET)]
+#[tokio::test]
+async fn unsupported_store_is_a_local_failure(#[case] method: Method) {
+    let (app, server) = gateway("200 OK", STORE);
+    let call = request(method, "/v1/vector_stores/vs_azure", "{}");
+    let (headers, body) = send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_error(&body, "internal_server_error", "500", &JsonValue::Null);
+    assert_eq!(headers.get("x-litellm-call-id").unwrap(), "stores-call");
+    assert!(!headers.contains_key("retry-after"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }

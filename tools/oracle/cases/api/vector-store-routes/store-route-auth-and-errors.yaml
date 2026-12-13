@@ -54,3 +54,19 @@ steps:
       body: null
     upstream: []
     compare: {body: whole, headers: [content-type]}
+  - name: get-search
+    request:
+      method: GET
+      path: /vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare: {body: whole, headers: [content-type, allow]}
+  - name: delete-nested-search
+    request:
+      method: DELETE
+      path: /v1/vector_stores/a/b/search
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare: {body: whole, headers: [content-type, allow]}

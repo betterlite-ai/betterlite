@@ -1,4 +1,4 @@
-use crate::api::vector_store_routes::Operation;
+use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::Request;
@@ -205,6 +205,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     };
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
+    }
+    if let Some(response) = search_method_error(&route, request.method()) {
+        return response;
     }
     let method = request.method().as_str().to_owned();
     if let Err(error) = admit(&route, &method) {
