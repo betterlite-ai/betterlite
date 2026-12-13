@@ -211,9 +211,10 @@ async fn converse_tools() {
     assert!(text.contains(r#""total_tokens":5"#));
 }
 
+// LiteLLM maps a Bedrock HTTP error with _map_bedrock_exception, whose BadRequestError carries no body, so the provider's param is dropped
 #[tokio::test]
 async fn provider_status() {
-    let body = r#"{"error":{"message":"bad request","code":"invalid"}}"#;
+    let body = r#"{"error":{"message":"bad request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
     let serving = serve(answer("400 Bad Request", &[], body), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}", serving.address);
@@ -229,7 +230,41 @@ async fn provider_status() {
         panic!("lost upstream error")
     };
     assert_eq!(response.status, 400);
-    assert_eq!(response.body, body.as_bytes());
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"invalid_request_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"400""#), "{text}");
+    assert!(!text.contains("messages"), "{text}");
+    assert!(!text.contains("invalid_value"), "{text}");
+}
+
+// the mapping classifies from the provider's error text before it ever looks at the status
+#[tokio::test]
+async fn provider_status_classified_from_text() {
+    let serving = serve(
+        answer("400 Bad Request", &[], "ThrottlingException private-value"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.status, 429);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"429""#), "{text}");
+    assert!(!text.contains("private-value"), "{text}");
 }
 
 #[tokio::test]
@@ -633,7 +668,7 @@ async fn platform_stream_keeps_reported_cache_counters() {
 // Converse maps response_format to json_mode, and the buffered converter turns the synthetic tool into content
 #[tokio::test]
 async fn converse_json_mode() {
-    let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"json_tool_call","input":{"properties":{"city":"Paris"}}}}]},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}}"#;
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"abc","name":"json_tool_call","input":{"properties":{"city":"Paris"}}}}]}},"stopReason":"tool_use","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
     let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.model = "converse/anthropic.claude-3-sonnet-20240229-v1:0".to_owned();

@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::catalog;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use crate::operation::{ChatOperation, OperationRequest, OperationResult};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
@@ -264,6 +264,38 @@ pub(super) async fn http_dispatch() {
         chat.get("model"),
         Some(&ParamValue::Text("client".to_owned()))
     );
+    // a provider error is mapped through _map_bedrock_exception: the client reads the mapped type with a null param
+    let error_body = r#"{"error":{"message":"invalid request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
+    let failing = serve(answer("400 Bad Request", &[], error_body), Duration::ZERO).unwrap();
+    let mut failing_inputs = deployment();
+    failing_inputs.api_base = format!("http://{}", failing.address);
+    failing_inputs.api_key = Some(SecretString::from("trusted"));
+    let failing_prepared = prepare(&failing_inputs, false);
+    let (_, failing_runtime, _) = failing_inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(
+            &failing_runtime.remote.client,
+            &failing_prepared,
+            &failing_inputs,
+        )
+        .await
+        .unwrap();
+    failing.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&failing_prepared, upstream)
+    else {
+        panic!("missing provider failure")
+    };
+    assert_eq!(response.status, 400);
+    let mapped: ParamMap = serde_json::from_slice(&response.body).unwrap();
+    let Some(ParamValue::Mapping(error)) = mapped.get("error") else {
+        panic!("missing error envelope")
+    };
+    assert_eq!(
+        error.get("type"),
+        Some(&ParamValue::Text("invalid_request_error".to_owned()))
+    );
+    assert_eq!(error.get("param"), Some(&ParamValue::Null));
+    assert_eq!(error.get("code"), Some(&ParamValue::Text("400".to_owned())));
 }
 
 // Claude Platform deployments differing only by workspace_id must not share one generated identity.
