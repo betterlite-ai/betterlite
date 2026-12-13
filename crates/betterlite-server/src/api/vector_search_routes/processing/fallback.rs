@@ -124,8 +124,8 @@ async fn execute(source: &mut Search<'_, '_>, random: &mut StdRng, controls: Con
         settings: &sections.fallback_plans, names: &names, access: Some(access), budget: Some(budget), observers: &[],
         retry: RetrySettings { router_num_retries: retries.num_retries, policies: &retries.policies, backoff: retries.backoff, plan: &plan },
     };
-    // Prove Send using HopSource's dispatch bound before Axum checks the handler
-    // across the lifetimes of the borrowed request and its individual attempts.
+
+    // Axum needs a Send future across both request and attempt lifetimes.
     let outcome = run_attempts(source, controls, &run, random).await;
     match outcome {
         Ok(Response::Object(mut body)) => {
