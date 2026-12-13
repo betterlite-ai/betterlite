@@ -1,0 +1,11 @@
+kind: helper
+name: rag-store-over-depth-flat-list-no-nesting
+call:
+  b3463:
+    settings: {DEFAULT_MAX_RECURSE_DEPTH: "1"}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {vector_store_id: vs_docs, embedding: [1, 0, 3]}
+env: {DEFAULT_MAX_RECURSE_DEPTH: "1"}
+compare: {ignore: []}
