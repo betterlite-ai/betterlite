@@ -13,7 +13,10 @@ use betterlite_openai::mistral_files::{
 use betterlite_openai::xai_batches::transformation::OpenAiBatchListResponse;
 use betterlite_openai::xai_files::{self, FilesTarget, decode_file_reply};
 
+use crate::operation::{CallResult, Operation};
 use crate::routes::CallType;
+use betterlite_context::call_context::{CallContext, CallInputs};
+use std::time::SystemTime;
 
 use super::resources::{read_resource, xai_batches};
 use super::{
@@ -79,6 +82,40 @@ const fn reply_kind(action: Action<'_>) -> ReplyKind {
 }
 
 pub async fn native(
+    dispatch: &Dispatch,
+    id: &str,
+    action: Action<'_>,
+    runtime: &Runtime<'_>,
+) -> Result<Response, NativeError> {
+    let request = super::dispatch::Request {
+        model_id: id.to_owned(),
+        config: Some(runtime.config.clone()),
+        client: Some(runtime.client.clone()),
+        limits: Some(runtime.limits),
+        action: super::dispatch::Action::from_native(action),
+    };
+    let context = CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    });
+    match dispatch
+        .execute(Operation::XaiMistralNative(request), &context)
+        .await
+        .map_err(NativeError::Dispatch)?
+    {
+        CallResult::XaiMistralNative(super::dispatch::Result::Files(response)) => Ok(response),
+        CallResult::XaiMistralNative(
+            super::dispatch::Result::Ocr(_)
+            | super::dispatch::Result::RealtimeSession(_)
+            | super::dispatch::Result::RealtimeEvent { .. },
+        ) => Err(NativeError::Unsupported),
+        _ => Err(NativeError::Unsupported),
+    }
+}
+
+pub(super) async fn native_direct(
     dispatch: &Dispatch,
     id: &str,
     action: Action<'_>,

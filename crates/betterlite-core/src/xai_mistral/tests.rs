@@ -298,13 +298,15 @@ fn gateway(slug: &str) -> Dispatch {
     )
 }
 
-#[test]
-fn normalizes_one_connection_and_closes_at_the_cache_bound() {
+#[tokio::test]
+async fn normalizes_one_connection_and_closes_at_the_cache_bound() {
     let dispatch = gateway("xai");
     let mut session = XaiRealtimeNormalizer::default();
     let ping = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
     assert_eq!(
-        xai_event(&dispatch, "id", &mut session, ping).unwrap(),
+        xai_event(&dispatch, "id", &mut session, ping)
+            .await
+            .unwrap(),
         None
     );
     let mut insert = |id: usize| {
@@ -317,11 +319,14 @@ fn normalizes_one_connection_and_closes_at_the_cache_bound() {
             &mut session,
             serde_json::from_str(&wire).unwrap(),
         )
+        .await
     };
-    assert!((0..4096_usize).all(|id| insert(id).unwrap().is_some()));
-    assert!(matches!(insert(4096), Err(NativeError::Close(1009))));
+    for id in 0..4096_usize {
+        assert!(insert(id).await.unwrap().is_some());
+    }
+    assert!(matches!(insert(4096).await, Err(NativeError::Close(1009))));
     assert!(matches!(
-        xai_event(&gateway("mistral"), "id", &mut session, Json::Null),
+        xai_event(&gateway("mistral"), "id", &mut session, Json::Null).await,
         Err(NativeError::Unsupported)
     ));
 }
@@ -908,8 +913,8 @@ impl RealtimeLogger for RealtimeLog {
     }
 }
 
-#[test]
-fn realtime_uses_the_deployment_and_patches_sessions() {
+#[tokio::test]
+async fn realtime_uses_the_deployment_and_patches_sessions() {
     let settings = RealtimeConnectSettings {
         api_base: None,
         api_key: None,
@@ -928,7 +933,7 @@ fn realtime_uses_the_deployment_and_patches_sessions() {
     assert!(plan.url.contains("127.0.0.1:9"));
     assert_eq!(plan.max_message_size_bytes, 1024);
     let session = serde_json::from_str(r#"{"turn_detection":{"type":"server_vad"}}"#).unwrap();
-    let patched = xai_session(&dispatch, "id", session).unwrap();
+    let patched = xai_session(&dispatch, "id", session).await.unwrap();
     assert!(
         serde_json::to_string(&patched)
             .unwrap()
@@ -936,7 +941,7 @@ fn realtime_uses_the_deployment_and_patches_sessions() {
     );
     let mistral = gateway("mistral");
     assert!(matches!(
-        xai_session(&mistral, "id", Json::Null),
+        xai_session(&mistral, "id", Json::Null).await,
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(

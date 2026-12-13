@@ -32,7 +32,33 @@ pub fn xai_batches<'dispatch>(
     Ok((service, context))
 }
 
-pub fn xai_event(
+pub async fn xai_event(
+    dispatch: &Dispatch,
+    id: &str,
+    session: &mut XaiRealtimeNormalizer,
+    event: Json,
+) -> Result<Option<Json>, NativeError> {
+    let replaced = std::mem::take(session);
+    match super::dispatch::invoke(
+        dispatch,
+        id,
+        super::dispatch::Action::RealtimeEvent {
+            normalizer: replaced,
+            event,
+        },
+    )
+    .await
+    .map_err(NativeError::Dispatch)?
+    {
+        super::dispatch::Result::RealtimeEvent { normalizer, event } => {
+            *session = normalizer;
+            Ok(event)
+        }
+        _ => Err(NativeError::Unsupported),
+    }
+}
+
+pub(crate) fn xai_event_direct(
     dispatch: &Dispatch,
     id: &str,
     session: &mut XaiRealtimeNormalizer,

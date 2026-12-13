@@ -51,6 +51,7 @@ use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+pub mod dispatch;
 pub mod native;
 pub mod oauth;
 pub mod resources;

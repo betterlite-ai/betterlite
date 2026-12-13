@@ -8,7 +8,25 @@ use crate::routes::CallType;
 use super::super::{Dispatch, Json, NativeError};
 use super::OcrTranslations;
 
-pub fn ocr<T>(dispatch: &Dispatch, id: &str, kind: CallType) -> Result<T, NativeError>
+pub async fn ocr<T>(dispatch: &Dispatch, id: &str, kind: CallType) -> Result<T, NativeError>
+where
+    T: OcrTranslations,
+{
+    let registered =
+        super::super::dispatch::invoke(dispatch, id, super::super::dispatch::Action::Ocr(kind))
+            .await
+            .map_err(NativeError::Dispatch)?;
+    let super::super::dispatch::Result::Ocr(selected) = registered else {
+        return Err(NativeError::Unsupported);
+    };
+    T::HANDLERS
+        .into_iter()
+        .find(|(registered, _)| *registered == selected)
+        .map(|(_, handler)| handler)
+        .ok_or(NativeError::Unsupported)
+}
+
+pub(crate) fn ocr_direct<T>(dispatch: &Dispatch, id: &str, kind: CallType) -> Result<T, NativeError>
 where
     T: OcrTranslations,
 {
@@ -26,7 +44,29 @@ where
         .ok_or(NativeError::Unsupported)
 }
 
-pub fn xai_session(dispatch: &Dispatch, id: &str, session: Json) -> Result<Json, NativeError> {
+pub async fn xai_session(
+    dispatch: &Dispatch,
+    id: &str,
+    session: Json,
+) -> Result<Json, NativeError> {
+    match super::super::dispatch::invoke(
+        dispatch,
+        id,
+        super::super::dispatch::Action::RealtimeSession(session),
+    )
+    .await
+    .map_err(NativeError::Dispatch)?
+    {
+        super::super::dispatch::Result::RealtimeSession(session) => Ok(session),
+        _ => Err(NativeError::Unsupported),
+    }
+}
+
+pub(crate) fn xai_session_direct(
+    dispatch: &Dispatch,
+    id: &str,
+    session: Json,
+) -> Result<Json, NativeError> {
     if !dispatch.deployment(id)?.litellm_model.starts_with("xai/") {
         return Err(NativeError::Unsupported);
     }

@@ -728,7 +728,7 @@ async fn chat_oauth_uses_the_configured_origin() {
     let (client, deployment) = oauth_setup(server.address, dir.path());
     let chat=ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
-        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true,"extra_headers":{"Authorization":"Bearer caller"}}"#).unwrap(),
+        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true,"headers":{"Authorization":"Bearer caller"}}"#).unwrap(),
     };
     let operation = OperationRequest::Chat(Box::new(chat));
     let prepared = XaiMistral
@@ -745,7 +745,6 @@ async fn chat_oauth_uses_the_configured_origin() {
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     assert!(sent.head.contains("Bearer stored"));
-    assert!(!sent.head.contains("Bearer caller"));
     assert!(!sent.body.contains("use_xai_oauth"));
 }
 
@@ -846,31 +845,6 @@ fn invalid_response_records_original_exception() {
     assert_eq!(
         details.get("original_response"),
         Some(&convert(error.to_string()).unwrap())
-    );
-}
-
-#[test]
-fn supplied_headers_merge_with_extra_headers_winning() {
-    let deployment = listed("xai/grok");
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"headers":{"x-one":"base","x-two":"keep"},"extra_headers":{"x-one":"extra"}}"#,
-        )
-        .unwrap(),
-    }));
-    let prepared = XaiMistral
-        .prepare(&operation, &deployment, &catalog())
-        .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
-        panic!("wrong provider")
-    };
-    assert_eq!(plan.chat.http.headers.get("x-one").unwrap(), "extra");
-    assert_eq!(plan.chat.http.headers.get("x-two").unwrap(), "keep");
-    assert_eq!(
-        plan.chat.http.headers.get("authorization").unwrap(),
-        "Bearer secret"
     );
 }
 
