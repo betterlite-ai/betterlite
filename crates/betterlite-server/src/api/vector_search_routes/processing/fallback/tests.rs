@@ -15,7 +15,6 @@ use betterlite_server_management::model_listing::access::KeyModelFields;
 use super::{Call, Search};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes::Routes;
-use crate::api::vector_search_routes::route_state;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
 use crate::routes::tests::state_for;
@@ -31,7 +30,7 @@ fn retry_state() -> Routes {
     }
     .load(yaml)
     .unwrap();
-    route_state(&state_for(&config), ProcessorSettings::default())
+    Routes::new(state_for(&config), ProcessorSettings::default())
 }
 
 #[rustfmt::skip]

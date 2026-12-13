@@ -66,6 +66,24 @@ impl Routes {
             include_call_id_in_error_body: self.server.config.sections.error_body_call_id.include_call_id_in_error_body,
         }
     }
+
+    fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
+        let ProcessorSettings { user_model, user_temperature, user_request_timeout, user_max_tokens, user_api_base, version } = options;
+        let settings = &server.config.sections.moderation_model;
+        let defaults = ModelDefaults {
+            completion_model: settings.completion_model.clone(), image_generation_model: settings.image_generation_model.clone(),
+            moderation_model: settings.moderation_model.clone(),
+        };
+        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+            fallback_errors: server.config.sections.fallback_errors.clone(), pre_call: server.config.sections.pre_call.clone(),
+            overrides: CliOverrides { temperature: user_temperature, request_timeout: user_request_timeout, max_tokens: user_max_tokens, api_base: user_api_base },
+            user_model, model_defaults: defaults,
+        });
+        Self {
+            catalog: deployment_catalog(&server), stores: Stores::new(&server, cli_writer_store(&server)),
+            server, step: Admission(Arc::new(step)), version, zones: TimeZoneDatabase::bundled(),
+        }
+    }
 }
 
 #[rustfmt::skip]
@@ -76,7 +94,7 @@ pub(super) fn timeout_response() -> Response {
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
-    let state = route_state(server, options);
+    let state = Routes::new(Arc::clone(server), options);
     Router::new()
         .route("/v1/vector_stores", post(handle))
         .route("/vector_stores", post(handle))
@@ -84,24 +102,6 @@ pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> R
         .route("/vector_stores/{*tail}", post(handle))
         .route(INDEX_PATH, get(handle).post(handle))
         .with_state(Arc::new(state))
-}
-
-#[rustfmt::skip]
-fn route_state(server: &Arc<ServerState>, options: ProcessorSettings) -> Routes {
-    let settings = &server.config.sections.moderation_model;
-    let defaults = ModelDefaults {
-        completion_model: settings.completion_model.clone(), image_generation_model: settings.image_generation_model.clone(),
-        moderation_model: settings.moderation_model.clone(),
-    };
-    let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-        fallback_errors: server.config.sections.fallback_errors.clone(), pre_call: server.config.sections.pre_call.clone(),
-        overrides: CliOverrides { temperature: options.user_temperature, request_timeout: options.user_request_timeout, max_tokens: options.user_max_tokens, api_base: options.user_api_base },
-        user_model: options.user_model, model_defaults: defaults,
-    });
-    Routes {
-        server: Arc::clone(server), catalog: deployment_catalog(server), stores: Stores::new(server, cli_writer_store(server)),
-        step: Admission(Arc::new(step)), version: options.version, zones: TimeZoneDatabase::bundled(),
-    }
 }
 
 pub(crate) fn search_id(path: &str) -> Option<&str> {
