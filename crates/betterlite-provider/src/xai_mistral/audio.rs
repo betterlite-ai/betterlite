@@ -156,11 +156,9 @@ impl<'call> Audio<'call> {
     pub async fn speak(&self, request: SpeechRequest<'_>) -> Result<SpeechResponse, AudioError> {
         let options: Object = convert(request.options)?;
         let voice = SpeechVoice::Name(request.voice.to_owned());
-        let mut kwargs = Object::new();
-        if let Some(ref_audio) = options.remove("ref_audio") {
-            kwargs.insert("ref_audio".to_owned(), ref_audio);
-        }
-        let (id, params) = speech::map_openai_params(&options, Some(&voice), &kwargs);
+        // no speech option carries a provider-only ref_audio yet; the audio route refuses one before this call
+        let provider_kwargs = Object::new();
+        let (id, params) = speech::map_openai_params(&options, Some(&voice), &provider_kwargs);
         let data = speech::request_body(request.model, request.input, id.as_deref(), &params);
         let auth = speech::validate_environment(
             &request.options.extra_headers,

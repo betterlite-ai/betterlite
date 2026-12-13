@@ -309,7 +309,6 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             response_format: None,
             speed: None,
             instructions: None,
-            ref_audio: Some(String::from("data:audio/wav;base64,AA")),
             extra_headers: IndexMap::new(),
         };
         let response = provider
@@ -342,10 +341,9 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     assert!(sent.head.contains("Bearer audio-key"));
     assert!(sent.line.starts_with(&format!("POST {path} ")));
     if speech {
-        assert!(
-            sent.body
-                .contains(r#""ref_audio":"data:audio/wav;base64,AA""#)
-        );
+        assert!(sent.body.contains(r#""model":"voice""#));
+        assert!(sent.body.contains(r#""input":"hello""#));
+        assert!(sent.body.contains(r#""voice_id":"en_paul_neutral""#));
     } else {
         assert!(sent.body.contains("clip bytes"));
         assert!(sent.body.contains("name=\"language\""));

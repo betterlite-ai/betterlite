@@ -36,7 +36,6 @@ pub(crate) fn speech_values(arguments: &RequestMap) -> Result<SpeechValues, Conv
             response_format,
             speed,
             instructions: text(arguments, "instructions")?,
-            ref_audio: text(arguments, "ref_audio")?,
             extra_headers: IndexMap::new(),
         },
         timeout: speech_timeout(arguments)?,

@@ -58,7 +58,6 @@ async fn speech_follows_redirects(#[case] status: u16, #[case] second_line: &str
         response_format: None,
         speed: None,
         instructions: None,
-        ref_audio: None,
         extra_headers: IndexMap::new(),
     };
     let call = SpeechCall {
