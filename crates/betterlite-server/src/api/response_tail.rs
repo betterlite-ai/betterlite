@@ -1,5 +1,7 @@
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_db::compliance_redaction::{self, RedactionKeys};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::guardrail_pricing::entries::{
     GuardrailInformation, guardrail_information_cost,
@@ -9,7 +11,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
 
-use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
+use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView, LoggingHeaderView};
 
 mod tests;
 
@@ -18,6 +20,16 @@ const GUARDRAIL_INFORMATION: &str = "standard_logging_guardrail_information";
 const GUARDRAIL_RESPONSE: &str = "guardrail_information";
 // LiteLLM's _RESPONSE_REDACTED_KEYS
 const REDACTED_KEYS: [&str; 4] = ["keyword", "snippet", "match", "regex"];
+
+pub fn logging_view(logging: &LoggingState) -> Result<LoggingHeaderView, ResponseRewriteError> {
+    let cost_breakdown = logging.cost_breakdown.as_ref().map(transcode).transpose()?;
+    Ok(LoggingHeaderView {
+        cost_breakdown,
+        call_type: logging.call_type.clone(),
+        litellm_params: Some(transcode(&logging.litellm_params)?),
+        response_timing_metrics: Some(transcode(&logging.response_timing_metrics)?),
+    })
+}
 
 // ProxyBaseLLMRequestProcessing.get_custom_headers as the success tail calls it, minus the logging object
 #[must_use]

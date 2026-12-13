@@ -217,7 +217,7 @@ async fn unused_ca_file_cannot_break_indexes_or_default_requests() {
     let mut request = post(SEARCH, r#"{"query":"hello"}"#);
     request.extensions_mut().insert(context(caller));
     send(&app, request, StatusCode::OK).await;
-    let wire = server.finish().unwrap();
+    let wire = super::finish(server).await.unwrap();
     assert!(wire.line.contains("/default/vector_stores/"));
 }
 

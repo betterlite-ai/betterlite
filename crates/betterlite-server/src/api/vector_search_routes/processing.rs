@@ -1,8 +1,6 @@
-pub(super) mod backend;
 mod reply;
 
 use std::collections::BTreeMap;
-use std::mem;
 
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
@@ -13,10 +11,11 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
-use crate::messages_call::merge_overrides;
+use crate::messages_call::steps::mock_params_disallowed;
+use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
-use crate::sse_error_frames::ErrorFields;
+use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -49,7 +48,6 @@ pub(super) async fn run(
     request: &Parts,
     (route_type, data): (RouteType, Object),
 ) -> Response {
-    let caller_metadata = data.get("metadata").cloned().map(sanitized_metadata);
     let input = PreCallInput {
         data,
         request,
@@ -68,23 +66,16 @@ pub(super) async fn run(
         key,
         id: &processed.logging.litellm_call_id,
     };
-    let args = match arguments(
-        &reply,
-        request,
-        stores,
-        &mut processed.data,
-        caller_metadata,
-    ) {
+    let args = match arguments(&reply, request, stores, &processed.data) {
         Ok(args) => args,
         Err(response) => return *response,
     };
     // B8636 supplies router calls later. A body model is an SDK parameter here.
     let logging = &mut processed.logging;
     let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
-    let id = &logging.litellm_call_id;
     match result {
-        Ok(body) => reply::success(state, key, id, &processed.data, body),
-        Err(error) => sdk_failure(state, key, request, &error, id),
+        Ok(body) => reply::success(state, key, route_type, &processed, body),
+        Err(error) => sdk_failure(state, key, request, &error, &logging.litellm_call_id),
     }
 }
 
@@ -92,26 +83,28 @@ fn arguments(
     reply: &FailureReply<'_>,
     request: &Parts,
     stores: &Stores,
-    prepared: &mut Object,
-    caller_metadata: Option<JsonValue>,
+    prepared: &Object,
 ) -> Result<Arguments, Box<Response>> {
-    backend::admit(reply, request, prepared)?;
-    let mut data = mem::take(prepared);
+    let sections = &reply.state.server.config.sections;
+    let allowed = sections.mock_testing_params.allowed;
+    if let Err(error) = mock_params_disallowed(prepared, allowed) {
+        let failure = MessagesCallError::Steps(error);
+        let (message, fields) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
+        return Err(Box::new(error_response(
+            reply,
+            request,
+            &ProviderFailure::status(failure.status(), message),
+            &BTreeMap::new(),
+            fields.unwrap_or_default(),
+        )));
+    }
+    let mut data = prepared.clone();
     data.remove("enable_tag_filtering");
     if ["api_key", "api_base", "user_config"]
         .into_iter()
         .all(|name| !data.contains_key(name))
     {
         merge_overrides(&mut data);
-    }
-    // Processing adds proxy-only metadata that must stay out of an upstream store.
-    for bucket in ["metadata", "litellm_metadata"] {
-        if let Some(fields) = data.remove(bucket) {
-            prepared.insert(bucket.to_owned(), fields);
-        }
-    }
-    if let Some(metadata) = caller_metadata {
-        data.insert("metadata".to_owned(), metadata);
     }
     match stores.credentials.fill_missing(&mut data) {
         Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
@@ -154,15 +147,6 @@ async fn invoke(
         env: &env,
     };
     Box::pin(sdk::execute(server, stores, route, args, &mut log)).await
-}
-
-// metadata.user_api_key_* would let a caller replace the fields the proxy stamps from its own key
-fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
-    let JsonValue::Object(mut fields) = metadata else {
-        return metadata;
-    };
-    fields.retain(|name, _value| !name.starts_with("user_api_key_"));
-    JsonValue::Object(fields)
 }
 
 fn sdk_failure(

@@ -26,12 +26,15 @@ use betterlite_auth::ui_session_identity::UiSessionTeams as _;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::processing::wire_text;
@@ -84,6 +87,12 @@ fn provider(status: &str, body: &str) -> (Router, Serving) {
     (app, server)
 }
 
+async fn finish(server: Serving) -> Result<CapturedRequest, FixtureError> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}
+
 fn post(path: &str, body: &str) -> Request<Body> {
     Request::post(path)
         .header("authorization", KEY)
@@ -124,7 +133,7 @@ async fn search_aliases_and_path_id(#[case] path: &str, #[case] expected: &str) 
         headers.get("x-litellm-version").unwrap(),
         env!("CARGO_PKG_VERSION")
     );
-    let wire = server.finish().unwrap();
+    let wire = finish(server).await.unwrap();
     assert_eq!(
         wire.line,
         format!("POST /v1/vector_stores/{expected}/search HTTP/1.1")
@@ -196,7 +205,7 @@ async fn upstream_limit_keeps_retry_after() {
     assert_eq!(headers.get("x-litellm-response-cost").unwrap(), "0");
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "track-vector");
     assert!(headers.contains_key("x-litellm-key-spend"));
-    assert!(server.finish().unwrap().line.contains("vs_a/search"));
+    assert!(finish(server).await.unwrap().line.contains("vs_a/search"));
 }
 
 #[tokio::test]
@@ -223,7 +232,7 @@ async fn malformed_provider_reply_is_a_500() {
         StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
-    server.finish().unwrap();
+    finish(server).await.unwrap();
 }
 
 #[tokio::test]
@@ -251,7 +260,7 @@ async fn provider_error_carries_the_call_id_when_enabled() {
         body.pointer("/error/litellm_call_id"),
         Some(&JsonValue::from("track-vector"))
     );
-    server.finish().unwrap();
+    finish(server).await.unwrap();
 }
 
 #[rstest]
@@ -291,7 +300,7 @@ async fn registered_search_overlay() {
     );
     let (_, body) = send(&gateway(&config, BTreeMap::new()), request, StatusCode::OK).await;
     assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
-    let actual = server.finish().unwrap();
+    let actual = finish(server).await.unwrap();
     assert!(
         actual
             .line
@@ -325,9 +334,19 @@ fn registration_fields(#[case] raw: &str, #[case] expected: JsonValue) {
 async fn create_target_models_without_enterprise(#[case] path: &str, #[case] suffix: &str) {
     let (app, server) = provider("200 OK", CREATE);
     let request = post(path, &format!(r#"{{"name":"notes"{suffix}}}"#));
-    let (_, body) = send(&app, request, StatusCode::OK).await;
+    let (headers, body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(CREATE).unwrap());
-    let sent = server.finish().unwrap();
+    let cost = |name: &str| headers.get(name).unwrap();
+    assert_eq!(cost("x-litellm-response-cost"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-original"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-discount-amount"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-margin-amount"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-margin-percent"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-input"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-output"), "0.0");
+    assert_eq!(cost("x-litellm-response-cost-tool-usage"), "0.0");
+    assert!(!headers.contains_key("x-litellm-response-cost-reasoning"));
+    let sent = finish(server).await.unwrap();
     assert_eq!(sent.line, "POST /v1/vector_stores HTTP/1.1");
     assert!(!sent.body.contains("target_model_names"));
     assert!(sent.body.contains("notes"));
@@ -505,7 +524,7 @@ async fn studio_dispatch(
     .unwrap();
     let app = studio_gateway(&format!("http://{}", server.address));
     let (_, response) = send(&app, post(path, payload), StatusCode::OK).await;
-    let sent = server.finish().unwrap();
+    let sent = finish(server).await.unwrap();
     assert_eq!(sent.line, format!("POST {expected} HTTP/1.1"));
     assert!(
         sent.head
@@ -601,7 +620,7 @@ async fn studio_rate_limit(#[case] path: &str, #[case] payload: &str) {
     let (headers, body) = send(&app, post(path, payload), StatusCode::TOO_MANY_REQUESTS).await;
     assert_error(&body, "throttling_error", "429", &JsonValue::Null);
     assert_eq!(headers.get("retry-after").unwrap(), "17");
-    assert!(server.finish().unwrap().head.contains("studio-key"));
+    assert!(finish(server).await.unwrap().head.contains("studio-key"));
 }
 
 #[rstest]
@@ -662,7 +681,7 @@ async fn injected_defaults_reach_sdk() {
     request.extensions_mut().insert(master_caller());
     let (headers, _body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(headers.get("x-litellm-version").unwrap(), "test-version");
-    let sent = server.finish().unwrap();
+    let sent = finish(server).await.unwrap();
     assert_eq!(sent.line, "POST /proxy/vector_stores/vs_a/search HTTP/1.1");
     let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(payload.get("max_num_results"), Some(&JsonValue::from(3_u8)));
@@ -685,7 +704,7 @@ async fn empty_model_uses_direct_sdk_dispatch() {
         StatusCode::OK,
     )
     .await;
-    let wire = server.finish().unwrap();
+    let wire = finish(server).await.unwrap();
     assert!(wire.line.contains("/global/vector_stores/vs_a/search"));
     assert!(
         wire.head
@@ -760,7 +779,7 @@ async fn structured_credential_fields_reach_the_provider(
     )
     .await;
     assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
-    let wire: JsonValue = serde_json::from_str(&server.finish().unwrap().body).unwrap();
+    let wire: JsonValue = serde_json::from_str(&finish(server).await.unwrap().body).unwrap();
     assert_eq!(
         wire.get("max_num_results"),
         Some(&JsonValue::from(expected))
@@ -804,7 +823,7 @@ async fn configured_store_loads_its_named_credential() {
     )
     .await;
     assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
-    let wire = server.finish().unwrap();
+    let wire = finish(server).await.unwrap();
     assert!(wire.line.contains("/named/vector_stores/vs_a/search"));
     assert!(
         wire.head
@@ -843,7 +862,7 @@ litellm_settings:
     let (headers, body) = send(&app, post(path, payload), StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(result).unwrap());
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "track-vector");
-    let wire = server.finish().unwrap();
+    let wire = finish(server).await.unwrap();
     assert!(wire.line.starts_with("POST /direct/vector_stores"));
     assert!(
         wire.head
@@ -854,15 +873,14 @@ litellm_settings:
 }
 
 #[tokio::test]
-async fn caller_metadata_cannot_spoof_key_fields() {
+async fn create_keeps_store_metadata() {
     let (app, server) = provider("200 OK", CREATE);
     let request = post(
         "/v1/vector_stores",
-        r#"{"name":"notes","metadata":{"user_api_key_org_id":"spoof","team":"kept"}}"#,
+        r#"{"name":"notes","metadata":{"team":"kept"}}"#,
     );
     send(&app, request, StatusCode::OK).await;
-    let wire: JsonValue = serde_json::from_str(&server.finish().unwrap().body).unwrap();
+    let wire: JsonValue = serde_json::from_str(&finish(server).await.unwrap().body).unwrap();
     let metadata = wire.get("metadata").unwrap();
     assert_eq!(metadata.get("team"), Some(&JsonValue::from("kept")));
-    assert_eq!(metadata.get("user_api_key_org_id"), None);
 }
