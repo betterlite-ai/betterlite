@@ -1,0 +1,21 @@
+kind: helper
+name: rag-store-caller-options-with-managed-store
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores: [{vector_store_id: shared, litellm_params: {}}]
+    ingest_options:
+      vector_store:
+        vector_store_id: shared
+        custom_llm_provider: unsupported
+        data_source_id: source
+        wait_for_ingestion: false
+        ingestion_timeout: 0
+        custom_metadata: {team: blue}
+        file_description: ""
+        max_embedding_requests_per_min: 5
+        other: discard
+        aws_region_name: caller
+env: {}
+compare: {ignore: []}
