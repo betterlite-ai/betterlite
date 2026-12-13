@@ -24,22 +24,20 @@ use betterlite_error::proxy_exception::{
 use betterlite_models::decisions::Json as Field;
 use betterlite_openai::openai_base_config::Object;
 
-impl Routes {
-    pub(in crate::api) fn error_request<'request>(
-        &'request self,
-        parts: &'request Parts,
-    ) -> ErrorRequest<'request> {
-        let settings = &self.server.config.sections.error_body_call_id;
-        ErrorRequest {
-            method: &parts.method,
-            path: parts.uri.path(),
-            headers: &parts.headers,
-            span: None,
-            span_logger: None,
-            otel_v2: false,
-            notices: self.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: settings.include_call_id_in_error_body,
-        }
+pub(in crate::api) fn error_request<'request>(
+    state: &'request Routes,
+    parts: &'request Parts,
+) -> ErrorRequest<'request> {
+    let settings = &state.server.config.sections.error_body_call_id;
+    ErrorRequest {
+        method: &parts.method,
+        path: parts.uri.path(),
+        headers: &parts.headers,
+        span: None,
+        span_logger: None,
+        otel_v2: false,
+        notices: state.server.proxy_diagnostics.notices.as_ref(),
+        include_call_id_in_error_body: settings.include_call_id_in_error_body,
     }
 }
 
@@ -129,7 +127,7 @@ pub(in crate::api) fn error_response(
         provider_specific_fields,
     });
     proxy_exception_response(
-        reply.state.error_request(request),
+        error_request(reply.state, request),
         ProxyFailure::Exception(&exception),
     )
 }

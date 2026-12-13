@@ -178,7 +178,7 @@ fn sdk_failure(
     )
 }
 
-fn provider_headers(error: &SdkError) -> Option<&HeaderMap> {
+const fn provider_headers(error: &SdkError) -> Option<&HeaderMap> {
     match error {
         SdkError::Search {
             source: SearchError::Provider(exception),
