@@ -59,6 +59,7 @@ fn refresh_lock(path: &Path) -> Arc<Mutex<()>> {
 impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
     pub fn new(settings: Settings, files: F, clock: C, transport: T, deadline: Duration) -> Self {
         let auth_file = Path::new(&settings.token_dir).join(&settings.auth_file);
+        let lock = refresh_lock(&auth_file);
         Self {
             settings,
             files,
@@ -66,7 +67,7 @@ impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
             transport,
             deadline,
             auth_file,
-            refresh_lock: refresh_lock(&auth_file),
+            refresh_lock: lock,
         }
     }
 

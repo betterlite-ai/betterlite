@@ -783,7 +783,7 @@ fn streaming_terminal_classification_is_provider_specific(
     #[case] event_type: Option<&str>,
     #[case] expected: bool,
 ) {
-    let event_type = event_type.map(Json::Text);
+    let event_type = event_type.map(|text| Json::Text(text.to_owned()));
     assert_eq!(restates_terminal_event(event_type.as_ref()), expected);
 }
 
