@@ -1,3 +1,4 @@
+use super::ChatDeployment;
 use super::NativeError;
 use super::native;
 use super::resources::xai_event;
@@ -111,17 +112,27 @@ where
     let target = dispatch
         .bounded_deployment(&request.model_id, &request.call_id, context)
         .map_err(NativeError::from)?;
-    let output = match request.action {
-        Action::Ocr(kind) => Result::Ocr(register(dispatch, &request.model_id, kind)?),
-        Action::RealtimeSession(session) => {
-            let patched = native::hooks::xai_session(dispatch, &request.model_id, session)?;
-            Result::RealtimeSession(patched)
-        }
+    execute_action(dispatch, &target, request).await
+}
+
+async fn execute_action(
+    dispatch: &Dispatch,
+    target: &ChatDeployment,
+    request: Request,
+) -> StdResult<Result, NativeError> {
+    let client = request.client.as_ref();
+    let config = request.config.as_ref();
+    let limits = request.limits.as_ref();
+    match request.action {
+        Action::Ocr(kind) => Ok(Result::Ocr(register(dispatch, &request.model_id, kind)?)),
+        Action::RealtimeSession(session) => Ok(Result::RealtimeSession(
+            native::hooks::xai_session(dispatch, &request.model_id, session)?,
+        )),
         Action::RealtimeEvent { event } => {
             let normalizer = request
                 .normalizer
                 .ok_or_else(|| missing_state(REALTIME_STATE_MISSING))?;
-            realtime_event(dispatch, &request.model_id, normalizer, event).await?
+            realtime_event(dispatch, &request.model_id, normalizer, event).await
         }
         file @ (Action::Upload(_)
         | Action::Delete(_)
@@ -135,24 +146,24 @@ where
         | Action::ListBatches { .. }
         | Action::BatchResults(_)) => {
             let runtime = native::Runtime {
-                client: request
-                    .client
-                    .as_ref()
-                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
-                config: request
-                    .config
-                    .as_ref()
-                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
-                limits: *request
-                    .limits
-                    .as_ref()
-                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
+                client: required(client)?,
+                config: required(config)?,
+                limits: *required(limits)?,
             };
             let action = to_native(&file).ok_or(NativeError::Unsupported)?;
-            Result::Files(native::native_direct(&target, action, &runtime).await?)
+            Ok(Result::Files(
+                native::native_direct(target, action, &runtime).await?,
+            ))
         }
+    }
+}
+
+// the route supplies the runtime every native operation travels with, and a missing piece is its wiring gap
+fn required<T>(value: Option<&T>) -> StdResult<&T, NativeError> {
+    let Some(found) = value else {
+        return Err(missing_state(NATIVE_RUNTIME_MISSING));
     };
-    Ok(output)
+    Ok(found)
 }
 
 // a cache-limit close is the realtime answer, not a rejection: the route relays its code to the client

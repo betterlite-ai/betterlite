@@ -94,8 +94,8 @@ fn locked_tokens(account: &oauth::Account, exchange: &TokenExchange) -> AccountT
     )
 }
 
-#[tokio::test]
-async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
+// the token directory and API base every account fixture resolves from
+fn oauth_env() -> (tempfile::TempDir, BTreeMap<String, String>) {
     let dir = tempfile::tempdir().unwrap();
     let env = BTreeMap::from([
         (
@@ -107,6 +107,16 @@ async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
             "https://oauth.example/v1".to_owned(),
         ),
     ]);
+    (dir, env)
+}
+
+fn authorization(headers: &Headers) -> Option<&str> {
+    headers.get("Authorization").map(String::as_str)
+}
+
+#[tokio::test]
+async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
+    let (dir, env) = oauth_env();
     let account = oauth::Account::from_env(&env, account_lock()).unwrap();
     fs::write(dir.path().join("auth.json"), STALE_AUTH).unwrap();
     let exchange = TokenExchange {
@@ -133,17 +143,11 @@ async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
         }),
     );
     assert_eq!(
-        chat_headers
-            .unwrap()
-            .get("Authorization")
-            .map(String::as_str),
+        authorization(&chat_headers.unwrap()),
         Some("Bearer new-access")
     );
     assert_eq!(
-        response_headers
-            .unwrap()
-            .get("Authorization")
-            .map(String::as_str),
+        authorization(&response_headers.unwrap()),
         Some("Bearer new-access")
     );
     assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
@@ -197,22 +201,12 @@ async fn oauth_is_scoped_to_the_configured_deployment(
 
 #[tokio::test]
 async fn oauth_tokens_serve_the_chat_environment_and_base() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, env) = oauth_env();
     fs::write(
         dir.path().join("auth.json"),
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
     let account = oauth::Account::from_env(&env, account_lock()).unwrap();
     let client = proxied_client();
     let mut tokens = account.tokens(&client, Duration::from_secs(8));
@@ -234,28 +228,17 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
     })
     .await
     .unwrap();
-    let authorization = headers.get("Authorization").map(String::as_str);
-    assert_eq!(authorization, Some("Bearer cached"));
+    assert_eq!(authorization(&headers), Some("Bearer cached"));
 }
 
 #[tokio::test]
 async fn responses_oauth_serves_the_cached_token_and_base() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, env) = oauth_env();
     fs::write(
         dir.path().join("auth.json"),
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
     let account = oauth::Account::from_env(&env, account_lock()).unwrap();
     let client = proxied_client();
     let mut params = CreateParams::default();
@@ -270,8 +253,7 @@ async fn responses_oauth_serves_the_cached_token_and_base() {
         .responses_headers(&client, "grok", Headers::new(), &params)
         .await
         .unwrap();
-    let authorization = headers.get("Authorization").map(String::as_str);
-    assert_eq!(authorization, Some("Bearer cached"));
+    assert_eq!(authorization(&headers), Some("Bearer cached"));
 }
 
 #[tokio::test]
@@ -309,8 +291,7 @@ async fn openai_responses_keep_the_openai_key_and_base() {
         .validate_environment(Headers::new(), "gpt", &params)
         .await
         .unwrap();
-    let authorization = headers.get("Authorization").map(String::as_str);
-    assert_eq!(authorization, Some("Bearer own"));
+    assert_eq!(authorization(&headers), Some("Bearer own"));
     assert_eq!(
         other.complete_url(&params).await.unwrap(),
         "https://openai.example/v1/responses"
@@ -461,6 +442,36 @@ use crate::xai_mistral::dispatch::{
     Action as DispatchAction, Request as DispatchRequest, Result as DispatchResult,
 };
 
+// the route's dispatch entry for a native action, with the runtime and session the route supplies
+fn native_request(
+    config: Option<Config>,
+    client: Option<ProxiedClient>,
+    limits: Option<WireDecodeLimits>,
+    action: DispatchAction,
+) -> Operation {
+    Operation::XaiMistralNative(Box::new(DispatchRequest {
+        call_id: String::from("call"),
+        model_id: String::from("id"),
+        config,
+        client,
+        limits,
+        normalizer: None,
+        action,
+    }))
+}
+
+// the xAI deployment the dispatcher serves against the fixture's address
+fn serving_dispatch(server: &Serving) -> Dispatch {
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    )
+}
+
 #[tokio::test]
 async fn the_dispatch_entry_reaches_native_ocr() {
     let context = context(None, UNIX_EPOCH);
@@ -545,34 +556,17 @@ async fn the_dispatch_entry_requires_the_realtime_state() {
 // the dispatch entry threads the route's config, client and decode limits into a native file read
 #[tokio::test]
 async fn the_dispatch_entry_carries_the_native_runtime() {
-    let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader { lookup }.load("{}").unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let (config, client, limits) = native_runtime();
     let server = serve(reply("200 OK", &[], BATCH), Duration::ZERO).unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let answered = dispatch
         .execute(
-            Operation::XaiMistralNative(Box::new(DispatchRequest {
-                call_id: String::from("call"),
-                model_id: String::from("id"),
-                config: Some(config),
-                client: Some(client),
-                limits: Some(WireDecodeLimits {
-                    max_json_bytes: 1024,
-                    max_items: 128,
-                    max_event_bytes: 64,
-                }),
-                normalizer: None,
-                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
-            })),
+            native_request(
+                Some(config),
+                Some(client),
+                Some(limits),
+                DispatchAction::RetrieveBatch(String::from("batch_a")),
+            ),
             &context(None, UNIX_EPOCH),
         )
         .await
@@ -733,25 +727,15 @@ async fn the_dispatch_entry_reports_a_missing_input_file() {
 async fn the_dispatch_entry_keeps_an_upstream_batch_status() {
     let (config, client, limits) = native_runtime();
     let server = serve(reply("429 Too Many Requests", &[], "busy"), Duration::ZERO).unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let Err(error) = dispatch
         .execute(
-            Operation::XaiMistralNative(Box::new(DispatchRequest {
-                call_id: String::from("call"),
-                model_id: String::from("id"),
-                config: Some(config),
-                client: Some(client),
-                limits: Some(limits),
-                normalizer: None,
-                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
-            })),
+            native_request(
+                Some(config),
+                Some(client),
+                Some(limits),
+                DispatchAction::RetrieveBatch(String::from("batch_a")),
+            ),
             &context(None, UNIX_EPOCH),
         )
         .await
@@ -803,26 +787,16 @@ async fn the_dispatch_entry_rejects_an_expired_call() {
 async fn a_short_caller_deadline_bounds_a_native_request() {
     let (config, client, limits) = native_runtime();
     let server = serve(reply("200 OK", &[], BATCH), Duration::from_millis(300)).unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
     let Err(error) = dispatch
         .execute(
-            Operation::XaiMistralNative(Box::new(DispatchRequest {
-                call_id: String::from("call"),
-                model_id: String::from("id"),
-                config: Some(config),
-                client: Some(client),
-                limits: Some(limits),
-                normalizer: None,
-                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
-            })),
+            native_request(
+                Some(config),
+                Some(client),
+                Some(limits),
+                DispatchAction::RetrieveBatch(String::from("batch_a")),
+            ),
             &bounded,
         )
         .await
@@ -842,27 +816,17 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
 async fn a_delayed_batch_creation_reports_408() {
     let (config, client, limits) = native_runtime();
     let server = serve(reply("200 OK", &[], BATCH), Duration::from_millis(300)).unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
     let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
     let Err(error) = dispatch
         .execute(
-            Operation::XaiMistralNative(Box::new(DispatchRequest {
-                call_id: String::from("call"),
-                model_id: String::from("id"),
-                config: Some(config),
-                client: Some(client),
-                limits: Some(limits),
-                normalizer: None,
-                action: DispatchAction::CreateBatch(create),
-            })),
+            native_request(
+                Some(config),
+                Some(client),
+                Some(limits),
+                DispatchAction::CreateBatch(create),
+            ),
             &bounded,
         )
         .await
@@ -886,26 +850,16 @@ async fn a_delayed_file_read_reports_408() {
         Duration::from_millis(300),
     )
     .unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
     let Err(error) = dispatch
         .execute(
-            Operation::XaiMistralNative(Box::new(DispatchRequest {
-                call_id: String::from("call"),
-                model_id: String::from("id"),
-                config: Some(config),
-                client: Some(client),
-                limits: Some(limits),
-                normalizer: None,
-                action: DispatchAction::ReadFile(String::from("file-1")),
-            })),
+            native_request(
+                Some(config),
+                Some(client),
+                Some(limits),
+                DispatchAction::ReadFile(String::from("file-1")),
+            ),
             &bounded,
         )
         .await
