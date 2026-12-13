@@ -77,10 +77,8 @@ fn invalid_ids(#[case] input: &str) {
 
 #[test]
 fn depth_boundary() {
-    let mut payload = serde_json::from_str::<JsonValue>(r#"{"vector_store_id":"bottom"}"#).unwrap();
-    for _level in 0..100_u32 {
-        payload = JsonValue::Array(vec![payload]);
-    }
+    let bottom = serde_json::from_str::<JsonValue>(r#"{"vector_store_id":"bottom"}"#).unwrap();
+    let payload = (0..100_u32).fold(bottom, |child, _level| JsonValue::Array(vec![child]));
     assert_eq!(
         collect_vector_store_ids(&payload, DEFAULT_RECURSE_DEPTH).unwrap(),
         BTreeSet::from(["bottom"])
@@ -244,17 +242,25 @@ struct Registry {
 impl ManagedStoreRegistry for Registry {
     type Error = io::Error;
 
-    fn lookup(&self, id: &str) -> Result<Option<LiteLlmManagedVectorStore>, io::Error> {
-        self.calls.lock().unwrap().push(id.to_owned());
-        match id {
+    fn lookup(
+        &self,
+        vector_store_id: &str,
+    ) -> Result<Option<LiteLlmManagedVectorStore>, io::Error> {
+        self.calls.lock().unwrap().push(vector_store_id.to_owned());
+        match vector_store_id {
             "missing" => Ok(None),
             "offline" => Err(io::Error::other("offline")),
-            _ => Ok(Some(LiteLlmManagedVectorStore {
-                vector_store_id: Some(id.to_owned()),
-                team_id: Some(String::from(if id == "denied" { "other" } else { "owner" })),
-                litellm_params: Some(JsonValue::from(r#"{"region":"east"}"#)),
-                ..LiteLlmManagedVectorStore::default()
-            })),
+            _ => {
+                let team = if vector_store_id == "denied" {
+                    "other"
+                } else {
+                    "owner"
+                };
+                let record = format!(
+                    r#"{{"vector_store_id":"{vector_store_id}","team_id":"{team}","litellm_params":"{{\"region\":\"east\"}}"}}"#
+                );
+                Ok(Some(serde_json::from_str(&record).unwrap()))
+            }
         }
     }
 }
@@ -267,7 +273,7 @@ impl ObjectPermissionLookup for Registry {
 
     async fn load_permission(
         &self,
-        _id: &str,
+        _object_permission_id: &str,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
         panic!("no permission rows")
     }
@@ -291,7 +297,7 @@ impl UiSessionTeams for Registry {
 
     async fn user_teams(
         &self,
-        _user: &str,
+        _user_id: &str,
         _fresh: bool,
     ) -> Result<Option<Vec<String>>, UserLookupError> {
         panic!("not a UI session")
@@ -357,7 +363,15 @@ impl Registry {
 #[tokio::test]
 async fn sorted_authorization() {
     let registry = Registry::default();
-    let result = registry.authorize(r#"{"vector_store_id":"z","nested":[{"vector_store_id":"a"},{"vector_store_id":"missing"},{"vector_store_id":"a"}]}"#).await.unwrap();
+    let result = registry
+        .authorize(
+            r#"{
+        "vector_store_id":"z",
+        "nested":[{"vector_store_id":"a"},{"vector_store_id":"missing"},{"vector_store_id":"a"}]
+    }"#,
+        )
+        .await
+        .unwrap();
     assert_eq!(*registry.calls.lock().unwrap(), ["a", "missing", "z"]);
     let stores: &BTreeMap<String, ManagedVectorStore> = result.as_ref();
     assert_eq!(stores.keys().collect::<Vec<_>>(), ["a", "z"]);

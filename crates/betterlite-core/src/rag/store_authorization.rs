@@ -102,21 +102,24 @@ pub fn collect_vector_store_ids(
     let mut stack = vec![(payload, 0_i64)];
     while let Some((current, depth)) = stack.pop() {
         let next = depth.saturating_add(1);
-        if let Some(fields) = current.as_object() {
-            for (key, value) in fields {
-                if key == "vector_store_id" {
-                    let id = value
-                        .as_str()
-                        .filter(|text| !text.is_empty())
-                        .ok_or(ScanError::InvalidId)?;
-                    ids.insert(id);
-                } else {
-                    schedule(&mut stack, value, next, max_depth)?;
-                }
-            }
-        } else if let Some(items) = current.as_array() {
+        if let Some(items) = current.as_array() {
             for item in items {
                 schedule(&mut stack, item, next, max_depth)?;
+            }
+            continue;
+        }
+        let Some(fields) = current.as_object() else {
+            continue;
+        };
+        for (key, value) in fields {
+            if key == "vector_store_id" {
+                let id = value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .ok_or(ScanError::InvalidId)?;
+                ids.insert(id);
+            } else {
+                schedule(&mut stack, value, next, max_depth)?;
             }
         }
     }
