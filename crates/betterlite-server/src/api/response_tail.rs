@@ -73,17 +73,6 @@ fn header_metadata(bucket: &str, fields: &JsonMap) -> JsonMap {
             metadata.insert(key.to_owned(), value.clone());
         }
     }
-    if bucket == "metadata" {
-        remaining_limits(fields, &mut metadata);
-    } else if let Some(id) = fields
-        .get("model_info")
-        .and_then(|info| info.get("id"))
-        .and_then(JsonValue::as_str)
-    {
-        let mut info = JsonMap::new();
-        info.insert("id".to_owned(), JsonValue::from(id));
-        metadata.insert("model_info".to_owned(), JsonValue::Object(info));
-    }
     if let Some(cost) = fields
         .get("routing_decision")
         .and_then(|decision| decision.get("classifier_cost"))
@@ -92,6 +81,19 @@ fn header_metadata(bucket: &str, fields: &JsonMap) -> JsonMap {
         let mut routing = JsonMap::new();
         routing.insert("classifier_cost".to_owned(), cost.clone());
         metadata.insert("routing_decision".to_owned(), JsonValue::Object(routing));
+    }
+    if bucket == "metadata" {
+        remaining_limits(fields, &mut metadata);
+        return metadata;
+    }
+    if let Some(id) = fields
+        .get("model_info")
+        .and_then(|info| info.get("id"))
+        .and_then(JsonValue::as_str)
+    {
+        let mut info = JsonMap::new();
+        info.insert("id".to_owned(), JsonValue::from(id));
+        metadata.insert("model_info".to_owned(), JsonValue::Object(info));
     }
     metadata
 }
