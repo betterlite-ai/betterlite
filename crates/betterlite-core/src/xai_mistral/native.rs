@@ -65,7 +65,7 @@ enum ReplyKind {
     Bytes,
 }
 
-fn reply_kind(action: Action<'_>) -> ReplyKind {
+const fn reply_kind(action: Action<'_>) -> ReplyKind {
     match action {
         Action::Upload(_) | Action::Read(FilesTarget::File(_)) => ReplyKind::File,
         Action::List(_) | Action::Read(FilesTarget::Collection) => ReplyKind::List,
@@ -136,15 +136,7 @@ async fn transfer(
             let body = RequestBody::Empty;
             send(target, runtime.client, address, Method::DELETE, body).await?
         }
-        Action::Upload(data) => {
-            let (address, parts) =
-                upload(target, data, config, now)?.ok_or(NativeError::Unsupported)?;
-            let body = RequestBody::Multipart {
-                boundary: Uuid::new_v4().simple().to_string(),
-                parts,
-            };
-            send(target, runtime.client, address, Method::POST, body).await?
-        }
+        Action::Upload(data) => send_upload(target, data, config, now, runtime).await?,
         Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
             return Err(NativeError::Unsupported);
         }
@@ -160,6 +152,21 @@ async fn transfer(
             send(target, runtime.client, address, Method::POST, body).await?
         }
     })
+}
+
+async fn send_upload(
+    target: &ChatDeployment,
+    data: &FileUploadRequest,
+    config: &Config,
+    now: i64,
+    runtime: &Runtime<'_>,
+) -> Result<UpstreamResponse, NativeError> {
+    let (address, parts) = upload(target, data, config, now)?.ok_or(NativeError::Unsupported)?;
+    let body = RequestBody::Multipart {
+        boundary: Uuid::new_v4().simple().to_string(),
+        parts,
+    };
+    send(target, runtime.client, address, Method::POST, body).await
 }
 
 fn batch(

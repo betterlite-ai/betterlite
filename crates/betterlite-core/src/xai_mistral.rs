@@ -1,19 +1,29 @@
 use crate::dispatch::{Dispatch, error::DispatchError};
 use betterlite_config::{sections::codestral_credentials::Settings, types::Config};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::mistral_batches::error::MistralBatchesError;
 use betterlite_openai::mistral_batches::transformation::retrieve_batch;
+use betterlite_openai::mistral_files::decode::MistralDecodeError;
+use betterlite_openai::mistral_files::error::MistralFilesError;
 use betterlite_openai::mistral_files::transformation::{file_url, list_request};
 use betterlite_openai::mistral_identity::auth_headers;
+use betterlite_openai::mistral_identity::error::MistralIdentityError;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::realtime::error::RealtimeError;
+use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::transformation::{
     get_xai_api_base, get_xai_auth_headers, xai_batches_url,
 };
+use betterlite_openai::xai_files::error::XaiFilesError;
 use betterlite_openai::xai_files::{FilesTarget, files_url};
+use betterlite_openai::xai_identity::error::XaiIdentityError;
 use betterlite_openai::xai_identity::models_request;
+use betterlite_openai::xai_tokens::error::XaiOauthError;
 use http::{HeaderMap, Method};
 use url::Url;
 
@@ -168,27 +178,27 @@ pub enum NativeError {
     #[error(transparent)]
     Encode(#[from] serde_json::Error),
     #[error(transparent)]
-    Transport(#[from] betterlite_http::proxy::transport_error::TransportError),
+    Transport(#[from] TransportError),
     #[error(transparent)]
-    Realtime(#[from] betterlite_openai::realtime::error::RealtimeError),
+    Realtime(#[from] RealtimeError),
     #[error(transparent)]
-    Deployment(#[from] betterlite_openai::chat::deployment::DeploymentError),
+    Deployment(#[from] DeploymentError),
     #[error(transparent)]
-    XaiOauth(#[from] betterlite_openai::xai_tokens::error::XaiOauthError),
+    XaiOauth(#[from] XaiOauthError),
     #[error(transparent)]
-    XaiIdentity(#[from] betterlite_openai::xai_identity::error::XaiIdentityError),
+    XaiIdentity(#[from] XaiIdentityError),
     #[error(transparent)]
-    XaiBatches(#[from] betterlite_openai::xai_batches::error::XaiBatchesError),
+    XaiBatches(#[from] XaiBatchesError),
     #[error(transparent)]
-    XaiFiles(#[from] betterlite_openai::xai_files::error::XaiFilesError),
+    XaiFiles(#[from] XaiFilesError),
     #[error(transparent)]
-    MistralIdentity(#[from] betterlite_openai::mistral_identity::error::MistralIdentityError),
+    MistralIdentity(#[from] MistralIdentityError),
     #[error(transparent)]
-    MistralDecode(#[from] betterlite_openai::mistral_files::decode::MistralDecodeError),
+    MistralDecode(#[from] MistralDecodeError),
     #[error(transparent)]
-    MistralFiles(#[from] betterlite_openai::mistral_files::error::MistralFilesError),
+    MistralFiles(#[from] MistralFilesError),
     #[error(transparent)]
-    MistralBatches(#[from] betterlite_openai::mistral_batches::error::MistralBatchesError),
+    MistralBatches(#[from] MistralBatchesError),
 }
 
 pub enum Read<'id> {

@@ -61,50 +61,9 @@ pub fn custom_prompts(
     {
         return Ok(BTreeMap::new());
     }
-    let Some(initial) = input.passthrough.get("initial_prompt_value") else {
-        return Err(Failure::new(
-            400,
-            None,
-            String::from("the Codestral custom prompt template needs initial_prompt_value"),
-        ));
-    };
-    let initial = serde_json::from_value::<String>(initial.clone()).map_err(|source| {
-        Failure::new(
-            400,
-            None,
-            format!("the initial_prompt_value custom prompt setting is not a string: {source}"),
-        )
-    })?;
-    let Some(final_value) = input.passthrough.get("final_prompt_value") else {
-        return Err(Failure::new(
-            400,
-            None,
-            String::from("the Codestral custom prompt template needs final_prompt_value"),
-        ));
-    };
-    let final_value = serde_json::from_value::<String>(final_value.clone()).map_err(|source| {
-        Failure::new(
-            400,
-            None,
-            format!("the final_prompt_value custom prompt setting is not a string: {source}"),
-        )
-    })?;
-    let Some(roles) = input.passthrough.get("roles") else {
-        return Err(Failure::new(
-            400,
-            None,
-            String::from("the Codestral custom prompt template needs roles"),
-        ));
-    };
-    let roles = serde_json::from_value::<BTreeMap<String, RoleTemplate>>(roles.clone()).map_err(
-        |source| {
-            Failure::new(
-                400,
-                None,
-                format!("the roles custom prompt setting is not a role map: {source}"),
-            )
-        },
-    )?;
+    let initial = prompt_string(input, "initial_prompt_value")?;
+    let final_value = prompt_string(input, "final_prompt_value")?;
+    let roles = prompt_roles(input)?;
     let template = CustomPromptTemplate {
         roles,
         initial_prompt_value: initial,
@@ -113,4 +72,38 @@ pub fn custom_prompts(
         eos_token: String::new(),
     };
     Ok(BTreeMap::from([(model.to_owned(), template)]))
+}
+
+fn prompt_string(input: &CompletionRequest, name: &str) -> Result<String, Failure> {
+    let Some(value) = input.passthrough.get(name) else {
+        return Err(Failure::new(
+            400,
+            None,
+            format!("the Codestral custom prompt template needs {name}"),
+        ));
+    };
+    serde_json::from_value::<String>(value.clone()).map_err(|source| {
+        Failure::new(
+            400,
+            None,
+            format!("the {name} custom prompt setting is not a string: {source}"),
+        )
+    })
+}
+
+fn prompt_roles(input: &CompletionRequest) -> Result<BTreeMap<String, RoleTemplate>, Failure> {
+    let Some(value) = input.passthrough.get("roles") else {
+        return Err(Failure::new(
+            400,
+            None,
+            String::from("the Codestral custom prompt template needs roles"),
+        ));
+    };
+    serde_json::from_value::<BTreeMap<String, RoleTemplate>>(value.clone()).map_err(|source| {
+        Failure::new(
+            400,
+            None,
+            format!("the roles custom prompt setting is not a role map: {source}"),
+        )
+    })
 }

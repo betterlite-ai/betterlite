@@ -11,6 +11,7 @@ use super::oauth::xai_chat_target;
 use super::resources::{read_resource, xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use secrecy::ExposeSecret as _;
 
