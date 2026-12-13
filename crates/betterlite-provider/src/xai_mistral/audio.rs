@@ -62,9 +62,6 @@ pub enum AudioError {
     Json(#[from] serde_json::Error),
 }
 
-// transcription()'s own named arguments and the proxy's call fields never reach a provider form
-const INTERNAL_CALL_FIELDS: [&str; 5] = ["base_url", "litellm_call_id", "model", "timeout", "user"];
-
 impl<'call> Audio<'call> {
     #[must_use]
     pub fn bind(
@@ -244,6 +241,7 @@ impl<'call> Audio<'call> {
         &self,
         mut options: Object,
         file: &ProcessedAudioFile,
+        call_drop: Option<bool>,
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
         if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
             policy::apply_transcription_policy(
@@ -251,6 +249,7 @@ impl<'call> Audio<'call> {
                 model,
                 xai_stt::SUPPORTED_OPENAI_PARAMS,
                 self.deployment,
+                call_drop,
             )?;
             return self.grok(model, options, file).await;
         }
@@ -260,6 +259,7 @@ impl<'call> Audio<'call> {
             model,
             &transcription::OPENAI_PARAMS,
             self.deployment,
+            call_drop,
         )?;
         self.voxtral(model, &options, file).await
     }
@@ -270,14 +270,13 @@ impl<'call> Audio<'call> {
         file: &ProcessedAudioFile,
     ) -> Result<TranscriptionAnswer, AudioError> {
         let mut options: Object = convert(data)?;
-        for name in INTERNAL_CALL_FIELDS {
-            options.remove(name);
-        }
+        let call_drop = policy::take_call_drop(&mut options)?;
+        policy::strip_call_fields(&mut options);
         // the five transcription names still need the provider check; every other owned kwarg is the proxy's own
         options.retain(|name, _| {
             policy::TRANSCRIPTION_PARAMS.contains(&name.as_str()) || !is_litellm_owned_kwarg(name)
         });
-        let (answer, response) = self.transcribe_once(options, file).await?;
+        let (answer, response) = self.transcribe_once(options, file, call_drop).await?;
         let provider_headers = set_provider_response_headers(
             &AdditionalHeaders::new(),
             &flatten_headers(&answer.headers),

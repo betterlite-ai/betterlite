@@ -330,10 +330,17 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             content_type: "audio/mpeg".to_owned(),
             file_content: b"clip bytes".to_vec(),
         };
-        let data = serde_json::from_str(
-            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
-        )
-        .unwrap();
+        let data = if model == "mistral/voxtral" {
+            serde_json::from_str(
+                r#"{"model":"up","language":"en","temperature":0.4,"user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
+            )
+            .unwrap()
+        } else {
+            serde_json::from_str(
+                r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
+            )
+            .unwrap()
+        };
         let TranscriptionAnswer::Reply(answer) = provider.transcribe(&data, &upload).await.unwrap()
         else {
             panic!("expected a transcription")
@@ -349,14 +356,28 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         assert!(sent.body.contains(r#""voice_id":"en_paul_neutral""#));
     } else {
         assert!(sent.body.contains("clip bytes"));
-        // exactly the mapped option, the deployment model and the upload; no proxy call field reaches a part
-        let names: Vec<&str> = sent
+        // exactly the mapped options, the deployment model and the upload; no proxy call field reaches a part
+        let mut names: Vec<&str> = sent
             .body
-            .split("name=\"")
+            .split("Content-Disposition: form-data; name=\"")
             .skip(1)
             .filter_map(|part| part.split('"').next())
             .collect();
-        assert_eq!(names, ["model", "language", "file"]);
+        names.sort_unstable();
+        let expected: &[&str] = if model == "mistral/voxtral" {
+            &["file", "language", "model", "temperature"]
+        } else {
+            &["file", "language", "model"]
+        };
+        assert_eq!(names.as_slice(), expected);
+        if model == "mistral/voxtral" {
+            // the mapped Mistral temperature travels in its own part with the caller's value
+            assert!(
+                sent.body.contains("name=\"temperature\"\r\n\r\n0.4"),
+                "{}",
+                sent.body
+            );
+        }
         assert!(!sent.body.contains("actor-7"));
         assert!(!sent.body.contains("call-9"));
         assert!(!sent.body.contains("caller-key"));
@@ -469,6 +490,61 @@ async fn transcription_drops_an_unsupported_parameter(
     assert!(sent.body.contains("name=\"language\""));
     assert!(!sent.body.contains("prompt"));
     assert!(!sent.body.contains("context"));
+}
+
+// main.py consumes the call's drop_params and atranscription; a null flag leaves the global setting in charge
+#[rstest]
+#[case::call_flag(
+    r#"{"prompt":"context","language":"en","drop_params":true,"atranscription":true}"#,
+    false
+)]
+#[case::null_flag(
+    r#"{"prompt":"context","language":"en","drop_params":null,"atranscription":true}"#,
+    true
+)]
+#[tokio::test]
+async fn transcription_honours_a_request_level_drop_flag(#[case] wire: &str, #[case] global: bool) {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"text":"hello","language":"en"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let yaml = format!(
+        "model_list:\n  - model_name: voice\n    litellm_params: {{model: xai/grok-stt, api_base: 'http://{}/v1', api_key: audio-key}}",
+        server.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let mut deployment = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    deployment.global_drop_params = global;
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let upload = ProcessedAudioFile {
+        filename: "clip.mp3".to_owned(),
+        content_type: "audio/mpeg".to_owned(),
+        file_content: b"clip bytes".to_vec(),
+    };
+    let data = serde_json::from_str(wire).unwrap();
+    provider.transcribe(&data, &upload).await.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.body.contains("name=\"language\""));
+    assert!(!sent.body.contains("prompt"));
+    assert!(!sent.body.contains("context"));
+    assert!(!sent.body.contains("drop_params"));
+    assert!(!sent.body.contains("atranscription"));
 }
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
