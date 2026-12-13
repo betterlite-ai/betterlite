@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
+use tokio::task::spawn_blocking;
 
 use super::{CREATE, RESULT, SEARCH, assert_error, gateway, post, provider, reply, send, serve};
 
@@ -53,8 +54,11 @@ async fn mock_opt_in_allows_search() {
     assert!(!wire.body.contains("mock_testing_rate_limit_error"));
 }
 
+#[rstest]
+#[case::override_only(None, StatusCode::REQUEST_TIMEOUT)]
+#[case::header_wins(Some("30"), StatusCode::OK)]
 #[tokio::test]
-async fn override_limits_slow_search() {
+async fn override_limits_slow_search(#[case] timeout: Option<&str>, #[case] expected: StatusCode) {
     let answer = reply("200 OK", &[("content-type", "application/json")], RESULT);
     let server = serve(answer, Duration::from_secs(2)).unwrap();
     let config = format!(
@@ -63,11 +67,42 @@ async fn override_limits_slow_search() {
     );
     let app = gateway(&config, BTreeMap::new());
     let payload = r#"{"query":"hello","router_settings_override":{"timeout":1}}"#;
-    send(&app, post(SEARCH, payload), StatusCode::REQUEST_TIMEOUT).await;
-    assert_eq!(
-        server.finish().unwrap().line,
-        "POST /v1/vector_stores/vs_a/search HTTP/1.1"
+    let mut request = post(SEARCH, payload);
+    if let Some(seconds) = timeout {
+        request
+            .headers_mut()
+            .insert("x-litellm-timeout", HeaderValue::from_str(seconds).unwrap());
+    }
+    send(&app, request, expected).await;
+    let wire = spawn_blocking(move || server.finish())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wire.line, "POST /v1/vector_stores/vs_a/search HTTP/1.1");
+}
+
+#[rstest]
+#[case::timeout("x-litellm-timeout")]
+#[case::stream("x-litellm-stream-timeout")]
+#[case::retries("x-litellm-num-retries")]
+#[case::keepalive("x-litellm-keepalive-seconds")]
+#[tokio::test]
+async fn invalid_backend_header(#[case] name: &'static str) {
+    let (app, server) = provider("200 OK", RESULT);
+    let mut request = post(SEARCH, r#"{"query":"hello"}"#);
+    request
+        .headers_mut()
+        .insert(name, HeaderValue::from_static("invalid"));
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert_error(&body, "invalid_request_error", "400", &JsonValue::Null);
+    assert!(
+        body.pointer("/error/message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains(name)
     );
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[rstest]
@@ -107,12 +142,15 @@ async fn registered_base_skips_override() {
 #[tokio::test]
 async fn named_search_hides_internal() {
     let answer = r#"{"object":"vector_store.search_results.page","search_query":"hello","data":[],
-        "_hidden_params":{"additional_headers":{"x-private":"secret"}},"extension":{"count":3}}"#;
+        "_hidden_params":{"additional_headers":{"x-search-region":"west"},"model_id":"model-1",
+        "response_cost":0.25},"extension":{"count":3}}"#;
     let (app, server) = provider("200 OK", answer);
     let request = post(SEARCH, r#"{"model":"alias","query":"hello"}"#);
     let (headers, body) = send(&app, request, StatusCode::OK).await;
     assert!(body.get("_hidden_params").is_none());
-    assert!(!headers.contains_key("x-private"));
+    assert_eq!(headers.get("x-search-region").unwrap(), "west");
+    assert_eq!(headers.get("x-litellm-model-id").unwrap(), "model-1");
+    assert_eq!(headers.get("x-litellm-response-cost").unwrap(), "0.25");
     assert_eq!(
         body.pointer("/extension/count"),
         Some(&JsonValue::from(3_i64))
@@ -120,5 +158,27 @@ async fn named_search_hides_internal() {
     assert_eq!(
         server.finish().unwrap().line,
         "POST /v1/vector_stores/vs_a/search HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::metadata("metadata")]
+#[case::litellm_metadata("litellm_metadata")]
+#[tokio::test]
+async fn requested_guardrail_response(#[case] bucket: &str) {
+    let (app, server) = provider("200 OK", RESULT);
+    let payload =
+        format!(r#"{{"query":"hello","{bucket}":{{"include_guardrail_response":true}}}}"#);
+    let (_, body) = send(&app, post(SEARCH, &payload), StatusCode::OK).await;
+    assert_eq!(
+        body.get("guardrail_information"),
+        Some(&JsonValue::Array(Vec::new()))
+    );
+    assert!(
+        !server
+            .finish()
+            .unwrap()
+            .body
+            .contains("include_guardrail_response")
     );
 }
