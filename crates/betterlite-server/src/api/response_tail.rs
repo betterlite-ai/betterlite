@@ -1,6 +1,7 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_db::compliance_redaction::{self, RedactionKeys};
+use betterlite_guardrails::guardrail_metadata::is_pillar_header;
 use betterlite_models::decisions::Json;
 use betterlite_models::guardrail_pricing::entries::{
     GuardrailInformation, guardrail_information_cost,
@@ -18,7 +19,7 @@ mod tests;
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const GUARDRAIL_INFORMATION: &str = "standard_logging_guardrail_information";
 const GUARDRAIL_RESPONSE: &str = "guardrail_information";
-const GUARDRAIL_FIELDS: [&str; 9] = [
+const GUARDRAIL_FIELDS: [&str; 8] = [
     "applied_guardrails",
     "guardrail_scan_ids",
     "guardrail_scan_metadata",
@@ -26,7 +27,6 @@ const GUARDRAIL_FIELDS: [&str; 9] = [
     "policy_sources",
     "semantic-similarity",
     "_pillar_response_headers_trusted",
-    "pillar_response_headers",
     "pillar_flagged",
 ];
 // LiteLLM's _RESPONSE_REDACTED_KEYS
@@ -72,6 +72,17 @@ fn header_metadata(bucket: &str, fields: &JsonMap) -> JsonMap {
         if let Some(value) = fields.get(key) {
             metadata.insert(key.to_owned(), value.clone());
         }
+    }
+    if let Some(value) = fields.get("pillar_response_headers") {
+        let projected = value.as_object().map_or(JsonValue::Null, |headers| {
+            let pillar = headers
+                .iter()
+                .filter(|(name, _)| is_pillar_header(name))
+                .map(|(name, entry)| (name.clone(), entry.clone()))
+                .collect();
+            JsonValue::Object(pillar)
+        });
+        metadata.insert("pillar_response_headers".to_owned(), projected);
     }
     if let Some(cost) = fields
         .get("routing_decision")

@@ -186,6 +186,8 @@ fn credential_request() -> PreCallOutput {
         "litellm_call_id":"search-id","query":"query-secret",
         "metadata":{"model_group":"notes","litellm-key-remaining-requests-notes":5,
         "litellm-key-remaining-tokens-notes":42,"applied_guardrails":["check"],
+        "_pillar_response_headers_trusted":true,
+        "pillar_response_headers":{"Authorization":"Bearer sk-pillar-secret","X-PiLLar-Region":"west"},
         "api_key":"sk-metadata-secret","routing_decision":{"classifier_cost":0.25,"api_key":"sk-route-secret"}},
         "litellm_metadata":{"model_info":{"id":"vs-id","api_key":"sk-model-secret"},
         "applied_policies":["policy"],"user_api_key":"sk-user-secret"}}"#,
@@ -228,4 +230,36 @@ fn header_views_omit_credentials() {
         "check"
     );
     assert_eq!(headers.get("x-litellm-applied-policies").unwrap(), "policy");
+    assert_eq!(headers.get("x-pillar-region").unwrap(), "west");
+    assert!(!headers.contains_key("authorization"));
+}
+
+#[rstest]
+#[case::absent("", Some("true"))]
+#[case::empty(r#","pillar_response_headers":{}"#, None)]
+#[case::filtered(
+    r#","pillar_response_headers":{"Authorization":"Bearer ignored"}"#,
+    None
+)]
+#[case::null(r#","pillar_response_headers":null"#, Some("true"))]
+fn pillar_flag_fallback(#[case] suffix: &str, #[case] expected: Option<&str>) {
+    let mut prepared = credential_request();
+    prepared.data = serde_json::from_str(&format!(
+        r#"{{"litellm_metadata":{{"_pillar_response_headers_trusted":true,"pillar_flagged":true{suffix}}}}}"#
+    )).unwrap();
+    let (_, fields) = logging_view(&prepared).unwrap();
+    let input = header_input(
+        KeyHeaderView::default(),
+        None,
+        &Object::new(),
+        &fields,
+        None,
+    );
+    let headers = custom_headers(&input, DetailedTiming::default());
+    assert_eq!(
+        headers
+            .get("x-pillar-flagged")
+            .map(|value| value.to_str().unwrap()),
+        expected
+    );
 }
