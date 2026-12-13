@@ -1,15 +1,61 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
 use tokio::task::spawn_blocking;
 
-use super::{CREATE, RESULT, SEARCH, assert_error, gateway, post, provider, reply, send, serve};
+use super::{
+    CREATE, ConfigLoader, RESULT, SEARCH, assert_error, context, gateway, post, provider, reply,
+    send, serve,
+};
+use crate::api::vector_search_routes::processing::backend;
 
 const MOCK_SEARCH: &str = r#"{"query":"hello","mock_testing_rate_limit_error":true}"#;
+
+#[test]
+fn backend_header_projection() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  forward_client_headers_to_llm_api: true\n  forward_openai_org_id: true\n  forward_llm_provider_auth_headers: true\nlitellm_settings:\n  add_user_information_to_llm_headers: true")
+    .unwrap();
+    let caller = context(r#"{"user_id":"user-1"}"#);
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let request = Request::post(SEARCH)
+        .header("authorization", "Bearer sk-master")
+        .header("x-api-key", "sk-provider")
+        .header("x-litellm-timeout", "30")
+        .header("x-litellm-stream-timeout", "7")
+        .header("x-litellm-num-retries", "2")
+        .header("x-litellm-keepalive-seconds", "5")
+        .header("openai-organization", "org-1")
+        .body(())
+        .unwrap();
+    let mut data = serde_json::from_str(r#"{"timeout":1}"#).unwrap();
+    backend::apply(&config, key, request.headers(), &mut data).unwrap();
+    assert_eq!(data.get("timeout").unwrap(), &JsonValue::from(30.0_f64));
+    assert_eq!(data.get("stream_timeout").unwrap().as_f64(), Some(7.0_f64));
+    assert_eq!(
+        data.get("keepalive_seconds").unwrap().as_f64(),
+        Some(5.0_f64)
+    );
+    assert_eq!(data.get("num_retries").unwrap(), &JsonValue::from(2_i64));
+    assert_eq!(
+        data.get("client_side_timeout"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(data.get("organization").unwrap(), "org-1");
+    let headers = data.get("headers").unwrap();
+    assert_eq!(headers.get("x-api-key").unwrap(), "sk-provider");
+    assert_eq!(
+        headers.get("x-litellm-user_api_key_user_id").unwrap(),
+        "user-1"
+    );
+    assert!(headers.get("authorization").is_none());
+}
 
 #[rstest]
 #[case::search(SEARCH, MOCK_SEARCH, RESULT)]

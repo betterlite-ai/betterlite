@@ -1,9 +1,11 @@
+pub(super) mod backend;
+mod reply;
+
 use std::collections::BTreeMap;
+use std::mem;
 
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
-use crate::api::fine_tuning_reply::success_headers;
-use crate::api::response_tail::finish_body;
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -11,16 +13,13 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
-use crate::messages_call::steps::mock_params_disallowed;
-use crate::messages_call::{MessagesCallError, merge_overrides};
+use crate::messages_call::merge_overrides;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
-use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
+use crate::sse_error_frames::ErrorFields;
 use crate::state::ServerState;
-use axum::Json;
-use axum::http::header::HeaderValue;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_search_execution::error::SearchError;
@@ -69,7 +68,13 @@ pub(super) async fn run(
         key,
         id: &processed.logging.litellm_call_id,
     };
-    let args = match arguments(&reply, request, stores, processed.data, caller_metadata) {
+    let args = match arguments(
+        &reply,
+        request,
+        stores,
+        &mut processed.data,
+        caller_metadata,
+    ) {
         Ok(args) => args,
         Err(response) => return *response,
     };
@@ -78,7 +83,7 @@ pub(super) async fn run(
     let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
     let id = &logging.litellm_call_id;
     match result {
-        Ok(body) => success(state, key, id, body),
+        Ok(body) => reply::success(state, key, id, &processed.data, body),
         Err(error) => sdk_failure(state, key, request, &error, id),
     }
 }
@@ -87,21 +92,11 @@ fn arguments(
     reply: &FailureReply<'_>,
     request: &Parts,
     stores: &Stores,
-    mut data: Object,
+    prepared: &mut Object,
     caller_metadata: Option<JsonValue>,
 ) -> Result<Arguments, Box<Response>> {
-    let settings = &reply.state.server.config.sections;
-    if let Err(error) = mock_params_disallowed(&data, settings.mock_testing_params.allowed) {
-        let failure = MessagesCallError::Steps(error);
-        let (message, fields) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
-        return Err(Box::new(error_response(
-            reply,
-            request,
-            &ProviderFailure::status(failure.status(), message),
-            &BTreeMap::new(),
-            fields.unwrap_or_default(),
-        )));
-    }
+    backend::admit(reply, request, prepared)?;
+    let mut data = mem::take(prepared);
     data.remove("enable_tag_filtering");
     if ["api_key", "api_base", "user_config"]
         .into_iter()
@@ -110,7 +105,11 @@ fn arguments(
         merge_overrides(&mut data);
     }
     // Processing adds proxy-only metadata that must stay out of an upstream store.
-    data.remove("metadata");
+    for bucket in ["metadata", "litellm_metadata"] {
+        if let Some(fields) = data.remove(bucket) {
+            prepared.insert(bucket.to_owned(), fields);
+        }
+    }
     if let Some(metadata) = caller_metadata {
         data.insert("metadata".to_owned(), metadata);
     }
@@ -164,25 +163,6 @@ fn sanitized_metadata(metadata: JsonValue) -> JsonValue {
     };
     fields.retain(|name, _value| !name.starts_with("user_api_key_"));
     JsonValue::Object(fields)
-}
-
-fn success(state: &Routes, key: &UserAPIKeyAuth, id: &str, body: Field) -> Response {
-    let version = state.version.as_deref();
-    let timing = state.server.config.sections.detailed_timing;
-    let Ok(mut headers) = success_headers(version.unwrap_or_default(), timing, key, &Object::new())
-    else {
-        return internal_error();
-    };
-    if let Ok(value) = HeaderValue::from_str(id) {
-        headers.insert("x-litellm-call-id", value);
-    }
-    let Ok(mut response) = serde_json::to_value(body) else {
-        return internal_error();
-    };
-    if let JsonValue::Object(fields) = &mut response {
-        finish_body(fields, &Object::new());
-    }
-    (headers, Json(response)).into_response()
 }
 
 fn sdk_failure(
