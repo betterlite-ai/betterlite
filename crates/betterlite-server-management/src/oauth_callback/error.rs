@@ -1,3 +1,5 @@
+use super::cli::CompletionError;
+use crate::cli_login_flow::error::LoginError;
 use crate::generic_sso_callback::failure::GenericSsoError;
 use crate::google_sso::GoogleSsoError;
 use crate::login_routes::error::RouteError;
@@ -15,6 +17,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub(super) enum CallbackError {
+    #[error(transparent)]
+    Flow(#[from] LoginError),
+    #[error(transparent)]
+    Cli(#[from] CompletionError),
     #[error("the SSO database is unavailable")]
     Database,
     #[error("a master key is required for dashboard login")]
@@ -35,6 +41,8 @@ impl IntoResponse for CallbackError {
     fn into_response(self) -> Response {
         let message = self.to_string();
         match self {
+            Self::Flow(error) => error.into_response(),
+            Self::Cli(_) => detail(StatusCode::INTERNAL_SERVER_ERROR, &message),
             Self::Database => detail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 CommonProxyErrors::DbNotConnectedError.as_str(),
