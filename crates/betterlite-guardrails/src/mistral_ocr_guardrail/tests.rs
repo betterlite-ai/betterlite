@@ -152,7 +152,7 @@ use uuid::Uuid;
 fn call_context() -> CallContext<'static> {
     CallContext::start(CallInputs {
         now: SystemTime::now,
-        id: Uuid::nil(),
+        id: Uuid::nil,
         deadline: None,
         privacy: false,
     })
