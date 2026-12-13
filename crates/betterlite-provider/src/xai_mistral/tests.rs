@@ -5,6 +5,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
 use http::HeaderMap;
 use rstest::rstest;
@@ -83,16 +84,20 @@ fn prepares_all_chat_families(#[case] slug: &str) {
     assert_eq!(streamed.get("stream").unwrap(), true);
 }
 
+fn embedding(model: &str, body: &'static [u8]) -> OperationRequest {
+    OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: model.to_owned(),
+        request: EmbeddingRequest::parse(body).unwrap(),
+    }))
+}
+
 #[test]
 fn embedding_uses_openai_transport() {
     let deployment = listed("mistral/vector");
-    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
-        model: deployment.model.clone(),
-        request: EmbeddingRequest::parse(
-            br#"{"model":"alias","input":"a","dimensions":2,"encoding_format":"float","user":"u"}"#,
-        )
-        .unwrap(),
-    }));
+    let operation = embedding(
+        "alias",
+        br#"{"model":"alias","input":"a","encoding_format":"float"}"#,
+    );
     let prepared = XaiMistral
         .prepare(&operation, &deployment, &catalog())
         .unwrap();
@@ -105,9 +110,38 @@ fn embedding_uses_openai_transport() {
     assert_eq!(body.get("encoding_format").unwrap(), "float");
     assert_eq!(plan.http.url.path(), "/v1/embeddings");
     assert!(matches!(
-        XaiMistral.prepare(&operation, &listed("xai/m"), &catalog()),
+        XaiMistral.prepare(
+            &embedding("alias", br#"{"model":"alias","input":"a"}"#),
+            &listed("xai/m"),
+            &catalog()
+        ),
         Err(OperationError::UnavailableAdapter { .. })
     ));
+}
+
+#[rstest]
+#[case::dimensions(r#"{"model":"alias","input":"a","dimensions":2}"#, "dimensions")]
+#[case::user(r#"{"model":"alias","input":"a","user":"u"}"#, "user")]
+fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static [u8], #[case] name: &str) {
+    let deployment = listed("mistral/vector");
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = XaiMistral.prepare(&embedding("alias", wire), &deployment, &catalog())
+    else {
+        panic!("expected an unsupported parameter")
+    };
+    assert_eq!(names, [name.to_owned()]);
+    let mut dropped = listed("mistral/vector");
+    dropped.global_drop_params = true;
+    let prepared = XaiMistral
+        .prepare(&embedding("alias", wire), &dropped, &catalog())
+        .unwrap();
+    let PreparedRequest::Embedding(plan) = prepared else {
+        panic!("expected embedding")
+    };
+    let body: Object = serde_json::from_slice(&plan.http.body).unwrap();
+    assert!(!body.contains_key("dimensions"));
+    assert!(!body.contains_key("user"));
 }
 
 #[rstest]
@@ -280,7 +314,10 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             content_type: "audio/mpeg".to_owned(),
             file_content: b"clip bytes".to_vec(),
         };
-        let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        let data = serde_json::from_str(
+            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9"}"#,
+        )
+        .unwrap();
         let TranscriptionAnswer::Reply(answer) = provider.transcribe(&data, &upload).await.unwrap()
         else {
             panic!("expected a transcription")
@@ -292,7 +329,117 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     assert!(sent.line.starts_with(&format!("POST {path} ")));
     if !speech {
         assert!(sent.body.contains("clip bytes"));
+        assert!(sent.body.contains("name=\"language\""));
+        assert!(sent.body.contains("name=\"model\""));
+        assert!(!sent.body.contains("actor-7"));
+        assert!(!sent.body.contains("call-9"));
     }
+}
+
+fn transcription_deployment(model: &str, drop_params: bool) -> (Config, ChatDeployment) {
+    let yaml = format!(
+        "litellm_settings:\n  drop_params: {drop_params}\nmodel_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'https://example.test/v1', api_key: audio-key}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let deployment = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    (config, deployment)
+}
+
+#[rstest]
+#[case::xai("xai/grok-stt", "grok-stt")]
+#[case::mistral("mistral/voxtral", "voxtral")]
+#[tokio::test]
+async fn transcription_refuses_a_parameter_the_provider_lacks(
+    #[case] listed_model: &str,
+    #[case] model: &str,
+) {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let (config, deployment) = transcription_deployment(listed_model, false);
+    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let upload = ProcessedAudioFile {
+        filename: "clip.mp3".to_owned(),
+        content_type: "audio/mpeg".to_owned(),
+        file_content: b"clip bytes".to_vec(),
+    };
+    let data = serde_json::from_str(r#"{"prompt":"context"}"#).unwrap();
+    let Err(error) = provider.transcribe(&data, &upload).await else {
+        panic!("expected a rejection")
+    };
+    let AudioError::UnsupportedParams {
+        model: named,
+        names,
+    } = &error
+    else {
+        panic!("wrong failure: {error}")
+    };
+    assert_eq!(named, model);
+    assert_eq!(names, &["prompt".to_owned()]);
+    assert_eq!(provider.failure(&error).code, "400");
+}
+
+#[rstest]
+#[case::global(true, false)]
+#[case::additional(false, true)]
+#[tokio::test]
+async fn transcription_drops_an_unsupported_parameter(
+    #[case] global_drop: bool,
+    #[case] additional_drop: bool,
+) {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"text":"hello","language":"en"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let yaml = format!(
+        "model_list:\n  - model_name: voice\n    litellm_params: {{model: xai/grok-stt, api_base: 'http://{}/v1', api_key: audio-key}}",
+        server.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let mut deployment = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    deployment.global_drop_params = global_drop;
+    if additional_drop {
+        deployment
+            .drop_policy
+            .additional_drop_params
+            .push(String::from("prompt"));
+    }
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let upload = ProcessedAudioFile {
+        filename: "clip.mp3".to_owned(),
+        content_type: "audio/mpeg".to_owned(),
+        file_content: b"clip bytes".to_vec(),
+    };
+    let data = serde_json::from_str(r#"{"prompt":"context","language":"en"}"#).unwrap();
+    provider.transcribe(&data, &upload).await.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.body.contains("name=\"language\""));
+    assert!(!sent.body.contains("prompt"));
+    assert!(!sent.body.contains("context"));
 }
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -412,12 +559,15 @@ fn rejects_an_invalid_dispatched_name() {
         XaiMistral.prepare(&operation, &target, &catalog()),
         Err(OperationError::UnavailableAdapter { .. })
     ));
+    // a deployment with no key still prepares; the upstream decides what a keyless call means
     target.model = "mistral/m".to_owned();
     target.api_key = None;
-    assert!(matches!(
-        XaiMistral.prepare(&operation, &target, &catalog()),
-        Err(OperationError::MissingApiKey)
-    ));
+    let PreparedRequest::XaiMistral(plan) =
+        XaiMistral.prepare(&operation, &target, &catalog()).unwrap()
+    else {
+        panic!("wrong provider")
+    };
+    assert!(!plan.chat.http.headers.contains_key("authorization"));
 }
 
 #[rstest]
@@ -477,7 +627,15 @@ fn xai_model_discovery() {
         panic!("missing models")
     };
     assert_eq!(plan.chat.http.method, Method::GET);
-    assert_eq!(plan.chat.http.url.path(), "/v1/models");
+    // LiteLLM appends /v1/models to the configured base verbatim
+    assert_eq!(plan.chat.http.url.path(), "/v1/v1/models");
+    let mut defaults = listed("xai/grok");
+    defaults.api_base.clear();
+    let PreparedRequest::XaiMistral(plan) = XaiMistral.prepare(&op, &defaults, &catalog()).unwrap()
+    else {
+        panic!("missing models")
+    };
+    assert_eq!(plan.chat.http.url.as_str(), "https://api.x.ai/v1/models");
     let raw = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
@@ -585,6 +743,7 @@ async fn native_chat_streams_repair_provider_chunks(
     )
     .unwrap();
     let mut deployment = listed(model);
+    deployment.api_base = format!("http://{}/v1", server.address);
     deployment.endpoint =
         Url::parse(&format!("http://{}/v1/chat/completions", server.address)).unwrap();
     let op = OperationRequest::Stream(Box::new(ChatOperation {
@@ -626,10 +785,14 @@ fn missing_credential_does_not_enable_oauth(#[case] slug: &str) {
         )
         .unwrap(),
     };
-    assert!(matches!(
-        XaiMistral.prepare(&OperationRequest::Chat(Box::new(chat)), &target, &catalog()),
-        Err(OperationError::MissingApiKey)
-    ));
+    let prepared = XaiMistral
+        .prepare(&OperationRequest::Chat(Box::new(chat)), &target, &catalog())
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    assert!(!plan.oauth);
+    assert!(!plan.chat.http.headers.contains_key("authorization"));
 }
 
 #[test]
@@ -660,4 +823,104 @@ fn invalid_response_records_original_exception() {
         details.get("original_response"),
         Some(&convert(error.to_string()).unwrap())
     );
+}
+
+#[test]
+fn supplied_headers_merge_with_extra_headers_winning() {
+    let deployment = listed("xai/grok");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"headers":{"x-one":"base","x-two":"keep"},"extra_headers":{"x-one":"extra"}}"#,
+        )
+        .unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    assert_eq!(plan.chat.http.headers.get("x-one").unwrap(), "extra");
+    assert_eq!(plan.chat.http.headers.get("x-two").unwrap(), "keep");
+    assert_eq!(
+        plan.chat.http.headers.get("authorization").unwrap(),
+        "Bearer secret"
+    );
+}
+
+fn xai_usage_reply(prepared: &PreparedRequest, usage: &str) -> ChatResponse {
+    let raw = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: format!(
+            r#"{{"id":"id","model":"grok","object":"chat.completion","created":42,"choices":[{{"index":0,"message":{{"role":"assistant","content":"hello"}},"finish_reason":"stop"}}],"usage":{usage}}}"#
+        )
+        .into_bytes(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = XaiMistral
+        .decode(prepared, Upstream::Buffered(raw))
+        .unwrap()
+    else {
+        panic!("not a chat completion")
+    };
+    *reply
+}
+
+#[test]
+fn xai_usage_keeps_the_reported_cost_fields() {
+    let deployment = listed("xai/grok");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#,
+        )
+        .unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let restated = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5,"cost_in_usd_ticks":100000,"server_side_tool_usage_details":{"web_search_calls":2}}"#,
+    );
+    // the ticks restate cost, so the provider's own cost number never reaches the client
+    assert_eq!(
+        restated.usage.passthrough.get("cost").unwrap().to_string(),
+        "0.00001"
+    );
+    assert_eq!(
+        restated
+            .usage
+            .passthrough
+            .get("cost_in_usd_ticks")
+            .unwrap()
+            .to_string(),
+        "100000"
+    );
+    assert_eq!(
+        restated
+            .usage
+            .passthrough
+            .get("server_side_tool_usage_details")
+            .unwrap()
+            .to_string(),
+        r#"{"web_search_calls":2}"#
+    );
+    let reported = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5}"#,
+    );
+    assert_eq!(
+        reported.usage.passthrough.get("cost").unwrap().to_string(),
+        "0.5"
+    );
+    assert!(!reported.usage.passthrough.contains_key("cost_in_usd_ticks"));
+    let bare = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}"#,
+    );
+    assert!(!bare.usage.passthrough.contains_key("cost"));
 }

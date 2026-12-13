@@ -49,12 +49,60 @@ pub enum AudioError {
     Xai(#[from] XaiSttError),
     #[error(transparent)]
     Operation(#[from] OperationError),
+    #[error("the {model} transcription endpoint does not support the parameters {names:?}")]
+    UnsupportedParams { model: String, names: Vec<String> },
     #[error(transparent)]
     Headers(#[from] http::Error),
     #[error(transparent)]
     Url(#[from] url::ParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+// get_optional_params_transcription validates exactly these names against the provider's list
+const TRANSCRIPTION_PARAMS: [&str; 5] = [
+    "language",
+    "prompt",
+    "response_format",
+    "temperature",
+    "timestamp_granularities",
+];
+// the proxy's own call fields never reach a provider form
+const INTERNAL_CALL_FIELDS: [&str; 3] = ["litellm_call_id", "model", "user"];
+
+// an unsupported non-default name is dropped under drop_params or refused the way UnsupportedParamsError is
+fn apply_transcription_policy(
+    options: &mut Object,
+    model: &str,
+    supported: &[&str],
+    deployment: &ChatDeployment,
+) -> Result<(), AudioError> {
+    let drop_params =
+        deployment.global_drop_params || deployment.drop_policy.drop_params == Some(true);
+    let mut unsupported = Vec::new();
+    for name in TRANSCRIPTION_PARAMS {
+        if supported.contains(&name) || options.get(name).is_none_or(|value| value.is_null()) {
+            continue;
+        }
+        if drop_params
+            || deployment
+                .drop_policy
+                .additional_drop_params
+                .iter()
+                .any(|dropped| dropped.as_str() == name)
+        {
+            options.remove(name);
+            continue;
+        }
+        unsupported.push(name.to_owned());
+    }
+    if unsupported.is_empty() {
+        return Ok(());
+    }
+    Err(AudioError::UnsupportedParams {
+        model: model.to_owned(),
+        names: unsupported,
+    })
 }
 
 impl<'call> Audio<'call> {
@@ -81,6 +129,7 @@ impl<'call> Audio<'call> {
             AudioError::Mistral(source) => Some(source.status()),
             AudioError::Xai(source) => source.status_code(),
             AudioError::Operation(OperationError::Provider { response }) => Some(response.status),
+            AudioError::UnsupportedParams { .. } => Some(400),
             AudioError::Operation(_)
             | AudioError::Headers(_)
             | AudioError::Url(_)
@@ -180,8 +229,10 @@ impl<'call> Audio<'call> {
             self.deployment.api_key.as_ref(),
             settings,
         )?;
+        // a form can only carry extra_body as text, which LiteLLM ignores because it is not a mapping
         let extra = options
             .remove("extra_body")
+            .and_then(|value| value.as_object().cloned())
             .map(serde_json::from_value)
             .transpose()?
             .unwrap_or_default();
@@ -233,12 +284,26 @@ impl<'call> Audio<'call> {
         file: &ProcessedAudioFile,
     ) -> Result<TranscriptionAnswer, AudioError> {
         let mut options: Object = convert(data)?;
-        options.remove("user");
+        for name in INTERNAL_CALL_FIELDS {
+            options.remove(name);
+        }
         let (answer, response) =
             if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
+                apply_transcription_policy(
+                    &mut options,
+                    model,
+                    xai_stt::SUPPORTED_OPENAI_PARAMS,
+                    self.deployment,
+                )?;
                 self.grok(model, options, file).await?
             } else {
                 let model = self.deployment.litellm_model.trim_start_matches("mistral/");
+                apply_transcription_policy(
+                    &mut options,
+                    model,
+                    &transcription::OPENAI_PARAMS,
+                    self.deployment,
+                )?;
                 self.voxtral(model, &options, file).await?
             };
         let provider_headers = set_provider_response_headers(

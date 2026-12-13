@@ -22,6 +22,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
@@ -34,9 +35,12 @@ use betterlite_openai::xai_login::{
     service::{RandomUuids, XaiLogin},
 };
 use betterlite_openai::xai_tokens::XaiOauth;
+use betterlite_openai::xai_usage::XaiUsage;
 use betterlite_prompts::arguments::json::{Json, Object as Body};
 use http::Method;
 use serde::Serialize;
+use serde_json::Number;
+use std::str::FromStr as _;
 use std::sync::Arc;
 use url::Url;
 
@@ -220,10 +224,13 @@ impl Adapter for XaiMistral {
             return Ok(OperationResult::XaiMistral(XaiMistralResult::Models(names)));
         }
         let reply = if plan.xai {
-            response::transform_response(&response::ReplyInput { body: &answer.body })
-                .map_err(|error| failed(error.to_string()))
-                .inspect_err(|error| plan.post_failure(error))?
-                .response
+            let answered =
+                response::transform_response(&response::ReplyInput { body: &answer.body })
+                    .map_err(|error| failed(error.to_string()))
+                    .inspect_err(|error| plan.post_failure(error))?;
+            let mut response = answered.response;
+            carry_xai_usage(&mut response.usage, &answered.usage)?;
+            response
         } else {
             convert(
                 reply::decode_mistral_chat(&answer.body)
@@ -236,6 +243,29 @@ impl Adapter for XaiMistral {
             result,
         ))))
     }
+}
+
+// LiteLLM's Usage keeps the xAI cost fields and the tool details as extra keys on the client usage block
+fn carry_xai_usage(usage: &mut ChatUsage, reconciled: &XaiUsage) -> Result<(), OperationError> {
+    if let Some(cost) = reconciled.cost {
+        let number = Number::from_str(&cost.normalize().to_string())
+            .map_err(|source| OperationError::Encode { source })?;
+        usage
+            .passthrough
+            .insert(String::from("cost"), convert(JsonValue::Number(number))?);
+    }
+    if let Some(ticks) = &reconciled.cost_in_usd_ticks {
+        usage
+            .passthrough
+            .insert(String::from("cost_in_usd_ticks"), ticks.clone());
+    }
+    if let Some(details) = &reconciled.server_side_tool_usage_details {
+        usage.passthrough.insert(
+            String::from("server_side_tool_usage_details"),
+            serde_json::to_value(details).map_err(|source| OperationError::Encode { source })?,
+        );
+    }
+    Ok(())
 }
 
 fn prepare_chat(
