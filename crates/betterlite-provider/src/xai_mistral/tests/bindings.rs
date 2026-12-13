@@ -720,3 +720,29 @@ async fn url_userinfo_oauth_sends_the_login_bearer() {
     assert!(sent.head.contains("Bearer stored"));
     assert!(!sent.head.contains("Basic "));
 }
+
+// the xAI login signs only xAI calls, never a Mistral one that asks for it
+#[test]
+fn mistral_never_takes_the_xai_login() {
+    let mut deployment = listed("mistral/up");
+    deployment.api_key = None;
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    assert_ne!(plan.auth, XaiMistralAuth::OAuth);
+}
