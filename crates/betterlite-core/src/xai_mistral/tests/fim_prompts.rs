@@ -5,6 +5,7 @@ use crate::xai_mistral::fim as codestral_fim;
 use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_prompts::arguments::json::Object;
+use rstest::rstest;
 use std::time::Duration;
 
 use super::{fim_prompts, fim_server, proxied_client};
@@ -72,4 +73,44 @@ async fn fim_refuses_an_incomplete_custom_prompt_template() {
         "{}",
         error.message
     );
+}
+
+#[rstest]
+#[case::missing_initial(
+    r#"{"prompt":"before","final_prompt_value":"","roles":{}}"#,
+    "needs initial_prompt_value"
+)]
+#[case::missing_roles(
+    r#"{"prompt":"before","initial_prompt_value":"","final_prompt_value":""}"#,
+    "needs roles"
+)]
+#[case::initial_not_text(r#"{"prompt":"before","initial_prompt_value":7}"#, "not a string")]
+#[case::final_not_text(
+    r#"{"prompt":"before","initial_prompt_value":"","final_prompt_value":7}"#,
+    "not a string"
+)]
+#[case::roles_not_a_map(
+    r#"{"prompt":"before","initial_prompt_value":"","final_prompt_value":"","roles":7}"#,
+    "not a role map"
+)]
+#[tokio::test]
+async fn fim_refuses_a_malformed_custom_prompt_template(#[case] body: &str, #[case] message: &str) {
+    let input = CompletionRequest::parse(body.as_bytes()).unwrap();
+    let call = TextCompletionCallInput {
+        deployment: deployment("id", Duration::from_secs(8)),
+        request: &input,
+    };
+    let Err(error) = codestral_fim(
+        &call,
+        "codestral-latest",
+        proxied_client(),
+        &fim_prompts(),
+        &Settings::default(),
+    )
+    .await
+    else {
+        panic!("expected a rejection")
+    };
+    assert_eq!(error.status, 400);
+    assert!(error.message.contains(message), "{}", error.message);
 }
