@@ -29,7 +29,7 @@ pub(super) fn mapped_failure(inner: &Prepared, reply: UpstreamResponse) -> Upstr
         error_type = WireField::Text(openai_error_type_for(metadata.status_code).to_owned());
     }
     let error = ErrorObject {
-        message: format!("Bedrock service failure ({reply.status})"),
+        message: format!("Bedrock service failure ({})", reply.status),
         error_type,
         param: WireField::Null,
         code: WireField::Text(metadata.status_code.to_string()),
