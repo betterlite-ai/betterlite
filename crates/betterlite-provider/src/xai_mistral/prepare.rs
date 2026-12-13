@@ -28,7 +28,7 @@ pub(super) fn prepare_chat(
             .request
             .passthrough
             .get("use_xai_oauth")
-            .and_then(|value| value.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
     let failure = if xai && search.is_none() {
         Some(Arc::new(failure::Failure::new(chat, model)?))
@@ -50,7 +50,11 @@ pub(super) fn prepare_chat(
         chat: Box::new(prepared),
         xai,
         stream,
-        oauth,
+        auth: if oauth {
+            super::XaiMistralAuth::OAuth
+        } else {
+            super::XaiMistralAuth::ApiKey
+        },
         search,
         failure,
     }))

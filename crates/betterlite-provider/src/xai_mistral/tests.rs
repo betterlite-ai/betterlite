@@ -638,11 +638,15 @@ fn xai_model_discovery() {
     assert_eq!(plan.chat.http.url.path(), "/v1/v1/models");
     let mut defaults = listed("xai/grok");
     defaults.api_base.clear();
-    let PreparedRequest::XaiMistral(plan) = XaiMistral.prepare(&op, &defaults, &catalog()).unwrap()
+    let PreparedRequest::XaiMistral(default_plan) =
+        XaiMistral.prepare(&op, &defaults, &catalog()).unwrap()
     else {
         panic!("missing models")
     };
-    assert_eq!(plan.chat.http.url.as_str(), "https://api.x.ai/v1/models");
+    assert_eq!(
+        default_plan.chat.http.url.as_str(),
+        "https://api.x.ai/v1/models"
+    );
     let raw = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
@@ -798,7 +802,7 @@ fn missing_credential_does_not_enable_oauth(#[case] slug: &str) {
     let PreparedRequest::XaiMistral(plan) = prepared else {
         panic!("wrong provider")
     };
-    assert!(!plan.oauth);
+    assert_eq!(plan.auth, XaiMistralAuth::ApiKey);
     assert!(!plan.chat.http.headers.contains_key("authorization"));
 }
 
@@ -894,36 +898,20 @@ fn xai_usage_keeps_the_reported_cost_fields() {
         r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5,"cost_in_usd_ticks":100000,"server_side_tool_usage_details":{"web_search_calls":2}}"#,
     );
     // the ticks restate cost, so the provider's own cost number never reaches the client
+    assert_eq!(restated.usage.passthrough["cost"].to_string(), "0.00001");
     assert_eq!(
-        restated.usage.passthrough.get("cost").unwrap().to_string(),
-        "0.00001"
-    );
-    assert_eq!(
-        restated
-            .usage
-            .passthrough
-            .get("cost_in_usd_ticks")
-            .unwrap()
-            .to_string(),
+        restated.usage.passthrough["cost_in_usd_ticks"].to_string(),
         "100000"
     );
     assert_eq!(
-        restated
-            .usage
-            .passthrough
-            .get("server_side_tool_usage_details")
-            .unwrap()
-            .to_string(),
+        restated.usage.passthrough["server_side_tool_usage_details"].to_string(),
         r#"{"web_search_calls":2}"#
     );
     let reported = xai_usage_reply(
         &prepared,
         r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5}"#,
     );
-    assert_eq!(
-        reported.usage.passthrough.get("cost").unwrap().to_string(),
-        "0.5"
-    );
+    assert_eq!(reported.usage.passthrough["cost"].to_string(), "0.5");
     assert!(!reported.usage.passthrough.contains_key("cost_in_usd_ticks"));
     let bare = xai_usage_reply(
         &prepared,

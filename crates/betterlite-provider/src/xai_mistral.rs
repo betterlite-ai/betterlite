@@ -47,6 +47,11 @@ use std::sync::Arc;
 pub struct XaiMistral;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistralRequest;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XaiMistralAuth {
+    ApiKey,
+    OAuth,
+}
 pub enum XaiMistralResult {
     Models(Vec<String>),
 }
@@ -56,7 +61,7 @@ pub struct XaiMistralPrepared {
     xai: bool,
     stream: bool,
     // the call selected xAI OAuth credentials instead of an API key
-    oauth: bool,
+    auth: XaiMistralAuth,
     search: Option<String>,
     failure: Option<Arc<failure::Failure>>,
 }
