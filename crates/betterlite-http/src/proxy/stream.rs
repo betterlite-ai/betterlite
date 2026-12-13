@@ -61,7 +61,7 @@ impl StreamResponse {
         S: TryStream<Ok = Vec<u8>, Error = std::io::Error> + Send + 'static,
     {
         Self {
-            response: reqwest::Response::from(head.map(reqwest::Body::wrap_stream(stream))),
+            response: reqwest::Response::from(head.map(|()| reqwest::Body::wrap_stream(stream))),
             lease,
         }
     }
