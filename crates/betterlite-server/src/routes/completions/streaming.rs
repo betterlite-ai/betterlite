@@ -102,21 +102,16 @@ pub(crate) async fn provider_stream(
     {
         strip_stream_usage(&mut prepared)?;
     }
-    let client = executor
-        .client
-        .deployments
-        .get(&deployment.model_id)
-        .unwrap_or(&executor.client);
+    #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
+    let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
     let answer = provider
         .execute(client, &prepared, &inputs)
         .await
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
     let decoded = provider.decode(&prepared, answer).map_err(chat_error)?;
-    Ok((
-        committed(decoded, deployment, &upstream_headers).await?,
-        upstream_headers,
-    ))
+    let result = committed(decoded, deployment, &upstream_headers).await?;
+    Ok((result, upstream_headers))
 }
 
 // the chat route's auto-injected usage options have no place in a bridged completion's provider body
