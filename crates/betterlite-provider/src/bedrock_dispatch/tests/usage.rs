@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::super::frames::projection::{UsageMode, frame};
+use betterlite_models::decisions::Json;
 
 // A Bedrock chat summary reports null token details the typed reader cannot carry; the relayed usage omits them.
 #[test]
@@ -43,6 +44,56 @@ fn reported_completion_details_are_kept() {
     let details = r#""completion_tokens_details":{"reasoning_tokens":5,"text_tokens":2}"#;
     assert!(text.contains(details), "{text}");
     assert!(!text.contains(r#""reasoning_tokens":0"#), "{text}");
+}
+
+// The Converse usage serializer reports every modality counter as null; the projected summary omits them as LiteLLM does.
+#[test]
+fn null_detail_counters_leave_the_summary() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"prompt_tokens_details":{"audio_tokens":null,"cache_write_tokens":0,"cached_tokens":0,"text_tokens":3,"image_tokens":null,"video_tokens":null,"cache_creation_tokens":0,"cache_creation_token_details":null},"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":null,"rejected_prediction_tokens":null,"text_tokens":7,"image_tokens":null,"video_tokens":null}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let Json::Object(fields) = chunk else {
+        panic!("chunk object");
+    };
+    let usage = fields.get("usage").expect("usage");
+    let projected = serde_json::to_string(usage).expect("usage json");
+    let actual: Json = serde_json::from_str(&projected).expect("usage");
+    let expected: Json = serde_json::from_str(
+        r#"{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":3,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"text_tokens":7}}"#,
+    )
+    .expect("expected usage");
+    assert_eq!(actual, expected);
+    for absent in [
+        "audio_tokens",
+        "image_tokens",
+        "video_tokens",
+        "accepted_prediction_tokens",
+        "rejected_prediction_tokens",
+        "cache_creation_token_details",
+    ] {
+        assert!(!projected.contains(absent), "{absent}: {projected}");
+    }
+}
+
+// Usage normalization resolves missing totals to zero, so the projected summary always carries all three counters.
+#[test]
+fn missing_totals_project_to_zero() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let Json::Object(fields) = chunk else {
+        panic!("chunk object");
+    };
+    let usage = fields.get("usage").expect("usage");
+    let projected = serde_json::to_string(usage).expect("usage json");
+    let actual: Json = serde_json::from_str(&projected).expect("usage");
+    let expected: Json = serde_json::from_str(
+        r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":0}}"#,
+    )
+    .expect("expected usage");
+    assert_eq!(actual, expected);
 }
 
 // The usage object leaves a Bedrock frame unless the client's stream_options asked for it.

@@ -1,4 +1,5 @@
 use super::failure::Failure;
+use super::usage::UsageRecord;
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -18,7 +19,7 @@ use betterlite_streaming::stream_chunk_shaping::{
     records::{ChunkResponseObject, StreamChunk},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -197,66 +198,4 @@ pub fn frame(
         reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))
-}
-
-// The usage fields LiteLLM models; the rest of a Bedrock usage object rides along untouched.
-#[derive(Deserialize, Serialize)]
-struct UsageRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    prompt_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    completion_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    total_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    prompt_tokens_details: Option<PromptTokensDetails>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    completion_tokens_details: Option<CompletionTokensDetails>,
-    #[serde(flatten)]
-    extra: JsonObject,
-}
-
-#[derive(Deserialize, Serialize)]
-struct PromptTokensDetails {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cached_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cache_creation_token_details: Option<CacheCreationDetails>,
-    #[serde(flatten)]
-    extra: JsonObject,
-}
-
-#[derive(Deserialize, Serialize)]
-struct CacheCreationDetails {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ephemeral_5m_input_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ephemeral_1h_input_tokens: Option<i64>,
-    #[serde(flatten)]
-    extra: JsonObject,
-}
-
-#[derive(Deserialize, Serialize)]
-struct CompletionTokensDetails {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reasoning_tokens: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    text_tokens: Option<i64>,
-    #[serde(flatten)]
-    extra: JsonObject,
-}
-
-impl UsageRecord {
-    // The typed chunk reader adds the two completion counters a Bedrock usage object can leave out.
-    fn fill_completion_details(&mut self) {
-        if self.completion_tokens_details.is_none()
-            && let Some(tokens) = self.completion_tokens
-        {
-            self.completion_tokens_details = Some(CompletionTokensDetails {
-                reasoning_tokens: Some(0),
-                text_tokens: Some(tokens),
-                extra: JsonObject::new(),
-            });
-        }
-    }
 }

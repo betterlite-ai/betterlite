@@ -34,6 +34,7 @@ use std::sync::{Arc, PoisonError};
 mod agent;
 mod failure;
 pub mod projection;
+mod usage;
 use failure::{Failure, InputError, disconnect, relay};
 use projection::{Frame, apply_identity, visible};
 
