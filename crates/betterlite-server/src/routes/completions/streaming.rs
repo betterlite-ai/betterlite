@@ -247,10 +247,10 @@ pub(super) async fn streamed(
         &call.deployment,
         call.request.model.clone().unwrap_or_default(),
         include_usage(call.request),
-        Arc::clone(&calls.state.executor),
     )
     .map_err(|error| chat_call_failure(error, calls))?;
-    Ok(frames_answer(chunks, headers, started.elapsed(), None))
+    let executor = Arc::clone(&calls.state.executor);
+    Ok(frames_answer(chunks, headers, started.elapsed(), executor))
 }
 
 async fn recovered_stream(

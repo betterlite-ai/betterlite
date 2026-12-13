@@ -193,7 +193,7 @@ fn answered_stream(
         usage: chunk_usage,
     };
     let shared = Arc::clone(&calls.state.executor);
-    Ok(frames_answer(chunks, headers, took, Some(shared)))
+    Ok(frames_answer(chunks, headers, took, shared))
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.
