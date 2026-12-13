@@ -27,6 +27,7 @@ scope:
   - "crates/betterlite-server/src/app/inference.rs"
   - crates/betterlite-server/src/api/vector_search_routes.rs
   - crates/betterlite-server/src/api/vector_search_routes/**
+  - crates/betterlite-server/src/messages_call.rs
   - crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*
   - tools/oracle/cases/api/vector-search-routes/**
   - tools/oracle/helpers/b1067.py
