@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 mod redis;
-use super::cache::{Local, Store, Stores, cached_json};
+use super::cache::{DeleteError, Local, Store, Stores, cached_json};
 use super::start::rate_key;
 use super::{Error, Flow, Login, cli_state, decode_cli_complete_form, decode_cli_flow, routes};
 use crate::cli_login_pages::SUCCESS_PAGE;
@@ -64,6 +64,11 @@ struct Fake {
 
 #[async_trait]
 impl Store for Fake {
+    async fn delete(&self, key: &str) -> Result<(), DeleteError> {
+        assert_eq!(key, format!("cli_sso_session:flow:{ID}"));
+        *self.value.lock().unwrap() = None;
+        Ok(())
+    }
     async fn read(&self, key: &str) -> Result<Option<String>, Error> {
         assert_eq!(key, format!("cli_sso_session:flow:{ID}"));
         if self.open {

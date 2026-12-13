@@ -8,8 +8,9 @@ use self::settings::Generation;
 use self::storage::Mappings;
 use crate::admin_setup::ProxyAvailability;
 use crate::cli_login_flow::{self, Login, cache::Local};
+use crate::cli_poll_grants;
 use crate::microsoft_group_sync::teams::SsoTeamService;
-use crate::oauth_callback;
+use crate::oauth_callback::{self, cli::Completion};
 use crate::saml_entrypoints::{
     error::internal_error, routes::routes as saml_routes, state::SamlEntrypointsState,
 };
@@ -32,6 +33,7 @@ use betterlite_auth::saml_provider::provider::SamlProvider;
 use betterlite_auth::saml_provider::verify::UnavailableSamlVerifier;
 use betterlite_auth::trusted_network::cidr::CidrRanges;
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_config::cli_attribution::cli_claim_map;
 use betterlite_config::generic_sso_callback::load_callback_settings;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::microsoft_login::load_microsoft_settings;
@@ -70,6 +72,7 @@ pub struct Ports<Redis, User, Effects, Enroller> {
 
 struct Exchange {
     cli: Login,
+    clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     login: SsoLoginEntryState,
     saml: SamlEntrypointsState,
     callback: Router,
@@ -89,6 +92,12 @@ pub fn routes(services: &Services) -> Result<Router, ConfigError> {
 pub fn public_routes(services: &Services) -> Result<Router, ConfigError> {
     live(services, |exchange| {
         sso_login_entry::routes(exchange.login, exchange.cli.clone())
+            .merge(cli_poll_grants::routes(
+                exchange.cli.stores.clone(),
+                &exchange.status.config,
+                exchange.cli.entropy.clone(),
+                exchange.clock,
+            ))
             .merge(cli_login_flow::routes(exchange.cli))
             .merge(saml_routes(exchange.saml))
             .merge(exchange.callback)
@@ -145,11 +154,16 @@ where
         let saml = self.saml(view.login.saml.clone());
         let login = self.entry(&config, view.login, &saml);
         let providers = Arc::new(self.backend(&config, login, &environment.values, generation));
-        let callback = self.callback(&providers, &config, (view.policy, view.sync), generation);
+        let cli = Login::load(&providers.login, &config, &generation.general, local)?;
+        let completion = Completion {
+            login: cli.clone(),
+            claim_map: cli_claim_map(&environment),
+        };
+        let policies = (view.policy, view.sync, completion);
         environment
             .values
             .retain(|name, _| name == "DISABLE_ADMIN_UI");
-        let login_state = providers.login.clone();
+        let login_state = &providers.login;
         let entrypoints = SamlEntrypointsState {
             provider: saml,
             custom_urls: login_state.custom_urls.clone(),
@@ -157,7 +171,10 @@ where
             environment: environment.values,
         };
         Ok(Exchange {
-            cli: Login::load(&login_state, &config, &generation.general, local)?,
+            callback: self.callback(&providers, &config, policies, generation),
+            clock: Arc::clone(&self.clock),
+            cli,
+            login: login_state.clone(),
             status: sso_status_debug::State {
                 config,
                 diagnostic: Arc::new(Capture {
@@ -167,9 +184,7 @@ where
                 flow: providers,
                 row_count: Arc::clone(&self.row_count),
             },
-            login: login_state,
             saml: entrypoints,
-            callback,
         })
     }
 
@@ -177,10 +192,10 @@ where
         &self,
         providers: &Arc<Providers<Redis, User>>,
         config: &Arc<Config>,
-        policies: (Policy, Settings),
+        policies: (Policy, Settings, Completion),
         generation: &Generation,
     ) -> Router {
-        let (policy, sync) = policies;
+        let (policy, sync, cli) = policies;
         let callback = self.database.as_ref().map(|db| {
             let dashboard = Session {
                 db: Arc::clone(db),
@@ -194,6 +209,7 @@ where
                 config: Arc::clone(config),
                 providers: Arc::clone(providers),
                 dashboard,
+                cli,
             })
         });
         oauth_callback::routes(move || callback.clone())

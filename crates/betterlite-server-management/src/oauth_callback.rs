@@ -1,3 +1,4 @@
+pub mod cli;
 mod error;
 mod exchange;
 mod tests;
@@ -51,6 +52,7 @@ pub struct Services<Rows, Redis, User, Sessions> {
     pub config: Arc<Config>,
     pub providers: Arc<Backend<Rows, Redis, User>>,
     pub dashboard: Sessions,
+    pub cli: cli::Completion,
 }
 
 // The host supplies one snapshot per exchange, or None when there is no database.
@@ -114,18 +116,11 @@ where
         let context = Context::read(&request, login, provider);
         let verified =
             exchange::verify(&services.providers, provider, &context, handler.as_ref()).await?;
-        if query
+        let cli = query
             .state
-            .is_some_and(|state| state.starts_with("litellm-session-token:"))
-        {
-            // B1614 installs the CLI session flow here after verification, before any dashboard writes.
-            tracing::info!("CLI SSO callback detected");
-            return Ok(detail(
-                StatusCode::NOT_IMPLEMENTED,
-                "the CLI SSO login is not installed",
-            ));
-        }
-        services.issue(&context, &verified, provider).await
+            .as_deref()
+            .and_then(|state| state.strip_prefix("litellm-session-token:"));
+        services.issue(&context, &verified, provider, cli).await
     }
 
     async fn issue(
@@ -133,6 +128,7 @@ where
         context: &Context,
         verified: &Verified,
         provider: LoginProvider,
+        cli: Option<&str>,
     ) -> Result<Response, CallbackError> {
         let settings = &self.providers.login.settings;
         let (browser, run) = self.dashboard.prepare(&self.config, &settings.providers);
@@ -155,6 +151,10 @@ where
             control_plane_url: settings.login_return.control_plane_url.as_deref(),
             now: run.settings.clocks.reset_now,
         };
+        if let Some(state) = cli {
+            tracing::info!("CLI SSO callback detected");
+            return Box::pin(self.cli.complete(state, &browser, &run, &input)).await;
+        }
         let caches = LoginCodeCaches {
             redis: self.providers.redis.as_ref(),
             user: &self.providers.user,
