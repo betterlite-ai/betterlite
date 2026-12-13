@@ -19,7 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -33,7 +33,7 @@ use crate::pass_through_logging::success_completion::early_exit::{
     assembly_log_call, async_run, transcribe_schedule,
 };
 use crate::pass_through_logging::success_completion::exchange::{
-    ExchangeBody, HeaderEncoding, decode_response_text, decode_value, header_encoding,
+    ExchangeBody, decode_response_text,
 };
 use crate::pass_through_logging::success_completion::path::{
     CompletionPath, CompletionRoute, select_completion_path,
