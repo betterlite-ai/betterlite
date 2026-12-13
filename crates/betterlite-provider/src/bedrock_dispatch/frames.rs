@@ -202,8 +202,8 @@ pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationErr
             .map(move |item| project(item?, clock))
             .boxed()
     } else {
-        let reply = simulation::chunk(body, clock)?;
-        stream::iter([Ok(reply)]).boxed()
+        let chunks = simulation::chunks(body, clock)?;
+        stream::iter(chunks.map(Ok)).boxed()
     };
     Ok(finish(
         replies,

@@ -13,7 +13,7 @@ use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     records::{ChunkResponseObject, StreamChunk},
-    usage_totals::record_usage_only_chunk,
+    usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use serde::Serialize;
 
@@ -104,24 +104,40 @@ pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) 
     reply.created = *shaper.created.get_or_insert(reply.created);
 }
 
-#[rustfmt::skip]
 pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
-    let mut chunk: StreamChunk = serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?).map_err(Failure::Decode)?;
-    let delta = chunk.choices.first().map_or_else(Default::default, |choice| choice.delta.clone());
-    let finishes = reply.choices.iter().any(|choice| choice.finish_reason.is_some());
-    if !finishes && !is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default()) {
-        // Cumulative usage is reported after the last choice. Only the latest counters need to be held.
-        if chunk.usage.is_some() {
-            shaper.chunks.clear();
-            record_usage_only_chunk(shaper,chunk);
+    let mut chunk: StreamChunk =
+        serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?)
+            .map_err(Failure::Decode)?;
+    let delta = chunk
+        .choices
+        .first()
+        .map_or_else(Default::default, |choice| choice.delta.clone());
+    let finishes = reply
+        .choices
+        .iter()
+        .any(|choice| choice.finish_reason.is_some());
+    let emit =
+        finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
+    if emit {
+        strip_role_from_delta(shaper, &mut chunk);
+        let role = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.role.clone());
+        if let Some(choice) = reply.choices.first_mut() {
+            choice.delta.role = role;
         }
-        return Ok(false);
     }
-    if reply.usage.is_some() { shaper.chunks.clear(); }
-    strip_role_from_delta(shaper, &mut chunk);
-    let role = chunk.choices.first().and_then(|choice| choice.delta.role.clone());
-    if let Some(choice) = reply.choices.first_mut() { choice.delta.role = role; }
-    Ok(true)
+    if reply.usage.take().is_some() {
+        // Keep only the running summary, including details omitted from later cumulative counters.
+        record_usage_only_chunk(shaper, chunk);
+        let total = calculate_total_usage(&shaper.chunks);
+        shaper.chunks.truncate(1);
+        if let Some(summary) = shaper.chunks.first_mut() {
+            summary.usage = Some(total);
+        }
+    }
+    Ok(emit)
 }
 
 pub(super) fn usage(

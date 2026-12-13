@@ -15,7 +15,7 @@ use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
-    wire::{ChoiceLogprobs, StreamDelta, StreamReply},
+    wire::{ChoiceLogprobs, StreamChoice, StreamDelta, StreamReply},
 };
 use betterlite_streaming::stream_chunk_shaping::records::Usage;
 use serde::{Deserialize, Serialize};
@@ -155,8 +155,32 @@ struct Choice {
     logprobs: Option<ChoiceLogprobs>,
 }
 
-pub(super) fn chunk(body: &[u8], clock: DecoderClock) -> Result<StreamReply, OperationError> {
+// The shared shaper sees the buffered deltas first and the matching finish reasons on their own turn.
+pub(super) fn chunks(body: &[u8], clock: DecoderClock) -> Result<[StreamReply; 2], OperationError> {
     let answer: Buffered = serde_json::from_slice(body).map_err(malformed)?;
     let raw = serde_json::to_value(answer).map_err(malformed)?;
-    chunk_parser(&raw, clock.next_id, clock.now).map_err(malformed)
+    let mut reply = chunk_parser(&raw, clock.next_id, clock.now).map_err(malformed)?;
+    let choices = reply
+        .choices
+        .iter_mut()
+        .map(|choice| StreamChoice {
+            index: choice.index,
+            finish_reason: choice
+                .finish_reason
+                .take()
+                .or_else(|| Some(String::from("stop"))),
+            delta: StreamDelta::default(),
+            logprobs: None,
+        })
+        .collect();
+    let stop = StreamReply {
+        id: reply.id.clone(),
+        object: reply.object,
+        created: reply.created,
+        model: reply.model.clone(),
+        choices,
+        usage: reply.usage.take(),
+        service_tier: reply.service_tier.clone(),
+    };
+    Ok([reply, stop])
 }

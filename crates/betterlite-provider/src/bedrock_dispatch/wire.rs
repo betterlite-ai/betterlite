@@ -136,7 +136,9 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     }
     let platform = call.tag == Tag::ClaudePlatform;
     if platform && resolve_api_key(api_key, &runtime.platform.environment).is_some() {
-        let body = serde_json::to_vec(request_data).map_err(rejected)?;
+        let mut unsigned = payload.data;
+        if payload.fake_stream { unsigned.shift_remove("stream"); }
+        let body = serde_json::to_vec(&unsigned).map_err(rejected)?;
         return Ok(AwsSignedRequest { method: "POST".to_owned(), url, headers: payload.headers.into_iter().collect(), body });
     }
     let service = if platform { ServiceName::AwsExternalAnthropic } else { ServiceName::Bedrock };
