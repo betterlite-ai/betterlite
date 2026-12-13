@@ -96,6 +96,26 @@ fn embedding_drops_a_name_the_deployment_lists() {
 }
 
 #[test]
+fn embedding_additional_drop_params_removes_supported_encoding_format() {
+    let mut deployment = listed("mistral/vector");
+    deployment
+        .additional_drop_params
+        .push(String::from("encoding_format"));
+    let operation = embedding(
+        "alias",
+        br#"{"model":"alias","input":"a","encoding_format":null}"#,
+    );
+    let PreparedRequest::Embedding(plan) = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap()
+    else {
+        panic!("expected an embedding request")
+    };
+    let body: Object = serde_json::from_slice(&plan.http.body).unwrap();
+    assert!(!body.contains_key("encoding_format"));
+}
+
+#[test]
 fn chat_nested_additional_drop_paths_remove_mapped_fields() {
     let mut deployment = listed("xai/grok");
     deployment
@@ -147,6 +167,56 @@ fn xai_forwards_provider_extras_from_extra_body() {
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
     assert_eq!(body["search_parameters"]["mode"], "auto");
+}
+
+#[test]
+fn xai_restores_an_explicitly_allowed_openai_parameter() {
+    let deployment = listed("xai/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"frequency_penalty":0.4,"allowed_openai_params":["frequency_penalty"]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["frequency_penalty"].as_f64(), Some(0.4_f64));
+}
+
+#[test]
+fn mistral_restores_an_explicitly_allowed_openai_parameter() {
+    let deployment = listed("mistral/up");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"frequency_penalty":0.4,"allowed_openai_params":["frequency_penalty"]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["frequency_penalty"].as_f64(), Some(0.4_f64));
 }
 
 #[test]
