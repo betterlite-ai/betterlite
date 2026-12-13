@@ -354,7 +354,13 @@ async fn chat_stream_answer_decodes_the_chat_events() {
     let OperationResult::Stream(stream) = result else {
         panic!("the provider answers a stream");
     };
-    let answer = chat_stream_answer(*stream, Some("client"), false, Duration::ZERO);
+    let answer = chat_stream_answer(
+        *stream,
+        Some("client"),
+        false,
+        Duration::ZERO,
+        Arc::new(executor),
+    );
     let items = timeout(Duration::from_secs(5), answer.body.collect::<Vec<_>>())
         .await
         .expect("the stream ends within five seconds");

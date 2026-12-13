@@ -250,7 +250,7 @@ pub(super) async fn streamed(
         Arc::clone(&calls.state.executor),
     )
     .map_err(|error| chat_call_failure(error, calls))?;
-    Ok(frames_answer(chunks, headers, started.elapsed()))
+    Ok(frames_answer(chunks, headers, started.elapsed(), None))
 }
 
 async fn recovered_stream(

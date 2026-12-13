@@ -29,7 +29,7 @@ use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::{
     messages_first_chunk::answer::first_chunk_answer,
@@ -57,13 +57,9 @@ pub(crate) fn frames_answer(
     chunks: ChatChunks,
     headers: HeaderMap,
     upstream_time: Duration,
+    executor: Option<Arc<ChatExecutor>>,
 ) -> TextStreamAnswer {
-    let fallback = if matches!(&chunks.usage, ChunkUsage::Direct(..)) {
-        None
-    } else {
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()
-    };
-    let pump: Pump<RedactedChunks, Json> = Pump::new(RedactedChunks { chunks, fallback });
+    let pump: Pump<RedactedChunks, Json> = Pump::new(RedactedChunks { chunks, executor });
     TextStreamAnswer {
         body: stream::unfold(pump, next_frame::<RedactedChunks, TextCompletionFailure>).boxed(),
         upstream_headers: headers,
@@ -71,10 +67,10 @@ pub(crate) fn frames_answer(
     }
 }
 
-// A bridge-built chunk set carries no executor, so the redactor its own failures need is compiled once per answer.
+// A direct chunk set carries its executor; a bridged one reads the caller's startup executor handed in beside its frames.
 struct RedactedChunks {
     chunks: ChatChunks,
-    fallback: Option<Redactor>,
+    executor: Option<Arc<ChatExecutor>>,
 }
 
 pub(crate) fn chat_stream_answer(
@@ -82,6 +78,7 @@ pub(crate) fn chat_stream_answer(
     model: Option<&str>,
     include_usage: bool,
     time: Duration,
+    executor: Arc<ChatExecutor>,
 ) -> TextStreamAnswer {
     let headers = upstream.response.headers().clone();
     let chunks = ChatChunks {
@@ -90,7 +87,7 @@ pub(crate) fn chat_stream_answer(
         model: model.unwrap_or_default().to_owned(),
         usage: ChunkUsage::Chat(include_usage),
     };
-    frames_answer(chunks, headers, time)
+    frames_answer(chunks, headers, time, Some(executor))
 }
 
 pub(crate) enum Origin {
@@ -187,7 +184,9 @@ impl FrameSource<TextCompletionFailure> for RedactedChunks {
     type Item = Json;
 
     async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextCompletionFailure> {
-        self.chunks.fill_with(pending, self.fallback.as_ref()).await
+        self.chunks
+            .fill_with(pending, self.executor.as_deref())
+            .await
     }
 }
 
@@ -218,7 +217,7 @@ impl ChatChunks {
     pub(super) async fn fill_with(
         &mut self,
         pending: &mut VecDeque<Json>,
-        fallback: Option<&Redactor>,
+        fallback: Option<&ChatExecutor>,
     ) -> Result<bool, TextCompletionFailure> {
         let (events, ended) = match self.bytes.next().await {
             Some(Ok(bytes)) => (self.parser.push(&bytes), false),
@@ -227,9 +226,10 @@ impl ChatChunks {
         };
         let parsed =
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
+        let redact = fallback.map(|executor| &executor.redactor);
         let (origin, redactor) = match &self.usage {
-            ChunkUsage::Chat(_) => (&Origin::Provider(String::from("openai")), fallback),
-            ChunkUsage::Anthropic => (&Origin::Provider(String::from("anthropic")), fallback),
+            ChunkUsage::Chat(_) => (&Origin::Provider(String::from("openai")), redact),
+            ChunkUsage::Anthropic => (&Origin::Provider(String::from("anthropic")), redact),
             ChunkUsage::Direct(_, source, executor) => (source, Some(&executor.redactor)),
         };
         for event in parsed {

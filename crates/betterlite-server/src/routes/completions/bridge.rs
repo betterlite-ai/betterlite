@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -8,8 +9,9 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_openai::completion_chat_bridge::{answer::text_completion_response, chat_request};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
@@ -17,8 +19,7 @@ use betterlite_openai::text_completion_execution::{
     log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_provider::anthropic_dispatch::AnthropicResult;
-use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
+use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
@@ -164,18 +165,10 @@ async fn streamed_answer(
     let model = call.request.model.as_deref();
     let options = call.request.stream_options.as_ref();
     let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
-    stream_result(result, headers, model, usage, started.elapsed())
-}
-
-fn stream_result(
-    result: OperationResult,
-    headers: HeaderMap,
-    model: Option<&str>,
-    usage: bool,
-    took: Duration,
-) -> Result<TextStreamAnswer, TextCompletionFailure> {
+    let took = started.elapsed();
     if let OperationResult::Stream(stream) = result {
-        return Ok(chat_stream_answer(*stream, model, usage, took));
+        let shared = Arc::clone(executor);
+        return Ok(chat_stream_answer(*stream, model, usage, took, shared));
     }
     let (frames, chunk_usage) =
         if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
@@ -193,7 +186,8 @@ fn stream_result(
         model: model.unwrap_or_default().to_owned(),
         usage: chunk_usage,
     };
-    Ok(frames_answer(chunks, headers, took))
+    let shared = Arc::clone(executor);
+    Ok(frames_answer(chunks, headers, took, Some(shared)))
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.
