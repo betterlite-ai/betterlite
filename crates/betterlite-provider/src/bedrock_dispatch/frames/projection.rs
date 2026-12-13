@@ -145,11 +145,11 @@ const CACHE_READ: &str = "cache_read_input_tokens";
 
 // LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
-    let previous = shaper
+    let earlier = shaper
         .chunks
         .first()
         .and_then(|summary| summary.usage.as_ref());
-    let previous = previous.map(|usage| UsageCounts {
+    let previous = earlier.map(|usage| UsageCounts {
         prompt: Some(usage.prompt_tokens),
         completion: Some(usage.completion_tokens),
         cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
