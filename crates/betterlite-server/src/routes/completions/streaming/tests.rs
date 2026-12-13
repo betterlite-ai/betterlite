@@ -511,10 +511,9 @@ async fn provider_application(
     } else {
         format!("custom_llm_provider: {custom}, ")
     };
-    let declared_timeout =
-        timeout.map_or_else(String::new, |seconds| format!("timeout: {seconds}, "));
     let source = format!(
-        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}{declared}{declared_timeout}api_base: 'http://{address}/v1', api_key: k}}}}\n"
+        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}{declared}{}api_base: 'http://{address}/v1', api_key: k}}}}\n",
+        timeout.map_or_else(String::new, |seconds| format!("timeout: {seconds}, "))
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -934,9 +933,9 @@ fn stream_errors_drop_the_provider_text_and_object(
     #[case] message: &str,
     #[case] code: &str,
 ) {
-    let reported: Json = serde_json::from_str(reported).expect("error object");
+    let parsed: Json = serde_json::from_str(reported).expect("error object");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
-    let envelope = stream_error_envelope("bedrock", "bedrock/test", &reported, &redactor);
+    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor);
     assert_eq!(envelope.error.message, message);
     assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
 }
