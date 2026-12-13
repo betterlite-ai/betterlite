@@ -203,7 +203,11 @@ fn preserves_the_native_failure(#[case] status: u16) {
 }
 
 use super::audio::{Audio, AudioError};
-use betterlite_config::{loader::ConfigLoader, proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_config::{
+    loader::ConfigLoader,
+    proxy::ProxyPolicy,
+    types::{Config, ProxyTrust},
+};
 use betterlite_core::api::response_chat_dispatch::input::input as bridge_input;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_http_fixture::{reply::reply, server::serve};
@@ -296,16 +300,18 @@ use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
-fn search_setup(address: &str) -> (Arc<ProxiedClient>, Deployment) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
+fn shared_environment(
+    lookup: BTreeMap<String, String>,
+) -> (Config, Arc<ProxiedClient>, Arc<ModelCatalog>) {
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
-    let runtime =
-        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    (config, client, Arc::new(ModelCatalog::default()))
+}
+
+fn search_setup(address: &str) -> (Arc<ProxiedClient>, Deployment) {
+    let (config, client, catalog) = shared_environment(BTreeMap::new());
+    let runtime = AnthropicRuntime::new(&config, &client, catalog).unwrap();
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");
@@ -324,15 +330,8 @@ fn oauth_setup(address: &str, token_dir: &Path) -> (Arc<ProxiedClient>, Deployme
             token_dir.display().to_string(),
         ),
     ]);
-    let config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
-    let runtime =
-        SelfHostedRuntime::new(&config, env, &client, &Arc::new(ModelCatalog::default())).unwrap();
+    let (config, client, catalog) = shared_environment(env.clone());
+    let runtime = SelfHostedRuntime::new(&config, env, &client, &catalog).unwrap();
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
     deployment.self_hosted = Some(Arc::new(runtime));
