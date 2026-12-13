@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
@@ -486,6 +487,26 @@ async fn provider_answer(
 ) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
+    let application = provider_application(address, model, include).await;
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .expect("request");
+    let (answered, sent) = tokio::join!(application.oneshot(request), answering(listener, reply));
+    let response = answered.expect("response");
+    let (status, headers, bytes) = (
+        response.status(),
+        response.headers().clone(),
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body")
+            .to_vec(),
+    );
+    (status, headers, bytes, sent)
+}
+
+// the application whose one chat deployment sends to the loopback listener at this address
+async fn provider_application(address: SocketAddr, model: &str, include: bool) -> Router {
     let environment = BTreeMap::new();
     let region = if model == BEDROCK {
         "aws_region_name: us-east-1, "
@@ -502,7 +523,7 @@ async fn provider_answer(
     .expect("config");
     let executor =
         chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor");
-    let application = application(
+    application(
         &config,
         executor,
         Arc::new(AtomicBool::new(false)),
@@ -510,22 +531,7 @@ async fn provider_answer(
         Arc::new(PythonHooks::new(None)),
     )
     .await
-    .expect("application");
-    let request = Request::post(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
-        .expect("request");
-    let (answered, sent) = tokio::join!(application.oneshot(request), answering(listener, reply));
-    let response = answered.expect("response");
-    let (status, headers, bytes) = (
-        response.status(),
-        response.headers().clone(),
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body")
-            .to_vec(),
-    );
-    (status, headers, bytes, sent)
+    .expect("application")
 }
 
 // the provider's one answer, written as sent, and the body it was sent
@@ -859,11 +865,9 @@ async fn bedrock_text_stream() {
 
 #[tokio::test]
 async fn bedrock_text_completion_stream_delivers_frame_bytes() {
-    let event = concat!(
-        "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n"
-    )
-    .as_bytes()
-    .to_vec();
+    let event = "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n"
+        .as_bytes()
+        .to_vec();
     let frames: Frames = stream::iter([Ok(event)]).boxed();
     let chunks = ChatChunks::new(
         OperationResult::BedrockChat(BedrockChatResult::Stream(frames)),
