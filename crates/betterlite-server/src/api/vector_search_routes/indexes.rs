@@ -24,6 +24,7 @@ use tokio_postgres::types::Json as SqlJson;
 use super::{Routes, Stores, timeout_response};
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
+use crate::api::vector_store_routes::projection::error_request;
 use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 
 const LOOKUP: &str = r#"SELECT 1 FROM "LiteLLM_ManagedVectorStoreIndexTable" WHERE index_name=$1"#;
@@ -94,7 +95,7 @@ fn store_failure(state: &Routes, parts: &Parts, error: &TableError) -> Response 
     let Some(outage) = &fault else { return internal_error(); };
     let message = error.to_string();
     let exception = UnhandledFailure { exception_type: "TableError", message: &message, cause: Some(outage) };
-    unhandled_error_response(state.error_request(parts), &exception)
+    unhandled_error_response(error_request(state, parts), &exception)
 }
 
 async fn create(
