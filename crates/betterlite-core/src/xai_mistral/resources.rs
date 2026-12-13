@@ -1,12 +1,10 @@
-use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use betterlite_openai::xai_realtime::normalizer::{XaiRealtimeNormalizer, should_drop};
-use http::Method;
 
-use super::{Config, Dispatch, Json, NativeError, Read, resource, send};
+use super::{Config, Dispatch, Json, NativeError};
 
 pub fn xai_batches<'deployment>(
     target: &'deployment ChatDeployment,
@@ -52,14 +50,4 @@ pub(super) fn require_xai(dispatch: &Dispatch, id: &str) -> Result<(), NativeErr
         return Ok(());
     }
     Err(NativeError::Unsupported)
-}
-
-pub async fn read_resource(
-    target: &ChatDeployment,
-    read: Read<'_>,
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<UpstreamResponse, NativeError> {
-    let address = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
-    send(target, client, address, Method::GET, RequestBody::Empty).await
 }

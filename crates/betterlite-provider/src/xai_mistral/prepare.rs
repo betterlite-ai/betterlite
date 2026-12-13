@@ -24,8 +24,7 @@ pub(super) fn prepare_chat(
             .get("web_search_options")
             .is_some_and(|options| !options.is_null()))
     .then(|| model.replace("responses/", ""));
-    // LiteLLM uses the login only when neither the deployment nor the environment supplies an API key; the
-    // authorization a URL's userinfo becomes is a header, not a key
+    // LiteLLM uses the login only when neither the deployment nor the environment supplies an API key; a URL's userinfo authorization is a header, not a key
     let oauth = xai
         && chat
             .request
@@ -70,8 +69,7 @@ fn payload(
     stream: bool,
 ) -> Result<(Url, Vec<u8>), OperationError> {
     if let Some(name) = search_model {
-        // LiteLLM validates and maps the optional parameters before the Responses bridge runs, and main.py lets
-        // reasoning_effort through the bridge by appending it to allowed_openai_params.
+        // LiteLLM maps the optional parameters before the Responses bridge and lets reasoning_effort through by appending it to allowed_openai_params.
         let optional = body::optional_params(chat, deployment, model, &["reasoning_effort"])?;
         let body = search::kwargs(chat, name, stream, &optional)?;
         return Ok((deployment.endpoint_for("responses"), body));

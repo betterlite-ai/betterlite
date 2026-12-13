@@ -8,7 +8,7 @@ mod stream_usage;
 use super::fim::fim_target;
 use super::native::hooks::{xai_connection, xai_session};
 use super::oauth::xai_chat_target;
-use super::resources::{read_resource, xai_batches, xai_event};
+use super::resources::{xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::Object;
@@ -393,10 +393,7 @@ async fn normalizes_one_connection_and_closes_at_the_cache_bound() {
 
 use crate::operation::{CallResult, Operation};
 
-// the entry relays the normalizer's cache-bound close instead of failing, and its code survives
-#[tokio::test]
-async fn the_dispatch_entry_relays_the_cache_close() {
-    let dispatch = gateway("xai");
+async fn fill_the_dispatch_cache(dispatch: &Dispatch) -> XaiRealtimeNormalizer {
     let context = context(None, UNIX_EPOCH);
     let mut session = XaiRealtimeNormalizer::default();
     for id in 0..4096_usize {
@@ -430,6 +427,15 @@ async fn the_dispatch_entry_relays_the_cache_close() {
         };
         session = normalizer;
     }
+    session
+}
+
+// the entry relays the normalizer's cache-bound close instead of failing, and its code survives
+#[tokio::test]
+async fn the_dispatch_entry_relays_the_cache_close() {
+    let dispatch = gateway("xai");
+    let context = context(None, UNIX_EPOCH);
+    let session = fill_the_dispatch_cache(&dispatch).await;
     let overflow = serde_json::from_str(
         r#"{"type":"response.content_part.added","item_id":"i4096","part":{"type":"text"}}"#,
     )
@@ -504,7 +510,8 @@ async fn native_file_batch_and_model_plans(
         Arc::new(RecordingLog::new(Trace::default())),
     );
     let target = dispatch.deployment("id").unwrap();
-    let response = read_resource(target, read, &config, &client)
+    let address = resource(target, read, &config).unwrap().unwrap();
+    let response = send(target, &client, address, Method::GET, RequestBody::Empty)
         .await
         .unwrap();
     assert_eq!(response.status, 200);
@@ -514,10 +521,10 @@ async fn native_file_batch_and_model_plans(
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(&format!("GET {path} ")));
     let mistral = gateway("mistral");
-    assert!(matches!(
-        read_resource(mistral.deployment("id").unwrap(), Read::Models, &config, &client).await,
-        Err(NativeError::Unsupported)
-    ));
+    let unsupported = resource(mistral.deployment("id").unwrap(), Read::Models, &config)
+        .unwrap()
+        .ok_or(NativeError::Unsupported);
+    assert!(matches!(unsupported, Err(NativeError::Unsupported)));
 }
 
 #[tokio::test]
@@ -682,13 +689,8 @@ async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
         Err(NativeError::Unsupported)
     ));
     let dispatch = gateway("xai");
-    let (service, context) = xai_batches(
-        dispatch.deployment("id").unwrap(),
-        &config,
-        client,
-        limits,
-    )
-    .unwrap();
+    let (service, context) =
+        xai_batches(dispatch.deployment("id").unwrap(), &config, client, limits).unwrap();
     assert_eq!(context.timeout, Duration::from_secs(8));
     assert_eq!(context.api_base, Some("http://127.0.0.1:9/v1"));
     assert_eq!(service.limits, limits);

@@ -22,8 +22,7 @@ use std::collections::BTreeMap;
 use crate::prepared::body::{drop_nested_paths, listed_parameters, parameter_policy};
 use crate::provider::subscription::provider_error;
 
-// get_optional_params at the pin: the caller's names are validated and mapped, the provider's own names are added
-// under extra_body (or top level for Mistral), the allowed names restored, and the nested drop paths applied last.
+// get_optional_params: callers' names mapped, provider names under extra_body (top level for Mistral), allowed names restored, nested drops last.
 pub(super) fn optional_params(
     chat: &ChatOperation,
     deployment: &Deployment,

@@ -200,8 +200,8 @@ fn native_status(error: &NativeError) -> Option<u16> {
         NativeError::XaiFiles(source) => source.status_code(),
         NativeError::MistralFiles(source) => source.status_code(),
         NativeError::MistralBatches(source) => source.status_code(),
-        NativeError::XaiIdentity(source) => xai_identity_status(source),
-        NativeError::XaiOauth(source) => xai_oauth_status(source),
+        NativeError::XaiIdentity(XaiIdentityError::Status { status, .. })
+        | NativeError::XaiOauth(XaiOauthError::Status { status, .. }) => Some(*status),
         NativeError::Dispatch(_)
         | NativeError::Unsupported
         | NativeError::Close(_)
@@ -211,32 +211,10 @@ fn native_status(error: &NativeError) -> Option<u16> {
         | NativeError::Transport(_)
         | NativeError::Realtime(_)
         | NativeError::Deployment(_)
+        | NativeError::XaiIdentity(_)
+        | NativeError::XaiOauth(_)
         | NativeError::MistralIdentity(_)
         | NativeError::MistralDecode(_) => None,
-    }
-}
-
-fn xai_identity_status(error: &XaiIdentityError) -> Option<u16> {
-    match error {
-        XaiIdentityError::Status { status, .. } => Some(*status),
-        XaiIdentityError::MissingCredentials
-        | XaiIdentityError::ResponseTooLarge { .. }
-        | XaiIdentityError::Decode(_) => None,
-    }
-}
-
-fn xai_oauth_status(error: &XaiOauthError) -> Option<u16> {
-    match error {
-        XaiOauthError::Status { status, .. } => Some(*status),
-        XaiOauthError::LoginRequired
-        | XaiOauthError::RefreshTokenMissing
-        | XaiOauthError::Transport { .. }
-        | XaiOauthError::Response { .. }
-        | XaiOauthError::MissingEndpoints
-        | XaiOauthError::UnexpectedEndpoint
-        | XaiOauthError::MissingAccessToken
-        | XaiOauthError::MissingRefreshToken
-        | XaiOauthError::Write(_) => None,
     }
 }
 

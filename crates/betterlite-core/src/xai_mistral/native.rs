@@ -15,7 +15,7 @@ use betterlite_openai::xai_files::{self, FilesTarget, decode_file_reply};
 
 use crate::routes::CallType;
 
-use super::resources::{read_resource, xai_batches};
+use super::resources::xai_batches;
 use super::{
     Address, ChatDeployment, Config, HeaderMap, Headers, Method, NativeError, ProxiedClient, Read,
     RequestBody, UpstreamResponse, Utc, Uuid, auth_headers, header_map, resource, send,
@@ -90,15 +90,12 @@ struct Call<'call> {
 impl Call<'_> {
     async fn run(&self, action: Action<'_>) -> Result<UpstreamResponse, NativeError> {
         match action {
-            Action::List(purpose) => {
-                let read = Read::List(purpose);
-                read_resource(self.target, read, self.config, self.client).await
+            Action::List(purpose) => self.exchange(Read::List(purpose), Method::GET).await,
+            Action::Read(file) => self.exchange(Read::File(file), Method::GET).await,
+            Action::Delete(file) => {
+                self.exchange(Read::File(FilesTarget::File(file)), Method::DELETE)
+                    .await
             }
-            Action::Read(file) => {
-                let read = Read::File(file);
-                read_resource(self.target, read, self.config, self.client).await
-            }
-            Action::Delete(file) => self.delete(file).await,
             Action::Upload(data) => {
                 let (address, parts) = upload(self.target, data, self.config, self.now)?
                     .ok_or(NativeError::Unsupported)?;
@@ -109,10 +106,7 @@ impl Call<'_> {
             Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
                 Err(NativeError::Unsupported)
             }
-            Action::Retrieve(job) => {
-                let read = Read::Batch(job);
-                read_resource(self.target, read, self.config, self.client).await
-            }
+            Action::Retrieve(job) => self.exchange(Read::Batch(job), Method::GET).await,
             Action::Create(data) => {
                 let model = self
                     .target
@@ -125,14 +119,19 @@ impl Call<'_> {
         }
     }
 
-    async fn delete(&self, file: &str) -> Result<UpstreamResponse, NativeError> {
-        let read = Read::File(FilesTarget::File(file));
-        let address = resource(self.target, read, self.config)?.ok_or(NativeError::Unsupported)?;
+    async fn exchange(
+        &self,
+        read: Read<'_>,
+        method: Method,
+    ) -> Result<UpstreamResponse, NativeError> {
+        let Some(address) = resource(self.target, read, self.config)? else {
+            return Err(NativeError::Unsupported);
+        };
         send(
             self.target,
             self.client,
             address,
-            Method::DELETE,
+            method,
             RequestBody::Empty,
         )
         .await
@@ -182,8 +181,12 @@ async fn xai_job(
     action: Action<'_>,
     runtime: &Runtime<'_>,
 ) -> Result<Response, NativeError> {
-    let (service, context) =
-        xai_batches(target, runtime.config, runtime.client.clone(), runtime.limits)?;
+    let (service, context) = xai_batches(
+        target,
+        runtime.config,
+        runtime.client.clone(),
+        runtime.limits,
+    )?;
     jobs::execute(&service, context, action).await
 }
 

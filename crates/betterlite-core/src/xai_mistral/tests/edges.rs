@@ -331,14 +331,7 @@ async fn ocr_selects_the_registered_translation_for_mistral_only() {
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        ocr::<Translation, _, _>(
-            &gateway("xai"),
-            "call",
-            "id",
-            CallType::Ocr,
-            &context
-        )
-        .await,
+        ocr::<Translation, _, _>(&gateway("xai"), "call", "id", CallType::Ocr, &context).await,
         Err(NativeError::Unsupported)
     ));
 }

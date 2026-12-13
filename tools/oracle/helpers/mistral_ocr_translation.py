@@ -1,15 +1,15 @@
 import asyncio
-from typing import Literal, Protocol, TypedDict
+from typing import Final, Literal, Protocol, TypedDict
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
-from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.llms.base_llm.ocr.transformation import OCRResponse
 from litellm.llms.mistral.ocr.guardrail_translation import OCRHandler
-from litellm.types.utils import GenericGuardrailAPIInputs
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import override
 
 Fields = dict[str, JsonValue]
+JSON: Final = TypeAdapter(JsonValue)
+GUARDRAIL_CLASS: Final = TypeAdapter(type[CustomGuardrail])
+GUARDRAIL_BASE: Final = type(CustomGuardrail(guardrail_name=None))
 
 
 class Input(TypedDict):
@@ -17,6 +17,11 @@ class Input(TypedDict):
     user: Fields | None
     response: Fields | None
     texts: list[str]
+
+
+class GuardInputs(TypedDict, total=False):
+    texts: list[str]
+    model: str
 
 
 class Handler(Protocol):
@@ -34,26 +39,38 @@ class Handler(Protocol):
     ) -> OCRResponse: ...
 
 
-class Fixture(CustomGuardrail):
-    records_own_guardrail_information = True
+class Recording(Protocol):
+    replacements: list[str]
 
-    def __init__(self, replacements: list[str]) -> None:
-        super().__init__()
-        self.replacements: list[str] = replacements
 
-    @override
-    async def apply_guardrail(
-        self,
-        inputs: GenericGuardrailAPIInputs,
-        request_data: Fields,
-        input_type: Literal["request", "response"],
-        logging_obj: LiteLLMLoggingObj | None = None,
-    ) -> GenericGuardrailAPIInputs:
-        observed = {key: value for key, value in inputs.items() if key in {"texts", "model"}}
-        request_data["seen"] = [input_type, observed]
-        checked = await super().apply_guardrail(inputs, request_data, input_type, logging_obj)
-        checked["texts"] = self.replacements
-        return checked
+async def recording_apply(
+    self: Recording,
+    inputs: GuardInputs,
+    request_data: Fields,
+    input_type: Literal["request", "response"],
+    **_call: JsonValue,
+) -> GuardInputs:
+    observed: dict[str, JsonValue] = {}
+    texts = inputs.get("texts")
+    if texts is not None:
+        observed["texts"] = JSON.validate_python(texts)
+    model = inputs.get("model")
+    if model is not None:
+        observed["model"] = model
+    request_data["seen"] = JSON.validate_python([input_type, observed])
+    return {"texts": self.replacements}
+
+
+def replacements_guardrail(replacements: list[str]) -> CustomGuardrail:
+    members = {
+        "apply_guardrail": recording_apply,
+        "records_own_guardrail_information": True,
+        "replacements": replacements,
+    }
+    guardrail_class = GUARDRAIL_CLASS.validate_python(
+        type("Fixture", (GUARDRAIL_BASE,), members)
+    )
+    return guardrail_class(guardrail_name="fixture")
 
 
 async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> list[JsonValue]:
@@ -70,5 +87,5 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> li
 
 
 def run(input_value: Input) -> JsonValue:
-    guard = Fixture(input_value["texts"])
+    guard = replacements_guardrail(input_value["texts"])
     return asyncio.run(translate(input_value, OCRHandler(), guard))
