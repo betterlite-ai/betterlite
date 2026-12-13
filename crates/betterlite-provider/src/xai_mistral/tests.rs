@@ -11,6 +11,7 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::net::SocketAddr;
 use std::str::from_utf8;
 
 fn listed(model: &str) -> Deployment {
@@ -309,7 +310,7 @@ fn shared_environment(
     (config, client, Arc::new(ModelCatalog::default()))
 }
 
-fn search_setup(address: &str) -> (Arc<ProxiedClient>, Deployment) {
+fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
     let runtime = AnthropicRuntime::new(&config, &client, catalog).unwrap();
     let mut deployment = listed("xai/responses/grok");
@@ -319,7 +320,7 @@ fn search_setup(address: &str) -> (Arc<ProxiedClient>, Deployment) {
     (client, deployment)
 }
 
-fn oauth_setup(address: &str, token_dir: &Path) -> (Arc<ProxiedClient>, Deployment) {
+fn oauth_setup(address: SocketAddr, token_dir: &Path) -> (Arc<ProxiedClient>, Deployment) {
     let env = BTreeMap::from([
         (
             "XAI_OAUTH_API_BASE".to_owned(),
@@ -369,7 +370,7 @@ async fn executes_the_search_bridge() {
         Duration::ZERO,
     )
     .unwrap();
-    let (client, deployment) = search_setup(&server.address);
+    let (client, deployment) = search_setup(server.address);
     let operation=OperationRequest::Chat(Box::new(ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
@@ -507,7 +508,7 @@ async fn streams_the_search_bridge() {
         Duration::ZERO,
     )
     .unwrap();
-    let (client, deployment) = search_setup(&server.address);
+    let (client, deployment) = search_setup(server.address);
     let operation=OperationRequest::Stream(Box::new(ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","stream":true,"messages":[{"role":"user","content":"hello"}],"web_search_options":{}}"#).unwrap(),
@@ -543,7 +544,7 @@ async fn chat_oauth_uses_the_configured_origin() {
     )
     .unwrap();
     let server = serve(reply("401 Unauthorized", &[], "denied"), Duration::ZERO).unwrap();
-    let (client, deployment) = oauth_setup(&server.address, dir.path());
+    let (client, deployment) = oauth_setup(server.address, dir.path());
     let chat=ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
         request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#).unwrap(),

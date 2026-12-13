@@ -115,10 +115,8 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
     })
     .await
     .unwrap();
-    assert_eq!(
-        headers.get("Authorization").map(String::as_str),
-        Some("Bearer cached")
-    );
+    let authorization = headers.get("Authorization").map(String::as_str);
+    assert_eq!(authorization, Some("Bearer cached"));
 }
 
 #[tokio::test]
@@ -156,10 +154,8 @@ async fn openai_responses_keep_the_openai_key_and_base() {
         .validate_environment(Headers::new(), "gpt", &params)
         .await
         .unwrap();
-    assert_eq!(
-        headers.get("Authorization").map(String::as_str),
-        Some("Bearer own")
-    );
+    let authorization = headers.get("Authorization").map(String::as_str);
+    assert_eq!(authorization, Some("Bearer own"));
     assert_eq!(
         other.complete_url(&params).await.unwrap(),
         "https://openai.example/v1/responses"
