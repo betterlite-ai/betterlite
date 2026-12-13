@@ -93,11 +93,14 @@ fn unavailable() -> OperationError {
 }
 
 // LiteLLM checks every embedding name against Mistral's encoding_format-only list before mapping
-fn validate_embedding_fields<T: Serialize>(
+fn validate_embedding_fields<T>(
     request: &T,
     model: &str,
     deployment: &Deployment,
-) -> Result<(), OperationError> {
+) -> Result<(), OperationError>
+where
+    T: Serialize,
+{
     let fields = request_fields(request, "embeddings")?;
     let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
     let mut unsupported = Vec::new();

@@ -192,7 +192,7 @@ impl<'call> Audio<'call> {
         let extra = options
             .remove("extra_body")
             .and_then(|value| value.as_object().cloned())
-            .map(serde_json::from_value)
+            .map(convert::<_, IndexMap<String, FormValue>>)
             .transpose()?
             .unwrap_or_default();
         let form = xai_stt::transcription_form(model, file, &extra, &convert(options)?);

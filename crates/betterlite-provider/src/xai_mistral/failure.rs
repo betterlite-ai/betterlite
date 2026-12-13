@@ -34,7 +34,12 @@ impl Failure {
             model: model.to_owned(),
             input: convert(&chat.request.messages)?,
             args: AdditionalArgs {
-                headers: (!supplied.is_empty()).then_some(supplied),
+                headers: (!supplied.is_empty()).then_some(
+                    supplied
+                        .into_iter()
+                        .map(|(name, value)| (name, Json::Text(value)))
+                        .collect::<IndexMap<String, Json>>(),
+                ),
                 api_base: None,
                 complete_input_dict: None,
                 request_str: None,

@@ -125,11 +125,15 @@ fn embedding_uses_openai_transport() {
 #[rstest]
 #[case::dimensions(r#"{"model":"alias","input":"a","dimensions":2}"#, "dimensions")]
 #[case::user(r#"{"model":"alias","input":"a","user":"u"}"#, "user")]
-fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static [u8], #[case] name: &str) {
+fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static str, #[case] name: &str) {
     let deployment = listed("mistral/vector");
     let Err(OperationError::Parameters {
         source: ParameterError::Unsupported { names, .. },
-    }) = XaiMistral.prepare(&embedding("alias", wire), &deployment, &catalog())
+    }) = XaiMistral.prepare(
+        &embedding("alias", wire.as_bytes()),
+        &deployment,
+        &catalog(),
+    )
     else {
         panic!("expected an unsupported parameter")
     };
@@ -137,7 +141,7 @@ fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static [u8], #[
     let mut dropped = listed("mistral/vector");
     dropped.global_drop_params = true;
     let prepared = XaiMistral
-        .prepare(&embedding("alias", wire), &dropped, &catalog())
+        .prepare(&embedding("alias", wire.as_bytes()), &dropped, &catalog())
         .unwrap();
     let PreparedRequest::Embedding(plan) = prepared else {
         panic!("expected embedding")
