@@ -12,22 +12,36 @@ pub(crate) struct ConfigCredentials(pub(super) Vec<CredentialItem>);
 
 impl ConfigCredentials {
     // load_credentials_from_list over the request: the named credential fills only the fields the caller left unset
-    #[rustfmt::skip]
-    pub(crate) fn fill_missing(&self, data: &mut Object) -> Result<Option<String>, CredentialFieldError> {
+    pub(crate) fn fill_missing(
+        &self,
+        data: &mut Object,
+    ) -> Result<Option<String>, CredentialFieldError> {
         let name = match data.get("litellm_credential_name") {
             None | Some(JsonValue::Null) => return Ok(None),
             Some(JsonValue::String(name)) => name.clone(),
-            Some(JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_)) => {
+            Some(
+                JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_),
+            ) => {
                 return Err(CredentialFieldError::NameType);
             }
         };
-        let Some(item) = self.0.iter().find(|item| item.credential_name == name) else { return Ok(Some(name)); };
+        let Some(item) = self.0.iter().find(|item| item.credential_name == name) else {
+            return Ok(Some(name));
+        };
         for (key, value) in &item.credential_values.0 {
             if !CREDENTIAL_FIELDS.contains(&key.as_str()) {
                 return Err(CredentialFieldError::Unsupported { field: key.clone() });
             }
             if !data.contains_key(key) {
-                let field = serde_json::to_value(value.expose_json()).map_err(|_error| CredentialFieldError::Invalid { field: key.clone() })?;
+                let field = serde_json::to_value(value.expose_json()).map_err(|source| {
+                    CredentialFieldError::Invalid {
+                        field: key.clone(),
+                        source,
+                    }
+                })?;
                 data.insert(key.clone(), field);
             }
         }
@@ -42,7 +56,10 @@ pub(crate) enum CredentialFieldError {
     #[error("unsupported vector store credential field: {field}")]
     Unsupported { field: String },
     #[error("invalid vector store credential field: {field}")]
-    Invalid { field: String },
+    Invalid {
+        field: String,
+        source: serde_json::Error,
+    },
 }
 
 #[rustfmt::skip]
