@@ -245,6 +245,30 @@ impl<'call> Audio<'call> {
         Ok((answer, reply.response))
     }
 
+    async fn transcribe_once(
+        &self,
+        mut options: Object,
+        file: &ProcessedAudioFile,
+    ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
+        if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
+            policy::apply_transcription_policy(
+                &mut options,
+                model,
+                xai_stt::SUPPORTED_OPENAI_PARAMS,
+                self.deployment,
+            )?;
+            return self.grok(model, options, file).await;
+        }
+        let model = self.deployment.litellm_model.trim_start_matches("mistral/");
+        policy::apply_transcription_policy(
+            &mut options,
+            model,
+            &transcription::OPENAI_PARAMS,
+            self.deployment,
+        )?;
+        self.voxtral(model, &options, file).await
+    }
+
     pub async fn transcribe(
         &self,
         data: &JsonObject,
@@ -258,25 +282,7 @@ impl<'call> Audio<'call> {
             classify_parameter(name, CallType::Transcription) != ParameterClass::Reserved
                 && name != "metadata"
         });
-        let (answer, response) =
-            if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
-                policy::apply_transcription_policy(
-                    &mut options,
-                    model,
-                    xai_stt::SUPPORTED_OPENAI_PARAMS,
-                    self.deployment,
-                )?;
-                self.grok(model, options, file).await?
-            } else {
-                let model = self.deployment.litellm_model.trim_start_matches("mistral/");
-                policy::apply_transcription_policy(
-                    &mut options,
-                    model,
-                    &transcription::OPENAI_PARAMS,
-                    self.deployment,
-                )?;
-                self.voxtral(model, &options, file).await?
-            };
+        let (answer, response) = self.transcribe_once(options, file).await?;
         let provider_headers = set_provider_response_headers(
             &AdditionalHeaders::new(),
             &flatten_headers(&answer.headers),

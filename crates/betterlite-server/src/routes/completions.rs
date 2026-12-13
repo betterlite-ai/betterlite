@@ -196,12 +196,7 @@ async fn execute(
     let asked_model = request.model.clone();
     let endpoint = state.execution.endpoint(deployment).await;
     let operation = dispatch_operation(state, request, deployment, call_id);
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
+    let context = dispatch_context();
     let mut result = match state.dispatch.execute(operation, &context).await {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
@@ -231,6 +226,16 @@ async fn execute(
         return (headers, Json(result.response)).into_response();
     }
     chat_response(&result, deployment, call_id, state, started)
+}
+
+// one dispatch context per request: a call id, a clock and no deadline until the request sets one
+fn dispatch_context() -> DispatchContext {
+    DispatchContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    })
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it

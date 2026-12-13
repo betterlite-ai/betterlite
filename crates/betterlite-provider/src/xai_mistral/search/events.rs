@@ -50,41 +50,7 @@ impl ResponsesEventStream for Events {
     async fn next_event(&mut self) -> Option<Result<Vec<u8>, StreamFailure>> {
         loop {
             if let Some(frame) = self.pending.pop_front() {
-                if frame == b"[DONE]" {
-                    return None;
-                }
-                if !self.xai {
-                    return Some(Ok(frame));
-                }
-                let mut event = match serde_json::from_slice::<IndexMap<String, Json>>(&frame) {
-                    Ok(event) => event,
-                    Err(error) => {
-                        return Some(Err(StreamFailure::Unclassified {
-                            text: error.to_string(),
-                        }));
-                    }
-                };
-                let terminal = event.get("type").is_some_and(|kind| match kind {
-                    Json::Text(kind) => matches!(
-                        kind.as_str(),
-                        "response.completed" | "response.incomplete" | "response.failed"
-                    ),
-                    Json::Null
-                    | Json::Bool(_)
-                    | Json::Number(_)
-                    | Json::List(_)
-                    | Json::Object(_) => false,
-                });
-                if let Err(error) = restate_stream_event("xai", terminal, &mut event) {
-                    return Some(Err(StreamFailure::Unclassified {
-                        text: error.to_string(),
-                    }));
-                }
-                return Some(serde_json::to_vec(&event).map_err(|error| {
-                    StreamFailure::Unclassified {
-                        text: error.to_string(),
-                    }
-                }));
+                return self.decode_frame(frame);
             }
             match self.body.next().await {
                 Some(Err(error)) => {
@@ -113,6 +79,45 @@ impl ResponsesEventStream for Events {
     fn hidden_params(&self) -> &Object {
         &self.hidden
     }
+}
+
+impl Events {
+    fn decode_frame(&self, frame: Vec<u8>) -> Option<Result<Vec<u8>, StreamFailure>> {
+        if frame == b"[DONE]" {
+            return None;
+        }
+        if !self.xai {
+            return Some(Ok(frame));
+        }
+        let mut event = match serde_json::from_slice::<IndexMap<String, Json>>(&frame) {
+            Ok(event) => event,
+            Err(error) => {
+                return Some(Err(StreamFailure::Unclassified {
+                    text: error.to_string(),
+                }));
+            }
+        };
+        if let Err(error) = restate_stream_event("xai", is_terminal(&event), &mut event) {
+            return Some(Err(StreamFailure::Unclassified {
+                text: error.to_string(),
+            }));
+        }
+        Some(
+            serde_json::to_vec(&event).map_err(|error| StreamFailure::Unclassified {
+                text: error.to_string(),
+            }),
+        )
+    }
+}
+
+fn is_terminal(event: &IndexMap<String, Json>) -> bool {
+    event.get("type").is_some_and(|kind| match kind {
+        Json::Text(kind) => matches!(
+            kind.as_str(),
+            "response.completed" | "response.incomplete" | "response.failed"
+        ),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => false,
+    })
 }
 
 impl Connection {

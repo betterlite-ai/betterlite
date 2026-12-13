@@ -113,18 +113,7 @@ pub(super) async fn answer(
     let context = request.context.cloned();
     let counter = request.counter.cloned();
     let items = events(live, server, context, counter);
-    let mut request_data: BTreeMap<String, JsonValue> = request
-        .request_data
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    // the streaming iterator's model restamp reads the pre-alias client model from here
-    if let Some(model) = request.client_model.filter(|model| !model.is_empty()) {
-        request_data.insert(
-            CLIENT_MODEL_KEY.to_owned(),
-            JsonValue::String(model.to_owned()),
-        );
-    }
+    let request_data = answer_request_data(request);
     let emitted = state
         .generator
         .generate(GeneratorInput {
@@ -146,6 +135,22 @@ pub(super) async fn answer(
         })
         .boxed();
     first_chunk_answer(emitted, HeaderMap::new(), None, false).await
+}
+
+fn answer_request_data(request: &AnswerRequest<'_>) -> BTreeMap<String, JsonValue> {
+    let mut data: BTreeMap<String, JsonValue> = request
+        .request_data
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    // the streaming iterator's model restamp reads the pre-alias client model from here
+    if let Some(model) = request.client_model.filter(|model| !model.is_empty()) {
+        data.insert(
+            CLIENT_MODEL_KEY.to_owned(),
+            JsonValue::String(model.to_owned()),
+        );
+    }
+    data
 }
 
 fn events(

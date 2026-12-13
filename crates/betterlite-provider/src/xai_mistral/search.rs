@@ -128,17 +128,7 @@ pub(super) async fn execute(
     let id = Uuid::new_v4().to_string();
     let logging = logging_state(&runtime.redactor, "acompletion", model, &id, &args)
         .map_err(|error| failed(error.to_string()))?;
-    let model_response = ModelResponse {
-        id,
-        created: Utc::now().timestamp(),
-        model: Some(model.to_owned()),
-        object: "chat.completion".to_owned(),
-        system_fingerprint: None,
-        choices: Vec::new(),
-        usage: None,
-        extra: Object::new(),
-        hidden_params: Object::new(),
-    };
+    let model_response = empty_model_response(id, model);
     let call = BridgeCall {
         kwargs: &args,
         model_response,
@@ -150,6 +140,21 @@ pub(super) async fn execute(
         stamps: StreamStamps::default(),
     };
     deliver(search, call).await
+}
+
+// the bridge expects a model response before the search handler fills in its choices and usage
+fn empty_model_response(id: String, model: &str) -> ModelResponse {
+    ModelResponse {
+        id,
+        created: Utc::now().timestamp(),
+        model: Some(model.to_owned()),
+        object: "chat.completion".to_owned(),
+        system_fingerprint: None,
+        choices: Vec::new(),
+        usage: None,
+        extra: Object::new(),
+        hidden_params: Object::new(),
+    }
 }
 
 async fn deliver(

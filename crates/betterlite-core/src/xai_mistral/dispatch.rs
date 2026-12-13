@@ -145,32 +145,38 @@ pub async fn execute(dispatch: &Dispatch, request: Request) -> StdResult<Result,
             let patched = native::hooks::xai_session(entry.dispatch, entry.model_id, session)?;
             Result::RealtimeSession(patched)
         }
-        Action::RealtimeEvent {
-            mut normalizer,
-            event,
-        } => {
-            let replied = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
-            Result::RealtimeEvent {
-                normalizer,
-                event: replied,
-            }
+        Action::RealtimeEvent { normalizer, event } => {
+            realtime_event(&entry, normalizer, event).await?
         }
-        file @ Action::Upload(_)
-        | file @ Action::Delete(_)
-        | file @ Action::List(_)
-        | file @ Action::ReadFile(_)
-        | file @ Action::ReadContent(_)
-        | file @ Action::ReadCollection
-        | file @ Action::CreateBatch(_)
-        | file @ Action::RetrieveBatch(_)
-        | file @ Action::CancelBatch(_)
-        | file @ Action::ListBatches { .. }
-        | file @ Action::BatchResults(_) => {
+        file @ (Action::Upload(_)
+        | Action::Delete(_)
+        | Action::List(_)
+        | Action::ReadFile(_)
+        | Action::ReadContent(_)
+        | Action::ReadCollection
+        | Action::CreateBatch(_)
+        | Action::RetrieveBatch(_)
+        | Action::CancelBatch(_)
+        | Action::ListBatches { .. }
+        | Action::BatchResults(_)) => {
             let native_action = to_native(&file).ok_or(NativeError::Unsupported)?;
             entry.run(native_action).await?
         }
     };
     Ok(output)
+}
+
+// the event arm answers through the same hook chain and keeps the normalizer it advanced
+async fn realtime_event(
+    entry: &Entry<'_>,
+    mut normalizer: XaiRealtimeNormalizer,
+    event: Json,
+) -> StdResult<Result, NativeError> {
+    let replied = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
+    Ok(Result::RealtimeEvent {
+        normalizer,
+        event: replied,
+    })
 }
 
 impl From<NativeError> for DispatchError {

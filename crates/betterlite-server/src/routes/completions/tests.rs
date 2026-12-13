@@ -644,12 +644,8 @@ async fn an_explicit_codestral_provider_reaches_the_fim_adapter() {
         answered.sent
     );
     assert!(
-        answered.sent.contains(r#""model":"codestral-latest""#),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains(r#""suffix":"after""#),
+        answered.sent.contains(r#""model":"codestral-latest""#)
+            && answered.sent.contains(r#""suffix":"after""#),
         "{}",
         answered.sent
     );

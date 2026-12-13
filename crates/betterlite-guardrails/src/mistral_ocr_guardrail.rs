@@ -35,6 +35,19 @@ fn markdown(page: &mut GuardrailValue) -> Option<&mut String> {
     (!content.is_empty()).then_some(content)
 }
 
+// the OCR hooks carry reference texts and the model alone, with every other modality unset
+const fn api_inputs(texts: Option<Vec<String>>, model: Option<String>) -> GuardrailApiInputs {
+    GuardrailApiInputs {
+        texts,
+        model,
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        stream_holdback_chars: None,
+    }
+}
+
 impl BaseTranslation for OcrHandler {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
@@ -58,15 +71,7 @@ impl BaseTranslation for OcrHandler {
         let Some(reference) = text(document, kind) else {
             return Ok(());
         };
-        let inputs = GuardrailApiInputs {
-            texts: Some(vec![reference.clone()]),
-            model: text(data, "model").cloned(),
-            images: None,
-            tools: None,
-            tool_calls: None,
-            structured_messages: None,
-            stream_holdback_chars: None,
-        };
+        let inputs = api_inputs(Some(vec![reference.clone()]), text(data, "model").cloned());
         guardrail
             .apply_guardrail(inputs, data, GuardrailInputType::Request, logging_obj)
             .await?;
@@ -97,15 +102,7 @@ impl BaseTranslation for OcrHandler {
             .iter()
             .map(|value| value.as_str().to_owned())
             .collect();
-        let inputs = GuardrailApiInputs {
-            texts: Some(texts),
-            model,
-            images: None,
-            tools: None,
-            tool_calls: None,
-            structured_messages: None,
-            stream_holdback_chars: None,
-        };
+        let inputs = api_inputs(Some(texts), model);
         let mut scratch = Data::new();
         let data = call.request_data.unwrap_or(&mut scratch);
         let metadata = transform_user_key_metadata(call.user_api_key_dict);

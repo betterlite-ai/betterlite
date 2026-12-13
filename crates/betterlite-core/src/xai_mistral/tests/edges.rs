@@ -342,7 +342,7 @@ use crate::xai_mistral::dispatch::{
 };
 
 #[tokio::test]
-async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
+async fn the_dispatch_entry_reaches_native_ocr() {
     let context = context(None, UNIX_EPOCH);
     let answered = gateway("mistral")
         .execute(
@@ -361,6 +361,11 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
         answered,
         CallResult::XaiMistralNative(DispatchResult::Ocr(CallType::Ocr))
     ));
+}
+
+#[tokio::test]
+async fn the_dispatch_entry_reaches_native_realtime() {
+    let context = context(None, UNIX_EPOCH);
     let event = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
     let answered = gateway("xai")
         .execute(
@@ -387,11 +392,8 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
 // the dispatch entry threads the route's config, client and decode limits into a native file read
 #[tokio::test]
 async fn the_dispatch_entry_carries_the_native_runtime() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let server = serve(reply("200 OK", &[], BATCH), Duration::ZERO).unwrap();
