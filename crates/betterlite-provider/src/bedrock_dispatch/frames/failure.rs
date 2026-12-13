@@ -51,7 +51,7 @@ pub(super) enum Failure {
 }
 
 // LiteLLM finalizes a stream whose finish reason arrived before the connection dropped; a timeout still fails.
-pub(super) fn disconnect(error: &Failure) -> bool {
+pub(super) const fn disconnect(error: &Failure) -> bool {
     let source = match error {
         Failure::Input(InputError::Read(source))
         | Failure::Event(StreamFailure::Read(source))

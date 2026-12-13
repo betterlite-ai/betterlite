@@ -166,7 +166,6 @@ pub enum UsageMode {
     Grafted,
 }
 
-#[must_use]
 pub fn frame(
     event: &[u8],
     model: &str,
