@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::xai_oauth_settings::Settings;
@@ -42,24 +41,28 @@ pub struct XaiOauth<F, C, T> {
     pub refresh_lock: Arc<Mutex<()>>,
 }
 
-type RefreshLocks = StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>;
-
-static REFRESH_LOCKS: OnceLock<RefreshLocks> = OnceLock::new();
-
-fn refresh_lock(path: &Path) -> Arc<Mutex<()>> {
-    let registry = REFRESH_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut locks = registry.lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(
-        locks
-            .entry(path.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
-}
-
 impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
     pub fn new(settings: Settings, files: F, clock: C, transport: T, deadline: Duration) -> Self {
+        Self::with_refresh_lock(
+            settings,
+            files,
+            clock,
+            transport,
+            deadline,
+            Arc::new(Mutex::new(())),
+        )
+    }
+
+    // the runtime that serializes refreshes across its services owns the lock and hands it here
+    pub fn with_refresh_lock(
+        settings: Settings,
+        files: F,
+        clock: C,
+        transport: T,
+        deadline: Duration,
+        refresh_lock: Arc<Mutex<()>>,
+    ) -> Self {
         let auth_file = Path::new(&settings.token_dir).join(&settings.auth_file);
-        let lock = refresh_lock(&auth_file);
         Self {
             settings,
             files,
@@ -67,7 +70,7 @@ impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
             transport,
             deadline,
             auth_file,
-            refresh_lock: lock,
+            refresh_lock,
         }
     }
 

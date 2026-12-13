@@ -1,10 +1,13 @@
 import asyncio
-from typing import Protocol, TypedDict, cast
+from typing import Literal, Protocol, TypedDict
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
+from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.llms.base_llm.ocr.transformation import OCRResponse
 from litellm.llms.mistral.ocr.guardrail_translation import OCRHandler
+from litellm.types.utils import GenericGuardrailAPIInputs
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 Fields = dict[str, JsonValue]
 
@@ -13,7 +16,7 @@ class Input(TypedDict):
     data: Fields
     user: Fields | None
     response: Fields | None
-    texts: list[JsonValue]
+    texts: list[str]
 
 
 class Handler(Protocol):
@@ -31,21 +34,26 @@ class Handler(Protocol):
     ) -> OCRResponse: ...
 
 
-class Fixture:
-    def __init__(self, replacements: list[JsonValue]) -> None:
-        self.replacements = replacements
-        self.records_own_guardrail_information = True
+class Fixture(CustomGuardrail):
+    records_own_guardrail_information = True
 
+    def __init__(self, replacements: list[str]) -> None:
+        super().__init__()
+        self.replacements: list[str] = replacements
+
+    @override
     async def apply_guardrail(
         self,
-        inputs: Fields,
+        inputs: GenericGuardrailAPIInputs,
         request_data: Fields,
-        input_type: str,
-        **_extra: JsonValue,
-    ) -> Fields:
+        input_type: Literal["request", "response"],
+        logging_obj: LiteLLMLoggingObj | None = None,
+    ) -> GenericGuardrailAPIInputs:
         observed = {key: value for key, value in inputs.items() if key in {"texts", "model"}}
         request_data["seen"] = [input_type, observed]
-        return {"texts": self.replacements}
+        checked = await super().apply_guardrail(inputs, request_data, input_type, logging_obj)
+        checked["texts"] = self.replacements
+        return checked
 
 
 async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> list[JsonValue]:
@@ -62,5 +70,5 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> li
 
 
 def run(input_value: Input) -> JsonValue:
-    guard = cast(CustomGuardrail, Fixture(input_value["texts"]))  # pyright: ignore[reportInvalidCast]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L172
+    guard = Fixture(input_value["texts"])
     return asyncio.run(translate(input_value, OCRHandler(), guard))

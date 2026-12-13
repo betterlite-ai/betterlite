@@ -1,20 +1,19 @@
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use betterlite_openai::xai_realtime::normalizer::{XaiRealtimeNormalizer, should_drop};
 use http::Method;
 
 use super::{Config, Dispatch, Json, NativeError, Read, resource, send};
 
-pub fn xai_batches<'dispatch>(
-    dispatch: &'dispatch Dispatch,
-    id: &str,
+pub fn xai_batches<'deployment>(
+    target: &'deployment ChatDeployment,
     config: &Config,
     transport: ProxiedClient,
     limits: WireDecodeLimits,
-) -> Result<(XaiBatches<ProxiedClient>, CallContext<'dispatch>), NativeError> {
-    let target = dispatch.deployment(id)?;
+) -> Result<(XaiBatches<ProxiedClient>, CallContext<'deployment>), NativeError> {
     if !target.litellm_model.starts_with("xai/") {
         return Err(NativeError::Unsupported);
     }
@@ -56,13 +55,11 @@ pub(super) fn require_xai(dispatch: &Dispatch, id: &str) -> Result<(), NativeErr
 }
 
 pub async fn read_resource(
-    dispatch: &Dispatch,
-    id: &str,
+    target: &ChatDeployment,
     read: Read<'_>,
     config: &Config,
     client: &ProxiedClient,
 ) -> Result<UpstreamResponse, NativeError> {
-    let target = dispatch.deployment(id)?;
     let address = resource(target, read, config)?.ok_or(NativeError::Unsupported)?;
     send(target, client, address, Method::GET, RequestBody::Empty).await
 }

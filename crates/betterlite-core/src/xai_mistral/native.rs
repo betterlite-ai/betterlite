@@ -17,9 +17,8 @@ use crate::routes::CallType;
 
 use super::resources::{read_resource, xai_batches};
 use super::{
-    Address, ChatDeployment, Config, Dispatch, HeaderMap, Headers, Method, NativeError,
-    ProxiedClient, Read, RequestBody, UpstreamResponse, Utc, Uuid, auth_headers, header_map,
-    resource, send,
+    Address, ChatDeployment, Config, HeaderMap, Headers, Method, NativeError, ProxiedClient, Read,
+    RequestBody, UpstreamResponse, Utc, Uuid, auth_headers, header_map, resource, send,
 };
 
 pub struct Runtime<'call> {
@@ -80,8 +79,6 @@ const fn reply_kind(action: Action<'_>) -> ReplyKind {
 
 // a resolved deployment with the runtime and clock its action travels through
 struct Call<'call> {
-    dispatch: &'call Dispatch,
-    id: &'call str,
     target: &'call ChatDeployment,
     client: &'call ProxiedClient,
     config: &'call Config,
@@ -95,11 +92,11 @@ impl Call<'_> {
         match action {
             Action::List(purpose) => {
                 let read = Read::List(purpose);
-                read_resource(self.dispatch, self.id, read, self.config, self.client).await
+                read_resource(self.target, read, self.config, self.client).await
             }
             Action::Read(file) => {
                 let read = Read::File(file);
-                read_resource(self.dispatch, self.id, read, self.config, self.client).await
+                read_resource(self.target, read, self.config, self.client).await
             }
             Action::Delete(file) => self.delete(file).await,
             Action::Upload(data) => {
@@ -114,7 +111,7 @@ impl Call<'_> {
             }
             Action::Retrieve(job) => {
                 let read = Read::Batch(job);
-                read_resource(self.dispatch, self.id, read, self.config, self.client).await
+                read_resource(self.target, read, self.config, self.client).await
             }
             Action::Create(data) => {
                 let model = self
@@ -154,12 +151,10 @@ impl Call<'_> {
 }
 
 pub(super) async fn native_direct(
-    dispatch: &Dispatch,
-    id: &str,
+    target: &ChatDeployment,
     action: Action<'_>,
     runtime: &Runtime<'_>,
 ) -> Result<Response, NativeError> {
-    let target = dispatch.deployment(id)?;
     let xai = target.litellm_model.starts_with("xai/");
     if xai
         && !matches!(
@@ -167,11 +162,9 @@ pub(super) async fn native_direct(
             Action::Upload(_) | Action::Delete(_) | Action::List(_) | Action::Read(_)
         )
     {
-        return xai_job(dispatch, id, action, runtime).await;
+        return xai_job(target, action, runtime).await;
     }
     let call = Call {
-        dispatch,
-        id,
         target,
         client: runtime.client,
         config: runtime.config,
@@ -185,18 +178,12 @@ pub(super) async fn native_direct(
 }
 
 async fn xai_job(
-    dispatch: &Dispatch,
-    id: &str,
+    target: &ChatDeployment,
     action: Action<'_>,
     runtime: &Runtime<'_>,
 ) -> Result<Response, NativeError> {
-    let (service, context) = xai_batches(
-        dispatch,
-        id,
-        runtime.config,
-        runtime.client.clone(),
-        runtime.limits,
-    )?;
+    let (service, context) =
+        xai_batches(target, runtime.config, runtime.client.clone(), runtime.limits)?;
     jobs::execute(&service, context, action).await
 }
 

@@ -313,24 +313,32 @@ fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
 #[tokio::test]
 async fn ocr_selects_the_registered_translation_for_mistral_only() {
     let dispatch = gateway("mistral");
+    let context = context(None, UNIX_EPOCH);
     assert_eq!(
-        ocr::<Translation>(&dispatch, "id", CallType::Ocr)
+        ocr::<Translation, _, _>(&dispatch, "call", "id", CallType::Ocr, &context)
             .await
             .unwrap(),
         Translation::Ocr
     );
     assert_eq!(
-        ocr::<Translation>(&dispatch, "id", CallType::Aocr)
+        ocr::<Translation, _, _>(&dispatch, "call", "id", CallType::Aocr, &context)
             .await
             .unwrap(),
         Translation::Aocr
     );
     assert!(matches!(
-        ocr::<Translation>(&dispatch, "id", CallType::Completion).await,
+        ocr::<Translation, _, _>(&dispatch, "call", "id", CallType::Completion, &context).await,
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        ocr::<Translation>(&gateway("xai"), "id", CallType::Ocr).await,
+        ocr::<Translation, _, _>(
+            &gateway("xai"),
+            "call",
+            "id",
+            CallType::Ocr,
+            &context
+        )
+        .await,
         Err(NativeError::Unsupported)
     ));
 }
@@ -347,6 +355,7 @@ async fn the_dispatch_entry_reaches_native_ocr() {
     let answered = gateway("mistral")
         .execute(
             Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
                 model_id: String::from("id"),
                 config: None,
                 client: None,
@@ -370,6 +379,7 @@ async fn the_dispatch_entry_reaches_native_realtime() {
     let answered = gateway("xai")
         .execute(
             Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
                 model_id: String::from("id"),
                 config: None,
                 client: None,
@@ -408,6 +418,7 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
     let answered = dispatch
         .execute(
             Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
                 model_id: String::from("id"),
                 config: Some(config),
                 client: Some(client),
@@ -439,6 +450,7 @@ async fn the_dispatch_entry_reports_a_missing_native_runtime() {
     let Err(error) = gateway("xai")
         .execute(
             Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
                 model_id: String::from("id"),
                 config: None,
                 client: None,
@@ -462,4 +474,217 @@ async fn the_dispatch_entry_reports_a_missing_native_runtime() {
         message,
         "the native operation is missing its provider runtime"
     );
+}
+
+// the route's config, client and decode limits, as the file and batch actions carry them
+fn native_runtime() -> (Config, ProxiedClient, WireDecodeLimits) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    (
+        config,
+        proxied_client(),
+        WireDecodeLimits {
+            max_json_bytes: 1024,
+            max_items: 128,
+            max_event_bytes: 64,
+        },
+    )
+}
+
+// LiteLLM's xAI batch call raises 401 for a missing key before it sends anything
+#[tokio::test]
+async fn the_dispatch_entry_reports_a_missing_xai_key() {
+    let (config, client, limits) = native_runtime();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_key = None;
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::CreateBatch(create),
+            })),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+    else {
+        panic!("expected a missing key failure")
+    };
+    let DispatchError::Rejected {
+        status,
+        error_type,
+        code,
+        ..
+    } = error
+    else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!(
+        (status, error_type.as_str(), code.as_str()),
+        (401, "authentication_error", "401")
+    );
+}
+
+// the create body runs before the request, so a missing input file is a 400
+#[tokio::test]
+async fn the_dispatch_entry_reports_a_missing_input_file() {
+    let (config, client, limits) = native_runtime();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let create = serde_json::from_str(r#"{"metadata":{"name":"n"}}"#).unwrap();
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::CreateBatch(create),
+            })),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+    else {
+        panic!("expected a missing input file failure")
+    };
+    let DispatchError::Rejected {
+        status,
+        error_type,
+        code,
+        ..
+    } = error
+    else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!(
+        (status, error_type.as_str(), code.as_str()),
+        (400, "invalid_request_error", "400")
+    );
+}
+
+// an upstream status reaches the caller as itself, classified the way LiteLLM classifies it
+#[tokio::test]
+async fn the_dispatch_entry_keeps_an_upstream_batch_status() {
+    let (config, client, limits) = native_runtime();
+    let server = serve(reply("429 Too Many Requests", &[], "busy"), Duration::ZERO).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
+            })),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+    else {
+        panic!("expected an upstream failure")
+    };
+    let DispatchError::Rejected {
+        status,
+        error_type,
+        code,
+        ..
+    } = error
+    else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!(
+        (status, error_type.as_str(), code.as_str()),
+        (429, "rate_limit_error", "429")
+    );
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
+}
+
+// a call whose deadline already passed is rejected before any native work starts
+#[tokio::test]
+async fn the_dispatch_entry_rejects_an_expired_call() {
+    let start = UNIX_EPOCH;
+    let expired = context(start.checked_sub(Duration::from_secs(1)), start);
+    let Err(error) = gateway("xai")
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                action: DispatchAction::Ocr(CallType::Ocr),
+            })),
+            &expired,
+        )
+        .await
+    else {
+        panic!("expected an expired call")
+    };
+    assert!(matches!(error, DispatchError::DeadlineExpired { call_id } if call_id == "call"));
+}
+
+// the call's own deadline clamps the deployment timeout the native request travels with
+#[tokio::test]
+async fn a_short_caller_deadline_bounds_a_native_request() {
+    let (config, client, limits) = native_runtime();
+    let server = serve(reply("200 OK", &[], BATCH), Duration::from_millis(300)).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::RetrieveBatch(String::from("batch_a")),
+            })),
+            &bounded,
+        )
+        .await
+    else {
+        panic!("the bounded request was not stopped")
+    };
+    let DispatchError::Rejected { message, .. } = error else {
+        panic!("wrong error: {error}")
+    };
+    assert!(message.contains("deadline"), "{message}");
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }

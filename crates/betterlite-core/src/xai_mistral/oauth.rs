@@ -8,7 +8,8 @@ use betterlite_openai::chatgpt::token_store::Clock as LoginClock;
 use betterlite_openai::xai_tokens::{Clock, XaiOauth, error::XaiOauthError, files::LocalFiles};
 use betterlite_openai::{xai_chat, xai_responses};
 use rust_decimal::Decimal;
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
 
 impl Clock for SystemClock {
     fn now(&self) -> Decimal {
@@ -45,6 +46,8 @@ impl EnvironmentLookup for Environment<'_> {
 pub struct Account {
     pub identity: xai_identity::Settings,
     pub oauth: xai_oauth_settings::Settings,
+    // every token service this account hands out refreshes under the same lock
+    refresh_lock: Arc<Mutex<()>>,
 }
 impl Account {
     pub fn from_env(env: &dyn EnvironmentLookup) -> Result<Self, ConfigFailure> {
@@ -55,17 +58,22 @@ impl Account {
         let oauth = xai_oauth_settings::Raw::default()
             .convert(&lookup)
             .map_err(ConfigFailure::new)?;
-        Ok(Self { identity, oauth })
+        Ok(Self {
+            identity,
+            oauth,
+            refresh_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     #[must_use]
     pub fn tokens(&self, client: &ProxiedClient, timeout: Duration) -> Tokens {
-        let service = XaiOauth::new(
+        let service = XaiOauth::with_refresh_lock(
             self.oauth.clone(),
             LocalFiles,
             SystemClock,
             client.clone(),
             timeout,
+            Arc::clone(&self.refresh_lock),
         );
         Tokens(service)
     }
@@ -129,6 +137,7 @@ pub async fn xai_chat_target(
     let account = Account {
         identity: config.sections.xai_identity.clone(),
         oauth: settings.clone(),
+        refresh_lock: Arc::new(Mutex::new(())),
     };
     let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
     let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);

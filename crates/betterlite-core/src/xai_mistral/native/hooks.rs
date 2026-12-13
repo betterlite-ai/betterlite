@@ -1,3 +1,4 @@
+use betterlite_context::call_context::CallContext;
 use betterlite_openai::realtime::connect::RealtimeConnectSettings;
 use betterlite_openai::realtime::logging::RealtimeLogger;
 use betterlite_openai::xai_realtime::connect::{XaiRealtimeConnection, prepare_connection};
@@ -5,18 +6,33 @@ use betterlite_openai::xai_realtime::session::patch_outgoing_session;
 
 use crate::routes::CallType;
 
+use super::super::dispatch::{self as native_dispatch, Action, Request};
 use super::super::resources::require_xai;
 use super::super::{Dispatch, Json, NativeError};
 use super::OcrTranslations;
 
-pub async fn ocr<T>(dispatch: &Dispatch, id: &str, kind: CallType) -> Result<T, NativeError>
+pub async fn ocr<T, Metadata, Client>(
+    dispatch: &Dispatch,
+    call_id: &str,
+    id: &str,
+    kind: CallType,
+    context: &CallContext<'_, Metadata, Client>,
+) -> Result<T, NativeError>
 where
     T: OcrTranslations,
+    Metadata: Sync,
+    Client: Sync,
 {
-    let entry =
-        super::super::dispatch::Request::in_process(id, super::super::dispatch::Action::Ocr(kind));
-    let registered = super::super::dispatch::execute(dispatch, entry).await?;
-    let super::super::dispatch::Result::Ocr(selected) = registered else {
+    let entry = Request {
+        call_id: call_id.to_owned(),
+        model_id: id.to_owned(),
+        config: None,
+        client: None,
+        limits: None,
+        action: Action::Ocr(kind),
+    };
+    let registered = native_dispatch::execute(dispatch, entry, context).await?;
+    let native_dispatch::Result::Ocr(selected) = registered else {
         return Err(NativeError::Unsupported);
     };
     T::HANDLERS

@@ -5,33 +5,25 @@ use crate::dispatch::Dispatch;
 use crate::dispatch::error::DispatchError;
 use crate::routes::CallType;
 use betterlite_config::types::Config;
+use betterlite_context::call_context::CallContext;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_openai::xai_files::FilesTarget;
+use betterlite_openai::xai_identity::error::XaiIdentityError;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
+use betterlite_openai::xai_tokens::error::XaiOauthError;
 use std::result::Result as StdResult;
 
 pub struct Request {
+    pub call_id: String,
     pub model_id: String,
     pub config: Option<Config>,
     pub client: Option<ProxiedClient>,
     pub limits: Option<WireDecodeLimits>,
     pub action: Action,
-}
-
-impl Request {
-    #[must_use]
-    pub fn in_process(model_id: &str, action: Action) -> Self {
-        Self {
-            model_id: model_id.to_owned(),
-            config: None,
-            client: None,
-            limits: None,
-            action,
-        }
-    }
 }
 
 pub enum Action {
@@ -64,35 +56,9 @@ pub enum Result {
     RealtimeEvent {
         normalizer: XaiRealtimeNormalizer,
         event: Option<Json>,
+        // a realtime connection the normalizer closed, with the close code the client receives
+        close: Option<u16>,
     },
-}
-
-// the provider runtime a direct action needs; the route builds it, and the in-process dispatcher passes none
-struct RuntimeInputs<'call> {
-    config: Option<&'call Config>,
-    client: Option<&'call ProxiedClient>,
-    limits: Option<&'call WireDecodeLimits>,
-}
-
-// one dispatched call: where it goes, which model, and the runtime its action travels through
-struct Entry<'call> {
-    dispatch: &'call Dispatch,
-    model_id: &'call str,
-    inputs: RuntimeInputs<'call>,
-}
-
-impl Entry<'_> {
-    // every file and batch action reaches the native transport through the same runtime the route built
-    async fn run(&self, action: native::Action<'_>) -> StdResult<Result, NativeError> {
-        let runtime = native::Runtime {
-            client: self.inputs.client.ok_or_else(missing_native_context)?,
-            config: self.inputs.config.ok_or_else(missing_native_context)?,
-            limits: *self.inputs.limits.ok_or_else(missing_native_context)?,
-        };
-        let response =
-            native::native_direct(self.dispatch, self.model_id, action, &runtime).await?;
-        Ok(Result::Files(response))
-    }
 }
 
 // the native action a file or batch request carries; OCR and realtime answer through their own arm
@@ -128,25 +94,27 @@ fn register(
     Ok(selected)
 }
 
-pub async fn execute(dispatch: &Dispatch, request: Request) -> StdResult<Result, NativeError> {
-    let inputs = RuntimeInputs {
-        config: request.config.as_ref(),
-        client: request.client.as_ref(),
-        limits: request.limits.as_ref(),
-    };
-    let entry = Entry {
-        dispatch,
-        model_id: &request.model_id,
-        inputs,
-    };
+// the caller's deadline bounds the deployment timeout every native HTTP operation travels with
+pub async fn execute<Metadata, Client>(
+    dispatch: &Dispatch,
+    request: Request,
+    context: &CallContext<'_, Metadata, Client>,
+) -> StdResult<Result, NativeError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
+    let target = dispatch
+        .bounded_deployment(&request.model_id, &request.call_id, context)
+        .map_err(NativeError::from)?;
     let output = match request.action {
-        Action::Ocr(kind) => Result::Ocr(register(entry.dispatch, entry.model_id, kind)?),
+        Action::Ocr(kind) => Result::Ocr(register(dispatch, &request.model_id, kind)?),
         Action::RealtimeSession(session) => {
-            let patched = native::hooks::xai_session(entry.dispatch, entry.model_id, session)?;
+            let patched = native::hooks::xai_session(dispatch, &request.model_id, session)?;
             Result::RealtimeSession(patched)
         }
         Action::RealtimeEvent { normalizer, event } => {
-            realtime_event(&entry, normalizer, event).await?
+            realtime_event(dispatch, &request.model_id, normalizer, event).await?
         }
         file @ (Action::Upload(_)
         | Action::Delete(_)
@@ -159,33 +127,48 @@ pub async fn execute(dispatch: &Dispatch, request: Request) -> StdResult<Result,
         | Action::CancelBatch(_)
         | Action::ListBatches { .. }
         | Action::BatchResults(_)) => {
-            let native_action = to_native(&file).ok_or(NativeError::Unsupported)?;
-            entry.run(native_action).await?
+            let runtime = native::Runtime {
+                client: request.client.as_ref().ok_or_else(missing_native_context)?,
+                config: request.config.as_ref().ok_or_else(missing_native_context)?,
+                limits: *request.limits.as_ref().ok_or_else(missing_native_context)?,
+            };
+            let action = to_native(&file).ok_or(NativeError::Unsupported)?;
+            Result::Files(native::native_direct(&target, action, &runtime).await?)
         }
     };
     Ok(output)
 }
 
-// the event arm answers through the same hook chain and keeps the normalizer it advanced
+// a cache-limit close is the realtime answer, not a rejection: the route relays its code to the client
 async fn realtime_event(
-    entry: &Entry<'_>,
+    dispatch: &Dispatch,
+    model_id: &str,
     mut normalizer: XaiRealtimeNormalizer,
     event: Json,
 ) -> StdResult<Result, NativeError> {
-    let replied = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
-    Ok(Result::RealtimeEvent {
-        normalizer,
-        event: replied,
-    })
+    match xai_event(dispatch, model_id, &mut normalizer, event).await {
+        Ok(event) => Ok(Result::RealtimeEvent {
+            normalizer,
+            event,
+            close: None,
+        }),
+        Err(NativeError::Close(close)) => Ok(Result::RealtimeEvent {
+            normalizer,
+            event: None,
+            close: Some(close),
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 impl From<NativeError> for DispatchError {
     fn from(error: NativeError) -> Self {
+        let status = native_status(&error).unwrap_or(500);
         let rejected = Self::Rejected {
-            status: 500,
-            error_type: String::from("internal_server_error"),
+            status,
+            error_type: openai_error_type_for(status).to_owned(),
             param: None,
-            code: String::from("500"),
+            code: status.to_string(),
             message: error.to_string(),
         };
         match error {
@@ -207,6 +190,53 @@ impl From<NativeError> for DispatchError {
             | NativeError::MistralFiles(_)
             | NativeError::MistralBatches(_) => rejected,
         }
+    }
+}
+
+// the HTTP status a typed provider error carries; a local failure has none and becomes a 500
+fn native_status(error: &NativeError) -> Option<u16> {
+    match error {
+        NativeError::XaiBatches(source) => source.status_code(),
+        NativeError::XaiFiles(source) => source.status_code(),
+        NativeError::MistralFiles(source) => source.status_code(),
+        NativeError::MistralBatches(source) => source.status_code(),
+        NativeError::XaiIdentity(source) => xai_identity_status(source),
+        NativeError::XaiOauth(source) => xai_oauth_status(source),
+        NativeError::Dispatch(_)
+        | NativeError::Unsupported
+        | NativeError::Close(_)
+        | NativeError::Url(_)
+        | NativeError::Header(_)
+        | NativeError::Encode(_)
+        | NativeError::Transport(_)
+        | NativeError::Realtime(_)
+        | NativeError::Deployment(_)
+        | NativeError::MistralIdentity(_)
+        | NativeError::MistralDecode(_) => None,
+    }
+}
+
+fn xai_identity_status(error: &XaiIdentityError) -> Option<u16> {
+    match error {
+        XaiIdentityError::Status { status, .. } => Some(*status),
+        XaiIdentityError::MissingCredentials
+        | XaiIdentityError::ResponseTooLarge { .. }
+        | XaiIdentityError::Decode(_) => None,
+    }
+}
+
+fn xai_oauth_status(error: &XaiOauthError) -> Option<u16> {
+    match error {
+        XaiOauthError::Status { status, .. } => Some(*status),
+        XaiOauthError::LoginRequired
+        | XaiOauthError::RefreshTokenMissing
+        | XaiOauthError::Transport { .. }
+        | XaiOauthError::Response { .. }
+        | XaiOauthError::MissingEndpoints
+        | XaiOauthError::UnexpectedEndpoint
+        | XaiOauthError::MissingAccessToken
+        | XaiOauthError::MissingRefreshToken
+        | XaiOauthError::Write(_) => None,
     }
 }
 

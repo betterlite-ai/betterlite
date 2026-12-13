@@ -23,13 +23,14 @@ async fn native(
     runtime: &native::Runtime<'_>,
 ) -> Result<native::Response, NativeError> {
     let request = dispatch::Request {
+        call_id: String::from("call"),
         model_id: id.to_owned(),
         config: Some(runtime.config.clone()),
         client: Some(runtime.client.clone()),
         limits: Some(runtime.limits),
         action: into_dispatch(action),
     };
-    match dispatch::execute(dispatch, request).await? {
+    match dispatch::execute(dispatch, request, &context(None, UNIX_EPOCH)).await? {
         dispatch::Result::Files(response) => Ok(response),
         dispatch::Result::Ocr(_)
         | dispatch::Result::RealtimeSession(_)
@@ -390,6 +391,76 @@ async fn normalizes_one_connection_and_closes_at_the_cache_bound() {
     ));
 }
 
+use crate::operation::{CallResult, Operation};
+
+// the entry relays the normalizer's cache-bound close instead of failing, and its code survives
+#[tokio::test]
+async fn the_dispatch_entry_relays_the_cache_close() {
+    let dispatch = gateway("xai");
+    let context = context(None, UNIX_EPOCH);
+    let mut session = XaiRealtimeNormalizer::default();
+    for id in 0..4096_usize {
+        let wire = format!(
+            r#"{{"type":"response.content_part.added","item_id":"i{id}","part":{{"type":"text"}}}}"#
+        );
+        let answered = dispatch
+            .execute(
+                Operation::XaiMistralNative(Box::new(dispatch::Request {
+                    call_id: String::from("call"),
+                    model_id: String::from("id"),
+                    config: None,
+                    client: None,
+                    limits: None,
+                    action: dispatch::Action::RealtimeEvent {
+                        normalizer: session,
+                        event: serde_json::from_str(&wire).unwrap(),
+                    },
+                })),
+                &context,
+            )
+            .await
+            .unwrap();
+        let CallResult::XaiMistralNative(dispatch::Result::RealtimeEvent {
+            normalizer,
+            event: Some(_),
+            close: None,
+        }) = answered
+        else {
+            panic!("the content part is not an answer")
+        };
+        session = normalizer;
+    }
+    let overflow = serde_json::from_str(
+        r#"{"type":"response.content_part.added","item_id":"i4096","part":{"type":"text"}}"#,
+    )
+    .unwrap();
+    let answered = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(dispatch::Request {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                action: dispatch::Action::RealtimeEvent {
+                    normalizer: session,
+                    event: overflow,
+                },
+            })),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        answered,
+        CallResult::XaiMistralNative(dispatch::Result::RealtimeEvent {
+            event: None,
+            close: Some(1009),
+            ..
+        })
+    ));
+}
+
 #[rstest]
 #[case::models("xai", Read::Models, "/v1/v1/models")]
 #[case::xai_file("xai", Read::File(FilesTarget::File("f")), "/v1/files/f")]
@@ -432,7 +503,8 @@ async fn native_file_batch_and_model_plans(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let response = read_resource(&dispatch, "id", read, &config, &client)
+    let target = dispatch.deployment("id").unwrap();
+    let response = read_resource(target, read, &config, &client)
         .await
         .unwrap();
     assert_eq!(response.status, 200);
@@ -441,8 +513,9 @@ async fn native_file_batch_and_model_plans(
     let sent = server.finish().unwrap();
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(&format!("GET {path} ")));
+    let mistral = gateway("mistral");
     assert!(matches!(
-        read_resource(&gateway("mistral"), "id", Read::Models, &config, &client).await,
+        read_resource(mistral.deployment("id").unwrap(), Read::Models, &config, &client).await,
         Err(NativeError::Unsupported)
     ));
 }
@@ -598,12 +671,24 @@ async fn dispatch_binds_batch_lifecycle_to_the_xai_deployment() {
         max_items: 128,
         max_event_bytes: 64,
     };
+    let mistral = gateway("mistral");
     assert!(matches!(
-        xai_batches(&gateway("mistral"), "id", &config, client.clone(), limits),
+        xai_batches(
+            mistral.deployment("id").unwrap(),
+            &config,
+            client.clone(),
+            limits
+        ),
         Err(NativeError::Unsupported)
     ));
     let dispatch = gateway("xai");
-    let (service, context) = xai_batches(&dispatch, "id", &config, client, limits).unwrap();
+    let (service, context) = xai_batches(
+        dispatch.deployment("id").unwrap(),
+        &config,
+        client,
+        limits,
+    )
+    .unwrap();
     assert_eq!(context.timeout, Duration::from_secs(8));
     assert_eq!(context.api_base, Some("http://127.0.0.1:9/v1"));
     assert_eq!(service.limits, limits);

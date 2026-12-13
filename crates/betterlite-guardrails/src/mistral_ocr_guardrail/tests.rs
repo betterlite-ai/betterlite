@@ -141,10 +141,22 @@ async fn skips_blank_pages_and_user() {
 }
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_core::xai_mistral::native::hooks::ocr;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use std::time::SystemTime;
+use uuid::Uuid;
+
+fn call_context() -> CallContext<'static> {
+    CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::nil(),
+        deadline: None,
+        privacy: false,
+    })
+}
 
 #[rstest]
 #[case::ocr(CallType::Ocr)]
@@ -170,7 +182,10 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     );
-    let handler = ocr::<OcrHandler>(&dispatch, &id, kind).await.unwrap();
+    let context = call_context();
+    let handler = ocr::<OcrHandler, _, _>(&dispatch, "call", &id, kind, &context)
+        .await
+        .unwrap();
     let mut data: Data =
         serde_json::from_str(r#"{"document":{"type":"image_url","image_url":"img"}}"#).unwrap();
     handler
@@ -179,11 +194,11 @@ async fn dispatch_selects_both_ocr_translations(#[case] kind: CallType) {
         .unwrap();
     assert!(data.contains_key("seen"));
     assert!(matches!(
-        ocr::<OcrHandler>(&dispatch, "other", kind).await,
+        ocr::<OcrHandler, _, _>(&dispatch, "call", "other", kind, &context).await,
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        ocr::<OcrHandler>(&dispatch, &id, CallType::Completion).await,
+        ocr::<OcrHandler, _, _>(&dispatch, "call", &id, CallType::Completion, &context).await,
         Err(NativeError::Unsupported)
     ));
 }
