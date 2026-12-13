@@ -56,6 +56,28 @@ pub enum Reply {
     Batches(Box<OpenAiBatchListResponse>),
 }
 
+#[derive(Clone, Copy)]
+enum ReplyKind {
+    File,
+    List,
+    Deleted,
+    Batch,
+    Bytes,
+}
+
+fn reply_kind(action: Action<'_>) -> ReplyKind {
+    match action {
+        Action::Upload(_) | Action::Read(FilesTarget::File(_)) => ReplyKind::File,
+        Action::List(_) | Action::Read(FilesTarget::Collection) => ReplyKind::List,
+        Action::Delete(_) => ReplyKind::Deleted,
+        Action::Create(_) | Action::Retrieve(_) => ReplyKind::Batch,
+        Action::Read(FilesTarget::Content(_))
+        | Action::Cancel(_)
+        | Action::Batches(..)
+        | Action::Results(_) => ReplyKind::Bytes,
+    }
+}
+
 pub async fn native(
     dispatch: &Dispatch,
     id: &str,
@@ -80,10 +102,11 @@ pub async fn native(
         return jobs::execute(&service, context, action).await;
     }
     let now = Utc::now().timestamp();
+    let kind = reply_kind(action);
     let reply = transfer(dispatch, id, action, runtime, now).await?;
     let status = reply.status;
     let headers = reply.headers.clone();
-    let body = decode(reply, action, xai, now, &runtime.limits)?;
+    let body = decode(reply, kind, xai, now, &runtime.limits)?;
     Ok(Response {
         status,
         headers,
@@ -190,7 +213,7 @@ fn upload(
 
 fn decode(
     reply: UpstreamResponse,
-    action: Action<'_>,
+    kind: ReplyKind,
     xai: bool,
     now: i64,
     limits: &WireDecodeLimits,
@@ -199,8 +222,8 @@ fn decode(
         return Ok(Reply::Bytes(reply.body));
     }
     let bytes = &reply.body;
-    let output = match action {
-        Action::Upload(_) | Action::Read(FilesTarget::File(_)) => {
+    let output = match kind {
+        ReplyKind::File => {
             let record = if xai {
                 decode_file_reply(&reply, limits, |item| xai_files::to_file_object(&item, now))?
             } else {
@@ -208,23 +231,20 @@ fn decode(
             };
             Reply::File(Box::new(record))
         }
-        Action::List(_) | Action::Read(FilesTarget::Collection) => Reply::List(if xai {
+        ReplyKind::List => Reply::List(if xai {
             decode_file_reply(&reply, limits, |page| xai_files::to_file_list(&page, now))?
         } else {
             files::to_file_list(&decode_mistral_resource(bytes, limits)?, now)
         }),
-        Action::Delete(_) => Reply::Deleted(if xai {
+        ReplyKind::Deleted => Reply::Deleted(if xai {
             decode_file_reply(&reply, limits, |item| xai_files::to_file_deleted(&item))?
         } else {
             files::to_file_deleted(&decode_mistral_resource(bytes, limits)?)
         }),
-        Action::Create(_) | Action::Retrieve(_) => Reply::Batch(Box::new(to_batch_object(
-            &decode_mistral_resource(bytes, limits)?,
-        ))),
-        Action::Read(FilesTarget::Content(_))
-        | Action::Cancel(_)
-        | Action::Batches(..)
-        | Action::Results(_) => Reply::Bytes(reply.body),
+        ReplyKind::Batch => Reply::Batch(Box::new(to_batch_object(&decode_mistral_resource(
+            bytes, limits,
+        )?))),
+        ReplyKind::Bytes => Reply::Bytes(reply.body),
     };
     Ok(output)
 }
