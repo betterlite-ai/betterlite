@@ -120,6 +120,42 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
 }
 
 #[tokio::test]
+async fn responses_oauth_serves_the_cached_token_and_base() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("auth.json"),
+        br#"{"access_token":"cached","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            dir.path().display().to_string(),
+        ),
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            "https://oauth.example/v1".to_owned(),
+        ),
+    ]);
+    let account = oauth::Account::from_env(&env).unwrap();
+    let client = proxied_client();
+    let mut params = CreateParams::default();
+    params
+        .extra
+        .insert(String::from("use_xai_oauth"), Json::Bool(true));
+    assert_eq!(
+        account.responses_url(&params),
+        "https://oauth.example/v1/responses"
+    );
+    let headers = account
+        .responses_headers(&client, "grok", Headers::new(), &params)
+        .await
+        .unwrap();
+    let authorization = headers.get("Authorization").map(String::as_str);
+    assert_eq!(authorization, Some("Bearer cached"));
+}
+
+#[tokio::test]
 async fn openai_responses_keep_the_openai_key_and_base() {
     let mut env = BTreeMap::new();
     env.insert("OPENAI_API_KEY".to_owned(), "own".to_owned());
