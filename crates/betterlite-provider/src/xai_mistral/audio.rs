@@ -157,7 +157,7 @@ impl<'call> Audio<'call> {
         let options: Object = convert(request.options)?;
         let voice = SpeechVoice::Name(request.voice.to_owned());
         let mut kwargs = Object::new();
-        if let Some(ref_audio) = options.shift_remove("ref_audio") {
+        if let Some(ref_audio) = options.remove("ref_audio") {
             kwargs.insert("ref_audio".to_owned(), ref_audio);
         }
         let (id, params) = speech::map_openai_params(&options, Some(&voice), &kwargs);
