@@ -31,6 +31,10 @@ async fn mock_controls_default_to_off(
         .and_then(JsonValue::as_str)
         .unwrap();
     assert!(message.contains("mock_testing_rate_limit_error"));
+    assert_eq!(
+        body.pointer("/error/provider_specific_fields/error"),
+        body.pointer("/error/message")
+    );
     assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
 }
 

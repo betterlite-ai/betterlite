@@ -11,10 +11,11 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
-use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
+use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
+use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::Json;
 use axum::http::header::HeaderValue;
@@ -91,11 +92,14 @@ fn arguments(
 ) -> Result<Arguments, Box<Response>> {
     let settings = &reply.state.server.config.sections;
     if let Err(error) = mock_params_disallowed(&data, settings.mock_testing_params.allowed) {
+        let failure = MessagesCallError::Steps(error);
+        let (message, fields) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
         return Err(Box::new(error_response(
             reply,
             request,
-            &ProviderFailure::status(400, error.to_string()),
+            &ProviderFailure::status(failure.status(), message),
             &BTreeMap::new(),
+            fields.unwrap_or_default(),
         )));
     }
     data.remove("enable_tag_filtering");
@@ -217,6 +221,7 @@ fn sdk_failure(
         request,
         &provider,
         &provider_headers(error),
+        ErrorFields::new(),
     )
 }
 
@@ -228,7 +233,13 @@ struct FailureReply<'reply> {
 
 // _handle_llm_api_exception: the response's own headers as a projection, Retry-After kept bare, then the proxy's headers
 #[rustfmt::skip]
-fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderFailure, provider_headers: &BTreeMap<String, String>) -> Response {
+fn error_response(
+    reply: &FailureReply<'_>,
+    request: &Parts,
+    failure: &ProviderFailure,
+    provider_headers: &BTreeMap<String, String>,
+    provider_specific_fields: ErrorFields,
+) -> Response {
     let mut headers = allowed_response_headers(&BTreeMap::new(), provider_headers);
     if let Some((_name, value)) = provider_headers.iter().find(|(name, _value)| name.eq_ignore_ascii_case("retry-after")) {
         headers.insert("retry-after".to_owned(), value.clone());
@@ -240,7 +251,7 @@ fn error_response(reply: &FailureReply<'_>, request: &Parts, failure: &ProviderF
     let exception = ProxyException::new(ProxyExceptionInit {
         message: failure.message.clone(), error_type, param: wire_text(&failure.param),
         code: ExceptionCode::Status(i64::from(status)), headers, openai_code: wire_text(&failure.code),
-        provider_specific_fields: BTreeMap::new(),
+        provider_specific_fields,
     });
     proxy_exception_response(reply.state.error_request(request), ProxyFailure::Exception(&exception))
 }
