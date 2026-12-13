@@ -1,6 +1,6 @@
 mod converse;
 mod environment;
-mod frames;
+pub mod frames;
 use futures_util::stream::BoxStream;
 pub mod gateway;
 pub mod legacy;

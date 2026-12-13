@@ -1,5 +1,5 @@
 use super::transform::Inputs;
-use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion};
+use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion, Frames};
 use super::{environment, frames, nova, reply, request, simulation, wire};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::openai_dispatch::OpenAi;
@@ -18,10 +18,13 @@ use betterlite_error::{
     envelope::{ErrorObject, ErrorResponse, WireField},
     proxy_exception::openai_error_type_for,
 };
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::FutureExt as _;
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
@@ -258,4 +261,21 @@ pub fn stream_error(provider: &str, model: &str, status: u16, message: &str) -> 
         status: code,
         body: ErrorResponse { error },
     }
+}
+
+// A Bedrock frame the relay forwards as it is; a typed failure becomes the SSE data frame that ends the stream.
+#[must_use]
+pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+    frames
+        .map(|frame| match frame {
+            Ok(bytes) => Ok(bytes),
+            Err(failure) => {
+                let text = serde_json::to_string(&failure.body).unwrap_or_else(|error| {
+                    tracing::error!(%error, "could not encode a Bedrock stream failure");
+                    String::new()
+                });
+                Ok(format!("data: {text}\n\n").into_bytes())
+            }
+        })
+        .boxed()
 }
