@@ -13,6 +13,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_error::envelope::WireField;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
@@ -42,6 +43,7 @@ use super::chunks::{ChatChunks, chat_stream_answer, frames_answer};
 use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::error::stream_error_envelope;
 
 fn deployment() -> ChatDeployment {
     let listed = ModelDeployment {
@@ -974,4 +976,15 @@ async fn ordinary_provider_error() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert!(text.contains(r#""type":"invalid_request_error""#), "{text}");
     assert!(text.contains(r#""param":"messages""#), "{text}");
+}
+
+// exception_type maps a Bedrock throttling message to 429 before the proxy writes its error frame.
+#[test]
+fn throttling_maps_to_429() {
+    let reported: Json =
+        serde_json::from_str(r#"{"message":"ThrottlingException: slow down","code":400}"#)
+            .expect("error object");
+    let envelope = stream_error_envelope("bedrock", "bedrock/test", &reported);
+    assert_eq!(envelope.error.message, "ThrottlingException: slow down");
+    assert_eq!(envelope.error.code, WireField::Text(String::from("429")));
 }

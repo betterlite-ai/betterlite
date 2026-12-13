@@ -164,5 +164,3 @@ fn internal_envelope() -> ErrorResponse {
     };
     ErrorResponse { error }
 }
-
-mod tests;
