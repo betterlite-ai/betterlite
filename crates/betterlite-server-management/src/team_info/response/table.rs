@@ -75,6 +75,8 @@ pub struct TeamInfoTeamExtra {
     pub object_permission_id: Option<String>,
     pub updated_at: Option<Timestamp>,
     pub created_at: Option<Timestamp>,
+    // pydantic writes the budget row's datetimes with a trailing Z, not a zone-less stored timestamp
+    #[serde(serialize_with = "crate::customer_create::rows::serialize_budget_table")]
     pub team_member_budget_table: Option<LiteLLMBudgetTableFull>,
     pub access_group_models: Option<Vec<String>>,
     pub access_group_mcp_server_ids: Option<Vec<String>>,

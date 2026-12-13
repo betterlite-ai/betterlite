@@ -6,13 +6,23 @@ use betterlite_context::local_ttl_cache::{CacheValue, LocalTtlCache};
 use betterlite_models::decisions::Json;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_cache_admin::RedisAdminError;
 use chrono::{DateTime, Utc};
 use num_traits::ToPrimitive as _;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+#[derive(Debug, thiserror::Error)]
+pub enum DeleteError {
+    #[error("the CLI cache is unavailable")]
+    Unavailable,
+    #[error("failed to delete the CLI session")]
+    Redis(#[from] RedisAdminError),
+}
+
 #[async_trait]
 pub trait Store: Send + Sync {
+    async fn delete(&self, key: &str) -> Result<(), DeleteError>;
     async fn read(&self, key: &str) -> Result<Option<String>, Error>;
     async fn write(&self, key: &str, json: String, ttl: u32) -> Result<(), Error>;
     async fn increment(&self, key: &str, ttl: u32) -> Result<u32, Error>;
@@ -63,6 +73,17 @@ impl Stores {
         store.write(&key, serde_json::to_string(flow)?, TTL).await
     }
 
+    pub(crate) async fn delete(&self, id: &str) -> Result<(), DeleteError> {
+        let key = format!("cli_sso_session:flow:{id}");
+        if let Some(local) = &self.local {
+            local.delete(&key).await?;
+        }
+        if let Some(redis) = &self.redis {
+            redis.delete(&key).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn admit(&self, key: &str) -> Result<(), Error> {
         let store = self.authority()?;
         if store.increment(key, 60).await? > 30 {
@@ -105,6 +126,16 @@ impl Local {
 
 #[async_trait]
 impl Store for Local {
+    async fn delete(&self, key: &str) -> Result<(), DeleteError> {
+        let mut flows = self
+            .flows
+            .lock()
+            .map_err(|_poisoned| DeleteError::Unavailable)?;
+        flows.delete(key);
+        drop(flows);
+        Ok(())
+    }
+
     async fn read(&self, key: &str) -> Result<Option<String>, Error> {
         let mut flows = self.flows.lock().map_err(|_poisoned| Error::Unavailable)?;
         let value = flows.get(key)?;
@@ -133,6 +164,12 @@ pub struct Shared(pub Arc<dyn VerifierStore>);
 
 #[async_trait]
 impl Store for Shared {
+    async fn delete(&self, key: &str) -> Result<(), DeleteError> {
+        let redis = self.0.shared_cache().ok_or(DeleteError::Unavailable)?;
+        redis.admin.async_delete_cache(key).await?;
+        Ok(())
+    }
+
     async fn read(&self, key: &str) -> Result<Option<String>, Error> {
         let redis = self.0.shared_cache().ok_or(Error::Unavailable)?;
         match redis.async_get_cache(key).await {

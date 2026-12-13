@@ -10,9 +10,9 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{DateTime, Utc};
 
-use crate::cli_team_grants::lookup::fetch_cli_sso_team_details;
-use crate::cli_team_grants::records::CliSsoTeamDetail;
 use crate::mcp::outbound_credentials::WallClock;
+use betterlite_server_management::cli_team_grants::lookup::fetch_cli_sso_team_details;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 
 use self::errors::{identity_error, key_read_error, user_read_error};
 use super::{IdentityLookup, SubjectReadError, SubjectStore, UserRowSource};

@@ -13,6 +13,7 @@ pub mod bulk_user_write;
 pub mod cli_login_flow;
 pub mod cli_login_pages;
 pub mod cli_poll_grants;
+pub mod cli_team_grants;
 pub mod config_override_support;
 pub mod credential_store;
 pub mod customer_create;
