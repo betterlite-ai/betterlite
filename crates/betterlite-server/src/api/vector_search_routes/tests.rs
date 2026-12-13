@@ -37,10 +37,10 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::processing::wire_text;
 use super::registry::{Stores, registration};
 use super::{routes, target_models};
 use crate::api::vector_file_routes::tests::support::context;
+use crate::api::vector_store_routes::projection::wire_text;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::{router, tests::state_for};
 
@@ -761,7 +761,7 @@ async fn bad_input_never_reaches_sdk() {
         Some(&JsonValue::from("Expected an object, got list"))
     );
     let response = app
-        .oneshot(post("/v1/vector_stores/other", "{}"))
+        .oneshot(post("/v1/vector_stores/other/unknown", "{}"))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
