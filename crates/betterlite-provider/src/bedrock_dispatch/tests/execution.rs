@@ -263,7 +263,10 @@ async fn successful_dispatch() {
 fn signed_request(request: &Request) {
     assert_eq!(request.line, "POST /openai/v1/chat/completions HTTP/1.1");
     let head = request.head.to_lowercase();
-    assert!(head.contains("authorization: bearer trusted"), "{head}");
+    assert!(
+        head.contains("authorization: bearer trusted"),
+        "the request carries no bearer authorization"
+    );
     let sent: ParamMap = serde_json::from_str(&request.body).unwrap();
     assert!(sent.contains_key("messages"));
     // the native chat completions surface carries the effective stream flag even when the call is buffered
