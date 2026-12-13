@@ -124,7 +124,7 @@ impl Event {
         bytes: &[u8],
         model: &str,
         origin: &Origin,
-        redactor: Option<&Redactor>,
+        fallback: Option<&Redactor>,
     ) -> Result<Self, serde_json::Error> {
         if bytes == b"[DONE]" {
             return Ok(Self::Chunk(bytes.to_vec()));
@@ -140,7 +140,7 @@ impl Event {
         let Origin::Provider(provider) = origin else {
             return Ok(Self::Failed(bytes.to_vec()));
         };
-        let Some(redactor) = redactor else {
+        let Some(redactor) = fallback else {
             return serde_json::to_vec(&internal_envelope()).map(Self::Failed);
         };
         serde_json::to_vec(&stream_error_envelope(provider, model, &reported, redactor))
