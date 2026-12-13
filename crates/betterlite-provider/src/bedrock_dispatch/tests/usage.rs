@@ -68,7 +68,7 @@ fn null_detail_counters_leave_the_summary(#[case] absent: &str) {
     let projected = serde_json::to_string(usage).expect("usage json");
     let actual: Json = serde_json::from_str(&projected).expect("usage");
     let expected: Json = serde_json::from_str(
-        r#"{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":3,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"text_tokens":7}}"#,
+        r#"{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":3,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"text_tokens":7}}"#,
     )
     .expect("expected usage");
     assert_eq!(actual, expected);
@@ -89,10 +89,29 @@ fn missing_totals_project_to_zero() {
     let projected = serde_json::to_string(usage).expect("usage json");
     let actual: Json = serde_json::from_str(&projected).expect("usage");
     let expected: Json = serde_json::from_str(
-        r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":0}}"#,
+        r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":0}}"#,
     )
     .expect("expected usage");
     assert_eq!(actual, expected);
+}
+
+// The two top-level cache counters LiteLLM's streamed usage reports survive the graft with their values, not a zero default.
+#[test]
+fn cache_counters_survive_the_graft() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":13,"completion_tokens":7,"total_tokens":20,"cache_creation_input_tokens":5,"cache_read_input_tokens":3,"prompt_tokens_details":{"cached_tokens":3,"text_tokens":5,"cache_write_tokens":5,"cache_creation_tokens":5},"completion_tokens_details":null}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let Json::Object(fields) = chunk else {
+        panic!("chunk object");
+    };
+    let usage = fields.get("usage").expect("usage");
+    let text = serde_json::to_string(usage).expect("usage json");
+    assert!(
+        text.contains(r#""cache_creation_input_tokens":5"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""cache_read_input_tokens":3"#), "{text}");
 }
 
 // The usage object leaves a Bedrock frame unless the client's stream_options asked for it.

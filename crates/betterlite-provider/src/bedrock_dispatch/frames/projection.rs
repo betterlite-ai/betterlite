@@ -133,9 +133,17 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         }
     }
     if reply.usage.take().is_some() {
+        // LiteLLM's streamed usage keeps the two cache counters at the top level, so the sum keeps the latest chunk's.
+        let mut counters = Vec::new();
+        for key in ["cache_creation_input_tokens", "cache_read_input_tokens"] {
+            if let Some(value) = chunk.usage.as_ref().and_then(|usage| usage.extra.get(key)) {
+                counters.push((key.to_owned(), value.clone()));
+            }
+        }
         // Keep only the running summary, including details omitted from later cumulative counters.
         record_usage_only_chunk(shaper, chunk);
-        let total = calculate_total_usage(&shaper.chunks);
+        let mut total = calculate_total_usage(&shaper.chunks);
+        total.extra.extend(counters);
         shaper.chunks.truncate(1);
         if let Some(summary) = shaper.chunks.first_mut() {
             summary.usage = Some(total);

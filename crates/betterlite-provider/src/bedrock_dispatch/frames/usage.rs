@@ -1,4 +1,5 @@
 use betterlite_models::model_registration::JsonObject;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 // The usage fields LiteLLM models; a counter it omits stays absent, and keys it doesn't model ride along untouched.
@@ -10,6 +11,11 @@ pub(super) struct UsageRecord {
     completion_tokens: i64,
     #[serde(default)]
     total_tokens: i64,
+    // transform_usage always reports both cache counters, zero when the provider cached nothing.
+    #[serde(default)]
+    cache_creation_input_tokens: i64,
+    #[serde(default)]
+    cache_read_input_tokens: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt_tokens_details: Option<PromptTokensDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,10 +47,18 @@ struct PromptTokensDetails {
     character_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    video_length_seconds: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    audio_length_seconds: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rust_decimal::serde::arbitrary_precision_option"
+    )]
+    video_length_seconds: Option<Decimal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rust_decimal::serde::arbitrary_precision_option"
+    )]
+    audio_length_seconds: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     query_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

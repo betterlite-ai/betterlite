@@ -954,12 +954,20 @@ async fn a_late_stream_timeout_keeps_the_sse_answer(#[case] path: &str, #[case] 
 const CONVERSE: &str = "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0";
 const CONVERSE_USAGE_REQUEST: &str = r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
 const CONVERSE_METADATA_FRAME: &str = "AAAA3wAAAEuPia/5CzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5SjFjMkZuWlNJNmV5SnBibkIxZEZSdmEyVnVjeUk2TVRFc0ltOTFkSEIxZEZSdmEyVnVjeUk2TVRjc0luUnZkR0ZzVkc5clpXNXpJam95T0gwc0ltMWxkSEpwWTNNaU9uc2liR0YwWlc1amVVMXpJam8xZlgwPSJ9RdyDzQ==";
-const CONVERSE_USAGE_SUMMARY: &str = r#"{"prompt_tokens":11,"completion_tokens":17,"total_tokens":28,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":11,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":17}}"#;
+const CONVERSE_USAGE_SUMMARY: &str = r#"{"prompt_tokens":11,"completion_tokens":17,"total_tokens":28,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":11,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":17}}"#;
+const CONVERSE_CACHED_FRAME: &str = "AAABHwAAAEutwJSHCzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5SjFjMkZuWlNJNmV5SnBibkIxZEZSdmEyVnVjeUk2TlN3aWIzVjBjSFYwVkc5clpXNXpJam8zTENKMGIzUmhiRlJ2YTJWdWN5STZNakFzSW1OaFkyaGxVbVZoWkVsdWNIVjBWRzlyWlc1eklqb3pMQ0pqWVdOb1pWZHlhWFJsU1c1d2RYUlViMnRsYm5NaU9qVjlMQ0p0WlhSeWFXTnpJanA3SW14aGRHVnVZM2xOY3lJNk5YMTkifbHRbgE=";
+const CONVERSE_CACHED_SUMMARY: &str = r#"{"prompt_tokens":13,"completion_tokens":7,"total_tokens":20,"cache_creation_input_tokens":5,"cache_read_input_tokens":3,"prompt_tokens_details":{"cached_tokens":3,"text_tokens":5,"cache_write_tokens":5,"cache_creation_tokens":5},"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":7}}"#;
 
 // A Converse metadata event through the chat route carries LiteLLM's usage summary without its null modality counters.
+#[rstest]
+#[case::uncached(CONVERSE_METADATA_FRAME, CONVERSE_USAGE_SUMMARY)]
+#[case::cached(CONVERSE_CACHED_FRAME, CONVERSE_CACHED_SUMMARY)]
 #[tokio::test]
-async fn converse_metadata_usage_omits_null_detail_counters() {
-    let frame = STANDARD.decode(CONVERSE_METADATA_FRAME).unwrap();
+async fn converse_metadata_usage_omits_null_detail_counters(
+    #[case] encoded: &str,
+    #[case] summary: &str,
+) {
+    let frame = STANDARD.decode(encoded).unwrap();
     let mut reply = upstream_reply(
         "200 OK",
         &[("content-type", "application/vnd.amazon.eventstream")],
@@ -986,6 +994,6 @@ async fn converse_metadata_usage_omits_null_detail_counters() {
         panic!("usage frame object");
     };
     let usage = fields.get("usage").expect("usage");
-    let expected: Json = serde_json::from_str(CONVERSE_USAGE_SUMMARY).expect("expected usage");
+    let expected: Json = serde_json::from_str(summary).expect("expected usage");
     assert_eq!(usage, &expected, "{text}");
 }
