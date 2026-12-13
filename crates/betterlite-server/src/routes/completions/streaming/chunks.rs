@@ -25,7 +25,7 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::frames::projection::{bedrock_frame, projected};
+use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
@@ -235,7 +235,7 @@ impl ChatChunks {
                 ),
             ChunkUsage::Direct(usage, Origin::Bedrock) => {
                 if bytes != b"[DONE]"
-                    && let Some(chunk) = bedrock_frame(&bytes, &self.model, usage)
+                    && let Some(chunk) = frame(&bytes, &self.model, usage, UsageMode::Grafted)
                         .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?
                 {
                     pending.push_back(chunk);
@@ -265,10 +265,8 @@ pub(crate) fn client_frame(
     origin: &Origin,
 ) -> Result<Option<Json>, io::Error> {
     match origin {
-        Origin::Bedrock => bedrock_frame(event, model, include_usage),
-        Origin::Provider(_) => {
-            projected(event, model, include_usage).map(|frame| frame.map(Json::Object))
-        }
+        Origin::Bedrock => frame(event, model, include_usage, UsageMode::Grafted),
+        Origin::Provider(_) => frame(event, model, include_usage, UsageMode::Typed),
     }
     .map_err(io::Error::other)
 }

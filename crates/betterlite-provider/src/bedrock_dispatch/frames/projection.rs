@@ -159,13 +159,25 @@ pub(super) fn usage(
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
+// Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
+#[derive(Clone, Copy, Debug)]
+pub enum UsageMode {
+    Typed,
+    Grafted,
+}
+
 #[must_use]
-pub fn projected(
+pub fn frame(
     event: &[u8],
     model: &str,
     include_usage: bool,
-) -> Result<Option<JsonObject>, ChunkError> {
+    mode: UsageMode,
+) -> Result<Option<Json>, ChunkError> {
     let mut body: JsonObject = serde_json::from_slice(event)?;
+    let usage = match mode {
+        UsageMode::Typed => None,
+        UsageMode::Grafted => body.shift_remove("usage"),
+    };
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for choice in choices {
             let Json::Object(fields) = choice else {
@@ -179,26 +191,12 @@ pub fn projected(
     let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
         return Ok(None);
     };
-    Ok(Some(serde_json::from_slice(&serde_json::to_vec(&chunk)?)?))
-}
-
-// Bedrock's usage carries details the typed reader rejects, so it is kept aside and grafted back after the parse.
-#[must_use]
-pub fn bedrock_frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<Json>, ChunkError> {
-    let mut body: JsonObject = serde_json::from_slice(event)?;
-    let usage = body.shift_remove("usage");
-    let Some(mut frame) = projected(&serde_json::to_vec(&body)?, model, include_usage)? else {
-        return Ok(None);
-    };
+    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
     if include_usage && let Some(Json::Object(mut fields)) = usage {
         fill_completion_details(&mut fields);
-        frame.insert(String::from("usage"), Json::Object(fields));
+        reply.insert(String::from("usage"), Json::Object(fields));
     }
-    Ok(Some(Json::Object(frame)))
+    Ok(Some(Json::Object(reply)))
 }
 
 // The typed chunk reader adds the two completion counters a Bedrock usage object can leave out.
