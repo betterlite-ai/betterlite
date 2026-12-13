@@ -2,9 +2,9 @@ mod attempt;
 mod controls;
 mod tests;
 
+use futures_util::future::BoxFuture;
 use num_traits::ToPrimitive as _;
-use std::collections::BTreeMap;
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
@@ -103,7 +103,7 @@ pub(super) async fn search(call: &mut Call<'_>, data: Object, random: &mut StdRn
 }
 
 #[rustfmt::skip]
-async fn execute(source: &mut Search<'_, '_>, random: &mut StdRng, mut controls: Controls, access: &FallbackAccess<'_>, budget: &FallbackBudget<'_>) -> Result<Json, Failure> {
+async fn execute(source: &mut Search<'_, '_>, random: &mut StdRng, controls: Controls, access: &FallbackAccess<'_>, budget: &FallbackBudget<'_>) -> Result<Json, Failure> {
     let router = source.call.router;
     let context = router.lookup.resolution();
     let names = ProviderNames {
@@ -124,9 +124,9 @@ async fn execute(source: &mut Search<'_, '_>, random: &mut StdRng, mut controls:
         settings: &sections.fallback_plans, names: &names, access: Some(access), budget: Some(budget), observers: &[],
         retry: RetrySettings { router_num_retries: retries.num_retries, policies: &retries.policies, backoff: retries.backoff, plan: &plan },
     };
-    let mut walk = Walk { state: &mut AttemptState::default(), run: &run };
-    let mut successors = Successors { overrides: controls.overrides.as_deref() };
-    let outcome = Box::pin(async_function_with_fallbacks(source, &mut successors, &mut controls.request, &mut walk, random)).await;
+    // Prove Send using HopSource's dispatch bound before Axum checks the handler
+    // across the lifetimes of the borrowed request and its individual attempts.
+    let outcome = run_attempts(source, controls, &run, random).await;
     match outcome {
         Ok(Response::Object(mut body)) => {
             body.shift_remove("_hidden_params");
@@ -173,4 +173,14 @@ impl FallbackSuccessors for Successors<'_> {
         let hop = ChainHop { failed, chain: &chain.targets };
         Box::pin(run_async_fallback(source, self, hop, walk, random)).await
     }
+}
+
+#[rustfmt::skip]
+fn run_attempts<'run, S>(source: &'run mut S, mut controls: Controls, run: &'run FallbackRun<'_>, random: &'run mut StdRng) -> BoxFuture<'run, Result<Response, FallbackError>>
+where S: HopSource + Send {
+    Box::pin(async move {
+        let mut walk = Walk { state: &mut AttemptState::default(), run };
+        let mut successors = Successors { overrides: controls.overrides.as_deref() };
+        async_function_with_fallbacks(source, &mut successors, &mut controls.request, &mut walk, random).await
+    })
 }

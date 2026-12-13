@@ -117,7 +117,7 @@ struct Call<'request> {
 
 impl Call<'_> {
     #[rustfmt::skip]
-    async fn execute<R: Rng + Send>(&mut self, mut data: Object, route: RouteType, random: &mut R) -> Result<Field, Failure> {
+    async fn execute<R>(&mut self, mut data: Object, route: RouteType, random: &mut R) -> Result<Field, Failure> where R: Rng + Send {
         route_model(self, &mut data, route, random)?;
         match self.stores.credentials.fill_missing(&mut data) {
             Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),

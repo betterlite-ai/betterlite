@@ -143,9 +143,9 @@ pub(in crate::api::vector_search_routes::processing) fn team_default(
 }
 
 #[rustfmt::skip]
-pub(in crate::api::vector_search_routes::processing) fn route_model<R: Rng>(
+pub(in crate::api::vector_search_routes::processing) fn route_model<R>(
     call: &Call<'_>, data: &mut Object, route: RouteType, random: &mut R,
-) -> Result<(), Failure> {
+) -> Result<(), Failure> where R: Rng {
     let state = call.state;
     let caller = &call.caller;
     let Some(model) = data.get("model").and_then(JsonValue::as_str).filter(|name| !name.is_empty()) else { return Ok(()); };
@@ -174,14 +174,11 @@ pub(in crate::api::vector_search_routes::processing) fn route_model<R: Rng>(
 }
 
 #[rustfmt::skip]
-fn choose<R: Rng>(model: &str, rows: Vec<DeploymentSpec>, random: &mut R) -> Result<(usize, DeploymentSpec), ProviderFailure> {
+fn choose<R>(model: &str, rows: Vec<DeploymentSpec>, random: &mut R) -> Result<(usize, DeploymentSpec), ProviderFailure> where R: Rng {
     let unknown = || ProviderFailure::deployment(Some(model));
     let pool = weights(&rows).map_err(|_error| unknown())?;
     let picked = pick(&pool, random).map_err(|_error| unknown())?;
     let row = rows.into_iter().nth(picked).ok_or_else(unknown)?;
-    let Some(Json::Text(position)) = row.extra.get("config_index") else {
-        return Err(unknown());
-    };
-    let index = position.parse().map_err(|_error| unknown())?;
-    Ok((index, row))
+    let Some(Json::Text(position)) = row.extra.get("config_index") else { return Err(unknown()); };
+    Ok((position.parse().map_err(|_error| unknown())?, row))
 }
