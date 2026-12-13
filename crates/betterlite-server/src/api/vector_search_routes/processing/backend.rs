@@ -118,6 +118,7 @@ fn merge(data: &mut Object, backend: BackendCallArguments) {
             data.insert(name.to_owned(), JsonValue::from(seconds));
         }
     }
+    data.remove("client_side_timeout");
     if backend.client_side_timeout {
         data.insert("client_side_timeout".to_owned(), JsonValue::Bool(true));
     }

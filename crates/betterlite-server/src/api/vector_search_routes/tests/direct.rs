@@ -1,19 +1,36 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use axum::http::{HeaderValue, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
 use tokio::task::spawn_blocking;
 
 use super::{
-    CREATE, ConfigLoader, RESULT, SEARCH, assert_error, context, gateway, post, provider, reply,
-    send, serve,
+    CREATE, ConfigLoader, RESULT, SEARCH, assert_error, context, empty_config, gateway, post,
+    provider, reply, send, serve,
 };
 use crate::api::vector_search_routes::processing::backend;
 
 const MOCK_SEARCH: &str = r#"{"query":"hello","mock_testing_rate_limit_error":true}"#;
+
+#[rstest]
+#[case::spoofed(r#"{"client_side_timeout":true}"#, None)]
+#[case::null(r#"{"timeout":null}"#, None)]
+#[case::timeout(r#"{"timeout":1}"#, Some(true))]
+#[case::request_timeout(r#"{"request_timeout":0}"#, Some(true))]
+#[case::stream_timeout(r#"{"stream_timeout":2}"#, Some(true))]
+fn client_timeout_marker(#[case] payload: &str, #[case] expected: Option<bool>) {
+    let caller = context(r#"{"user_id":"user-1"}"#);
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let mut data = serde_json::from_str(payload).unwrap();
+    backend::apply(&empty_config(), key, &HeaderMap::new(), &mut data).unwrap();
+    assert_eq!(
+        data.get("client_side_timeout").and_then(JsonValue::as_bool),
+        expected
+    );
+}
 
 #[test]
 fn backend_header_projection() {
