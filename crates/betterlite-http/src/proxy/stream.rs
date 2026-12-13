@@ -32,6 +32,7 @@ impl Stream for LeasedStream {
 }
 
 impl StreamResponse {
+    #[must_use]
     pub fn into_parts(
         self,
     ) -> (

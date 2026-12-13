@@ -244,23 +244,27 @@ impl OcrTranslations for Translation {
         [(CallType::Ocr, Self::Ocr), (CallType::Aocr, Self::Aocr)];
 }
 
-#[test]
-fn ocr_selects_the_registered_translation_for_mistral_only() {
+#[tokio::test]
+async fn ocr_selects_the_registered_translation_for_mistral_only() {
     let dispatch = gateway("mistral");
     assert_eq!(
-        ocr::<Translation>(&dispatch, "id", CallType::Ocr).unwrap(),
+        ocr::<Translation>(&dispatch, "id", CallType::Ocr)
+            .await
+            .unwrap(),
         Translation::Ocr
     );
     assert_eq!(
-        ocr::<Translation>(&dispatch, "id", CallType::Aocr).unwrap(),
+        ocr::<Translation>(&dispatch, "id", CallType::Aocr)
+            .await
+            .unwrap(),
         Translation::Aocr
     );
     assert!(matches!(
-        ocr::<Translation>(&dispatch, "id", CallType::Completion),
+        ocr::<Translation>(&dispatch, "id", CallType::Completion).await,
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
-        ocr::<Translation>(&gateway("xai"), "id", CallType::Ocr),
+        ocr::<Translation>(&gateway("xai"), "id", CallType::Ocr).await,
         Err(NativeError::Unsupported)
     ));
 }
