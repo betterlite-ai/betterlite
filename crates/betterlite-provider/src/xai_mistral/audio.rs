@@ -4,6 +4,7 @@ mod policy;
 use crate::operation::{OperationError, success};
 use crate::prepared::body::convert;
 use betterlite_config::types::Config;
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -15,10 +16,6 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::params::{
-    CallType,
-    classification::{ParameterClass, classify_parameter},
-};
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
@@ -65,8 +62,8 @@ pub enum AudioError {
     Json(#[from] serde_json::Error),
 }
 
-// the proxy's own call fields never reach a provider form
-const INTERNAL_CALL_FIELDS: [&str; 3] = ["litellm_call_id", "model", "user"];
+// transcription()'s own named arguments and the proxy's call fields never reach a provider form
+const INTERNAL_CALL_FIELDS: [&str; 5] = ["base_url", "litellm_call_id", "model", "timeout", "user"];
 
 impl<'call> Audio<'call> {
     #[must_use]
@@ -276,9 +273,9 @@ impl<'call> Audio<'call> {
         for name in INTERNAL_CALL_FIELDS {
             options.remove(name);
         }
+        // the five transcription names still need the provider check; every other owned kwarg is the proxy's own
         options.retain(|name, _| {
-            classify_parameter(name, CallType::Transcription) != ParameterClass::Reserved
-                && name != "metadata"
+            policy::TRANSCRIPTION_PARAMS.contains(&name.as_str()) || !is_litellm_owned_kwarg(name)
         });
         let (answer, response) = self.transcribe_once(options, file).await?;
         let provider_headers = set_provider_response_headers(

@@ -3,7 +3,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 
 // get_optional_params_transcription validates exactly these names against the provider's list
-const TRANSCRIPTION_PARAMS: [&str; 5] = [
+pub(super) const TRANSCRIPTION_PARAMS: [&str; 5] = [
     "language",
     "prompt",
     "response_format",

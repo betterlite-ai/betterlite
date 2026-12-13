@@ -153,15 +153,18 @@ fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static str, #[c
 }
 
 #[rstest]
-#[case::search("xai", "{}", true)]
-#[case::null("xai", "null", false)]
-#[case::mistral("mistral", "{}", false)]
+#[case::search("xai", "{}", true, false)]
+#[case::null("xai", "null", false, false)]
+// Mistral has no web_search_options, so the call prepares only when drop_params removes it
+#[case::mistral("mistral", "{}", false, true)]
 fn web_search_switches_only_non_null_xai_calls(
     #[case] provider: &str,
     #[case] options: &str,
     #[case] search: bool,
+    #[case] dropped: bool,
 ) {
-    let deployment = listed(&format!("{provider}/responses/org/responses/model"));
+    let mut deployment = listed(&format!("{provider}/responses/org/responses/model"));
+    deployment.global_drop_params = dropped;
     let text = format!(
         r#"{{"model":"alias","messages":[{{"role":"user","content":"hello"}}],"web_search_options":{options}}}"#
     );
@@ -328,7 +331,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             file_content: b"clip bytes".to_vec(),
         };
         let data = serde_json::from_str(
-            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9","timeout":8,"api_key":"caller-key","metadata":{"trace":"x"}}"#,
+            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
         )
         .unwrap();
         let TranscriptionAnswer::Reply(answer) = provider.transcribe(&data, &upload).await.unwrap()
@@ -346,14 +349,19 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         assert!(sent.body.contains(r#""voice_id":"en_paul_neutral""#));
     } else {
         assert!(sent.body.contains("clip bytes"));
-        assert!(sent.body.contains("name=\"language\""));
-        assert!(sent.body.contains("name=\"model\""));
+        // exactly the mapped option, the deployment model and the upload; no proxy call field reaches a part
+        let names: Vec<&str> = sent
+            .body
+            .split("name=\"")
+            .skip(1)
+            .filter_map(|part| part.split('"').next())
+            .collect();
+        assert_eq!(names, ["model", "language", "file"]);
         assert!(!sent.body.contains("actor-7"));
         assert!(!sent.body.contains("call-9"));
         assert!(!sent.body.contains("caller-key"));
-        assert!(!sent.body.contains("name=\"timeout\""));
-        assert!(!sent.body.contains("name=\"api_key\""));
-        assert!(!sent.body.contains("name=\"metadata\""));
+        assert!(!sent.body.contains("elsewhere"));
+        assert!(!sent.body.contains("trace"));
     }
 }
 
