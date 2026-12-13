@@ -516,12 +516,14 @@ async fn provider_answer(
         .expect("request");
     let (answered, sent) = tokio::join!(application.oneshot(request), answering(listener, reply));
     let response = answered.expect("response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body")
-        .to_vec();
+    let (status, headers, bytes) = (
+        response.status(),
+        response.headers().clone(),
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body")
+            .to_vec(),
+    );
     (status, headers, bytes, sent)
 }
 
