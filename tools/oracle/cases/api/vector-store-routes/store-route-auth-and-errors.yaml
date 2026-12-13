@@ -1,0 +1,56 @@
+kind: http_scenario
+name: store-route-auth-and-errors
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+  vector_store_registry:
+    - vector_store_name: managed
+      litellm_params:
+        vector_store_id: registered
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/managed"
+        api_key: sk-registered
+env: {}
+steps:
+  - name: missing
+    request:
+      method: POST
+      path: /vector_stores/vs_a
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-missing}
+      body: {name: missing}
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: provider failed}}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: limited
+    request:
+      method: DELETE
+      path: /v1/vector_stores/vs_a
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-limited}
+      body: null
+    upstream:
+      - status: 429
+        headers: {content-type: application/json, retry-after: "17"}
+        body: {error: {message: provider failed}}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id, retry-after]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: slash
+    request:
+      method: GET
+      path: /v1/vector_stores/a%2Fb
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-slash}
+      body: null
+    upstream: []
+    compare: {body: whole, headers: [content-type]}
