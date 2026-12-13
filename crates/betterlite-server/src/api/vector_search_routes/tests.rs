@@ -2,7 +2,7 @@
 
 mod database;
 mod regressions;
-mod selection;
+mod transport;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -473,6 +473,12 @@ async fn registered_store_requires_grant() {
     r#"{"candidates":[]}"#,
     "/v1beta/models/gemini-2.5-flash:generateContent"
 )]
+#[case::named_search(
+    "/v1/vector_stores/fileSearchStores/a/search",
+    r#"{"query":["hello","world"],"custom_llm_provider":"gemini","model":"gemini/gemini-2.0-flash","max_num_results":3}"#,
+    r#"{"candidates":[]}"#,
+    "/v1beta/models/gemini-2.0-flash:generateContent"
+)]
 #[tokio::test]
 async fn studio_dispatch(
     #[case] path: &str,
@@ -787,174 +793,43 @@ async fn configured_store_loads_its_named_credential() {
     assert!(!wire.head.contains("sk-global"));
 }
 
+#[rstest]
+#[case::known_search(SEARCH, r#"{"query":"hello","model":"alias"}"#, RESULT)]
+#[case::unknown_search(SEARCH, r#"{"query":"hello","model":"retired"}"#, RESULT)]
+#[case::known_create("/v1/vector_stores", r#"{"name":"notes","model":"alias"}"#, CREATE)]
+#[case::unknown_create("/vector_stores", r#"{"name":"notes","model":"retired"}"#, CREATE)]
 #[tokio::test]
-async fn deployment_credential_beats_the_global_key() {
+async fn model_names_use_direct_sdk(
+    #[case] path: &str,
+    #[case] payload: &str,
+    #[case] result: &str,
+) {
     let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
+        reply("200 OK", &[("content-type", "application/json")], result),
         Duration::ZERO,
     )
     .unwrap();
     let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}/deployed\n      litellm_credential_name: stored\nlitellm_settings:\n  api_key: sk-global\n  api_base: http://{address}/global\ncredential_list:\n  - credential_name: stored\n    credential_info: {{}}\n    credential_values: {{api_key: sk-deploy}}",
+        "model_list:
+  - model_name: alias
+    litellm_params: {{model: openai/embedding, api_base: http://{address}/deployed, api_key: sk-deployed}}
+litellm_settings:
+  api_key: sk-direct
+  api_base: http://{address}/direct",
         address = server.address
     );
-    let (_, body) = send(
-        &gateway(&config, BTreeMap::new()),
-        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
+    let app = gateway(&config, BTreeMap::new());
+    let (headers, body) = send(&app, post(path, payload), StatusCode::OK).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(result).unwrap());
+    assert_eq!(headers.get("x-litellm-call-id").unwrap(), "track-vector");
     let wire = server.finish().unwrap();
-    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
+    assert!(wire.line.starts_with("POST /direct/vector_stores"));
     assert!(
         wire.head
             .to_ascii_lowercase()
-            .contains("authorization: bearer sk-deploy")
+            .contains("authorization: bearer sk-direct")
     );
-    assert!(!wire.head.contains("sk-global"));
-}
-
-#[tokio::test]
-async fn model_alias_selects_its_deployment() {
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let config = format!(
-        "model_list:\n  - model_name: deployed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy\nrouter_settings:\n  model_group_alias:\n    alias: deployed",
-        server.address
-    );
-    send(
-        &gateway(&config, BTreeMap::new()),
-        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
-        StatusCode::OK,
-    )
-    .await;
-    let wire = server.finish().unwrap();
-    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
-    assert!(
-        wire.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer sk-deploy")
-    );
-}
-
-#[tokio::test]
-async fn full_model_name_selects_its_deployment() {
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
-        server.address
-    );
-    send(
-        &gateway(&config, BTreeMap::new()),
-        post(
-            SEARCH,
-            r#"{"query":"hello","model":"openai/text-embedding-3-small"}"#,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let wire = server.finish().unwrap();
-    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
-    assert!(
-        wire.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer sk-deploy")
-    );
-}
-
-#[tokio::test]
-async fn declared_provider_beats_the_model_prefix() {
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: gemini/gemini-2.0-flash\n      custom_llm_provider: openai\n      api_base: http://{}/deployed\n      api_key: sk-deploy",
-        server.address
-    );
-    let env = BTreeMap::from([(
-        "GEMINI_API_BASE".to_owned(),
-        format!("http://{}/studio", server.address),
-    )]);
-    send(
-        &gateway(&config, env),
-        post(SEARCH, r#"{"query":"hello","model":"alias"}"#),
-        StatusCode::OK,
-    )
-    .await;
-    let wire = server.finish().unwrap();
-    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
-    assert!(
-        wire.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer sk-deploy")
-    );
-}
-
-#[tokio::test]
-async fn deployment_timeout_reaches_the_transport() {
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
-        Duration::from_secs(2),
-    )
-    .unwrap();
-    let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy\n      timeout: 1",
-        server.address
-    );
-    let response = gateway(&config, BTreeMap::new())
-        .oneshot(post(SEARCH, r#"{"query":"hello","model":"alias"}"#))
-        .await
-        .unwrap();
-    assert!(!response.status().is_success());
-    let wire = server.finish().unwrap();
-    assert!(wire.line.contains("/deployed/vector_stores/vs_a/search"));
-}
-
-#[tokio::test]
-async fn request_timeout_overrides_the_deployment() {
-    let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESULT),
-        Duration::from_secs(2),
-    )
-    .unwrap();
-    let config = format!(
-        "model_list:\n  - model_name: alias\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{}/deployed\n      api_key: sk-deploy\n      timeout: 1",
-        server.address
-    );
-    let response = gateway(&config, BTreeMap::new())
-        .oneshot(post(
-            SEARCH,
-            r#"{"query":"hello","model":"alias","timeout":5}"#,
-        ))
-        .await
-        .unwrap();
-    assert!(response.status().is_success());
-    server.finish().unwrap();
-}
-
-#[tokio::test]
-async fn unknown_model_answers_the_router_400() {
-    let (_, body) = send(
-        &gateway("", BTreeMap::new()),
-        post(SEARCH, r#"{"query":"hello","model":"absent"}"#),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    assert_error(&body, "invalid_request_error", "400", &JsonValue::Null);
-    assert!(
-        body.to_string()
-            .contains("There are no healthy deployments for this model")
-    );
+    assert!(!wire.head.contains("sk-deployed"));
 }
 
 #[tokio::test]
