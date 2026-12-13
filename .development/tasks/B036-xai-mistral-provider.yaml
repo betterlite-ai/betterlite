@@ -84,6 +84,7 @@ scope:
     - crates/betterlite-provider/src/xai_mistral.rs
     - crates/betterlite-provider/src/xai_mistral/**
     - crates/betterlite-provider/Cargo.toml
+    - crates/betterlite-http/src/proxy/stream.rs
     - crates/betterlite-core/src/{dispatch,operation}.rs
     - crates/betterlite-core/src/xai_mistral.rs
     - crates/betterlite-core/src/xai_mistral/**
