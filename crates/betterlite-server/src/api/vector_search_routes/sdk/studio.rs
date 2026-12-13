@@ -21,12 +21,11 @@ pub(in crate::api::vector_search_routes) fn settings(
     let keys = ["GOOGLE_API_KEY", "GEMINI_API_KEY"];
     if keys.iter().any(|name| configured.contains_key(*name)) {
         resolved.environment_key = keys.into_iter().find_map(|name| {
-            let key = match configured.get(name) {
-                Some(value) => value.clone(),
-                None => startup
+            let key = configured.get(name).cloned().unwrap_or_else(|| {
+                startup
                     .get(name)
-                    .map(|value| SecretString::from(value.as_str())),
-            };
+                    .map(|value| SecretString::from(value.as_str()))
+            });
             key.filter(|value| !value.expose_secret().is_empty())
         });
     }
