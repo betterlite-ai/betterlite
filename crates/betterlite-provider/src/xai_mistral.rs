@@ -52,6 +52,13 @@ enum XaiMistralAuth {
     ApiKey,
     OAuth,
 }
+
+impl From<bool> for XaiMistralAuth {
+    fn from(oauth: bool) -> Self {
+        if oauth { Self::OAuth } else { Self::ApiKey }
+    }
+}
+
 pub enum XaiMistralResult {
     Models(Vec<String>),
 }

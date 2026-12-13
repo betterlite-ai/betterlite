@@ -22,7 +22,10 @@ pub(super) fn apply_transcription_policy(
         deployment.global_drop_params || deployment.drop_policy.drop_params == Some(true);
     let mut unsupported = Vec::new();
     for name in TRANSCRIPTION_PARAMS {
-        if supported.contains(&name) || options.get(name).is_none_or(serde_json::Value::is_null) {
+        if options
+            .get(name)
+            .is_none_or(|value| value.is_null() || supported.contains(&name))
+        {
             continue;
         }
         if drop_params

@@ -1,6 +1,6 @@
 use super::{
     ChatOperation, Deployment, OperationError, PreparedChat, PreparedHttp, PreparedRequest,
-    TransformRetry, XaiMistralPrepared, body, failed, failure, search, target,
+    TransformRetry, XaiMistralAuth, XaiMistralPrepared, body, failed, failure, search, target,
 };
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_prompts::arguments::json::Json;
@@ -28,8 +28,7 @@ pub(super) fn prepare_chat(
             .request
             .passthrough
             .get("use_xai_oauth")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+            .is_some_and(|value| value.as_bool() == Some(true));
     let failure = if xai && search.is_none() {
         Some(Arc::new(failure::Failure::new(chat, model)?))
     } else {
@@ -50,11 +49,7 @@ pub(super) fn prepare_chat(
         chat: Box::new(prepared),
         xai,
         stream,
-        auth: if oauth {
-            super::XaiMistralAuth::OAuth
-        } else {
-            super::XaiMistralAuth::ApiKey
-        },
+        auth: XaiMistralAuth::from(oauth),
         search,
         failure,
     }))
