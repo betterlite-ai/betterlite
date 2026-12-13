@@ -23,6 +23,7 @@ use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use http::{HeaderMap, Method, Response};
 use jiff::tz::TimeZone;
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 
 use super::{FileSearch, Transport};
 
@@ -144,7 +145,10 @@ async fn studio_wire_transport() {
     };
     let response = transport.send(request).await.unwrap();
     assert_eq!(response.status, 201);
-    assert_eq!(server.finish().unwrap().body, payload);
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(wire.body, payload);
 }
 
 #[test]
