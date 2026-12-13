@@ -1,8 +1,10 @@
 #![cfg(test)]
 mod bindings;
+mod contract;
 
 use super::*;
 use crate::operation::EmbeddingOperation;
+use crate::xai_mistral::contract::XaiMistralAuth;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
@@ -57,7 +59,7 @@ fn prepares_all_chat_families(#[case] slug: &str) {
     let prepared = XaiMistral
         .prepare(&operation, &deployment, &catalog())
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -77,7 +79,7 @@ fn prepares_all_chat_families(#[case] slug: &str) {
     };
     assert_eq!(reply.model, "alias");
     let streaming = OperationRequest::Stream(Box::new(chat));
-    let PreparedRequest::XaiMistral(stream) = XaiMistral
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(stream)) = XaiMistral
         .prepare(&streaming, &deployment, &catalog())
         .unwrap()
     else {
@@ -176,7 +178,7 @@ fn web_search_switches_only_non_null_xai_calls(
     let prepared = XaiMistral
         .prepare(&operation, &deployment, &catalog())
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     assert_eq!(plan.search.as_deref(), search.then_some("org/model"));
@@ -548,6 +550,7 @@ async fn transcription_honours_a_request_level_drop_flag(#[case] wire: &str, #[c
 }
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
@@ -585,9 +588,11 @@ fn oauth_setup(address: SocketAddr, token_dir: &Path) -> (Arc<ProxiedClient>, De
     ]);
     let (config, client, catalog) = shared_environment(env.clone());
     let runtime = SelfHostedRuntime::new(&config, env, &client, &catalog).unwrap();
+    let subscription = SubscriptionRuntime::new(&config, &client);
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
     deployment.self_hosted = Some(Arc::new(runtime));
+    deployment.subscription = Some(Arc::new(subscription));
     (client, deployment)
 }
 
@@ -667,7 +672,7 @@ fn rejects_an_invalid_dispatched_name() {
     // a deployment with no key still prepares; the upstream decides what a keyless call means
     target.model = "mistral/m".to_owned();
     target.api_key = None;
-    let PreparedRequest::XaiMistral(plan) =
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) =
         XaiMistral.prepare(&operation, &target, &catalog()).unwrap()
     else {
         panic!("wrong provider")
@@ -691,7 +696,7 @@ fn xai_failure_records_supplied_headers_and_original_input(
     let messages = convert(&chat.request.messages).unwrap();
     let op = OperationRequest::Chat(Box::new(chat));
     let prepared = XaiMistral.prepare(&op, &deployment, &catalog()).unwrap();
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
         panic!("missing xai")
     };
     let raw = UpstreamResponse {
@@ -724,11 +729,11 @@ fn xai_failure_records_supplied_headers_and_original_input(
 
 #[test]
 fn xai_model_discovery() {
-    let op = OperationRequest::XaiMistral(XaiMistralRequest);
+    let op = OperationRequest::XaiMistral(XaiMistralRequest::Models);
     let prepared = XaiMistral
         .prepare(&op, &listed("xai/grok"), &catalog())
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
         panic!("missing models")
     };
     assert_eq!(plan.chat.http.method, Method::GET);
@@ -736,7 +741,7 @@ fn xai_model_discovery() {
     assert_eq!(plan.chat.http.url.path(), "/v1/v1/models");
     let mut defaults = listed("xai/grok");
     defaults.api_base.clear();
-    let PreparedRequest::XaiMistral(default_plan) =
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(default_plan)) =
         XaiMistral.prepare(&op, &defaults, &catalog()).unwrap()
     else {
         panic!("missing models")
@@ -898,7 +903,7 @@ fn missing_credential_does_not_enable_oauth(#[case] slug: &str) {
     let prepared = XaiMistral
         .prepare(&OperationRequest::Chat(Box::new(chat)), &target, &catalog())
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     assert_eq!(plan.auth, XaiMistralAuth::ApiKey);
@@ -925,7 +930,7 @@ fn invalid_response_records_original_exception() {
     let Err(error) = XaiMistral.decode(&prepared, Upstream::Buffered(raw)) else {
         panic!("expected a decode failure")
     };
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
         panic!("wrong deployment")
     };
     let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();

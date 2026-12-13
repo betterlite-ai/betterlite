@@ -5,6 +5,7 @@ use betterlite_config::sections::{
 };
 use betterlite_openai::xai_chat;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use url::Url;
 
 pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
@@ -46,10 +47,8 @@ pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, Ope
     Ok(resolved)
 }
 
-use super::{
-    PreparedChat, PreparedHttp, PreparedRequest, TransformRetry, XaiMistralPrepared,
-    authorization_value,
-};
+use super::contract::{XaiMistralAuth, XaiMistralHttp, XaiMistralPrepared};
+use super::{PreparedChat, PreparedHttp, PreparedRequest, TransformRetry, authorization_value};
 use betterlite_openai::xai_identity::models_request;
 use http::{HeaderMap, HeaderValue, Method, header::AUTHORIZATION};
 use secrecy::ExposeSecret as _;
@@ -85,14 +84,16 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
         retry: TransformRetry::DISABLED,
         client_model: None,
     };
-    Ok(PreparedRequest::XaiMistral(XaiMistralPrepared {
-        chat: Box::new(chat),
-        stream: false,
-        xai: true,
-        search: None,
-        failure: None,
-        auth: super::XaiMistralAuth::ApiKey,
-    }))
+    Ok(PreparedRequest::XaiMistral(XaiMistralPrepared::Http(
+        Box::new(XaiMistralHttp {
+            chat: Box::new(chat),
+            stream: false,
+            xai: true,
+            search: None,
+            failure: None,
+            auth: XaiMistralAuth::ApiKey,
+        }),
+    )))
 }
 
 use super::{ChatOperation, ProxiedClient, convert};
@@ -129,13 +130,13 @@ pub(super) fn headers(
 }
 
 pub(super) async fn sign<'call>(
-    plan: &'call XaiMistralPrepared,
+    plan: &'call XaiMistralHttp,
     deployment: &Deployment,
     client: &ProxiedClient,
 ) -> Result<Cow<'call, PreparedChat>, OperationError> {
     let chat = plan.chat.as_ref();
     // prepare decided the auth mode from the resolved key, so nothing here re-reads the deployment's credential
-    if plan.auth != super::XaiMistralAuth::OAuth {
+    if plan.auth != XaiMistralAuth::OAuth {
         return Ok(Cow::Borrowed(chat));
     }
     let (url, credential) = oauth_target(deployment, client).await?;
@@ -160,7 +161,15 @@ async fn oauth_target(
         .self_hosted
         .as_deref()
         .map_or(&empty, |state| &state.environment);
-    let account = Account::from_env(env).map_err(|error| failed(error.to_string()))?;
+    // the server injects its one subscription runtime into every provider call, and its lock is what
+    // serializes this request's refresh with the Responses path's
+    let runtime = deployment.subscription.as_deref().ok_or_else(|| {
+        failed(String::from(
+            "the xAI OAuth call has no shared subscription runtime",
+        ))
+    })?;
+    let account = Account::from_env(env, Arc::clone(&runtime.refresh_lock))
+        .map_err(|error| failed(error.to_string()))?;
     let mut tokens = account.tokens(client, deployment.timeout);
     let headers = xai_chat::validate_environment(xai_chat::Environment {
         headers: Headers::new(),

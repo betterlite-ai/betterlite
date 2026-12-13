@@ -1,6 +1,7 @@
+use super::contract::{XaiMistralAuth, XaiMistralHttp, XaiMistralPrepared};
 use super::{
     ChatOperation, Deployment, OperationError, PreparedChat, PreparedHttp, PreparedRequest,
-    TransformRetry, XaiMistralAuth, XaiMistralPrepared, body, failed, failure, search, target,
+    TransformRetry, body, failed, failure, search, target,
 };
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_prompts::arguments::json::Json;
@@ -45,14 +46,16 @@ pub(super) fn prepare_chat(
         retry: TransformRetry::DISABLED,
         client_model: chat.request.model.clone(),
     };
-    Ok(PreparedRequest::XaiMistral(XaiMistralPrepared {
-        chat: Box::new(prepared),
-        xai,
-        stream,
-        auth: XaiMistralAuth::from(oauth),
-        search,
-        failure,
-    }))
+    Ok(PreparedRequest::XaiMistral(XaiMistralPrepared::Http(
+        Box::new(XaiMistralHttp {
+            chat: Box::new(prepared),
+            xai,
+            stream,
+            auth: XaiMistralAuth::from(oauth),
+            search,
+            failure,
+        }),
+    )))
 }
 
 fn search_model(chat: &ChatOperation, model: &str) -> Option<String> {

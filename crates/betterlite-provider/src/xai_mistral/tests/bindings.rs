@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::*;
+use crate::xai_mistral::contract::XaiMistralAuth;
 use betterlite_http_fixture::server::Serving;
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
@@ -25,7 +26,7 @@ fn mistral_chat_maps_parameters_extras_and_nested_tools() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -140,7 +141,7 @@ fn chat_nested_additional_drop_paths_remove_mapped_fields() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -166,7 +167,7 @@ fn xai_forwards_provider_extras_from_extra_body() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -192,7 +193,7 @@ fn xai_prefers_max_completion_tokens_over_max_tokens() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -217,7 +218,7 @@ fn xai_restores_an_explicitly_allowed_openai_parameter() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -242,7 +243,7 @@ fn mistral_restores_an_explicitly_allowed_openai_parameter() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -288,7 +289,7 @@ fn xai_search_removes_an_explicitly_dropped_supported_parameter() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let bridge: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -315,7 +316,7 @@ fn a_complete_chat_endpoint_is_not_appended_again() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     assert_eq!(
@@ -376,7 +377,7 @@ fn a_literal_dotted_parameter_is_removed_by_the_flat_drop() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -404,7 +405,7 @@ fn chat_credentials_of_other_providers_stay_out_of_the_body(#[case] model: &str)
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -432,7 +433,7 @@ fn mistral_keeps_the_mapped_tool_choice_for_an_allowed_name() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -458,7 +459,7 @@ fn xai_does_not_restore_an_allowed_but_dropped_parameter() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -484,7 +485,7 @@ fn xai_extra_body_cannot_override_the_model() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -517,7 +518,7 @@ fn xai_extra_body_respects_the_deployment_drops(#[case] dropped: &str) {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -547,7 +548,7 @@ fn a_nested_extra_body_drop_runs_before_the_hoist() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -581,7 +582,7 @@ fn chat_extras_leave_litellm_owned_kwargs_out(#[case] model: &str) {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -609,7 +610,7 @@ fn search_bridge_carries_the_allowed_reasoning_effort() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -649,7 +650,7 @@ fn search_bridge_moves_a_reasoning_summary_into_the_effort(
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -686,7 +687,7 @@ fn search_bridge_keeps_the_effort_beside_the_summary() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -721,7 +722,7 @@ fn search_bridge_applies_the_nested_drop_to_the_mapped_tools() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -752,7 +753,7 @@ fn search_bridge_drops_an_unsupported_name_under_drop_params() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
@@ -813,7 +814,7 @@ fn url_userinfo_oauth() -> UrlUserinfoOauth {
 #[tokio::test]
 async fn url_userinfo_oauth_sends_the_login_bearer() {
     let fixture = url_userinfo_oauth();
-    let PreparedRequest::XaiMistral(plan) = &fixture.prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &fixture.prepared else {
         panic!("wrong provider")
     };
     assert_eq!(plan.auth, XaiMistralAuth::OAuth);
@@ -847,7 +848,7 @@ fn mistral_never_takes_the_xai_login() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = prepared else {
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
     assert_ne!(plan.auth, XaiMistralAuth::OAuth);

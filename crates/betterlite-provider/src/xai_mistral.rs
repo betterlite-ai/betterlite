@@ -41,45 +41,13 @@ use http::Method;
 use serde::Serialize;
 use serde_json::Number;
 use std::str::FromStr as _;
-use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct XaiMistralRequest;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XaiMistralAuth {
-    ApiKey,
-    OAuth,
-}
 
-impl From<bool> for XaiMistralAuth {
-    fn from(oauth: bool) -> Self {
-        if oauth { Self::OAuth } else { Self::ApiKey }
-    }
-}
-
-pub enum XaiMistralResult {
-    Models(Vec<String>),
-}
-#[derive(Debug, Clone)]
-pub struct XaiMistralPrepared {
-    chat: Box<PreparedChat>,
-    xai: bool,
-    stream: bool,
-    // the call selected xAI OAuth credentials instead of an API key
-    auth: XaiMistralAuth,
-    search: Option<String>,
-    failure: Option<Arc<failure::Failure>>,
-}
-
-impl XaiMistralPrepared {
-    fn post_failure(&self, error: &OperationError) {
-        if let Some(log) = &self.failure {
-            log.post(error);
-        }
-    }
-}
+pub mod contract;
+pub use contract::{XaiMistralPrepared, XaiMistralRequest, XaiMistralResult};
+use contract::{native_error, serves};
 
 impl XaiMistral {
     pub fn auth<F, C, T, B, O>(
@@ -158,8 +126,15 @@ impl Adapter for XaiMistral {
         if !matches!(slug, "mistral" | "codestral" | "xai") {
             return Err(unavailable());
         }
-        if slug == "xai" && matches!(request, OperationRequest::XaiMistral(_)) {
-            return target::models(deployment);
+        if let OperationRequest::XaiMistral(native) = request {
+            return match native {
+                XaiMistralRequest::Models if slug == "xai" => target::models(deployment),
+                XaiMistralRequest::Models => Err(unavailable()),
+                XaiMistralRequest::Native(action) if serves(slug, action) => Ok(
+                    PreparedRequest::XaiMistral(XaiMistralPrepared::Native(action.clone())),
+                ),
+                XaiMistralRequest::Native(action) => Err(native_error(action)),
+            };
         }
         let resolved = target::resolve(deployment, slug)?;
         match request.kind() {
@@ -204,19 +179,20 @@ impl Adapter for XaiMistral {
         if let PreparedRequest::Embedding(_) = prepared {
             return OpenAi.execute(client, prepared, deployment).await;
         }
-        let PreparedRequest::XaiMistral(plan) = prepared else {
+        let PreparedRequest::XaiMistral(prepared_plan) = prepared else {
             return Err(unavailable());
         };
+        let plan = prepared_plan.http()?;
         let signed = target::sign(plan, deployment, client)
             .await
-            .inspect_err(|error| plan.post_failure(error))?;
+            .inspect_err(|error| prepared_plan.post_failure(error))?;
         if let Some(model) = &plan.search {
             return search::execute(&signed, client, deployment, model).await;
         }
         let upstream = signed
             .send(client, plan.stream)
             .await
-            .inspect_err(|error| plan.post_failure(error))?;
+            .inspect_err(|error| prepared_plan.post_failure(error))?;
         if let Upstream::Streaming(stream) = upstream {
             return Ok(search::events::native(stream, plan.xai));
         }
@@ -231,13 +207,14 @@ impl Adapter for XaiMistral {
         if let PreparedRequest::Embedding(_) = prepared {
             return OpenAi.decode(prepared, upstream);
         }
-        let PreparedRequest::XaiMistral(plan) = prepared else {
+        let PreparedRequest::XaiMistral(prepared_plan) = prepared else {
             return Err(unavailable());
         };
+        let plan = prepared_plan.http()?;
         let answer = match upstream {
             Upstream::Streaming(stream) => return Ok(OperationResult::Stream(Box::new(stream))),
             Upstream::Buffered(raw) => {
-                success(raw).inspect_err(|error| plan.post_failure(error))?
+                success(raw).inspect_err(|error| prepared_plan.post_failure(error))?
             }
             Upstream::Anthropic(_) => return Err(unavailable()),
         };
@@ -250,7 +227,7 @@ impl Adapter for XaiMistral {
             let answered =
                 response::transform_response(&response::ReplyInput { body: &answer.body })
                     .map_err(|error| failed(error.to_string()))
-                    .inspect_err(|error| plan.post_failure(error))?;
+                    .inspect_err(|error| prepared_plan.post_failure(error))?;
             let mut response = answered.response;
             carry_xai_usage(&mut response.usage, &answered.usage)?;
             response
