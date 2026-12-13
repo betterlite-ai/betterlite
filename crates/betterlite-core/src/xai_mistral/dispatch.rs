@@ -1,18 +1,15 @@
+use super::NativeError;
 use super::native;
 use crate::dispatch::Dispatch;
 use crate::dispatch::error::DispatchError;
-use crate::operation::{CallResult, Operation};
 use crate::routes::CallType;
 use betterlite_config::types::Config;
-use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_openai::xai_files::FilesTarget;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
-use std::time::SystemTime;
-use uuid::Uuid;
 
 pub struct Request {
     pub model_id: String,
@@ -80,29 +77,18 @@ pub async fn invoke(
     dispatch: &Dispatch,
     model_id: &str,
     action: Action,
-) -> std::result::Result<Result, DispatchError> {
-    let request = Request {
-        model_id: model_id.to_owned(),
-        config: None,
-        client: None,
-        limits: None,
-        action,
-    };
-    let context = CallContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let CallResult::XaiMistralNative(answer) = dispatch
-        .execute(Operation::XaiMistralNative(request), &context)
-        .await?
-    else {
-        return Err(DispatchError::NotBuilt {
-            entry: "xai_mistral_native",
-        });
-    };
-    Ok(answer)
+) -> std::result::Result<Result, NativeError> {
+    execute(
+        dispatch,
+        Request {
+            model_id: model_id.to_owned(),
+            config: None,
+            client: None,
+            limits: None,
+            action,
+        },
+    )
+    .await
 }
 
 // the provider runtime a direct action needs; the route builds it, and the in-process dispatcher passes none
@@ -118,22 +104,20 @@ async fn files(
     model_id: &str,
     action: native::Action<'_>,
     inputs: RuntimeInputs<'_>,
-) -> std::result::Result<Result, DispatchError> {
+) -> std::result::Result<Result, NativeError> {
     let runtime = native::Runtime {
         client: inputs.client.ok_or_else(missing_native_context)?,
         config: inputs.config.ok_or_else(missing_native_context)?,
         limits: *inputs.limits.ok_or_else(missing_native_context)?,
     };
-    let response = native::native_direct(dispatch, model_id, action, &runtime)
-        .await
-        .map_err(dispatch_error)?;
+    let response = native::native_direct(dispatch, model_id, action, &runtime).await?;
     Ok(Result::Files(response))
 }
 
 pub async fn execute(
     dispatch: &Dispatch,
     request: Request,
-) -> std::result::Result<Result, DispatchError> {
+) -> std::result::Result<Result, NativeError> {
     let Request {
         model_id,
         config,
@@ -211,8 +195,7 @@ pub async fn execute(
             files(dispatch, &model_id, native::Action::Results(&id), inputs).await?
         }
         Action::Ocr(kind) => {
-            let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, &model_id, kind)
-                .map_err(dispatch_error)?;
+            let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, &model_id, kind)?;
             let selected = match registered {
                 RegisteredOcr::Ocr => CallType::Ocr,
                 RegisteredOcr::Aocr => CallType::Aocr,
@@ -220,40 +203,59 @@ pub async fn execute(
             Result::Ocr(selected)
         }
         Action::RealtimeSession(session) => Result::RealtimeSession(
-            native::hooks::xai_session_direct(dispatch, &model_id, session)
-                .map_err(dispatch_error)?,
+            native::hooks::xai_session_direct(dispatch, &model_id, session)?,
         ),
         Action::RealtimeEvent {
             mut normalizer,
             event,
         } => {
             let event =
-                native::resources::xai_event_direct(dispatch, &model_id, &mut normalizer, event)
-                    .map_err(dispatch_error)?;
+                native::resources::xai_event_direct(dispatch, &model_id, &mut normalizer, event)?;
             Result::RealtimeEvent { normalizer, event }
         }
     };
     Ok(output)
 }
 
-fn dispatch_error(error: native::NativeError) -> DispatchError {
-    DispatchError::Rejected {
-        status: 500,
-        error_type: String::from("internal_server_error"),
-        param: None,
-        code: String::from("500"),
-        message: error.to_string(),
+impl From<NativeError> for DispatchError {
+    fn from(error: NativeError) -> Self {
+        let rejected = Self::Rejected {
+            status: 500,
+            error_type: String::from("internal_server_error"),
+            param: None,
+            code: String::from("500"),
+            message: error.to_string(),
+        };
+        match error {
+            NativeError::Dispatch(source) => source,
+            NativeError::Unsupported
+            | NativeError::Close(_)
+            | NativeError::Url(_)
+            | NativeError::Header(_)
+            | NativeError::Encode(_)
+            | NativeError::Transport(_)
+            | NativeError::Realtime(_)
+            | NativeError::Deployment(_)
+            | NativeError::XaiOauth(_)
+            | NativeError::XaiIdentity(_)
+            | NativeError::XaiBatches(_)
+            | NativeError::XaiFiles(_)
+            | NativeError::MistralIdentity(_)
+            | NativeError::MistralDecode(_)
+            | NativeError::MistralFiles(_)
+            | NativeError::MistralBatches(_) => rejected,
+        }
     }
 }
 
-fn missing_native_context() -> DispatchError {
-    DispatchError::Rejected {
+fn missing_native_context() -> NativeError {
+    NativeError::Dispatch(DispatchError::Rejected {
         status: 500,
         error_type: String::from("internal_server_error"),
         param: None,
         code: String::from("500"),
         message: String::from("the native operation is missing its provider runtime"),
-    }
+    })
 }
 
 #[derive(Clone, Copy)]

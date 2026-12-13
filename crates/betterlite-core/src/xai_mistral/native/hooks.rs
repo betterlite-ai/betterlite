@@ -14,8 +14,7 @@ where
 {
     let registered =
         super::super::dispatch::invoke(dispatch, id, super::super::dispatch::Action::Ocr(kind))
-            .await
-            .map_err(NativeError::Dispatch)?;
+            .await?;
     let super::super::dispatch::Result::Ocr(selected) = registered else {
         return Err(NativeError::Unsupported);
     };
@@ -54,8 +53,7 @@ pub async fn xai_session(
         id,
         super::super::dispatch::Action::RealtimeSession(session),
     )
-    .await
-    .map_err(NativeError::Dispatch)?;
+    .await?;
     match answered {
         super::super::dispatch::Result::RealtimeSession(session) => Ok(session),
         super::super::dispatch::Result::Files(_)

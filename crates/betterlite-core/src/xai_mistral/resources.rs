@@ -47,8 +47,7 @@ pub async fn xai_event(
             event,
         },
     )
-    .await
-    .map_err(NativeError::Dispatch)?;
+    .await?;
     match answered {
         super::dispatch::Result::RealtimeEvent { normalizer, event } => {
             *session = normalizer;

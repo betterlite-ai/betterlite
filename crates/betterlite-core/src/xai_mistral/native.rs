@@ -13,10 +13,7 @@ use betterlite_openai::mistral_files::{
 use betterlite_openai::xai_batches::transformation::OpenAiBatchListResponse;
 use betterlite_openai::xai_files::{self, FilesTarget, decode_file_reply};
 
-use crate::operation::{CallResult, Operation};
 use crate::routes::CallType;
-use betterlite_context::call_context::{CallContext, CallInputs};
-use std::time::SystemTime;
 
 use super::resources::{read_resource, xai_batches};
 use super::{
@@ -94,20 +91,7 @@ pub async fn native(
         limits: Some(runtime.limits),
         action: super::dispatch::Action::from_native(action),
     };
-    let context = CallContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let result = dispatch
-        .execute(Operation::XaiMistralNative(request), &context)
-        .await
-        .map_err(NativeError::Dispatch)?;
-    let CallResult::XaiMistralNative(result) = result else {
-        return Err(NativeError::Unsupported);
-    };
-    match result {
+    match super::dispatch::execute(dispatch, request).await? {
         super::dispatch::Result::Files(response) => Ok(response),
         super::dispatch::Result::Ocr(_)
         | super::dispatch::Result::RealtimeSession(_)
