@@ -28,6 +28,7 @@ async fn native(
         config: Some(runtime.config.clone()),
         client: Some(runtime.client.clone()),
         limits: Some(runtime.limits),
+        normalizer: None,
         action: into_dispatch(action),
     };
     match dispatch::execute(dispatch, request, &context(None, UNIX_EPOCH)).await? {
@@ -408,8 +409,8 @@ async fn fill_the_dispatch_cache(dispatch: &Dispatch) -> XaiRealtimeNormalizer {
                     config: None,
                     client: None,
                     limits: None,
+                    normalizer: Some(session),
                     action: dispatch::Action::RealtimeEvent {
-                        normalizer: session,
                         event: serde_json::from_str(&wire).unwrap(),
                     },
                 })),
@@ -448,10 +449,8 @@ async fn the_dispatch_entry_relays_the_cache_close() {
                 config: None,
                 client: None,
                 limits: None,
-                action: dispatch::Action::RealtimeEvent {
-                    normalizer: session,
-                    event: overflow,
-                },
+                normalizer: Some(session),
+                action: dispatch::Action::RealtimeEvent { event: overflow },
             })),
             &context,
         )
@@ -832,15 +831,21 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let target = xai_chat_target(&dispatch, "id", &config, &client)
-        .await
-        .unwrap();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let target = xai_chat_target(
+        &dispatch,
+        "id",
+        &config,
+        &client,
+        Arc::clone(&runtime.refresh_lock),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         target.endpoint.as_str(),
         "https://oauth.example/v1/chat/completions"
     );
     assert_eq!(target.api_key.unwrap().expose_secret(), "cached");
-    let runtime = SubscriptionRuntime::new(&config, &client);
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -901,9 +906,16 @@ async fn oauth_keeps_a_configured_key_over_the_login() {
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let target = xai_chat_target(&dispatch, "id", &config, &client)
-        .await
-        .unwrap();
+    let runtime = SubscriptionRuntime::new(&config, &client);
+    let target = xai_chat_target(
+        &dispatch,
+        "id",
+        &config,
+        &client,
+        Arc::clone(&runtime.refresh_lock),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         target.endpoint.as_str(),
         "http://127.0.0.1:9/v1/chat/completions"

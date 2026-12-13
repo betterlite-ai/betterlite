@@ -29,6 +29,7 @@ where
         config: None,
         client: None,
         limits: None,
+        normalizer: None,
         action: Action::Ocr(kind),
     };
     let registered = native_dispatch::execute(dispatch, entry, context).await?;

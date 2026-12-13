@@ -50,7 +50,11 @@ pub struct Account {
     pub refresh_lock: Arc<Mutex<()>>,
 }
 impl Account {
-    pub fn from_env(env: &dyn EnvironmentLookup) -> Result<Self, ConfigFailure> {
+    // the caller's shared runtime owns the one lock every request's token service refreshes under
+    pub fn from_env(
+        env: &dyn EnvironmentLookup,
+        refresh_lock: Arc<Mutex<()>>,
+    ) -> Result<Self, ConfigFailure> {
         let lookup = Environment(env);
         let identity = xai_identity::Raw::default()
             .convert(&lookup)
@@ -61,7 +65,7 @@ impl Account {
         Ok(Self {
             identity,
             oauth,
-            refresh_lock: Arc::new(Mutex::new(())),
+            refresh_lock,
         })
     }
 
@@ -118,6 +122,7 @@ pub async fn xai_chat_target(
     id: &str,
     config: &Config,
     client: &ProxiedClient,
+    refresh_lock: Arc<Mutex<()>>,
 ) -> Result<ChatDeployment, NativeError> {
     let mut target = dispatch.deployment(id)?.clone();
     if !target.litellm_model.starts_with("xai/") {
@@ -137,7 +142,7 @@ pub async fn xai_chat_target(
     let account = Account {
         identity: config.sections.xai_identity.clone(),
         oauth: settings.clone(),
-        refresh_lock: Arc::new(Mutex::new(())),
+        refresh_lock,
     };
     let base = Some(target.api_base.as_str()).filter(|value| !value.is_empty());
     let provider = xai_chat::provider_info(base, target.api_key.as_ref(), &account.identity);

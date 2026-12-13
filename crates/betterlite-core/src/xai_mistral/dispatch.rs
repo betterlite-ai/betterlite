@@ -25,9 +25,12 @@ pub struct Request {
     pub config: Option<Config>,
     pub client: Option<ProxiedClient>,
     pub limits: Option<WireDecodeLimits>,
+    // the route's realtime session state; an event carries it in and gets it back in the answer
+    pub normalizer: Option<XaiRealtimeNormalizer>,
     pub action: Action,
 }
 
+#[derive(Debug, Clone)]
 pub enum Action {
     Upload(FileUploadRequest),
     Delete(String),
@@ -46,7 +49,6 @@ pub enum Action {
     Ocr(CallType),
     RealtimeSession(Json),
     RealtimeEvent {
-        normalizer: XaiRealtimeNormalizer,
         event: Json,
     },
 }
@@ -115,7 +117,8 @@ where
             let patched = native::hooks::xai_session(dispatch, &request.model_id, session)?;
             Result::RealtimeSession(patched)
         }
-        Action::RealtimeEvent { normalizer, event } => {
+        Action::RealtimeEvent { event } => {
+            let normalizer = request.normalizer.ok_or_else(missing_realtime_state)?;
             realtime_event(dispatch, &request.model_id, normalizer, event).await?
         }
         file @ (Action::Upload(_)
@@ -235,6 +238,17 @@ fn native_status(error: &NativeError) -> Option<u16> {
         | NativeError::MistralIdentity(_)
         | NativeError::MistralDecode(_) => None,
     }
+}
+
+// a realtime event without the route's session state is a caller wiring bug, not a client error
+fn missing_realtime_state() -> NativeError {
+    NativeError::Dispatch(DispatchError::Rejected {
+        status: 500,
+        error_type: String::from("internal_server_error"),
+        param: None,
+        code: String::from("500"),
+        message: String::from("the realtime event is missing its normalizer"),
+    })
 }
 
 fn missing_native_context() -> NativeError {

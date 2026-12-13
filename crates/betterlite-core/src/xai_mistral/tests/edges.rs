@@ -5,9 +5,17 @@ use crate::xai_mistral::native::hooks::ocr;
 use crate::xai_mistral::native::{Action, OcrTranslations, Reply, Runtime};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_openai::xai_chat;
+use betterlite_openai::xai_responses;
 use betterlite_openai::xai_tokens::Clock as _;
+use betterlite_openai::xai_tokens::XaiOauth;
+use betterlite_openai::xai_tokens::error::XaiOauthError;
+use betterlite_openai::xai_tokens::files::LocalFiles;
+use betterlite_openai::xai_tokens::transport::Transport;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::yield_now;
 
 struct Home;
 impl EnvironmentLookup for Home {
@@ -18,9 +26,14 @@ impl EnvironmentLookup for Home {
         Some(PathBuf::from("/home/test-user"))
     }
 }
+
+// a standalone lock for the tests that do not exercise sharing
+fn account_lock() -> Arc<AsyncMutex<()>> {
+    Arc::new(AsyncMutex::new(()))
+}
 #[test]
 fn oauth_resolves_account_home_and_time() {
-    let account = oauth::Account::from_env(&Home).unwrap();
+    let account = oauth::Account::from_env(&Home, account_lock()).unwrap();
     assert_eq!(
         account.oauth.token_dir,
         "/home/test-user/.config/litellm/xai_oauth"
@@ -29,6 +42,104 @@ fn oauth_resolves_account_home_and_time() {
 }
 
 use crate::api::subscription_dispatch::SystemClock as SubscriptionClock;
+
+const STALE_AUTH: &str = r#"{"access_token":"old-access","refresh_token":"old-refresh","token_endpoint":"https://auth.x.ai/oauth2/token","expires_at":1000}"#;
+const FRESH_AUTH: &str = r#"{"access_token":"new-access","refresh_token":"new-refresh","id_token":"new-id","expires_in":7200}"#;
+
+#[derive(Clone)]
+struct TokenExchange {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Transport for TokenExchange {
+    async fn send(&self, _request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        yield_now().await;
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: FRESH_AUTH.as_bytes().to_vec(),
+        })
+    }
+}
+
+struct AccountTokens(XaiOauth<LocalFiles, SubscriptionClock, TokenExchange>);
+
+impl xai_chat::OauthTokens for AccountTokens {
+    fn api_base(&self) -> String {
+        self.0.settings.api_base.clone()
+    }
+    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
+        self.0.get_access_token().await
+    }
+}
+
+impl xai_responses::OauthAccess for AccountTokens {
+    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
+        self.0.get_access_token().await
+    }
+}
+
+// the account's one lock reaches both surfaces' token services, as Account::tokens hands it out
+fn locked_tokens(account: &oauth::Account, exchange: &TokenExchange) -> AccountTokens {
+    AccountTokens(
+        XaiOauth::new(
+            account.oauth.clone(),
+            LocalFiles,
+            SubscriptionClock,
+            exchange.clone(),
+            Duration::from_secs(5),
+        )
+        .with_refresh_lock(Arc::clone(&account.refresh_lock)),
+    )
+}
+
+#[tokio::test]
+async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            dir.path().display().to_string(),
+        ),
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            "https://oauth.example/v1".to_owned(),
+        ),
+    ]);
+    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
+    fs::write(dir.path().join("auth.json"), STALE_AUTH).unwrap();
+    let exchange = TokenExchange {
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut chat = locked_tokens(&account, &exchange);
+    let mut responses = locked_tokens(&account, &exchange);
+    let (chat_headers, response_headers) = tokio::join!(
+        xai_chat::validate_environment(xai_chat::Environment {
+            headers: Headers::new(),
+            api_key: None,
+            settings: &account.identity,
+            model: "grok",
+            use_xai_oauth: true,
+            oauth: &mut chat,
+        }),
+        xai_responses::validate_environment(xai_responses::Environment {
+            headers: Headers::new(),
+            api_key: None,
+            model: "grok",
+            use_xai_oauth: true,
+            settings: &account.identity,
+            oauth: &mut responses,
+        }),
+    );
+    for headers in [chat_headers.unwrap(), response_headers.unwrap()] {
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Bearer new-access")
+        );
+    }
+    assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
+}
 
 #[rstest]
 #[case::disabled(false, "alias", "xai/up", "id")]
@@ -66,7 +177,7 @@ async fn oauth_is_scoped_to_the_configured_deployment(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let answer = xai_chat_target(&dispatch, "id", &config, &client)
+    let answer = xai_chat_target(&dispatch, "id", &config, &client, account_lock())
         .await
         .unwrap();
     assert_eq!(
@@ -94,7 +205,7 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
             "https://oauth.example/v1".to_owned(),
         ),
     ]);
-    let account = oauth::Account::from_env(&env).unwrap();
+    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
     let client = proxied_client();
     let mut tokens = account.tokens(&client, Duration::from_secs(8));
     let base = xai_chat::complete_url(&xai_chat::UrlInput {
@@ -137,7 +248,7 @@ async fn responses_oauth_serves_the_cached_token_and_base() {
             "https://oauth.example/v1".to_owned(),
         ),
     ]);
-    let account = oauth::Account::from_env(&env).unwrap();
+    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
     let client = proxied_client();
     let mut params = CreateParams::default();
     params
@@ -353,6 +464,7 @@ async fn the_dispatch_entry_reaches_native_ocr() {
                 config: None,
                 client: None,
                 limits: None,
+                normalizer: None,
                 action: DispatchAction::Ocr(CallType::Ocr),
             })),
             &context,
@@ -377,10 +489,8 @@ async fn the_dispatch_entry_reaches_native_realtime() {
                 config: None,
                 client: None,
                 limits: None,
-                action: DispatchAction::RealtimeEvent {
-                    normalizer: XaiRealtimeNormalizer::default(),
-                    event,
-                },
+                normalizer: Some(XaiRealtimeNormalizer::default()),
+                action: DispatchAction::RealtimeEvent { event },
             })),
             &context,
         )
@@ -390,6 +500,38 @@ async fn the_dispatch_entry_reaches_native_realtime() {
         answered,
         CallResult::XaiMistralNative(DispatchResult::RealtimeEvent { event: None, .. })
     ));
+}
+
+// an event without the route's session state is reported as the internal wiring gap it is
+#[tokio::test]
+async fn the_dispatch_entry_requires_the_realtime_state() {
+    let Err(error) = gateway("xai")
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                normalizer: None,
+                action: DispatchAction::RealtimeEvent {
+                    event: serde_json::from_str(r#"{"type":"ping"}"#).unwrap(),
+                },
+            })),
+            &context(None, UNIX_EPOCH),
+        )
+        .await
+    else {
+        panic!("expected a failure")
+    };
+    let DispatchError::Rejected {
+        status, message, ..
+    } = error
+    else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!(status, 500);
+    assert_eq!(message, "the realtime event is missing its normalizer");
 }
 
 // the dispatch entry threads the route's config, client and decode limits into a native file read
@@ -420,6 +562,7 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
                     max_items: 128,
                     max_event_bytes: 64,
                 }),
+                normalizer: None,
                 action: DispatchAction::RetrieveBatch(String::from("batch_a")),
             })),
             &context(None, UNIX_EPOCH),
@@ -448,6 +591,7 @@ async fn the_dispatch_entry_reports_a_missing_native_runtime() {
                 config: None,
                 client: None,
                 limits: None,
+                normalizer: None,
                 action: DispatchAction::List(None),
             })),
             &context(None, UNIX_EPOCH),
@@ -508,6 +652,7 @@ async fn the_dispatch_entry_reports_a_missing_xai_key() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::CreateBatch(create),
             })),
             &context(None, UNIX_EPOCH),
@@ -551,6 +696,7 @@ async fn the_dispatch_entry_reports_a_missing_input_file() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::CreateBatch(create),
             })),
             &context(None, UNIX_EPOCH),
@@ -595,6 +741,7 @@ async fn the_dispatch_entry_keeps_an_upstream_batch_status() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::RetrieveBatch(String::from("batch_a")),
             })),
             &context(None, UNIX_EPOCH),
@@ -631,6 +778,7 @@ async fn the_dispatch_entry_rejects_an_expired_call() {
                 config: None,
                 client: None,
                 limits: None,
+                normalizer: None,
                 action: DispatchAction::Ocr(CallType::Ocr),
             })),
             &expired,
@@ -664,6 +812,7 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::RetrieveBatch(String::from("batch_a")),
             })),
             &bounded,
@@ -703,6 +852,7 @@ async fn a_delayed_batch_creation_reports_408() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::CreateBatch(create),
             })),
             &bounded,
@@ -745,6 +895,7 @@ async fn a_delayed_file_read_reports_408() {
                 config: Some(config),
                 client: Some(client),
                 limits: Some(limits),
+                normalizer: None,
                 action: DispatchAction::ReadFile(String::from("file-1")),
             })),
             &bounded,

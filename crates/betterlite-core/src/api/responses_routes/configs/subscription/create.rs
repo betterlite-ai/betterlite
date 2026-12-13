@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::xai_mistral::oauth::Account;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
@@ -34,9 +36,12 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
             Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
-                Account::from_env(self.environment)?
-                    .responses_headers(&self.subscription.client, model, headers, params)
-                    .await
+                Account::from_env(
+                    self.environment,
+                    Arc::clone(&self.subscription.refresh_lock),
+                )?
+                .responses_headers(&self.subscription.client, model, headers, params)
+                .await
             }
             Kind::OpenAi => Ok(self.openai_environment(headers, params)),
             Kind::HostedVllm => Ok(hosted_vllm_environment(
@@ -51,7 +56,11 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         if self.provider() == ProviderId::Xai {
-            return Ok(Account::from_env(self.environment)?.responses_url(params));
+            let account = Account::from_env(
+                self.environment,
+                Arc::clone(&self.subscription.refresh_lock),
+            )?;
+            return Ok(account.responses_url(params));
         }
         match self.kind {
             Kind::OpenAi => Ok(self.openai_base(params)),
