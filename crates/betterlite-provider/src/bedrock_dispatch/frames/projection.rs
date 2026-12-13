@@ -151,10 +151,10 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
         .and_then(|summary| summary.usage.as_ref());
     let incoming = chunk.usage.as_ref();
     let (creation, read) = absorb_cache_counters(
-        cache_counter(previous, CACHE_CREATION),
-        cache_counter(previous, CACHE_READ),
-        cache_counter(incoming, CACHE_CREATION),
-        cache_counter(incoming, CACHE_READ),
+        previous.and_then(|usage| usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64)),
+        previous.and_then(|usage| usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64)),
+        incoming.and_then(|usage| usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64)),
+        incoming.and_then(|usage| usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64)),
         incoming.map_or(0, |usage| usage.prompt_tokens),
     );
     record_usage_only_chunk(shaper, chunk);
@@ -175,10 +175,6 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     if let Some(summary) = shaper.chunks.first_mut() {
         summary.usage = Some(total);
     }
-}
-
-fn cache_counter(usage: Option<&Usage>, key: &str) -> Option<i64> {
-    usage?.extra.get(key).and_then(JsonValue::as_i64)
 }
 
 pub(super) fn usage(
