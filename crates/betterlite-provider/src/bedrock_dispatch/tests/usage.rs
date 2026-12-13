@@ -57,7 +57,7 @@ fn reported_completion_details_are_kept() {
 #[case::cache_creation_details("cache_creation_token_details")]
 #[test]
 fn null_detail_counters_leave_the_summary(#[case] absent: &str) {
-    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"prompt_tokens_details":{"audio_tokens":null,"cache_write_tokens":0,"cached_tokens":0,"text_tokens":3,"image_tokens":null,"video_tokens":null,"cache_creation_tokens":0,"cache_creation_token_details":null},"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":null,"rejected_prediction_tokens":null,"text_tokens":7,"image_tokens":null,"video_tokens":null}}}"#;
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"prompt_tokens_details":{"audio_tokens":null,"cache_write_tokens":0,"cached_tokens":0,"text_tokens":3,"image_tokens":null,"video_tokens":null,"cache_creation_tokens":0,"cache_creation_token_details":null},"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":null,"rejected_prediction_tokens":null,"text_tokens":7,"image_tokens":null,"video_tokens":null}}}"#;
     let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
         .expect("chunk")
         .expect("chunk frame");
@@ -75,7 +75,7 @@ fn null_detail_counters_leave_the_summary(#[case] absent: &str) {
     assert!(!projected.contains(absent), "{absent}: {projected}");
 }
 
-// Usage normalization resolves missing totals to zero, so the projected summary always carries all three counters.
+// Usage normalization resolves missing totals to zero; a cache counter the provider omitted stays absent.
 #[test]
 fn missing_totals_project_to_zero() {
     let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{}}"#;
@@ -89,10 +89,23 @@ fn missing_totals_project_to_zero() {
     let projected = serde_json::to_string(usage).expect("usage json");
     let actual: Json = serde_json::from_str(&projected).expect("usage");
     let expected: Json = serde_json::from_str(
-        r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":0}}"#,
+        r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":0}}"#,
     )
     .expect("expected usage");
     assert_eq!(actual, expected);
+}
+
+// A runtime chat usage that reports only cached_tokens keeps both top-level cache counters absent, as LiteLLM's usage does.
+#[test]
+fn runtime_chat_usage_keeps_unreported_cache_counters_absent() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""cached_tokens":2"#), "{text}");
+    assert!(!text.contains("cache_creation_input_tokens"), "{text}");
+    assert!(!text.contains("cache_read_input_tokens"), "{text}");
 }
 
 // The two top-level cache counters LiteLLM's streamed usage reports survive the graft with their values, not a zero default.

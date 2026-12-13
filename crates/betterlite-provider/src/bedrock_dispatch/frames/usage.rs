@@ -11,11 +11,11 @@ pub(super) struct UsageRecord {
     completion_tokens: i64,
     #[serde(default)]
     total_tokens: i64,
-    // transform_usage always reports both cache counters, zero when the provider cached nothing.
-    #[serde(default)]
-    cache_creation_input_tokens: i64,
-    #[serde(default)]
-    cache_read_input_tokens: i64,
+    // Converse always reports both cache counters, zero when nothing was cached, while a provider that omits one keeps it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_creation_input_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_read_input_tokens: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt_tokens_details: Option<PromptTokensDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

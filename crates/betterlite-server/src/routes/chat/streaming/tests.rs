@@ -115,14 +115,6 @@ async fn routed_at_with_headers(
     (status, headers, collected.to_vec())
 }
 
-fn fixed_clock() -> u64 {
-    1_700_000_000
-}
-
-fn fixed_id() -> Uuid {
-    Uuid::from_u128(7)
-}
-
 #[derive(serde::Deserialize)]
 struct Frame {
     choices: Vec<FrameChoice>,
@@ -149,8 +141,8 @@ async fn mock_stream_frames_use_the_injected_id_and_clock() {
     let source = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: abcdefg, timeout: 0.1}}\n";
     let config = config_for(source);
     let mut executor = executor_for(&config);
-    executor.clock = fixed_clock;
-    executor.next_id = fixed_id;
+    executor.clock = || 1_700_000_000;
+    executor.next_id = || Uuid::from_u128(7);
     let (status, body) = routed(
         &config,
         executor,
@@ -279,7 +271,7 @@ async fn an_object_mock_cannot_be_streamed() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let reply: ErrorReply = serde_json::from_slice(&body).expect("error body");
     assert_eq!(reply.error.error_type, "invalid_request_error");
-    assert_eq!(reply.error.code, "400");
+    assert_eq!(reply.error.code.as_deref(), Some("400"));
 }
 
 #[derive(serde::Deserialize)]
@@ -291,17 +283,16 @@ struct ErrorReply {
 struct ErrorFields {
     #[serde(rename = "type")]
     error_type: String,
-    code: String,
+    #[serde(default)]
+    message: String,
+    code: Option<String>,
     litellm_call_id: Option<String>,
 }
 
 fn sentinel_source(sentinel: &str) -> String {
-    [
-        "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: '",
-        sentinel,
-        "', timeout: 0.1}}\n",
-    ]
-    .concat()
+    format!(
+        "model_list:\n  - {{model_name: g, litellm_params: {{model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: '{sentinel}', timeout: 0.1}}}}\n"
+    )
 }
 
 #[rstest]
@@ -327,7 +318,7 @@ async fn mock_calls_behavior_tests_behavior(
     assert_eq!(observed.as_u16(), status);
     let reply: ErrorReply = serde_json::from_slice(&body).expect("error body");
     assert_eq!(reply.error.error_type, error_type);
-    assert_eq!(reply.error.code, status.to_string());
+    assert_eq!(reply.error.code, Some(status.to_string()));
 }
 
 #[rstest]
@@ -394,7 +385,7 @@ async fn provider_framework_tests_behavior(#[case] failure: ChatFailure) {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let reply: ErrorReply = serde_json::from_slice(&body).unwrap();
     assert_eq!(reply.error.error_type, "internal_server_error");
-    assert_eq!(reply.error.code, "500");
+    assert_eq!(reply.error.code.as_deref(), Some("500"));
     assert_eq!(reply.error.litellm_call_id.as_deref(), Some("call-7"));
 }
 
@@ -498,14 +489,9 @@ async fn a_text_provider_failure_is_a_chat_provider_failure() {
         panic!("not a provider failure");
     };
     assert_eq!(response.status, 429);
-    let reply: ProviderReply = serde_json::from_slice(&response.body).expect("body");
+    let reply: ErrorReply = serde_json::from_slice(&response.body).expect("body");
     assert_eq!(reply.error.message, "slow down");
     assert_eq!(reply.error.error_type, "rate_limit_error");
-}
-
-#[derive(serde::Deserialize)]
-struct ProviderReply {
-    error: ProviderFields,
 }
 
 #[derive(serde::Deserialize)]
@@ -680,13 +666,6 @@ async fn answered_result_keeps_the_usage_chunk_only_when_the_client_asks() {
     assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
 }
 
-#[derive(serde::Deserialize)]
-struct ProviderFields {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: String,
-}
-
 async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
     let (status, _headers, text, _sent) = bedrock_reply(model, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -739,6 +718,20 @@ async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expect
     assert!(text.contains(expected), "{text}");
     assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+}
+
+// A runtime usage chunk reporting only cached_tokens keeps both top-level cache counters absent.
+#[tokio::test]
+async fn runtime_usage_keeps_unreported_cache_counters_absent() {
+    let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n\ndata: [DONE]\n\n";
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let (status, _, text, _) =
+        bedrock_exchange("bedrock/chat_completions/test", request, response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains(r#""cached_tokens":2"#), "{text}");
+    assert!(!text.contains("cache_creation_input_tokens"), "{text}");
+    assert!(!text.contains("cache_read_input_tokens"), "{text}");
 }
 
 #[rstest]
