@@ -107,9 +107,14 @@ impl UsageRecord {
     pub(super) fn fill_completion_details(&mut self) {
         if self.completion_tokens_details.is_none() {
             self.completion_tokens_details = Some(CompletionTokensDetails {
+                accepted_prediction_tokens: None,
+                audio_tokens: None,
                 reasoning_tokens: Some(0),
+                rejected_prediction_tokens: None,
                 text_tokens: Some(self.completion_tokens),
-                ..CompletionTokensDetails::default()
+                image_tokens: None,
+                video_tokens: None,
+                extra: JsonObject::new(),
             });
         }
     }
