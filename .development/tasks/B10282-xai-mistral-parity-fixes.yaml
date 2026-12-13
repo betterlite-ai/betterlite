@@ -71,6 +71,13 @@ description: >-
   completions/streaming.rs, and the anthropic messages bridge and the three oracle callers pass Structured. Add no
   OperationError or ChatError variant.
 
+  Typed dispatcher source (B036 review, attempt 63). crates/betterlite-core/src/xai_mistral/dispatch.rs turns a
+  NativeError into DispatchError::Rejected strings, so the error loses its typed source. Add a DispatchError variant in
+  crates/betterlite-core/src/dispatch/error.rs that holds the NativeError as its source and renders the same status and
+  body Rejected renders now, use it in xai_mistral/dispatch.rs, and add its arm at the three exhaustive matches in
+  crates/betterlite-server/src/routes/completions/error.rs, crates/betterlite-server/src/routes/chat.rs and
+  crates/betterlite-sdk/src/completion_call/error.rs.
+
 
   Failure logging (finding 15). When the xAI call raises, _complete_xai runs `logging.post_call(input=messages,
   api_key=api_key, original_response=str(e), additional_args={"headers": headers})` on the request's own logging object
@@ -206,6 +213,10 @@ scope:
     - crates/betterlite-core/src/api/subscription_dispatch.rs
     - crates/betterlite-core/src/api/subscription_dispatch/tests.rs
     - crates/betterlite-core/src/api/responses_routes/configs/subscription/create.rs
+    - crates/betterlite-core/src/xai_mistral/dispatch.rs
+    - crates/betterlite-core/src/dispatch/error.rs
+    - crates/betterlite-server/src/routes/completions/error.rs
+    - crates/betterlite-sdk/src/completion_call/error.rs
     - crates/betterlite-core/src/xai_mistral/oauth.rs
     - crates/betterlite-core/src/xai_mistral/tests.rs
     - crates/betterlite-core/src/xai_mistral/tests/**
