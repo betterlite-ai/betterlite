@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::*;
+use std::net::TcpListener;
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
 #[test]
@@ -9,7 +10,7 @@ fn mistral_chat_maps_parameters_extras_and_nested_tools() {
         model: deployment.model.clone(),
         control: ControlOptions::default(),
         request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2,"use_xai_oauth":true,"headers":{"x-id":"supplied"},"extra_body":{"x-custom":1},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","$id":"root","properties":{"where":{"type":"object","$id":"nested"}}}}}]}"#,
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2,"seed":84,"use_xai_oauth":true,"headers":{"x-id":"supplied"},"extra_body":{"x-custom":1},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","$id":"root","properties":{"where":{"type":"object","$id":"nested"}}}}}]}"#,
         )
         .unwrap(),
     };
@@ -25,6 +26,8 @@ fn mistral_chat_maps_parameters_extras_and_nested_tools() {
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
     assert_eq!(body.get("temperature").unwrap().as_f64(), Some(0.2_f64));
+    assert_eq!(body.get("random_seed").unwrap().as_i64(), Some(84_i64));
+    assert!(!body.contains_key("extra_body"));
     assert_eq!(body.get("x-custom").unwrap().as_i64(), Some(1_i64));
     assert!(!body.contains_key("headers"));
     assert!(!body.contains_key("use_xai_oauth"));
@@ -89,4 +92,66 @@ fn embedding_drops_a_name_the_deployment_lists() {
     };
     let body: Object = serde_json::from_slice(&plan.http.body).unwrap();
     assert!(!body.contains_key("dimensions"));
+}
+
+// LiteLLM keeps an API base that already ends at the chat endpoint
+#[test]
+fn a_complete_chat_endpoint_is_not_appended_again() {
+    let mut deployment = listed("xai/grok");
+    deployment.api_base = String::from("https://example.com/v1/chat/completions");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    assert_eq!(
+        plan.chat.http.url.as_str(),
+        "https://example.com/v1/chat/completions"
+    );
+}
+
+// an OAuth login that cannot produce a token is reported as the provider's 401
+#[tokio::test]
+async fn a_missing_oauth_token_reports_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let address = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let (client, deployment) = oauth_setup(address, dir.path());
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let Err(error) = XaiMistral.execute(&client, &prepared, &deployment).await else {
+        panic!("expected an authentication failure")
+    };
+    let OperationError::Provider { response } = error else {
+        panic!("wrong failure: {error}")
+    };
+    assert_eq!(response.status, 401);
 }
