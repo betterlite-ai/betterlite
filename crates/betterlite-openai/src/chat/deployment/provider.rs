@@ -61,11 +61,7 @@ pub(super) fn resolved_provider(
     };
     let provider = openai.map_or_else(
         || Provider::Unsupported {
-            model: if custom_llm_provider == Some("text-completion-codestral") {
-                String::from("text-completion-codestral")
-            } else {
-                litellm_model.to_owned()
-            },
+            model: litellm_model.to_owned(),
         },
         |model| Provider::OpenAi { model },
     );

@@ -129,24 +129,18 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-        let provider_model = match &call.deployment.provider {
-            Provider::Unsupported { model } if model == "text-completion-codestral" => {
-                Some(model.as_str())
-            }
-            Provider::OpenAi { .. } | Provider::Unsupported { .. } => None,
+        // prefix_provider keeps the declared provider on the resolved model, so its prefix selects the FIM leaf
+        let codestral = match &call.deployment.provider {
+            Provider::Unsupported { model } => model.strip_prefix("text-completion-codestral/"),
+            Provider::OpenAi { .. } => None,
         };
-        if let Some(provider_model) = provider_model {
-            let model = call
-                .deployment
-                .litellm_model
-                .strip_prefix("text-completion-codestral/")
-                .unwrap_or(&call.deployment.litellm_model);
-            let prompts = &self.anthropic()?.prompt_factory;
-            let settings = &self.state.config.sections.codestral_credentials;
-            let client = self.execution.client.clone();
-            return fim(&call, model, client, prompts, settings).await;
-        }
-        chat_bridge(self, &call, mode).await
+        let Some(model) = codestral else {
+            return chat_bridge(self, &call, mode).await;
+        };
+        let prompts = &self.anthropic()?.prompt_factory;
+        let settings = &self.state.config.sections.codestral_credentials;
+        let client = self.execution.client.clone();
+        fim(&call, model, client, prompts, settings).await
     }
 }
 

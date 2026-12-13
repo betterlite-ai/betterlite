@@ -295,11 +295,6 @@ fn provider_observation(entry: &str, custom_llm_provider: Option<&str>) -> Strin
     None,
     "unsupported:groq/llama"
 )]
-#[case::codestral_completion_keeps_the_explicit_provider(
-    "{model_name: g, litellm_params: {model: codestral-latest}}",
-    Some("text-completion-codestral"),
-    "unsupported:text-completion-codestral"
-)]
 #[case::azure_stays_unsupported(
     "{model_name: g, litellm_params: {model: azure/m}}",
     None,
