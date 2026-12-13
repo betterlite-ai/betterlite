@@ -44,10 +44,10 @@ impl EnvironmentLookup for Environment<'_> {
 }
 
 pub struct Account {
-    pub(crate) identity: xai_identity::Settings,
-    pub(crate) oauth: xai_oauth_settings::Settings,
+    pub identity: xai_identity::Settings,
+    pub oauth: xai_oauth_settings::Settings,
     // every token service this account hands out refreshes under the same lock
-    pub(crate) refresh_lock: Arc<Mutex<()>>,
+    pub refresh_lock: Arc<Mutex<()>>,
 }
 impl Account {
     pub fn from_env(env: &dyn EnvironmentLookup) -> Result<Self, ConfigFailure> {
