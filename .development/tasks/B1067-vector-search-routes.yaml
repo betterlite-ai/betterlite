@@ -29,6 +29,8 @@ scope:
   - crates/betterlite-server/src/api/vector_search_routes/**
   - crates/betterlite-server/src/messages_call.rs
   - crates/betterlite-server/src/api/response_tail.rs
+  - crates/betterlite-guardrails/src/guardrail_metadata.rs
+  - crates/betterlite-guardrails/src/guardrail_metadata/projection.rs
   - crates/betterlite-server/src/api/responses_routes/processing.rs
   - crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*
   - tools/oracle/cases/api/vector-search-routes/**
