@@ -19,6 +19,8 @@ pub mod video_list;
 pub mod video_remix;
 pub mod video_status;
 
+use crate::xai_mistral::dispatch;
+
 // every executable call type: a request variant, a result variant and one dispatch module each
 #[rustfmt::skip]
 pub enum Operation {
@@ -41,7 +43,7 @@ pub enum Operation {
     VideoExtension(video_extension::VideoExtensionRequest),
     LlmPassthrough(llm_passthrough::LlmPassthroughRequest),
     ContainerCall(container_call::ContainerCallRequest),
-    XaiMistralNative(crate::xai_mistral::dispatch::Request),
+    XaiMistralNative(dispatch::Request),
 }
 
 impl Operation {
@@ -93,7 +95,7 @@ pub enum CallResult {
     VideoExtension(video_extension::VideoExtensionResult),
     LlmPassthrough(llm_passthrough::LlmPassthroughResult),
     ContainerCall(container_call::ContainerCallResult),
-    XaiMistralNative(crate::xai_mistral::dispatch::Result),
+    XaiMistralNative(dispatch::Result),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr)]
