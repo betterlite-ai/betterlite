@@ -452,7 +452,7 @@ fn include_usage(body: &Json) -> Option<bool> {
 const LIMIT_ERROR: &str = r#"{"error":{"message":"You could not finish the message because max_tokens or model output limit was reached. Please try again with higher max_tokens.","type":"invalid_request_error","param":"max_tokens","code":"invalid_request_error"}}"#;
 
 // model, custom_llm_provider and include_call_id_in_error_body of the chat deployment a provider answer boots
-type ProviderSetup<'a> = (&'a str, &'a str, bool);
+type ProviderSetup<'deployment> = (&'deployment str, &'deployment str, bool);
 
 const OPENAI_SETUP: ProviderSetup<'static> = ("openai/gpt-4o", "", false);
 const BEDROCK_SETUP: ProviderSetup<'static> = (BEDROCK, "", false);
