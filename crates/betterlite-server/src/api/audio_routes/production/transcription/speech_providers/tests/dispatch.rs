@@ -344,10 +344,11 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
     let calls = Arc::new(RecordingCalls {
         spoken: AtomicBool::new(false),
     });
+    let shared: Arc<dyn AudioCalls> = Arc::<RecordingCalls>::clone(&calls);
     let state = AudioState {
         config: Arc::new(config),
         user_model: None,
-        calls: Arc::clone(&calls),
+        calls: shared,
         hooks: None,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     };
