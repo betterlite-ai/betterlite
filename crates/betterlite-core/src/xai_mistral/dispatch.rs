@@ -147,9 +147,9 @@ async fn realtime_event(
     event: Json,
 ) -> StdResult<Result, NativeError> {
     match xai_event(dispatch, model_id, &mut normalizer, event).await {
-        Ok(event) => Ok(Result::RealtimeEvent {
+        Ok(forwarded) => Ok(Result::RealtimeEvent {
             normalizer,
-            event,
+            event: forwarded,
             close: None,
         }),
         Err(NativeError::Close(close)) => Ok(Result::RealtimeEvent {
@@ -194,7 +194,7 @@ impl From<NativeError> for DispatchError {
 }
 
 // the HTTP status a typed provider error carries; a local failure has none and becomes a 500
-fn native_status(error: &NativeError) -> Option<u16> {
+const fn native_status(error: &NativeError) -> Option<u16> {
     match error {
         NativeError::XaiBatches(source) => source.status_code(),
         NativeError::XaiFiles(source) => source.status_code(),

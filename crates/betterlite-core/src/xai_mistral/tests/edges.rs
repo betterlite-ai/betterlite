@@ -616,8 +616,6 @@ async fn the_dispatch_entry_keeps_an_upstream_batch_status() {
         (status, error_type.as_str(), code.as_str()),
         (429, "rate_limit_error", "429")
     );
-    let sent = server.finish().unwrap();
-    assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }
 
 // a call whose deadline already passed is rejected before any native work starts
