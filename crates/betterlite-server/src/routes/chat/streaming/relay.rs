@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
-use std::io;
 use std::time::Duration;
+use std::{io, sync::Arc};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -43,6 +43,7 @@ pub(super) struct RelaySource {
     pub(super) model: String,
     pub(super) include_usage: bool,
     pub(super) origin: Origin,
+    pub(super) executor: Arc<ChatExecutor>,
 }
 
 #[async_trait]
@@ -63,15 +64,17 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
-            let sanitized =
-                match Event::decode(&event, &self.model, &self.origin).map_err(io::Error::other)? {
-                    Event::Failed(error) => {
-                        let text = String::from_utf8(error).map_err(io::Error::other)?;
-                        pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-                        return Ok(true);
-                    }
-                    Event::Chunk(bytes) => bytes,
-                };
+            let redactor = &self.executor.redactor;
+            let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))
+                .map_err(io::Error::other)?
+            {
+                Event::Failed(error) => {
+                    let text = String::from_utf8(error).map_err(io::Error::other)?;
+                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                    return Ok(true);
+                }
+                Event::Chunk(bytes) => bytes,
+            };
             if let Some(chunk) =
                 client_frame(&sanitized, &self.model, self.include_usage, &self.origin)?
             {
@@ -130,10 +133,12 @@ pub(super) fn relay_bytes(
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     request: &ChatRequest,
     origin: Origin,
+    executor: Arc<ChatExecutor>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
     let source = RelaySource {
         upstream,
         origin,
+        executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
         include_usage: request

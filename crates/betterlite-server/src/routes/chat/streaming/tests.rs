@@ -342,6 +342,7 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
         parser: SseParser::default(),
         model: String::from("group"),
         include_usage: false,
+        executor: Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
     };
     let (event, remaining) = next_frame::<RelaySource, io::Error>(Pump::new(source))
         .await
@@ -362,6 +363,7 @@ async fn an_ended_upstream_writes_the_done_frame() {
         parser: SseParser::default(),
         model: String::from("group"),
         include_usage: false,
+        executor: Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
     };
     let mut pending = VecDeque::new();
     assert!(source.fill(&mut pending).await.unwrap());
@@ -571,6 +573,7 @@ async fn relayed(stream_options: &str, events: &str) -> String {
         stream::iter(upstream).boxed(),
         &request,
         Origin::Provider(String::from("amazon_nova")),
+        Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
     )
     .collect()
     .await;
@@ -604,7 +607,7 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
     assert!(
-        written.contains(r#""message":"upstream failed""#),
+        written.contains(r#""message":"Amazon_novaException - upstream failed""#),
         "{written}"
     );
     assert!(written.contains(r#""reasoning_content":"why""#));
@@ -627,7 +630,8 @@ async fn relay_bytes_sanitizes_a_provider_error_event() {
     let written = relayed("", failure).await;
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
-    assert!(written.contains(r#""message":"boom""#), "{written}");
+    let message = r#""message":"Amazon_novaException - boom""#;
+    assert!(written.contains(message), "{written}");
     assert!(!written.contains("private-param"));
     assert!(!written.contains("provider_details"), "{written}");
     assert!(!written.contains("private-value"), "{written}");

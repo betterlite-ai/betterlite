@@ -5,10 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use axum::body::{Body, Bytes};
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderValue};
-use axum::response::{IntoResponse as _, Response};
+use axum::body::Bytes;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
@@ -35,7 +34,6 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use betterlite_server_management::messages_first_chunk::answer::sse_stream_headers;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -140,12 +138,11 @@ pub(super) async fn render(
     include_call_id: bool,
 ) -> Response {
     let bedrock = matches!(Origin::from(deployment), Origin::Bedrock);
-    let empty = HeaderMap::new();
-    let mut headers = success_headers(
+    let headers = success_headers(
         if bedrock {
             &answer.upstream_headers
         } else {
-            &empty
+            &HeaderMap::new()
         },
         deployment,
         call_id,
@@ -154,14 +151,7 @@ pub(super) async fn render(
     );
     let chunks = ChunkFrames { body: answer.body };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
-    if bedrock {
-        return first_answer(pump.boxed(), &headers, include_call_id).await;
-    }
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/event-stream; charset=utf-8"),
-    );
-    (sse_stream_headers(headers), Body::from_stream(pump)).into_response()
+    first_answer(pump.boxed(), &headers, include_call_id).await
 }
 
 struct ChunkFrames {
@@ -247,6 +237,7 @@ pub(super) async fn streamed(
         &call.deployment,
         call.request.model.clone().unwrap_or_default(),
         include_usage(call.request),
+        Arc::clone(&calls.state.executor),
     )
     .map_err(|error| chat_call_failure(error, calls))?;
     Ok(frames_answer(chunks, headers, started.elapsed()))

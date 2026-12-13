@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use axum::body::Body;
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -273,6 +272,7 @@ pub(super) async fn render_stream(
     deployment: &ChatDeployment,
     request: &ChatRequest,
     call: &CallContext<'_>,
+    executor: &Arc<ChatExecutor>,
 ) -> Response {
     let headers = stream_headers(
         &answer.upstream_headers,
@@ -282,16 +282,12 @@ pub(super) async fn render_stream(
         call.started.elapsed(),
     );
     let origin = Origin::from(deployment);
-    let bedrock = matches!(origin, Origin::Bedrock);
-    let frames = relay_bytes(answer.body, request, origin);
-    if bedrock {
-        // first_chunk_answer's streaming branch adds the buffering headers back; a JSON error keeps the deployment set.
-        let mut resolved = headers;
-        resolved.remove("cache-control");
-        resolved.remove("x-accel-buffering");
-        return first_answer(frames.boxed(), &resolved, call.include_in_body).await;
-    }
-    (headers, Body::from_stream(frames)).into_response()
+    let frames = relay_bytes(answer.body, request, origin, Arc::clone(executor));
+    // first_chunk_answer's streaming branch adds the buffering headers back; a JSON error keeps the deployment set.
+    let mut resolved = headers;
+    resolved.remove("cache-control");
+    resolved.remove("x-accel-buffering");
+    first_answer(frames.boxed(), &resolved, call.include_in_body).await
 }
 
 mod mock;

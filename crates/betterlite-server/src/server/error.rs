@@ -7,6 +7,7 @@ use betterlite_config::types::RoutingStrategy;
 use betterlite_env::EnvError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::error::class_message;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::DeploymentError;
@@ -15,7 +16,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::RuntimeError;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntimeError;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntimeError;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 use url::ParseError;
@@ -112,25 +113,28 @@ pub(crate) fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
 }
 
 // LiteLLM's mid-stream handler maps the failure through exception_type before it writes ProxyException's fields.
-pub(crate) fn stream_error_envelope(provider: &str, model: &str, reported: &Json) -> ErrorResponse {
+// The reported message only feeds classification; the client reads the mapped exception's own message.
+pub(crate) fn stream_error_envelope(
+    provider: &str,
+    model: &str,
+    reported: &Json,
+    redactor: &Redactor,
+) -> ErrorResponse {
     let message = reported_message(reported);
-    let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) else {
-        tracing::error!("the stream error redactor could not be built");
-        return internal_envelope();
-    };
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
         error_str: message.clone(),
         status_code: None,
         status_code_is_synthesized: false,
-        message: Some(message.clone()),
+        message: Some(message),
         body: None,
         exception_type: String::new(),
     };
-    let metadata = dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor).metadata();
+    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
+    let metadata = class.metadata();
     let error = ErrorObject {
-        message: redactor.redact_string(&message),
+        message: class_message(&class),
         error_type: metadata.error_type,
         param: metadata.param,
         code: WireField::Text(metadata.status_code.to_string()),
@@ -138,16 +142,20 @@ pub(crate) fn stream_error_envelope(provider: &str, model: &str, reported: &Json
     ErrorResponse { error }
 }
 
-// extract_error_from_chunk reads error.message, or the error value itself as text.
+// extract_error_from_chunk reads error.message; an object without one contributes no text the dispatcher could echo.
 fn reported_message(reported: &Json) -> String {
-    if let Json::Object(fields) = reported
-        && let Some(Json::Text(message)) = fields.get("message")
-    {
-        return message.clone();
-    }
     match reported {
+        Json::Object(fields) => fields
+            .get("message")
+            .and_then(|message| match message {
+                Json::Text(text) => Some(text.clone()),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .unwrap_or_default(),
         Json::Text(text) => text.clone(),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
             serde_json::to_string(reported).unwrap_or_default()
         }
     }
@@ -155,7 +163,7 @@ fn reported_message(reported: &Json) -> String {
 
 // The redactor's patterns are static, so its construction only fails on a build defect; the fixed text keeps the frame safe.
 #[cfg_attr(test, mutants::skip)]
-fn internal_envelope() -> ErrorResponse {
+pub(crate) fn internal_envelope() -> ErrorResponse {
     let error = ErrorObject {
         message: String::from("the provider failed while streaming"),
         error_type: WireField::Null,

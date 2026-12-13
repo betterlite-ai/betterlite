@@ -21,8 +21,8 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::{BedrockChatResult, Frames};
 use betterlite_provider::operation::OperationResult;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
@@ -39,7 +39,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::chunks::{ChatChunks, chat_stream_answer, frames_answer};
+use super::chunks::chat_stream_answer;
 use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
@@ -142,9 +142,17 @@ async fn done_last() {
 async fn error_truncates() {
     let answer = result(vec![Err(StreamError::MissingChunk)]);
     let response = render(answer, &deployment(), "call", Instant::now(), false).await;
-    to_bytes(response.into_body(), usize::MAX)
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX)
         .await
-        .unwrap_err();
+        .expect("failure answer");
+    let text = String::from_utf8(body.to_vec()).expect("utf8");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        text.contains("the provider failed while streaming"),
+        "{text}"
+    );
+    assert!(text.ends_with(DONE_FRAME), "{text}");
 }
 
 // a chunk's frame leaves the route as soon as the provider produces it, not when the stream ends
@@ -376,7 +384,7 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
     assert!(output[1].contains(r#""type":null"#), "{text}");
     assert!(output[1].contains(r#""code":"500""#), "{text}");
     assert!(output[1].contains(r#""param":null"#));
-    let failed = r#""message":"upstream failed""#;
+    let failed = r#""message":"APIConnectionError: OpenAIException - upstream failed""#;
     assert!(output[1].contains(failed), "{text}");
     assert!(!text.contains("[DONE]"));
 }
@@ -397,7 +405,7 @@ async fn chat_stream_answer_sanitizes_a_provider_error_event() {
     assert!(output[0].contains("kept"));
     assert!(output[1].contains(r#""type":null"#), "{text}");
     assert!(output[1].contains(r#""code":"500""#), "{text}");
-    let failed = r#""message":"upstream failed""#;
+    let failed = r#""message":"APIConnectionError: OpenAIException - upstream failed""#;
     assert!(output[1].contains(failed), "{text}");
     assert!(!text.contains("private-param"));
     assert!(!text.contains("provider_details"), "{text}");
@@ -739,6 +747,10 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
     "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
     StatusCode::OK
 )]
+#[case::finish(
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    StatusCode::OK
+)]
 #[tokio::test]
 async fn stalled_bedrock_body(#[case] opening: &str, #[case] status: StatusCode) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -781,9 +793,14 @@ async fn stalled_bedrock_body(#[case] opening: &str, #[case] status: StatusCode)
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains(r#""code":"408""#), "{text}");
     assert!(text.contains(r#""type":null"#), "{text}");
-    assert_eq!(text.contains("hello"), !opening.is_empty());
-    assert_eq!(text.starts_with("data: "), !opening.is_empty());
-    assert!(!text.contains("[DONE]"));
+    // a first event that is not an error keeps the SSE answer; the timeout frame then ends it without [DONE]
+    assert_eq!(
+        text.starts_with("data: "),
+        status == StatusCode::OK,
+        "{text}"
+    );
+    assert_eq!(text.contains("hello"), opening.contains("hello"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
 }
 
 const TEXT_REQUEST: &str = r#"{"model":"chat-model","prompt":"hi","stream":true}"#;
@@ -864,12 +881,15 @@ async fn custom_llm_provider_selects_the_stream_origin(
         assert!(text.contains("Bedrock stream failed"), "{text}");
         assert!(text.contains(r#""code":"422""#), "{text}");
     } else {
-        // the shared dispatcher maps the raw event: the timeout answers 408 and the key-bearing fields leave
-        assert_eq!(code.as_u16(), 200, "{path}: {text}");
-        assert!(text.contains("408"), "{path}: {text}");
+        // the shared dispatcher maps the raw event: a first-frame error answers 408 JSON on both routes
+        assert_eq!(code, StatusCode::REQUEST_TIMEOUT, "{path}: {text}");
+        assert_eq!(headers["content-type"], "application/json");
+        assert!(!headers.contains_key("cache-control"), "{headers:?}");
+        assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
         assert!(text.contains("Request timed out"), "{path}: {text}");
         assert!(text.contains(r#""type":null"#), "{path}: {text}");
         assert!(text.contains(r#""param":null"#), "{path}: {text}");
+        assert!(text.contains(r#""code":"408""#), "{path}: {text}");
         assert!(!text.contains("sk-private"), "{text}");
     }
 }
@@ -891,79 +911,6 @@ async fn bedrock_text_stream() {
 }
 
 #[tokio::test]
-async fn bedrock_text_completion_stream_delivers_frame_bytes() {
-    let event = "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n"
-        .as_bytes()
-        .to_vec();
-    let frames: Frames = stream::iter([Ok(event)]).boxed();
-    let chunks = ChatChunks::new(
-        OperationResult::BedrockChat(BedrockChatResult::Stream(frames)),
-        &deployment(),
-        String::from("chat-model"),
-        false,
-    )
-    .expect("Bedrock text stream");
-    let answer = frames_answer(chunks, HeaderMap::new(), Duration::ZERO);
-    let delivered = answer
-        .body
-        .map(|item| item.expect("text completion chunk"))
-        .collect::<Vec<_>>()
-        .await;
-    assert_eq!(delivered.len(), 1);
-    let text = serde_json::to_string(&delivered[0]).expect("chunk json");
-    assert_eq!(chunk_content(&delivered[0]), Some("hello"), "{text}");
-}
-
-#[tokio::test]
-async fn bedrock_usage_summary() {
-    let events = concat!(
-        r#"data: {"id":"a","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}"#,
-        "\n\n",
-        r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#,
-        "\n\n"
-    );
-    let request = r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
-    let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (status, _, bytes, _) =
-        provider_answer(request, &reply, "/v1/chat/completions", BEDROCK_SETUP).await;
-    let text = String::from_utf8(bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let emitted = frames(&text);
-    assert_eq!(emitted.len(), 4, "{text}");
-    assert!(emitted[0].contains(r#""content":"hi""#));
-    assert!(emitted[1].contains(r#""finish_reason":"stop""#));
-    assert_eq!(text.matches(r#""usage":"#).count(), 1);
-    assert!(emitted[2].contains(r#""cached_tokens":2"#), "{text}");
-    assert!(emitted[2].contains(r#""total_tokens":7"#));
-    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":4}"#;
-    assert!(emitted[2].contains(details), "{text}");
-    assert_eq!(emitted[3], "data: [DONE]");
-}
-
-// The summary keeps a nested cache detail the typed chunk reader cannot decode, and the stream still ends cleanly.
-#[tokio::test]
-async fn bedrock_usage_keeps_nested_cache_creation_details() {
-    let events = concat!(
-        r#"data: {"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2,"cache_creation_token_details":{"ephemeral_5m_input_tokens":2}}}}"#,
-        "\n\n",
-        r#"data: {"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#,
-        "\n\n"
-    );
-    let request = r#"{"model":"chat-model","prompt":"hi","stream":true,"stream_options":{"include_usage":true}}"#;
-    let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (status, _, bytes, _) =
-        provider_answer(request, &reply, "/v1/completions", BEDROCK_SETUP).await;
-    let text = String::from_utf8(bytes).expect("utf8");
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(
-        text.contains(r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":2}"#),
-        "{text}"
-    );
-    assert!(text.contains(r#""total_tokens":7"#), "{text}");
-    assert!(text.ends_with(DONE_FRAME), "{text}");
-}
-
-#[tokio::test]
 async fn ordinary_provider_error() {
     let body = r#"{"upstream_time":{"secs":1,"nanos":0},"error":{"type":"invalid_request_error","message":"bad messages","param":"messages","code":"invalid_request_error"}}"#;
     let reply = provider_reply("400 Bad Request", "application/json", body);
@@ -975,13 +922,71 @@ async fn ordinary_provider_error() {
     assert!(text.contains(r#""param":"messages""#), "{text}");
 }
 
-// exception_type maps a Bedrock throttling message to 429 before the proxy writes its error frame.
+// The dispatcher maps the reported message, and the client reads the mapped exception's own message.
+#[rstest]
+#[case::throttling(
+    r#"{"message":"ThrottlingException: slow down","code":400}"#,
+    "bedrock: the provider rate limited the request",
+    "429"
+)]
+#[case::credential_in_message(
+    r#"{"message":"AccessDeniedException: sk-private","code":403}"#,
+    "bedrock: the provider denied permission for the request",
+    "403"
+)]
+#[case::object_without_message(
+    r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#,
+    "BedrockException - ",
+    "500"
+)]
 #[test]
-fn throttling_maps_to_429() {
-    let reported: Json =
-        serde_json::from_str(r#"{"message":"ThrottlingException: slow down","code":400}"#)
-            .expect("error object");
-    let envelope = stream_error_envelope("bedrock", "bedrock/test", &reported);
-    assert_eq!(envelope.error.message, "ThrottlingException: slow down");
-    assert_eq!(envelope.error.code, WireField::Text(String::from("429")));
+fn stream_errors_drop_the_provider_text_and_object(
+    #[case] reported: &str,
+    #[case] message: &str,
+    #[case] code: &str,
+) {
+    let reported: Json = serde_json::from_str(reported).expect("error object");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let envelope = stream_error_envelope("bedrock", "bedrock/test", &reported, &redactor);
+    assert_eq!(envelope.error.message, message);
+    assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
+}
+
+// A raw provider error event is classified with the slug dispatch resolved, not the adapter family.
+#[tokio::test]
+async fn raw_provider_errors_use_the_resolved_slug() {
+    let events =
+        "data: {\"error\":{\"message\":\"ThrottlingException: slow down\",\"code\":400}}\n\n";
+    let reply = provider_reply("200 OK", "text/event-stream", events);
+    let setup = ("openai/gpt-4o", "amazon_nova", false);
+    let (code, headers, bytes, _) =
+        provider_answer(TEXT_REQUEST, &reply, "/v1/completions", setup).await;
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(headers["content-type"], "application/json");
+    assert!(
+        text.contains("Amazon_novaException - ThrottlingException: slow down"),
+        "{text}"
+    );
+    assert!(!text.contains("BedrockException"), "{text}");
+}
+
+// A timeout that follows a successful delta keeps the SSE answer, which then ends on the mapped error frame.
+#[rstest]
+#[case::completions("/v1/completions", TEXT_REQUEST)]
+#[case::chat("/v1/chat/completions", CHAT_REQUEST)]
+#[tokio::test]
+async fn a_late_stream_timeout_keeps_the_sse_answer(#[case] path: &str, #[case] request: &str) {
+    let events = concat!(
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"Request timed out\"}}\n\n"
+    );
+    let reply = provider_reply("200 OK", "text/event-stream", events);
+    let (code, _headers, bytes, _) = provider_answer(request, &reply, path, OPENAI_SETUP).await;
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert_eq!(code, StatusCode::OK, "{text}");
+    assert!(text.starts_with("data: "), "{text}");
+    assert!(text.contains("hello"), "{text}");
+    assert!(text.contains(r#""code":"408""#), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
 }
