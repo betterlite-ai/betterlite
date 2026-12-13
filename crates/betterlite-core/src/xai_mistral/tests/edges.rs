@@ -1,6 +1,10 @@
 #![cfg(test)]
 use super::*;
+use crate::routes::CallType;
+use crate::xai_mistral::native::OcrTranslations;
+use crate::xai_mistral::native::hooks::ocr;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_openai::xai_chat;
 use betterlite_openai::xai_tokens::Clock as _;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
@@ -70,6 +74,51 @@ async fn oauth_is_scoped_to_the_configured_deployment(
         "http://127.0.0.1:9/v1/chat/completions"
     );
     assert!(answer.api_key.is_none());
+}
+
+#[tokio::test]
+async fn oauth_tokens_serve_the_chat_environment_and_base() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("auth.json"),
+        br#"{"access_token":"cached","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        (
+            "XAI_OAUTH_TOKEN_DIR".to_owned(),
+            dir.path().display().to_string(),
+        ),
+        (
+            "XAI_OAUTH_API_BASE".to_owned(),
+            "https://oauth.example/v1".to_owned(),
+        ),
+    ]);
+    let account = oauth::Account::from_env(&env).unwrap();
+    let client = proxied_client();
+    let mut tokens = account.tokens(&client, Duration::from_secs(8));
+    let base = xai_chat::complete_url(&xai_chat::UrlInput {
+        api_base: None,
+        api_key: None,
+        settings: &account.identity,
+        use_xai_oauth: true,
+        oauth: &tokens,
+    });
+    assert_eq!(base, "https://oauth.example/v1/chat/completions");
+    let headers = xai_chat::validate_environment(xai_chat::Environment {
+        headers: Headers::new(),
+        api_key: None,
+        settings: &account.identity,
+        model: "grok",
+        use_xai_oauth: true,
+        oauth: &mut tokens,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer cached")
+    );
 }
 
 #[tokio::test]
@@ -185,6 +234,37 @@ async fn typed_xai_batch_actions(
             &runtime
         )
         .await,
+        Err(NativeError::Unsupported)
+    ));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Translation {
+    Ocr,
+    Aocr,
+}
+impl OcrTranslations for Translation {
+    const HANDLERS: [(CallType, Self); 2] =
+        [(CallType::Ocr, Self::Ocr), (CallType::Aocr, Self::Aocr)];
+}
+
+#[test]
+fn ocr_selects_the_registered_translation_for_mistral_only() {
+    let dispatch = gateway("mistral");
+    assert_eq!(
+        ocr::<Translation>(&dispatch, "id", CallType::Ocr).unwrap(),
+        Translation::Ocr
+    );
+    assert_eq!(
+        ocr::<Translation>(&dispatch, "id", CallType::Aocr).unwrap(),
+        Translation::Aocr
+    );
+    assert!(matches!(
+        ocr::<Translation>(&dispatch, "id", CallType::Completion),
+        Err(NativeError::Unsupported)
+    ));
+    assert!(matches!(
+        ocr::<Translation>(&gateway("xai"), "id", CallType::Ocr),
         Err(NativeError::Unsupported)
     ));
 }
