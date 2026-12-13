@@ -679,3 +679,88 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }
+
+// http_handler raises Timeout for a transport deadline, and Timeout carries status 408 (exceptions.py L374)
+#[tokio::test]
+async fn a_delayed_batch_creation_reports_408() {
+    let (config, client, limits) = native_runtime();
+    let server = serve(reply("200 OK", &[], BATCH), Duration::from_millis(300)).unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
+    let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::CreateBatch(create),
+            })),
+            &bounded,
+        )
+        .await
+    else {
+        panic!("the bounded creation was not stopped")
+    };
+    let DispatchError::Rejected { status, code, .. } = error else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!((status, code.as_str()), (408, "408"));
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/batches "), "{}", sent.line);
+}
+
+// a file read raises the same Timeout through http_handler, so its status is 408 as well
+#[tokio::test]
+async fn a_delayed_file_read_reports_408() {
+    let (config, client, limits) = native_runtime();
+    let server = serve(
+        reply("200 OK", &[], r#"{"id":"file-1"}"#),
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let mut target = deployment("id", Duration::from_secs(8));
+    target.litellm_model = "xai/up".to_owned();
+    target.api_base = format!("http://{}/v1", server.address);
+    let dispatch = Dispatch::new(
+        vec![target],
+        Arc::new(NoRules),
+        Arc::new(RecordingLog::new(Trace::default())),
+    );
+    let bounded = context(Some(UNIX_EPOCH + Duration::from_millis(50)), UNIX_EPOCH);
+    let Err(error) = dispatch
+        .execute(
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
+                call_id: String::from("call"),
+                model_id: String::from("id"),
+                config: Some(config),
+                client: Some(client),
+                limits: Some(limits),
+                action: DispatchAction::ReadFile(String::from("file-1")),
+            })),
+            &bounded,
+        )
+        .await
+    else {
+        panic!("the bounded read was not stopped")
+    };
+    let DispatchError::Rejected { status, code, .. } = error else {
+        panic!("wrong error: {error}")
+    };
+    assert_eq!((status, code.as_str()), (408, "408"));
+    let sent = server.finish().unwrap();
+    assert!(
+        sent.line.starts_with("GET /v1/files/file-1 "),
+        "{}",
+        sent.line
+    );
+}

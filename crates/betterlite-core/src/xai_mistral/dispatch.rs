@@ -8,9 +8,11 @@ use betterlite_config::types::Config;
 use betterlite_context::call_context::CallContext;
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
+use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_files::FilesTarget;
 use betterlite_openai::xai_identity::error::XaiIdentityError;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
@@ -193,22 +195,39 @@ impl From<NativeError> for DispatchError {
     }
 }
 
+// LiteLLM's http_handler raises Timeout for a transport timeout, and Timeout carries status 408 (exceptions.py L374)
+fn timeout_status(source: &TransportError) -> Option<u16> {
+    matches!(
+        source,
+        TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
+    )
+    .then_some(408)
+}
+
+fn batch_status(error: &XaiBatchesError) -> Option<u16> {
+    if let XaiBatchesError::Transport { source } = error {
+        return timeout_status(source);
+    }
+    error.status_code()
+}
+
 // the HTTP status a typed provider error carries; a local failure has none and becomes a 500
-const fn native_status(error: &NativeError) -> Option<u16> {
+fn native_status(error: &NativeError) -> Option<u16> {
     match error {
-        NativeError::XaiBatches(source) => source.status_code(),
+        NativeError::XaiBatches(source) => batch_status(source),
         NativeError::XaiFiles(source) => source.status_code(),
         NativeError::MistralFiles(source) => source.status_code(),
         NativeError::MistralBatches(source) => source.status_code(),
         NativeError::XaiIdentity(XaiIdentityError::Status { status, .. })
         | NativeError::XaiOauth(XaiOauthError::Status { status, .. }) => Some(*status),
+        NativeError::Transport(source)
+        | NativeError::XaiOauth(XaiOauthError::Transport { source, .. }) => timeout_status(source),
         NativeError::Dispatch(_)
         | NativeError::Unsupported
         | NativeError::Close(_)
         | NativeError::Url(_)
         | NativeError::Header(_)
         | NativeError::Encode(_)
-        | NativeError::Transport(_)
         | NativeError::Realtime(_)
         | NativeError::Deployment(_)
         | NativeError::XaiIdentity(_)
