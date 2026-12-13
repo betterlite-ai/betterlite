@@ -19,6 +19,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::{BedrockChatResult, Frames};
 use betterlite_provider::operation::OperationResult;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
@@ -36,7 +37,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::chunks::chat_stream_answer;
+use super::chunks::{ChatChunks, chat_stream_answer, frames_answer};
 use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
@@ -854,6 +855,32 @@ async fn bedrock_text_stream() {
     assert!(text.contains(r#""text":"hello""#), "{text}");
     assert!(text.contains(r#""finish_reason":"stop""#));
     assert!(text.ends_with(DONE_FRAME));
+}
+
+#[tokio::test]
+async fn bedrock_text_completion_stream_delivers_frame_bytes() {
+    let event = concat!(
+        "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let frames: Frames = stream::iter([Ok(event)]).boxed();
+    let chunks = ChatChunks::new(
+        OperationResult::BedrockChat(BedrockChatResult::Stream(frames)),
+        &deployment(),
+        String::from("chat-model"),
+        false,
+    )
+    .expect("Bedrock text stream");
+    let answer = frames_answer(chunks, HeaderMap::new(), Duration::ZERO);
+    let delivered = answer
+        .body
+        .map(|item| item.expect("text completion chunk"))
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(delivered.len(), 1);
+    let text = serde_json::to_string(&delivered[0]).expect("chunk json");
+    assert!(text.contains(r#""text":"hello""#), "{text}");
 }
 
 #[tokio::test]
