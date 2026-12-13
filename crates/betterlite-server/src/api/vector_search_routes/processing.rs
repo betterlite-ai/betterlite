@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::fine_tuning_reply::success_headers;
+use crate::api::response_tail::finish_body;
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -10,6 +11,8 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::ProxyFailure;
+use crate::messages_call::merge_overrides;
+use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
 use crate::state::ServerState;
@@ -60,20 +63,19 @@ pub(super) async fn run(
         Ok(admitted) => admitted,
         Err(error) => return pre_call_failure(error),
     };
-    let args = match arguments(stores, processed.data, caller_metadata) {
+    let reply = FailureReply {
+        state,
+        key,
+        id: &processed.logging.litellm_call_id,
+    };
+    let args = match arguments(&reply, request, stores, processed.data, caller_metadata) {
         Ok(args) => args,
         Err(response) => return *response,
     };
     // B8636 supplies router calls later. A body model is an SDK parameter here.
-    let result = Box::pin(invoke(
-        &state.server,
-        stores,
-        route_type,
-        args,
-        &mut processed.logging,
-    ))
-    .await;
-    let id = &processed.logging.litellm_call_id;
+    let logging = &mut processed.logging;
+    let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
+    let id = &logging.litellm_call_id;
     match result {
         Ok(body) => success(state, key, id, body),
         Err(error) => sdk_failure(state, key, request, &error, id),
@@ -81,10 +83,28 @@ pub(super) async fn run(
 }
 
 fn arguments(
+    reply: &FailureReply<'_>,
+    request: &Parts,
     stores: &Stores,
     mut data: Object,
     caller_metadata: Option<JsonValue>,
 ) -> Result<Arguments, Box<Response>> {
+    let settings = &reply.state.server.config.sections;
+    if let Err(error) = mock_params_disallowed(&data, settings.mock_testing_params.allowed) {
+        return Err(Box::new(error_response(
+            reply,
+            request,
+            &ProviderFailure::status(400, error.to_string()),
+            &BTreeMap::new(),
+        )));
+    }
+    data.remove("enable_tag_filtering");
+    if ["api_key", "api_base", "user_config"]
+        .into_iter()
+        .all(|name| !data.contains_key(name))
+    {
+        merge_overrides(&mut data);
+    }
     // Processing adds proxy-only metadata that must stay out of an upstream store.
     data.remove("metadata");
     if let Some(metadata) = caller_metadata {
@@ -152,7 +172,13 @@ fn success(state: &Routes, key: &UserAPIKeyAuth, id: &str, body: Field) -> Respo
     if let Ok(value) = HeaderValue::from_str(id) {
         headers.insert("x-litellm-call-id", value);
     }
-    (headers, Json(body)).into_response()
+    let Ok(mut response) = serde_json::to_value(body) else {
+        return internal_error();
+    };
+    if let JsonValue::Object(fields) = &mut response {
+        finish_body(fields, &Object::new());
+    }
+    (headers, Json(response)).into_response()
 }
 
 fn sdk_failure(
