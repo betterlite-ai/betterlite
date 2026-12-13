@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::*;
+use crate::xai_mistral::search::kwargs;
 use betterlite_test_ports::refused_port::RefusedPort;
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
@@ -365,10 +366,8 @@ fn search_keeps_a_literal_dotted_parameter_out_of_the_nested_drop() {
         )
         .unwrap(),
     };
-    let args: serde_json::Value = serde_json::from_slice(
-        &crate::xai_mistral::search::kwargs(&chat, "grok", false, &deployment).unwrap(),
-    )
-    .unwrap();
+    let args: Object =
+        serde_json::from_slice(&kwargs(&chat, "grok", false, &deployment).unwrap()).unwrap();
     let optional = args.get("optional_params").unwrap();
     assert_eq!(
         optional.get("logit_bias.1").unwrap().as_f64(),
