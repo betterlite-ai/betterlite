@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::message_utilities::response_streams::StreamError;
@@ -35,6 +35,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_server_management::messages_first_chunk::answer::sse_stream_headers;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -42,9 +43,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
-use self::chunks::{
-    ChatChunks, ChunkUsage, bedrock_bytes, chat_stream_answer, committed, frames_answer,
-};
+use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
@@ -106,14 +105,12 @@ pub(crate) async fn provider_stream(
     }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
-    let started = Instant::now();
     let answer = provider
         .execute(client, &prepared, &inputs)
         .await
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
-    let decoded = provider.decode(&prepared, answer).map_err(chat_error)?;
-    let result = committed(decoded, started, &upstream_headers).await?;
+    let result = provider.decode(&prepared, answer).map_err(chat_error)?;
     Ok((result, upstream_headers))
 }
 
@@ -135,32 +132,36 @@ fn strip_stream_usage(prepared: &mut PreparedRequest) -> Result<(), CallError<Ch
 }
 
 // The completion route's stream headers: the text answer is an event stream the client reads at once
-pub(super) fn render(
+pub(super) async fn render(
     answer: TextStreamResult,
     deployment: &ChatDeployment,
     call_id: &str,
     started: Instant,
+    include_call_id: bool,
 ) -> Response {
+    let bedrock = matches!(Origin::from(deployment), Origin::Bedrock);
+    let empty = HeaderMap::new();
     let mut headers = success_headers(
-        &HeaderMap::new(),
+        if bedrock {
+            &answer.upstream_headers
+        } else {
+            &empty
+        },
         deployment,
         call_id,
         answer.upstream_time,
         started.elapsed(),
     );
+    let chunks = ChunkFrames { body: answer.body };
+    let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
+    if bedrock {
+        return first_answer(pump.boxed(), &headers, include_call_id).await;
+    }
     headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream; charset=utf-8"),
     );
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    let chunks = ChunkFrames { body: answer.body };
-    let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
-    let body = Body::from_stream(pump);
-    (headers, body).into_response()
+    (sse_stream_headers(headers), Body::from_stream(pump)).into_response()
 }
 
 struct ChunkFrames {
@@ -241,17 +242,14 @@ pub(super) async fn streamed(
     if let OperationResult::OutputLimit { sent } = &result {
         return recovered_stream(calls, call.request, sent, headers, started.elapsed()).await;
     }
-    let usage = include_usage(call.request);
-    let model = call.request.model.as_deref();
-    if let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = result {
-        #[rustfmt::skip]
-        let chunks = ChatChunks { bytes: bedrock_bytes(frames), parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Bedrock(usage) };
-        return Ok(frames_answer(chunks, headers, started.elapsed()));
-    }
-    let OperationResult::Stream(stream) = result else {
-        return Err(chat_call_failure(CallError::Mismatched, calls));
-    };
-    Ok(chat_stream_answer(*stream, model, usage, started.elapsed()))
+    let chunks = ChatChunks::new(
+        result,
+        &call.deployment,
+        call.request.model.clone().unwrap_or_default(),
+        include_usage(call.request),
+    )
+    .map_err(|error| chat_call_failure(error, calls))?;
+    Ok(frames_answer(chunks, headers, started.elapsed()))
 }
 
 async fn recovered_stream(

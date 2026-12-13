@@ -1,7 +1,6 @@
 mod converse;
 mod environment;
 mod frames;
-use betterlite_http::error::HttpError;
 use futures_util::stream::BoxStream;
 pub mod gateway;
 pub mod legacy;
@@ -44,15 +43,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BedrockChatRequest;
-pub type Frames = BoxStream<'static, Result<Vec<u8>, StreamIssue>>;
-
-#[derive(Debug, thiserror::Error)]
-pub enum StreamIssue {
-    #[error(transparent)]
-    Read(#[from] HttpError),
-    #[error("Bedrock stream failed")]
-    Failure(Box<gateway::StreamFailure>),
-}
+pub type Frames = BoxStream<'static, Result<Vec<u8>, Box<gateway::StreamFailure>>>;
 
 pub enum BedrockChatResult {
     Stream(Frames),

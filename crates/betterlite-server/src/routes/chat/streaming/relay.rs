@@ -32,7 +32,7 @@ use futures_util::stream::{self, BoxStream};
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
-use crate::routes::completions::streaming::chunks::Event;
+use crate::routes::completions::streaming::chunks::{Event, Origin};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
 use crate::server::chat_setup::provider_call::frame;
 use crate::stream_chunks::serialize::serialize_chunk;
@@ -43,7 +43,7 @@ pub(super) struct RelaySource {
     pub(super) parser: SseParser,
     pub(super) model: String,
     pub(super) include_usage: bool,
-    pub(super) projected: bool,
+    pub(super) origin: Origin,
 }
 
 #[async_trait]
@@ -64,16 +64,15 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
-            let sanitized = match Event::decode(&event, &self.model, self.projected)
-                .map_err(io::Error::other)?
-            {
-                Event::Failed(error) => {
-                    let text = serde_json::to_string(&error).map_err(io::Error::other)?;
-                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-                    return Ok(true);
-                }
-                Event::Chunk(bytes) => bytes,
-            };
+            let sanitized =
+                match Event::decode(&event, &self.model, &self.origin).map_err(io::Error::other)? {
+                    Event::Failed(error) => {
+                        let text = String::from_utf8(error).map_err(io::Error::other)?;
+                        pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                        return Ok(true);
+                    }
+                    Event::Chunk(bytes) => bytes,
+                };
             if let Some(chunk) =
                 frame(&sanitized, &self.model, self.include_usage).map_err(io::Error::other)?
             {
@@ -131,11 +130,11 @@ fn text_frame(
 pub(super) fn relay_bytes(
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     request: &ChatRequest,
-    projected: bool,
+    origin: Origin,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
     let source = RelaySource {
         upstream,
-        projected,
+        origin,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
         include_usage: request

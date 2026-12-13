@@ -1,6 +1,6 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -13,7 +13,7 @@ use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer,
     TextCallMode,
 };
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField, is_unsafe_header_name};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -39,11 +39,12 @@ use tokio::sync::OnceCell;
 
 use super::CallContext;
 use super::headers::stream_headers;
-use crate::routes::completions::streaming::chunks::bedrock_bytes;
+use crate::routes::completions::streaming::chunks::{Origin, bedrock_bytes, first_answer};
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
+use futures_util::StreamExt as _;
 
 use self::mock::mock_stream;
 use self::relay::{
@@ -266,7 +267,7 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
     }
 }
 
-pub(super) fn render_stream(
+pub(super) async fn render_stream(
     answer: ChatStreamAnswer,
     deployment: &ChatDeployment,
     request: &ChatRequest,
@@ -279,22 +280,13 @@ pub(super) fn render_stream(
         answer.upstream_time,
         call.started.elapsed(),
     );
-    let projected = matches!(
-        deployment.litellm_model.split_once('/'),
-        Some(("bedrock" | "bedrock_mantle", _))
-    );
-    let stream_body = Body::from_stream(relay_bytes(answer.body, request, projected));
-    (headers, stream_body).into_response()
-}
-
-#[rustfmt::skip]
-pub(crate) fn failure_headers(upstream:&HeaderMap, deployment:&ChatDeployment, call:&CallContext<'_>, time:Duration) -> HeaderMap {
-    let resolved=stream_headers(upstream,deployment,call.id,time,call.started.elapsed());
-    let mut headers=HeaderMap::new();
-    for (name,value) in &resolved {
-        if !is_unsafe_header_name(name.as_str()) { headers.append(name.clone(),value.clone()); }
+    let origin = Origin::from(deployment);
+    let bedrock = matches!(origin, Origin::Bedrock);
+    let frames = relay_bytes(answer.body, request, origin);
+    if bedrock {
+        return first_answer(frames.boxed(), &headers, call.include_in_body).await;
     }
-    headers
+    (headers, Body::from_stream(frames)).into_response()
 }
 
 mod mock;

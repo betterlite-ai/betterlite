@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::{BedrockChat, BedrockChatResult, StreamIssue, frames};
+use super::super::{BedrockChat, BedrockChatResult, frames};
 use super::{
     execution::{deployment, prepare},
     requests::with_params,
@@ -100,9 +100,12 @@ async fn split_reasoning() {
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
 
+#[rstest]
+#[case::timeout(HttpError::Timeout, 408)]
+#[case::too_large(HttpError::TooLarge { limit: 1 }, 500)]
 #[tokio::test]
-async fn stream_read_failure_is_terminal() {
-    let chunks = stream::iter([Err(HttpError::Timeout), Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
+async fn stream_read_failure_is_terminal(#[case] error: HttpError, #[case] status: u16) {
+    let chunks = stream::iter([Err(error), Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
     let mut output = frames::reasoning(
         chunks,
         "test".to_owned(),
@@ -113,10 +116,11 @@ async fn stream_read_failure_is_terminal() {
         false,
         "bedrock",
     );
-    assert!(matches!(
-        output.next().await,
-        Some(Err(StreamIssue::Read(HttpError::Timeout)))
-    ));
+    let failure = output.next().await.unwrap().unwrap_err();
+    assert_eq!(failure.status, status);
+    let text = serde_json::to_string(&failure.body).unwrap();
+    assert!(text.contains(r#""type":null"#), "{text}");
+    assert!(text.contains(&format!(r#""code":"{status}""#)));
     assert!(output.next().await.is_none());
 }
 
@@ -376,9 +380,7 @@ async fn stream_failure(
         true,
         "bedrock",
     );
-    let Err(StreamIssue::Failure(failure)) = output.next().await.unwrap() else {
-        panic!("missing typed error")
-    };
+    let failure = output.next().await.unwrap().unwrap_err();
     assert_eq!(failure.status, code);
     let text = serde_json::to_string(&failure.body).unwrap();
     // openai_error_payload: the status picks the type, param is null and the code is the status as text

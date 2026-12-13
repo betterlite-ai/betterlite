@@ -37,6 +37,7 @@ use super::completion_failure;
 use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
+use crate::routes::completions::streaming::chunks::Origin;
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -336,7 +337,7 @@ async fn mock_calls_behavior_tests_behavior(
 #[tokio::test]
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
     let source = RelaySource {
-        projected: false,
+        origin: Origin::Provider(String::from("openai")),
         upstream: stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -356,7 +357,7 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
 #[tokio::test]
 async fn an_ended_upstream_writes_the_done_frame() {
     let mut source = RelaySource {
-        projected: false,
+        origin: Origin::Provider(String::from("openai")),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -566,9 +567,13 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
     let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(events.as_bytes().to_vec())];
-    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request, false)
-        .collect()
-        .await;
+    let frames: Vec<_> = relay_bytes(
+        stream::iter(upstream).boxed(),
+        &request,
+        Origin::Provider(String::from("amazon_nova")),
+    )
+    .collect()
+    .await;
     let mut written = String::new();
     for frame in frames {
         let bytes = frame.expect("a relay frame");
@@ -596,11 +601,8 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
         "data: [DONE]\n\n"
     );
     let written = relayed("", failure).await;
-    assert!(
-        written.contains(r#""type":"throttling_error""#),
-        "{written}"
-    );
-    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(written.contains(r#""type":null"#), "{written}");
+    assert!(written.contains(r#""code":"500""#), "{written}");
     assert!(!written.contains("upstream failed"), "{written}");
     assert!(written.contains(r#""reasoning_content":"why""#));
     assert!(!written.contains("[DONE]"), "{written}");
@@ -620,11 +622,8 @@ async fn relay_bytes_keeps_a_null_error_chunk() {
 async fn relay_bytes_sanitizes_a_provider_error_event() {
     let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
     let written = relayed("", failure).await;
-    assert!(
-        written.contains(r#""type":"throttling_error""#),
-        "{written}"
-    );
-    assert!(written.contains(r#""code":"429""#), "{written}");
+    assert!(written.contains(r#""type":null"#), "{written}");
+    assert!(written.contains(r#""code":"500""#), "{written}");
     assert!(!written.contains("boom"), "{written}");
     assert!(!written.contains("private-param"));
     assert!(!written.contains("provider_details"), "{written}");
@@ -858,7 +857,7 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
         "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}"
     );
     let response = upstream_reply("200 OK", &[("content-type", "application/json")], answer);
-    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true}"#;
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true,"stream_options":{"include_usage":true}}"#;
     let (status, headers, text, sent) =
         bedrock_exchange("bedrock/chat_completions/test", request, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -869,11 +868,24 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
         Some("text/event-stream; charset=utf-8"),
         "{headers:?}"
     );
-    assert!(text.contains(r#""content":"hello""#), "{text}");
-    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
-    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
-    assert!(text.contains(r#""id":"chatcmpl-fake""#), "{text}");
-    assert!(text.contains(r#""reasoning_content":"secret""#), "{text}");
+    let events: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .collect();
+    assert_eq!(events.len(), 4, "{text}");
+    assert!(events[0].contains(r#""content":"hello""#));
+    assert!(events[0].contains(r#""reasoning_content":"secret""#));
+    assert!(!events[0].contains("finish_reason"));
+    assert!(events[1].contains(r#""finish_reason":"stop""#));
+    assert!(!events[1].contains("hello"));
+    assert!(events[2].contains(r#""total_tokens":2"#));
+    assert_eq!(events[3], "[DONE]");
+    assert_eq!(text.matches(r#""usage":"#).count(), 1);
+    assert!(
+        events[..3]
+            .iter()
+            .all(|event| event.contains(r#""id":"chatcmpl-fake""#))
+    );
     assert!(sent.contains(r#""model":"test""#), "{sent}");
     assert!(sent.contains(r#""role":"user""#), "{sent}");
     assert!(sent.contains(r#""content":"hi""#), "{sent}");
@@ -933,8 +945,11 @@ async fn dropped_fake_stream() {
 #[tokio::test]
 async fn configured_simulation(#[case] model: &str, #[case] answer: &str) {
     let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true}"#;
-    let (status, _, text, _) =
+    let (status, _, text, sent) =
         bedrock_exchange(model, request, upstream_reply("200 OK", &[], answer)).await;
+    if model.starts_with("bedrock/claude_platform/") {
+        assert!(!sent.contains(r#""stream""#), "{sent}");
+    }
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("simulated"), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"));
@@ -956,4 +971,21 @@ async fn imported_simulated_tools() {
     assert!(text.contains("call_2"));
     assert!(text.contains("lookup"));
     assert!(text.contains(r#""finish_reason":"tool_calls""#));
+}
+
+#[tokio::test]
+async fn openai_stream_failure() {
+    let events = concat!(
+        r#"data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#,
+        "\n\n",
+        r#"data: {"error":{"message":"ThrottlingException private-value","code":400}}"#,
+        "\n\n"
+    );
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let text = bedrock_stream("openai/gpt-4o", response).await;
+    assert!(text.contains(r#""content":"hi""#));
+    assert!(text.contains(r#""code":"500""#), "{text}");
+    assert!(text.contains(r#""type":null"#));
+    assert!(!text.contains("private-value"));
+    assert!(!text.contains("[DONE]"));
 }

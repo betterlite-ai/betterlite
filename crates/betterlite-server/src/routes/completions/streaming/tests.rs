@@ -6,23 +6,19 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::server::chat_setup::provider_call::CallError;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_stream::TextStreamResult;
-use betterlite_http::error::HttpError;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::{BedrockChatResult, StreamIssue};
 use betterlite_provider::operation::OperationResult;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
@@ -99,7 +95,7 @@ async fn text_streaming_text_stream_tests_behavior(#[case] scenario: Scenario) {
         Scenario::NullsDropped => nulls_dropped().await,
         Scenario::DoneLast => done_last().await,
         Scenario::ErrorTruncates => error_truncates().await,
-        Scenario::StreamHeaders => stream_headers(),
+        Scenario::StreamHeaders => stream_headers().await,
         Scenario::Incremental => incremental().await,
     }
 }
@@ -108,7 +104,7 @@ async fn nulls_dropped() {
     let answer = result(vec![Ok(chunk(
         r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"text-model","choices":[{"finish_reason":null,"index":0,"text":" Hello","logprobs":null}],"usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}"#,
     ))]);
-    let response = render(answer, &deployment(), "call", Instant::now());
+    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -126,7 +122,14 @@ async fn nulls_dropped() {
 }
 
 async fn done_last() {
-    let response = render(result(Vec::new()), &deployment(), "call", Instant::now());
+    let response = render(
+        result(Vec::new()),
+        &deployment(),
+        "call",
+        Instant::now(),
+        false,
+    )
+    .await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -136,7 +139,7 @@ async fn done_last() {
 
 async fn error_truncates() {
     let answer = result(vec![Err(StreamError::MissingChunk)]);
-    let response = render(answer, &deployment(), "call", Instant::now());
+    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
     to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap_err();
@@ -157,7 +160,7 @@ async fn incremental() {
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::from_millis(2),
     };
-    let response = render(answer, &deployment(), "call", Instant::now());
+    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
     let mut frames = response.into_body().into_data_stream();
     let first_bytes = timeout(Duration::from_secs(1), frames.next())
         .await
@@ -175,8 +178,15 @@ async fn incremental() {
     assert!(frames.next().await.is_none());
 }
 
-fn stream_headers() {
-    let response = render(result(Vec::new()), &deployment(), "call", Instant::now());
+async fn stream_headers() {
+    let response = render(
+        result(Vec::new()),
+        &deployment(),
+        "call",
+        Instant::now(),
+        false,
+    )
+    .await;
     let headers = response.headers();
     assert_eq!(
         headers
@@ -385,8 +395,8 @@ async fn chat_stream_answer_ends_on_a_provider_error_event() {
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains("hello"));
-    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
-    assert!(output[1].contains(r#""code":"429""#), "{text}");
+    assert!(output[1].contains(r#""type":null"#), "{text}");
+    assert!(output[1].contains(r#""code":"500""#), "{text}");
     assert!(output[1].contains(r#""param":null"#));
     assert!(!text.contains("upstream failed"), "{text}");
     assert!(!text.contains("[DONE]"));
@@ -410,48 +420,13 @@ async fn chat_stream_answer_sanitizes_a_provider_error_event() {
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains("kept"));
-    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
-    assert!(output[1].contains(r#""code":"429""#), "{text}");
+    assert!(output[1].contains(r#""type":null"#), "{text}");
+    assert!(output[1].contains(r#""code":"500""#), "{text}");
     assert!(!text.contains("upstream failed"), "{text}");
     assert!(!text.contains("private-param"));
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"));
-}
-
-// A provider that sent its headers and stalled before the first event is LiteLLM's timeout, not a 200 stream.
-#[tokio::test]
-async fn a_stalled_first_event_is_a_timeout() {
-    let frames = stream::iter([Err(StreamIssue::Read(HttpError::Timeout))]).boxed();
-    let result = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
-    let Err(error) = super::chunks::committed(result, Instant::now(), &HeaderMap::new()).await
-    else {
-        panic!("the stalled stream fails");
-    };
-    assert!(
-        matches!(error, CallError::Route(ChatError::Timeout)),
-        "{error:?}"
-    );
-}
-
-// Every other failure of the first read keeps its transport identity and answers 500.
-#[tokio::test]
-async fn a_failed_first_read_is_a_transport_failure() {
-    let frames = stream::iter([Err(StreamIssue::Read(HttpError::TooLarge { limit: 1 }))]).boxed();
-    let result = OperationResult::BedrockChat(BedrockChatResult::Stream(frames));
-    let Err(error) = super::chunks::committed(result, Instant::now(), &HeaderMap::new()).await
-    else {
-        panic!("the failed stream fails");
-    };
-    assert!(
-        matches!(
-            error,
-            CallError::Route(ChatError::Http {
-                source: TransportError::Rejected(HttpError::TooLarge { limit: 1 })
-            })
-        ),
-        "{error:?}"
-    );
 }
 
 fn text_field<'json>(body: &'json Json, name: &str) -> Option<&'json str> {
@@ -501,12 +476,23 @@ fn include_usage(body: &Json) -> Option<bool> {
 const LIMIT_ERROR: &str = r#"{"error":{"message":"You could not finish the message because max_tokens or model output limit was reached. Please try again with higher max_tokens.","type":"invalid_request_error","param":"max_tokens","code":"invalid_request_error"}}"#;
 
 // one booted application whose chat deployment points at a loopback provider answering the given reply
-async fn application_answer(body: &str, reply: &str) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
+async fn provider_answer(
+    body: &str,
+    reply: &str,
+    model: &str,
+    path: &str,
+    include: bool,
+) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
     let environment = BTreeMap::new();
+    let region = if model == BEDROCK {
+        "aws_region_name: us-east-1, "
+    } else {
+        ""
+    };
     let source = format!(
-        "model_list:\n  - {{model_name: chat-model, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: k}}}}\n"
+        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}api_base: 'http://{address}/v1', api_key: k}}}}\n"
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -524,7 +510,7 @@ async fn application_answer(body: &str, reply: &str) -> (StatusCode, HeaderMap, 
     )
     .await
     .expect("application");
-    let request = Request::post("/v1/completions")
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");
@@ -558,13 +544,13 @@ fn provider_reply(status: &str, content_type: &str, body: &str) -> String {
 // the output-limit 400 LiteLLM repairs, and the body the route was asked with
 async fn output_limit_answer(body: &str) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let reply = provider_reply("400 Bad Request", "application/json", LIMIT_ERROR);
-    application_answer(body, &reply).await
+    provider_answer(body, &reply, "openai/gpt-4o", "/v1/completions", false).await
 }
 
 // the route's frames for one chat-deployment stream, with the body the provider was sent
 async fn streamed_answer(body: &str, events: &str) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    application_answer(body, &reply).await
+    provider_answer(body, &reply, "openai/gpt-4o", "/v1/completions", false).await
 }
 
 #[derive(Deserialize)]
@@ -758,8 +744,14 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
     assert_eq!(include_usage(&chosen), Some(true), "{chosen:?}");
 }
 
+#[rstest]
+#[case::first("", StatusCode::REQUEST_TIMEOUT)]
+#[case::late(
+    "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+    StatusCode::OK
+)]
 #[tokio::test]
-async fn stalled_bedrock_body() {
+async fn stalled_bedrock_body(#[case] opening: &str, #[case] status: StatusCode) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let config=ConfigLoader{lookup:BTreeMap::new()}.load(&format!(
@@ -785,6 +777,7 @@ async fn stalled_bedrock_body() {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _request = read_request(&mut socket).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n").await.unwrap();
+        socket.write_all(opening.as_bytes()).await.unwrap();
         socket
     };
     let (answer, _socket) = timeout(Duration::from_secs(8), async {
@@ -793,11 +786,110 @@ async fn stalled_bedrock_body() {
     .await
     .unwrap();
     let response = answer.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert!(
-        String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .contains(r#""code":"408""#)
+    assert_eq!(response.status(), status);
+    assert_eq!(
+        response.headers()["x-litellm-model-name"],
+        "bedrock/chat_completions/test"
     );
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains(r#""code":"408""#), "{text}");
+    assert!(text.contains(r#""type":null"#), "{text}");
+    assert_eq!(text.contains("hello"), !opening.is_empty());
+    assert_eq!(text.starts_with("data: "), !opening.is_empty());
+    assert!(!text.contains("[DONE]"));
+}
+
+const TEXT_REQUEST: &str = r#"{"model":"chat-model","prompt":"hi","stream":true}"#;
+const CHAT_REQUEST: &str =
+    r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const BEDROCK: &str = "bedrock/chat_completions/test";
+
+#[rstest]
+#[case::unprocessable(422, 422, false)]
+#[case::unavailable(500, 503, true)]
+#[tokio::test]
+async fn bedrock_error_response(#[case] input: u16, #[case] status: u16, #[case] include: bool) {
+    let events =
+        format!("data: {{\"error\":{{\"message\":\"private-value\",\"code\":{input}}}}}\n\n");
+    let reply = provider_reply("200 OK", "text/event-stream", &events);
+    for (path, request) in [
+        ("/v1/completions", TEXT_REQUEST),
+        ("/v1/chat/completions", CHAT_REQUEST),
+    ] {
+        let (code, headers, bytes, _) =
+            provider_answer(request, &reply, BEDROCK, path, include).await;
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(code.as_u16(), status, "{text}");
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["x-litellm-model-name"], BEDROCK);
+        assert!(text.contains(r#""type":null"#), "{text}");
+        assert!(text.contains(&format!(r#""code":"{status}""#)));
+        assert!(!text.contains("private-value"));
+        let Json::Object(body) = chunk(&text) else {
+            panic!("expected error envelope")
+        };
+        let error = body.get("error").unwrap();
+        let id = headers["x-litellm-call-id"].to_str().unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(text_field(error, "litellm_call_id"), include.then_some(id));
+    }
+}
+
+#[tokio::test]
+async fn bedrock_text_stream() {
+    let reply = provider_reply(
+        "200 OK",
+        "text/event-stream",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+    );
+    let (status, _, bytes, _) =
+        provider_answer(TEXT_REQUEST, &reply, BEDROCK, "/v1/completions", false).await;
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains(r#""text":"hello""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#));
+    assert!(text.ends_with(DONE_FRAME));
+}
+
+#[tokio::test]
+async fn bedrock_usage_summary() {
+    let events = concat!(
+        r#"data: {"id":"a","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#,
+        "\n\n"
+    );
+    let request = r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+    let reply = provider_reply("200 OK", "text/event-stream", events);
+    let (status, _, bytes, _) =
+        provider_answer(request, &reply, BEDROCK, "/v1/chat/completions", false).await;
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let emitted = frames(&text);
+    assert_eq!(emitted.len(), 4, "{text}");
+    assert!(emitted[0].contains(r#""content":"hi""#));
+    assert!(emitted[1].contains(r#""finish_reason":"stop""#));
+    assert_eq!(text.matches(r#""usage":"#).count(), 1);
+    assert!(emitted[2].contains(r#""cached_tokens":2"#), "{text}");
+    assert!(emitted[2].contains(r#""total_tokens":7"#));
+    assert_eq!(emitted[3], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn ordinary_provider_error() {
+    let body = r#"{"upstream_time":{"secs":1,"nanos":0},"error":{"type":"invalid_request_error","message":"bad messages","param":"messages","code":"invalid_request_error"}}"#;
+    let reply = provider_reply("400 Bad Request", "application/json", body);
+    let (status, _, bytes, _) = provider_answer(
+        CHAT_REQUEST,
+        &reply,
+        "openai/gpt-4o",
+        "/v1/chat/completions",
+        false,
+    )
+    .await;
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains(r#""type":"invalid_request_error""#), "{text}");
+    assert!(text.contains(r#""param":"messages""#), "{text}");
 }
