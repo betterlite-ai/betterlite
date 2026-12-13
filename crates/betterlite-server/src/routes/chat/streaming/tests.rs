@@ -157,8 +157,8 @@ async fn mock_stream_frames_use_the_injected_id_and_clock() {
         .expect("first frame")
         .trim_start_matches("data: ");
     let frame: FrameHeader = serde_json::from_str(first).expect("frame");
-    assert_eq!(frame.id, format!("chatcmpl-{}", fixed_id()));
-    assert_eq!(frame.created, fixed_clock());
+    assert_eq!(frame.id, format!("chatcmpl-{}", Uuid::from_u128(7)));
+    assert_eq!(frame.created, 1_700_000_000);
 }
 
 #[derive(serde::Deserialize)]
