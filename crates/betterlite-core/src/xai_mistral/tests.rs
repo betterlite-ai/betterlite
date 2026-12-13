@@ -15,6 +15,57 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use secrecy::ExposeSecret as _;
 
+// the dispatcher entry the routes take, driven from a native action by the transport tests
+async fn native(
+    dispatch: &Dispatch,
+    id: &str,
+    action: super::native::Action<'_>,
+    runtime: &super::native::Runtime<'_>,
+) -> Result<super::native::Response, NativeError> {
+    let request = super::dispatch::Request {
+        model_id: id.to_owned(),
+        config: Some(runtime.config.clone()),
+        client: Some(runtime.client.clone()),
+        limits: Some(runtime.limits),
+        action: into_dispatch(action),
+    };
+    match super::dispatch::execute(dispatch, request).await? {
+        super::dispatch::Result::Files(response) => Ok(response),
+        super::dispatch::Result::Ocr(_)
+        | super::dispatch::Result::RealtimeSession(_)
+        | super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
+    }
+}
+
+fn into_dispatch(action: super::native::Action<'_>) -> super::dispatch::Action {
+    match action {
+        super::native::Action::Upload(data) => super::dispatch::Action::Upload(data.clone()),
+        super::native::Action::Delete(id) => super::dispatch::Action::Delete(id.to_owned()),
+        super::native::Action::List(purpose) => {
+            super::dispatch::Action::List(purpose.map(str::to_owned))
+        }
+        super::native::Action::Read(FilesTarget::Collection) => {
+            super::dispatch::Action::ReadCollection
+        }
+        super::native::Action::Read(FilesTarget::File(id)) => {
+            super::dispatch::Action::ReadFile(id.to_owned())
+        }
+        super::native::Action::Read(FilesTarget::Content(id)) => {
+            super::dispatch::Action::ReadContent(id.to_owned())
+        }
+        super::native::Action::Create(data) => super::dispatch::Action::CreateBatch(data.clone()),
+        super::native::Action::Retrieve(id) => {
+            super::dispatch::Action::RetrieveBatch(id.to_owned())
+        }
+        super::native::Action::Cancel(id) => super::dispatch::Action::CancelBatch(id.to_owned()),
+        super::native::Action::Batches(after, limit) => super::dispatch::Action::ListBatches {
+            after: after.map(str::to_owned),
+            limit,
+        },
+        super::native::Action::Results(id) => super::dispatch::Action::BatchResults(id.to_owned()),
+    }
+}
+
 #[test]
 fn fim_consumes_only_aliases_it_checks() {
     let settings = Settings {

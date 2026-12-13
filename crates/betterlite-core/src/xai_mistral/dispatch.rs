@@ -55,27 +55,6 @@ pub enum Action {
     },
 }
 
-impl Action {
-    pub fn from_native(action: native::Action<'_>) -> Self {
-        match action {
-            native::Action::Upload(data) => Self::Upload(data.clone()),
-            native::Action::Delete(id) => Self::Delete(id.to_owned()),
-            native::Action::List(purpose) => Self::List(purpose.map(str::to_owned)),
-            native::Action::Read(FilesTarget::Collection) => Self::ReadCollection,
-            native::Action::Read(FilesTarget::File(id)) => Self::ReadFile(id.to_owned()),
-            native::Action::Read(FilesTarget::Content(id)) => Self::ReadContent(id.to_owned()),
-            native::Action::Create(data) => Self::CreateBatch(data.clone()),
-            native::Action::Retrieve(id) => Self::RetrieveBatch(id.to_owned()),
-            native::Action::Cancel(id) => Self::CancelBatch(id.to_owned()),
-            native::Action::Batches(after, limit) => Self::ListBatches {
-                after: after.map(str::to_owned),
-                limit,
-            },
-            native::Action::Results(id) => Self::BatchResults(id.to_owned()),
-        }
-    }
-}
-
 pub enum Result {
     Files(native::Response),
     Ocr(CallType),

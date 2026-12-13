@@ -78,27 +78,6 @@ const fn reply_kind(action: Action<'_>) -> ReplyKind {
     }
 }
 
-pub async fn native(
-    dispatch: &Dispatch,
-    id: &str,
-    action: Action<'_>,
-    runtime: &Runtime<'_>,
-) -> Result<Response, NativeError> {
-    let request = super::dispatch::Request {
-        model_id: id.to_owned(),
-        config: Some(runtime.config.clone()),
-        client: Some(runtime.client.clone()),
-        limits: Some(runtime.limits),
-        action: super::dispatch::Action::from_native(action),
-    };
-    match super::dispatch::execute(dispatch, request).await? {
-        super::dispatch::Result::Files(response) => Ok(response),
-        super::dispatch::Result::Ocr(_)
-        | super::dispatch::Result::RealtimeSession(_)
-        | super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
-    }
-}
-
 // a resolved deployment with the runtime and clock its action travels through
 struct Call<'call> {
     dispatch: &'call Dispatch,
@@ -115,41 +94,37 @@ impl Call<'_> {
     async fn run(&self, action: Action<'_>) -> Result<UpstreamResponse, NativeError> {
         match action {
             Action::List(purpose) => {
-                read_resource(
-                    self.dispatch,
-                    self.id,
-                    Read::List(purpose),
-                    self.config,
-                    self.client,
-                )
-                .await
+                let read = Read::List(purpose);
+                read_resource(self.dispatch, self.id, read, self.config, self.client).await
             }
             Action::Read(file) => {
-                read_resource(
-                    self.dispatch,
-                    self.id,
-                    Read::File(file),
-                    self.config,
-                    self.client,
-                )
-                .await
+                let read = Read::File(file);
+                read_resource(self.dispatch, self.id, read, self.config, self.client).await
             }
             Action::Delete(file) => self.delete(file).await,
-            Action::Upload(data) => self.send_upload(data).await,
+            Action::Upload(data) => {
+                let (address, parts) = upload(self.target, data, self.config, self.now)?
+                    .ok_or(NativeError::Unsupported)?;
+                let boundary = Uuid::new_v4().simple().to_string();
+                let body = RequestBody::Multipart { boundary, parts };
+                send(self.target, self.client, address, Method::POST, body).await
+            }
             Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
                 Err(NativeError::Unsupported)
             }
             Action::Retrieve(job) => {
-                read_resource(
-                    self.dispatch,
-                    self.id,
-                    Read::Batch(job),
-                    self.config,
-                    self.client,
-                )
-                .await
+                let read = Read::Batch(job);
+                read_resource(self.dispatch, self.id, read, self.config, self.client).await
             }
-            Action::Create(data) => self.create(data).await,
+            Action::Create(data) => {
+                let model = self
+                    .target
+                    .litellm_model
+                    .strip_prefix("mistral/")
+                    .ok_or(NativeError::Unsupported)?;
+                let (address, body) = batch(self.target, model, data, self.config)?;
+                send(self.target, self.client, address, Method::POST, body).await
+            }
         }
     }
 
@@ -164,26 +139,6 @@ impl Call<'_> {
             RequestBody::Empty,
         )
         .await
-    }
-
-    async fn send_upload(&self, data: &FileUploadRequest) -> Result<UpstreamResponse, NativeError> {
-        let (address, parts) =
-            upload(self.target, data, self.config, self.now)?.ok_or(NativeError::Unsupported)?;
-        let body = RequestBody::Multipart {
-            boundary: Uuid::new_v4().simple().to_string(),
-            parts,
-        };
-        send(self.target, self.client, address, Method::POST, body).await
-    }
-
-    async fn create(&self, data: &CreateBatchRequest) -> Result<UpstreamResponse, NativeError> {
-        let model = self
-            .target
-            .litellm_model
-            .strip_prefix("mistral/")
-            .ok_or(NativeError::Unsupported)?;
-        let (address, body) = batch(self.target, model, data, self.config)?;
-        send(self.target, self.client, address, Method::POST, body).await
     }
 
     fn finish(&self, reply: UpstreamResponse, kind: ReplyKind) -> Result<Response, NativeError> {

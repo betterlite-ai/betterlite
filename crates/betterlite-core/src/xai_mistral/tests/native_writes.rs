@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::native::{Action, Reply, Runtime, native};
+use super::super::native::{Action, Reply, Runtime};
 use super::*;
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
