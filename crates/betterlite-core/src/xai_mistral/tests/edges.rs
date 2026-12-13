@@ -132,12 +132,20 @@ async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
             oauth: &mut responses,
         }),
     );
-    for headers in [chat_headers.unwrap(), response_headers.unwrap()] {
-        assert_eq!(
-            headers.get("Authorization").map(String::as_str),
-            Some("Bearer new-access")
-        );
-    }
+    assert_eq!(
+        chat_headers
+            .unwrap()
+            .get("Authorization")
+            .map(String::as_str),
+        Some("Bearer new-access")
+    );
+    assert_eq!(
+        response_headers
+            .unwrap()
+            .get("Authorization")
+            .map(String::as_str),
+        Some("Bearer new-access")
+    );
     assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
 }
 

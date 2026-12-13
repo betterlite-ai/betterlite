@@ -161,8 +161,7 @@ async fn oauth_target(
         .self_hosted
         .as_deref()
         .map_or(&empty, |state| &state.environment);
-    // the server injects its one subscription runtime into every provider call, and its lock is what
-    // serializes this request's refresh with the Responses path's
+    // the runtime's lock serializes this refresh with the Responses path's
     let runtime = deployment.subscription.as_deref().ok_or_else(|| {
         failed(String::from(
             "the xAI OAuth call has no shared subscription runtime",

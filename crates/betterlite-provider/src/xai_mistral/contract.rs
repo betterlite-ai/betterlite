@@ -115,48 +115,61 @@ impl XaiMistralPrepared {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NativeKind {
+    Ocr,
+    Realtime,
+    Files,
+    Batches,
+}
+
+impl NativeKind {
+    fn of(action: &dispatch::Action) -> Self {
+        match action {
+            dispatch::Action::Ocr(_) => Self::Ocr,
+            dispatch::Action::RealtimeSession(_) | dispatch::Action::RealtimeEvent { .. } => {
+                Self::Realtime
+            }
+            dispatch::Action::Upload(_)
+            | dispatch::Action::Delete(_)
+            | dispatch::Action::List(_)
+            | dispatch::Action::ReadFile(_)
+            | dispatch::Action::ReadContent(_)
+            | dispatch::Action::ReadCollection => Self::Files,
+            dispatch::Action::CreateBatch(_)
+            | dispatch::Action::RetrieveBatch(_)
+            | dispatch::Action::CancelBatch(_)
+            | dispatch::Action::ListBatches { .. }
+            | dispatch::Action::BatchResults(_) => Self::Batches,
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Ocr => "ocr",
+            Self::Realtime => "realtime",
+            Self::Files => "files",
+            Self::Batches => "batches",
+        }
+    }
+
+    fn served_by(self, slug: &str) -> bool {
+        match self {
+            Self::Ocr => slug == "mistral",
+            Self::Realtime => slug == "xai",
+            Self::Files | Self::Batches => matches!(slug, "xai" | "mistral"),
+        }
+    }
+}
+
 // LiteLLM serves files and batches from both providers, realtime only from xAI and OCR only from Mistral
 pub(super) fn serves(slug: &str, action: &dispatch::Action) -> bool {
-    match action {
-        dispatch::Action::Ocr(_) => slug == "mistral",
-        dispatch::Action::RealtimeSession(_) | dispatch::Action::RealtimeEvent { .. } => {
-            slug == "xai"
-        }
-        dispatch::Action::Upload(_)
-        | dispatch::Action::Delete(_)
-        | dispatch::Action::List(_)
-        | dispatch::Action::ReadFile(_)
-        | dispatch::Action::ReadContent(_)
-        | dispatch::Action::ReadCollection
-        | dispatch::Action::CreateBatch(_)
-        | dispatch::Action::RetrieveBatch(_)
-        | dispatch::Action::CancelBatch(_)
-        | dispatch::Action::ListBatches { .. }
-        | dispatch::Action::BatchResults(_) => matches!(slug, "xai" | "mistral"),
-    }
+    NativeKind::of(action).served_by(slug)
 }
 
 pub(super) fn native_error(action: &dispatch::Action) -> OperationError {
     OperationError::UnsupportedOperation {
         provider: XaiMistral::NAME.to_owned(),
-        operation: operation(action).to_owned(),
-    }
-}
-
-fn operation(action: &dispatch::Action) -> &'static str {
-    match action {
-        dispatch::Action::Ocr(_) => "ocr",
-        dispatch::Action::RealtimeSession(_) | dispatch::Action::RealtimeEvent { .. } => "realtime",
-        dispatch::Action::Upload(_)
-        | dispatch::Action::Delete(_)
-        | dispatch::Action::List(_)
-        | dispatch::Action::ReadFile(_)
-        | dispatch::Action::ReadContent(_)
-        | dispatch::Action::ReadCollection => "files",
-        dispatch::Action::CreateBatch(_)
-        | dispatch::Action::RetrieveBatch(_)
-        | dispatch::Action::CancelBatch(_)
-        | dispatch::Action::ListBatches { .. }
-        | dispatch::Action::BatchResults(_) => "batches",
+        operation: NativeKind::of(action).operation().to_owned(),
     }
 }

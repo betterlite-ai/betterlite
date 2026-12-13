@@ -118,7 +118,9 @@ where
             Result::RealtimeSession(patched)
         }
         Action::RealtimeEvent { event } => {
-            let normalizer = request.normalizer.ok_or_else(missing_realtime_state)?;
+            let normalizer = request
+                .normalizer
+                .ok_or_else(|| missing_state(REALTIME_STATE_MISSING))?;
             realtime_event(dispatch, &request.model_id, normalizer, event).await?
         }
         file @ (Action::Upload(_)
@@ -133,9 +135,18 @@ where
         | Action::ListBatches { .. }
         | Action::BatchResults(_)) => {
             let runtime = native::Runtime {
-                client: request.client.as_ref().ok_or_else(missing_native_context)?,
-                config: request.config.as_ref().ok_or_else(missing_native_context)?,
-                limits: *request.limits.as_ref().ok_or_else(missing_native_context)?,
+                client: request
+                    .client
+                    .as_ref()
+                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
+                config: request
+                    .config
+                    .as_ref()
+                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
+                limits: *request
+                    .limits
+                    .as_ref()
+                    .ok_or_else(|| missing_state(NATIVE_RUNTIME_MISSING))?,
             };
             let action = to_native(&file).ok_or(NativeError::Unsupported)?;
             Result::Files(native::native_direct(&target, action, &runtime).await?)
@@ -240,24 +251,17 @@ fn native_status(error: &NativeError) -> Option<u16> {
     }
 }
 
-// a realtime event without the route's session state is a caller wiring bug, not a client error
-fn missing_realtime_state() -> NativeError {
-    NativeError::Dispatch(DispatchError::Rejected {
-        status: 500,
-        error_type: String::from("internal_server_error"),
-        param: None,
-        code: String::from("500"),
-        message: String::from("the realtime event is missing its normalizer"),
-    })
-}
+const REALTIME_STATE_MISSING: &str = "the realtime event is missing its normalizer";
+const NATIVE_RUNTIME_MISSING: &str = "the native operation is missing its provider runtime";
 
-fn missing_native_context() -> NativeError {
+// the route dropped the state it owes the dispatcher, so the caller sees an internal wiring gap
+fn missing_state(message: &str) -> NativeError {
     NativeError::Dispatch(DispatchError::Rejected {
         status: 500,
         error_type: String::from("internal_server_error"),
         param: None,
         code: String::from("500"),
-        message: String::from("the native operation is missing its provider runtime"),
+        message: message.to_owned(),
     })
 }
 
