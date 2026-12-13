@@ -1,6 +1,6 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -13,7 +13,7 @@ use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer,
     TextCallMode,
 };
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField, is_unsafe_header_name};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -39,9 +39,10 @@ use tokio::sync::OnceCell;
 
 use super::CallContext;
 use super::headers::stream_headers;
+use crate::routes::completions::streaming::chunks::bedrock_bytes;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
-use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat, control_options};
-use crate::server::error::ChatCallsError;
+use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
+use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
 
 use self::mock::mock_stream;
@@ -80,16 +81,6 @@ impl ChatCalls {
             subscription: Arc::clone(&state.subscription_runtime),
             azure: Arc::clone(&state.azure_runtime.composition),
         })
-    }
-}
-
-fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
-    match error {
-        CallError::Route(route) => ChatFailure::Route(route),
-        CallError::Operation { source } => ChatFailure::Internal {
-            message: source.to_string(),
-        },
-        CallError::Mismatched => ChatFailure::Mismatched,
     }
 }
 
@@ -184,7 +175,7 @@ impl ChatCall for ChatCalls {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
         #[rustfmt::skip]
-        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { stream } else { relayed_stream(result)? };
+        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { bedrock_bytes(stream) } else { relayed_stream(result)? };
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
         Ok(answer)
@@ -288,8 +279,22 @@ pub(super) fn render_stream(
         answer.upstream_time,
         call.started.elapsed(),
     );
-    let stream_body = Body::from_stream(relay_bytes(answer.body, request));
+    let projected = matches!(
+        deployment.litellm_model.split_once('/'),
+        Some(("bedrock" | "bedrock_mantle", _))
+    );
+    let stream_body = Body::from_stream(relay_bytes(answer.body, request, projected));
     (headers, stream_body).into_response()
+}
+
+#[rustfmt::skip]
+pub(crate) fn failure_headers(upstream:&HeaderMap, deployment:&ChatDeployment, call:&CallContext<'_>, time:Duration) -> HeaderMap {
+    let resolved=stream_headers(upstream,deployment,call.id,time,call.started.elapsed());
+    let mut headers=HeaderMap::new();
+    for (name,value) in &resolved {
+        if !is_unsafe_header_name(name.as_str()) { headers.append(name.clone(),value.clone()); }
+    }
+    headers
 }
 
 mod mock;

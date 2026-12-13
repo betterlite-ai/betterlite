@@ -30,6 +30,7 @@ use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
 use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
 use betterlite_openai::{
     chat::response::ChatResponse,
+    chat_choices::decode_chat_choices,
     compatible_wire::{self, LogInput, ReplyOptions},
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -93,16 +94,23 @@ fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext
     let options=ReplyOptions{json_mode:json_mode.unwrap_or(false),provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
     let args=LogInput{messages:convert(&input.chat.request.messages)?,data:RawBody::Object(data)};
     // The imported OpenAI route uses compatible_wire; only runtime chat completions run B620's reasoning splitter.
-    if input.call.target.is_none()||input.call.tag==Tag::OpenAi{
-        let reply=compatible_wire::transform_response(&raw.body,&options,state,env,args).map_err(malformed)?;
-        return convert(reply.response.for_client(None));
-    }
-    let request=ReplyInput{options,provider_headers:&header_pairs(&raw.headers).into_iter().collect(),existing_additional_headers:&AdditionalHeaders::default()};
-    let result=buffered::transform_response(&raw.body,state,env,args,&request).map_err(malformed)?;
-    let mut fields:Fields=convert(result.response.for_client(None))?;
-    if let Some(Json::List(choices))=fields.get_mut("choices"){
-        for (choice,source) in choices.iter_mut().zip(result.choices){
-            if let Some(text)=source.reasoning_content && let Json::Object(item)=choice && let Some(Json::Object(message))=item.get_mut("message"){
+    let (response, thoughts) = if input.call.target.is_none() || input.call.tag == Tag::OpenAi {
+        let reply = compatible_wire::transform_response(&raw.body, &options, state, env, args).map_err(malformed)?;
+        if !input.call.stream.0 {
+            return convert(reply.response.for_client(None));
+        }
+        let choices = decode_chat_choices(&raw.body, None, options.json_mode, clock.next_id).map_err(malformed)?;
+        let reasoning = choices.into_iter().map(|choice| choice.message.reasoning_content).collect::<Vec<_>>();
+        (reply.response, reasoning)
+    } else {
+        let request = ReplyInput { options, provider_headers: &header_pairs(&raw.headers).into_iter().collect(), existing_additional_headers: &AdditionalHeaders::default() };
+        let result = buffered::transform_response(&raw.body, state, env, args, &request).map_err(malformed)?;
+        (result.response, result.choices.into_iter().map(|choice| choice.reasoning_content).collect())
+    };
+    let mut fields: Fields = convert(response.for_client(None))?;
+    if let Some(Json::List(choices)) = fields.get_mut("choices") {
+        for (choice, source) in choices.iter_mut().zip(thoughts) {
+            if let Some(text) = source && let Json::Object(item) = choice && let Some(Json::Object(message)) = item.get_mut("message") {
                 message.insert("reasoning_content".to_owned(),Json::Text(text));
             }
         }

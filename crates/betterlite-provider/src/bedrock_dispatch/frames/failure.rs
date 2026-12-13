@@ -1,9 +1,16 @@
-use crate::bedrock_dispatch::gateway::{Envelope, ErrorBody, mapped};
-use betterlite_anthropic::stream_decode::error::DecodeError;
-use betterlite_bedrock::{
-    agentcore_stream::{AgentCoreStreamError, transport::Chunks},
-    bedrock_http_stream::stream::StreamFailure,
+use crate::bedrock_dispatch::{
+    Frames, StreamIssue,
+    gateway::{self, stream_error},
 };
+use betterlite_anthropic::stream_decode::error::DecodeError;
+use betterlite_anthropic::stream_events::error::StreamEventError;
+use betterlite_bedrock::{
+    agentcore_stream::AgentCoreStreamError, bedrock_http_stream::stream::StreamFailure,
+};
+use betterlite_bedrock::{
+    event_frames::error::EventFrameError, invoke_events::error::InvokeStreamError,
+};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat_choices::stream::StreamError;
@@ -38,45 +45,69 @@ pub(super) enum Failure {
     Encode(#[source] serde_json::Error),
 }
 
-// Body reads can abort transport. All other failures end the relay with a sanitized SSE event.
-pub(super) fn relay(frames: BoxStream<'static, Result<Vec<u8>, Failure>>) -> Chunks {
-    frames
-        .map(|result| match result {
-            Ok(bytes) => Ok(bytes),
-            Err(
-                Failure::Input(InputError::Read(error))
-                | Failure::Event(StreamFailure::Read(error))
-                | Failure::Agent(AgentCoreStreamError::Body(error))
-                | Failure::Claude(DecodeError::Other {
-                    source: InputError::Read(error),
-                }),
-            ) => Err(error),
-            Err(error) => Ok(failure_event(&error)),
-        })
-        .boxed()
+pub(super) fn relay(
+    frames: BoxStream<'static, Result<Vec<u8>, Failure>>,
+    model: String,
+    provider: &'static str,
+) -> Frames {
+    frames.map(move |result| match result {
+        Ok(bytes) => Ok(bytes),
+        Err(Failure::Input(InputError::Read(source))
+            | Failure::Event(StreamFailure::Read(source))
+            | Failure::Agent(AgentCoreStreamError::Body(source))
+            | Failure::Claude(DecodeError::Other { source: InputError::Read(source) })) => Err(StreamIssue::Read(source)),
+        Err(error) => {
+            let failure = classify(&error, &model, provider);
+            tracing::warn!(status = failure.status, kind = ?discriminant(&error), "Bedrock stream failed");
+            Err(StreamIssue::Failure(Box::new(failure)))
+        }
+    }).boxed()
 }
 
-fn failure_event(error: &Failure) -> Vec<u8> {
-    // A provider's own status goes through _map_bedrock_exception; a decode or encode failure is betterlite's own 500.
-    #[rustfmt::skip]
-    let (status, kind) = match error {
-        Failure::Chunk(StreamError::Provider { status, .. }) | Failure::Agent(AgentCoreStreamError::Provider { status, .. }) => mapped(*status),
-        Failure::Event(source) => source.status().map_or((500, openai_error_type_for(500)), mapped),
-        Failure::Input(_) | Failure::Chunk(_) | Failure::Claude(_) | Failure::Agent(_) | Failure::Decode(_) | Failure::Encode(_) => (500, openai_error_type_for(500)),
-    };
-    tracing::warn!(status,kind=?discriminant(error),"Bedrock stream failed");
+fn classify(error: &Failure, model: &str, provider: &str) -> gateway::StreamFailure {
+    match error {
+        Failure::Chunk(StreamError::Provider { status, message })
+        | Failure::Event(StreamFailure::Decode(InvokeStreamError::OpenAi(
+            StreamError::Provider { status, message },
+        ))) => stream_error(provider, model, *status, message),
+        Failure::Agent(AgentCoreStreamError::Provider { status, cause }) => {
+            stream_error(provider, model, *status, &cause.cause.error.message)
+        }
+        Failure::Event(StreamFailure::Decode(InvokeStreamError::Frame(
+            EventFrameError::Bedrock {
+                status,
+                error: service,
+            },
+        ))) => stream_error(provider, model, *status, &service.error.message),
+        Failure::Event(StreamFailure::Decode(InvokeStreamError::Anthropic(
+            StreamEventError::Anthropic(native),
+        )))
+        | Failure::Claude(DecodeError::Event(StreamEventError::Anthropic(native))) => {
+            stream_error(provider, model, native.status_code, &native.message)
+        }
+        Failure::Input(_)
+        | Failure::Chunk(_)
+        | Failure::Claude(_)
+        | Failure::Agent(_)
+        | Failure::Event(_)
+        | Failure::Decode(_)
+        | Failure::Encode(_) => internal(error),
+    }
+}
+
+fn internal(error: &Failure) -> gateway::StreamFailure {
     let message = if matches!(error, Failure::Decode(_)) {
         "invalid stream JSON"
     } else {
         "Bedrock stream failed"
     };
-    let body = ErrorBody {
-        message,
-        kind,
-        param: (),
-        code: status.to_string(),
-        trusted: true,
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: message.to_owned(),
+            error_type: WireField::Text(openai_error_type_for(500).to_owned()),
+            param: WireField::Null,
+            code: WireField::Text("500".to_owned()),
+        },
     };
-    let event = serde_json::to_string(&Envelope { error: body }).unwrap_or_default();
-    format!("data: {event}\n\n").into_bytes()
+    gateway::StreamFailure { status: 500, body }
 }

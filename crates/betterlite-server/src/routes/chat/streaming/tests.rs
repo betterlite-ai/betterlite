@@ -336,6 +336,7 @@ async fn mock_calls_behavior_tests_behavior(
 #[tokio::test]
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
     let source = RelaySource {
+        projected: false,
         upstream: stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -355,6 +356,7 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
 #[tokio::test]
 async fn an_ended_upstream_writes_the_done_frame() {
     let mut source = RelaySource {
+        projected: false,
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -564,7 +566,7 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
     let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(events.as_bytes().to_vec())];
-    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
+    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request, false)
         .collect()
         .await;
     let mut written = String::new();
@@ -607,7 +609,7 @@ async fn relay_bytes_ends_on_a_provider_error_event() {
 // a null error is not an error event: a direct Nova chunk keeps its choices and the stream its [DONE]
 #[tokio::test]
 async fn relay_bytes_keeps_a_null_error_chunk() {
-    let chunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"error\":null}\n\ndata: [DONE]\n\n";
+    let chunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: [DONE]\n\n";
     let written = relayed("", chunk).await;
     assert!(written.contains(r#""content":"kept""#), "{written}");
     assert!(written.ends_with("data: [DONE]\n\n"), "{written}");
@@ -616,7 +618,7 @@ async fn relay_bytes_keeps_a_null_error_chunk() {
 // a raw provider error event reaches the client as its mapped status and type, with none of its own fields
 #[tokio::test]
 async fn relay_bytes_sanitizes_a_provider_error_event() {
-    let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
+    let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
     let written = relayed("", failure).await;
     assert!(
         written.contains(r#""type":"throttling_error""#),
@@ -624,6 +626,7 @@ async fn relay_bytes_sanitizes_a_provider_error_event() {
     );
     assert!(written.contains(r#""code":"429""#), "{written}");
     assert!(!written.contains("boom"), "{written}");
+    assert!(!written.contains("private-param"));
     assert!(!written.contains("provider_details"), "{written}");
     assert!(!written.contains("private-value"), "{written}");
     assert!(!written.contains("[DONE]"), "{written}");
@@ -732,18 +735,27 @@ async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expect
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
-// a late 429 is the throttling error, not the OpenAI rate limit type
+#[rstest]
+#[case::throttled(400, "ThrottlingException", "429", r#""type":"throttling_error""#)]
+#[case::rate_limit(429, "", "429", r#""type":"throttling_error""#)]
+#[case::unavailable(500, "", "503", r#""type":null"#)]
+#[case::unprocessable(422, "", "422", r#""type":null"#)]
 #[tokio::test]
-async fn bedrock_relay_failure() {
-    let events = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
-        "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n"
+async fn bedrock_relay_failure(
+    #[case] code: u16,
+    #[case] message: &str,
+    #[case] expected: &str,
+    #[case] kind: &str,
+) {
+    let events = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"hello\"}}}}]}}\n\ndata: {{\"error\":{{\"message\":\"{message} private-value\",\"code\":{code}}}}}\n\n"
     );
-    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], &events);
     let text = bedrock_stream("bedrock/chat_completions/test", response).await;
     assert!(text.contains(r#""content":"hello""#), "{text}");
-    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
-    assert!(text.contains(r#""code":"429""#), "{text}");
+    assert!(text.contains(kind), "{text}");
+    assert!(text.contains(&format!(r#""code":"{expected}""#)), "{text}");
+    assert!(text.contains(r#""param":null"#));
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
 }
@@ -751,12 +763,14 @@ async fn bedrock_relay_failure() {
 // LiteLLM's create_response answers a first-frame error as JSON with that frame's status, not as a 200 stream.
 #[tokio::test]
 async fn bedrock_initial_failure_is_json() {
-    let events = "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n";
+    let events =
+        "data: {\"error\":{\"message\":\"ThrottlingException private-value\",\"code\":400}}\n\n";
     let response = upstream_reply(
         "200 OK",
         &[
             ("content-type", "text/event-stream"),
             ("x-upstream-trace", "trace-1"),
+            ("set-cookie", "private-value"),
         ],
         events,
     );
@@ -767,21 +781,25 @@ async fn bedrock_initial_failure_is_json() {
     assert!(text.contains(r#""code":"429""#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
-    assert_eq!(
-        headers
-            .get("x-litellm-model-id")
-            .and_then(|value| value.to_str().ok()),
-        Some("fixed-id"),
-        "{headers:?}"
-    );
-    assert_eq!(
-        headers
-            .get("llm_provider-x-upstream-trace")
-            .and_then(|value| value.to_str().ok()),
-        Some("trace-1"),
-        "{headers:?}"
-    );
+    assert_eq!(headers["x-litellm-model-id"], "fixed-id");
+    assert_eq!(headers["llm_provider-x-upstream-trace"], "trace-1");
     assert!(!headers.contains_key("llm_provider-x-litellm-model-id"));
+    assert_eq!(
+        headers["x-litellm-model-name"],
+        "bedrock/chat_completions/test"
+    );
+    assert_eq!(headers["x-litellm-model-group"], "gateway-model");
+    assert!(
+        headers["x-litellm-model-api-base"]
+            .to_str()
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    assert_eq!(headers["x-litellm-version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(headers["x-accel-buffering"], "no");
+    assert!(!headers.contains_key("llm_provider-set-cookie"));
 }
 
 // _map_bedrock_exception turns a runtime 500 into LiteLLM's 503 before the first-event JSON is written.
@@ -792,17 +810,32 @@ async fn bedrock_initial_failure_maps_a_runtime_500_to_503() {
     let (status, _headers, text, _sent) =
         bedrock_reply("bedrock/chat_completions/test", response).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
-    assert!(text.contains(r#""type":"internal_server_error""#), "{text}");
+    assert!(text.contains(r#""type":null"#), "{text}");
     assert!(text.contains(r#""code":"503""#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
+}
+
+#[tokio::test]
+async fn bedrock_initial_422() {
+    let response = upstream_reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        "data: {\"error\":{\"message\":\"private-value\",\"code\":422}}\n\n",
+    );
+    let (status, _, text, _) = bedrock_reply("bedrock/chat_completions/test", response).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text.contains(r#""type":null"#), "{text}");
+    assert!(text.contains(r#""code":"422""#));
+    assert!(text.contains(r#""param":null"#));
+    assert!(!text.contains("private-value"));
 }
 
 // A first event the splitter held back sends nothing, so the failure behind it is still the first frame and the JSON answer.
 #[tokio::test]
 async fn bedrock_partial_reasoning_then_a_failure_is_an_error_response() {
     let events = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
         "data: {\"error\":{\"message\":\"private-value\",\"code\":429}}\n\n"
     );
     let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
@@ -821,7 +854,7 @@ async fn bedrock_partial_reasoning_then_a_failure_is_an_error_response() {
 async fn bedrock_runtime_fake_stream_buffers_the_answer() {
     let answer = concat!(
         "{\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion\",\"created\":1700000000,",
-        "\"model\":\"openai.gpt-oss-20b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],",
+        "\"model\":\"openai.gpt-oss-20b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<reasoning>secret</reasoning>hello\"},\"finish_reason\":\"stop\"}],",
         "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}"
     );
     let response = upstream_reply("200 OK", &[("content-type", "application/json")], answer);
@@ -839,7 +872,13 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
     assert!(text.contains(r#""content":"hello""#), "{text}");
     assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
-    assert!(!sent.contains("\"stream\""), "{sent}");
+    assert!(text.contains(r#""id":"chatcmpl-fake""#), "{text}");
+    assert!(text.contains(r#""reasoning_content":"secret""#), "{text}");
+    assert!(sent.contains(r#""model":"test""#), "{sent}");
+    assert!(sent.contains(r#""role":"user""#), "{sent}");
+    assert!(sent.contains(r#""content":"hi""#), "{sent}");
+    assert!(sent.contains(r#""stream":true"#), "{sent}");
+    assert!(!sent.contains("fake_stream"));
 }
 
 #[tokio::test]
@@ -869,4 +908,52 @@ fn bedrock_explicit_id() {
     );
     let executor = executor_for(&config);
     assert_eq!(executor.deployments.first().unwrap().model_id, "fixed-id");
+}
+
+#[tokio::test]
+async fn dropped_fake_stream() {
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true,"additional_drop_params":["fake_stream"]}"#;
+    let response = upstream_reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        "data: {\"choices\":[{\"delta\":{\"content\":\"streamed\"}}]}\n\n",
+    );
+    let (status, _, text, sent) =
+        bedrock_exchange("bedrock/chat_completions/test", request, response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("streamed"));
+    assert!(sent.contains(r#""stream":true"#), "{sent}");
+    assert!(!sent.contains("fake_stream"));
+}
+
+#[rstest]
+#[case::mantle("bedrock_mantle/google.gemma-4-31b",r#"{"id":"chatcmpl-test","choices":[{"index":0,"message":{"role":"assistant","content":"simulated"},"finish_reason":"stop"}]}"#)]
+#[case::platform("bedrock/claude_platform/claude-sonnet-4-5", r#"{"type":"message","id":"msg_a","role":"assistant","model":"claude","content":[{"type":"text","text":"simulated"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}"#)]
+#[case::native_mantle("bedrock/mantle/claude-sonnet-4-5", r#"{"type":"message","id":"msg_a","role":"assistant","model":"claude","content":[{"type":"text","text":"simulated"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}"#)]
+#[tokio::test]
+async fn configured_simulation(#[case] model: &str, #[case] answer: &str) {
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true}"#;
+    let (status, _, text, _) =
+        bedrock_exchange(model, request, upstream_reply("200 OK", &[], answer)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("simulated"), "{text}");
+    assert!(text.ends_with("data: [DONE]\n\n"));
+}
+
+#[tokio::test]
+async fn imported_simulated_tools() {
+    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"fake_stream":true}"#;
+    let answer = r#"{"id":"chatcmpl-tools","choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"thinking","tool_calls":[{"id":"call_2","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
+    let (status, _, text, _) = bedrock_exchange(
+        "bedrock/openai/test",
+        request,
+        upstream_reply("200 OK", &[], answer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("chatcmpl-tools"), "{text}");
+    assert!(text.contains(r#""reasoning_content":"thinking""#), "{text}");
+    assert!(text.contains("call_2"));
+    assert!(text.contains("lookup"));
+    assert!(text.contains(r#""finish_reason":"tool_calls""#));
 }

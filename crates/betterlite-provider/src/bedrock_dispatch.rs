@@ -1,7 +1,8 @@
 mod converse;
 mod environment;
 mod frames;
-use betterlite_bedrock::agentcore_stream::transport::Chunks;
+use betterlite_http::error::HttpError;
+use futures_util::stream::BoxStream;
 pub mod gateway;
 pub mod legacy;
 mod mapping;
@@ -11,6 +12,7 @@ mod reply;
 mod request;
 pub mod runtime;
 mod selection;
+mod simulation;
 mod tests;
 pub(crate) mod transform;
 mod urls;
@@ -42,8 +44,18 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BedrockChatRequest;
+pub type Frames = BoxStream<'static, Result<Vec<u8>, StreamIssue>>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StreamIssue {
+    #[error(transparent)]
+    Read(#[from] HttpError),
+    #[error("Bedrock stream failed")]
+    Failure(Box<gateway::StreamFailure>),
+}
+
 pub enum BedrockChatResult {
-    Stream(Chunks),
+    Stream(Frames),
     Complete(Vec<u8>),
 }
 #[derive(Clone, Debug)]
@@ -83,8 +95,6 @@ pub struct Call {
     pub optional: ParamMap,
     pub metadata: ParamMap,
     pub stream: bool,
-    // The caller's own fake_stream option; only the OpenAI-like surfaces honor it.
-    pub fake_stream: bool,
 }
 #[derive(Default)]
 pub struct Globals {
@@ -119,7 +129,6 @@ pub struct Completion {
     pub json_mode: Option<bool>,
     pub extra_body: Option<ParamMap>,
     pub stream: CompletionFlag,
-    pub fake_stream: CompletionFlag,
     pub target: Option<BedrockPrepared>,
     pub price_map: ParamMap,
 }
@@ -176,7 +185,6 @@ pub fn compose(
         json_mode: None,
         extra_body: None,
         stream: CompletionFlag(input.stream),
-        fake_stream: CompletionFlag(input.fake_stream),
     })
 }
 

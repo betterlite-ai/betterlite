@@ -60,6 +60,7 @@ pub(crate) struct Body {
     pub headers: BTreeMap<String, String>,
     // The handler pops json_mode before the provider transform and hands it to the response converter.
     pub json_mode: Option<bool>,
+    pub fake_stream: bool,
 }
 
 impl ModelInfoLookup for AnthropicRuntime {
@@ -103,13 +104,15 @@ fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, Op
 
 #[rustfmt::skip]
 pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Payload, OperationError> {
-    let mapped = mapping::parameters(input, shared, env, catalogs)
+    let mut mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;
-    let effective = Inputs {
-        call: &mapped,
-        ..*input
+    let fake_stream = if mapped.tag == Tag::Converse {
+        false
+    } else {
+        mapped.optional.shift_remove("fake_stream").map(convert::<_,Option<bool>>).transpose()?.flatten().unwrap_or(false)
     };
+    let effective = Inputs { call: &mapped, ..*input };
     let settings = call_settings(&effective, shared);
     let mut headers = mapped.headers.clone();
     #[rustfmt::skip]
@@ -133,11 +136,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
             return Err(unavailable());
         }
     };
-    let body = Body {
-        data,
-        headers,
-        json_mode: mapped.json_mode,
-    };
+    let body = Body { data, headers, json_mode: mapped.json_mode, fake_stream };
     http_body(body, mapped.extra_body)
 }
 

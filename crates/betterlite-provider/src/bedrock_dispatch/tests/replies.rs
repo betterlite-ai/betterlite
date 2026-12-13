@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::{BedrockChat, BedrockChatResult, frames};
+use super::super::{BedrockChat, BedrockChatResult, StreamIssue, frames};
 use super::{
     execution::{deployment, prepare},
     requests::with_params,
@@ -12,6 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::{reply::reply as answer, server::serve};
+use betterlite_openai::stream::chunk::Chunk;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -85,6 +86,7 @@ async fn split_reasoning() {
             now: || 0,
         },
         true,
+        "bedrock",
     )
     .try_collect::<Vec<_>>()
     .await
@@ -109,8 +111,12 @@ async fn stream_read_failure_is_terminal() {
             now: || 0,
         },
         false,
+        "bedrock",
     );
-    assert!(matches!(output.next().await, Some(Err(HttpError::Timeout))));
+    assert!(matches!(
+        output.next().await,
+        Some(Err(StreamIssue::Read(HttpError::Timeout)))
+    ));
     assert!(output.next().await.is_none());
 }
 
@@ -348,7 +354,7 @@ async fn llama_stream_identity() {
 #[case::auth(
     r#"{"error":{"message":"private-value","code":401}}"#,
     401,
-    "authentication_error",
+    r#""type":null"#,
     "Bedrock stream failed"
 )]
 #[tokio::test]
@@ -368,15 +374,20 @@ async fn stream_failure(
             now: || 0,
         },
         true,
+        "bedrock",
     );
-    let text = String::from_utf8(output.next().await.unwrap().unwrap()).unwrap();
+    let Err(StreamIssue::Failure(failure)) = output.next().await.unwrap() else {
+        panic!("missing typed error")
+    };
+    assert_eq!(failure.status, code);
+    let text = serde_json::to_string(&failure.body).unwrap();
     // openai_error_payload: the status picks the type, param is null and the code is the status as text
     assert!(text.contains(&format!(r#""code":"{code}""#)), "{text}");
     assert!(
         text.contains(&format!(r#""message":"{message}""#)),
         "{text}"
     );
-    assert!(text.contains(&format!(r#""type":"{kind}""#)), "{text}");
+    assert!(text.contains(kind), "{text}");
     assert!(text.contains(r#""param":null"#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
@@ -601,4 +612,62 @@ async fn invoke_json_mode() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("Paris"), "{text}");
     assert!(!text.contains("json_tool_call"), "{text}");
+}
+
+#[tokio::test]
+async fn retained_usage() {
+    let input = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"<reas\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+        "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"oning>why</reasoning>answer\"}}]}\n\n"
+    );
+    let frames = frames::reasoning(
+        stream::iter([Ok(input.as_bytes().to_vec())]).boxed(),
+        "m".to_owned(),
+        DecoderClock {
+            next_id: Uuid::nil,
+            now: || 0,
+        },
+        true,
+        "bedrock",
+    );
+    let output = frames.try_collect::<Vec<_>>().await.unwrap();
+    let text = String::from_utf8(output.concat()).unwrap();
+    let events: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .collect();
+    assert_eq!(events.len(), 4, "{text}");
+    assert!(events[0].contains("answer"));
+    assert!(events[1].contains("stop"));
+    let usage = events[2].as_bytes();
+    assert!(Chunk::parse(usage, "client", false).unwrap().is_none());
+    let chunk = Chunk::parse(usage, "client", true).unwrap().unwrap();
+    assert_eq!(chunk.id, "first");
+    assert_eq!(chunk.usage.unwrap().total_tokens, 5);
+}
+
+#[tokio::test]
+async fn ai21_open_failure() {
+    let serving = serve(
+        answer("400 Bad Request", &[], "ThrottlingException private-value"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.model = "invoke/ai21.j2-mid-v1".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let Err(OperationError::Provider { response }) = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+    else {
+        panic!("missing service failure")
+    };
+    serving.finish().unwrap();
+    assert_eq!(response.status, 429);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains("throttling_error"), "{text}");
+    assert!(!text.contains("private-value"));
 }

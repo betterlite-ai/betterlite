@@ -9,6 +9,12 @@ use betterlite_openai::chat_choices::{
     wire::{StreamDelta, StreamReply},
 };
 use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue, Usage};
+use betterlite_streaming::stream_chunk_shaping::{
+    ChunkShaper,
+    decision::{is_chunk_non_empty, strip_role_from_delta},
+    records::{ChunkResponseObject, StreamChunk},
+    usage_totals::record_usage_only_chunk,
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -89,4 +95,42 @@ pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Fa
     let frame = Frame::<_, Usage>::new(None, Some(model), choice, None);
     let raw = serde_json::to_value(frame).map_err(Failure::Encode)?;
     chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
+}
+
+#[rustfmt::skip]
+pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
+    let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
+    reply.id.clone_from(id);
+    reply.created = *shaper.created.get_or_insert(reply.created);
+}
+
+#[rustfmt::skip]
+pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
+    let mut chunk: StreamChunk = serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?).map_err(Failure::Decode)?;
+    let delta = chunk.choices.first().map_or_else(Default::default, |choice| choice.delta.clone());
+    let finishes = reply.choices.iter().any(|choice| choice.finish_reason.is_some());
+    if !finishes && !is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default()) {
+        // Cumulative usage is reported after the last choice. Only the latest counters need to be held.
+        if chunk.usage.is_some() {
+            shaper.chunks.clear();
+            record_usage_only_chunk(shaper,chunk);
+        }
+        return Ok(false);
+    }
+    if reply.usage.is_some() { shaper.chunks.clear(); }
+    strip_role_from_delta(shaper, &mut chunk);
+    let role = chunk.choices.first().and_then(|choice| choice.delta.role.clone());
+    if let Some(choice) = reply.choices.first_mut() { choice.delta.role = role; }
+    Ok(true)
+}
+
+pub(super) fn usage(
+    chunk: StreamChunk,
+    shaper: &mut ChunkShaper,
+    clock: DecoderClock,
+) -> Result<StreamReply, Failure> {
+    let raw = serde_json::to_value(chunk).map_err(Failure::Encode)?;
+    let mut reply = chunk_parser(&raw, clock.next_id, clock.now)?;
+    apply_identity(&mut reply, shaper);
+    Ok(reply)
 }

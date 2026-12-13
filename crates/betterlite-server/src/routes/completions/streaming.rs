@@ -42,7 +42,9 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
-use self::chunks::{ChatChunks, ChunkUsage, chat_stream_answer, committed, frames_answer};
+use self::chunks::{
+    ChatChunks, ChunkUsage, bedrock_bytes, chat_stream_answer, committed, frames_answer,
+};
 use self::pump::{FrameSource, Pump, next_frame};
 
 use super::CompletionCalls;
@@ -104,13 +106,14 @@ pub(crate) async fn provider_stream(
     }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
+    let started = Instant::now();
     let answer = provider
         .execute(client, &prepared, &inputs)
         .await
         .map_err(chat_error)?;
     let upstream_headers = answer.headers().clone();
     let decoded = provider.decode(&prepared, answer).map_err(chat_error)?;
-    let result = committed(decoded, deployment, &upstream_headers).await?;
+    let result = committed(decoded, started, &upstream_headers).await?;
     Ok((result, upstream_headers))
 }
 
@@ -242,7 +245,7 @@ pub(super) async fn streamed(
     let model = call.request.model.as_deref();
     if let OperationResult::BedrockChat(BedrockChatResult::Stream(frames)) = result {
         #[rustfmt::skip]
-        let chunks = ChatChunks { bytes: frames, parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Chat(usage) };
+        let chunks = ChatChunks { bytes: bedrock_bytes(frames), parser: SseParser::default(), model: model.unwrap_or_default().to_owned(), usage: ChunkUsage::Bedrock(usage) };
         return Ok(frames_answer(chunks, headers, started.elapsed()));
     }
     let OperationResult::Stream(stream) = result else {

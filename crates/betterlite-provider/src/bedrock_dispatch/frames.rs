@@ -1,5 +1,6 @@
-use super::gateway::{Prepared, rejected, unavailable};
+use super::gateway::{Prepared, unavailable};
 use super::runtime::Sources;
+use super::{Frames, simulation};
 use crate::operation::OperationError;
 use betterlite_anthropic::stream_decode::{DecodedChunk, TransportChunk, error::ReceiveError};
 use betterlite_bedrock::{
@@ -11,7 +12,7 @@ use betterlite_bedrock::{
     },
     claude_platform::stream::{StreamFlags, get_model_response_iterator},
     converse_events::ChunkProjection,
-    invoke_events::{DecoderClock, InvokeChunk, fake::FakeStream},
+    invoke_events::{DecoderClock, InvokeChunk},
     reasoning_stream::stream::StreamingHandler,
 };
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
@@ -20,12 +21,11 @@ use betterlite_openai::chat_choices::{stream::chunk_parser, wire::StreamReply};
 use betterlite_openai::stream::SseParser;
 use betterlite_prompts::bedrock_tools::name::ToolNameMap;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_streaming::stream_chunk_shaping::{
-    ChunkShaper,
-    decision::{is_chunk_non_empty, strip_role_from_delta},
-    records::{ChunkResponseObject, JsonObject, StreamChunk},
+use betterlite_streaming::stream_chunk_shaping::{ChunkShaper, records::JsonObject};
+use futures_util::{
+    StreamExt as _, TryStreamExt as _,
+    stream::{self, BoxStream},
 };
-use futures_util::{StreamExt as _, TryStreamExt as _, stream::BoxStream};
 use http::header::CONTENT_TYPE;
 use serde::Serialize;
 use std::sync::{Arc, PoisonError};
@@ -34,7 +34,7 @@ mod agent;
 mod failure;
 mod projection;
 use failure::{Failure, InputError, relay};
-use projection::Frame;
+use projection::{Frame, apply_identity, visible};
 
 const DONE: &[u8] = b"data: [DONE]\n\n";
 
@@ -58,7 +58,7 @@ fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>>
     .boxed()
 }
 
-pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Chunks, OperationError> {
+pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Frames, OperationError> {
     let call = &inner.completion;
     let shared = &inner.shared;
     let sources = shared.bedrock.as_ref().ok_or_else(unavailable)?.sources;
@@ -69,7 +69,13 @@ pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Chunks, Opera
     let split = call.tag == Tag::RuntimeChatCompletions;
     let model = call.model.clone();
     if call.target.is_none() || split || (call.tag == Tag::OpenAi && !binary) {
-        return Ok(reasoning(head.chunks, model, sources.clock, split));
+        let provider = if call.target.is_none() {
+            "bedrock_mantle"
+        } else {
+            "bedrock"
+        };
+        let clock = sources.clock;
+        return Ok(reasoning(head.chunks, model, clock, split, provider));
     }
     if call.tag == Tag::AgentCore {
         return Ok(agent::stream(head, model, sources, shared.max_event_bytes));
@@ -93,7 +99,7 @@ pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Chunks, Opera
     invoke(inner, framed_input)
 }
 
-fn claude(head: StreamHead, inner: &Prepared, sources: Sources, json_mode: Option<bool>) -> Chunks {
+fn claude(head: StreamHead, inner: &Prepared, sources: Sources, json_mode: Option<bool>) -> Frames {
     let shared = &inner.shared;
     let flags = StreamFlags {
         sync_stream: false,
@@ -120,6 +126,7 @@ fn claude(head: StreamHead, inner: &Prepared, sources: Sources, json_mode: Optio
         replies.boxed(),
         inner.completion.model.clone(),
         sources.clock,
+        "bedrock",
     )
 }
 
@@ -130,7 +137,13 @@ struct Native {
     mappings: ToolNameMap,
 }
 
-pub(super) fn reasoning(chunks: Chunks, model: String, clock: DecoderClock, split: bool) -> Chunks {
+pub(super) fn reasoning(
+    chunks: Chunks,
+    model: String,
+    clock: DecoderClock,
+    split: bool,
+    provider: &'static str,
+) -> Frames {
     let mut handler = StreamingHandler::default();
     let replies = events(chunks).map(move |item| {
         let payload = item?;
@@ -141,10 +154,10 @@ pub(super) fn reasoning(chunks: Chunks, model: String, clock: DecoderClock, spli
         }
         Ok(chunk)
     });
-    finish(replies.boxed(), model, clock)
+    finish(replies.boxed(), model, clock, provider)
 }
 
-fn invoke(inner: &Prepared, input: Native) -> Result<Chunks, OperationError> {
+fn invoke(inner: &Prepared, input: Native) -> Result<Frames, OperationError> {
     let shared = Arc::clone(&inner.shared);
     let runtime = shared.bedrock.as_ref().ok_or_else(unavailable)?;
     let sources = runtime.sources;
@@ -172,32 +185,31 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Chunks, OperationError> {
             yield chunk.map_err(Failure::Event).and_then(|item| project(item, sources.clock));
         }
     }.boxed();
-    Ok(finish(replies, model, sources.clock))
+    Ok(finish(replies, model, sources.clock, "bedrock"))
 }
 
-pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Chunks, OperationError> {
+pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationError> {
     let runtime = inner.shared.bedrock.as_ref().ok_or_else(unavailable)?;
     let clock = runtime.sources.clock;
-    let (json_mode, converted) = {
-        let mut carried = inner.carried.lock().unwrap_or_else(PoisonError::into_inner);
-        (carried.json_mode, carried.fake.take())
-    };
-    // The native Invoke wrapper converted the buffered Converse body; the OpenAI-like surfaces stream their answer.
-    let chunks = if let Some(fake) = converted {
+    let converted = inner
+        .carried
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .fake
+        .take();
+    let replies: Replies = if let Some(fake) = converted {
         ChunkStream::Fake(fake)
+            .map(move |item| project(item?, clock))
+            .boxed()
     } else {
-        let response = serde_json::from_slice(body).map_err(rejected)?;
-        ChunkStream::Fake(FakeStream {
-            response,
-            json_mode,
-            is_done: false,
-        })
+        let reply = simulation::chunk(body, clock)?;
+        stream::iter([Ok(reply)]).boxed()
     };
-    let replies = chunks.map(move |item| project(item?, clock));
     Ok(finish(
-        replies.boxed(),
+        replies,
         inner.completion.model.clone(),
         clock,
+        "bedrock",
     ))
 }
 
@@ -216,22 +228,10 @@ fn project(chunk: InvokeChunk, clock: DecoderClock) -> Result<StreamReply, Failu
 
 type Replies = BoxStream<'static, Result<StreamReply, Failure>>;
 
-#[rustfmt::skip]
-fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
-    let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
-    reply.id.clone_from(id);
-    reply.created = *shaper.created.get_or_insert(reply.created);
-}
-
-#[rustfmt::skip]
-fn stamp_identity(stop: &mut StreamReply, shaper: &ChunkShaper) {
-    if let Some(id) = &shaper.response_id { stop.id.clone_from(id); }
-    if let Some(created) = shaper.created { stop.created = created; }
-}
-
 // The shared shaper drops held-back deltas, sets the role on the first visible chunk, and tolerates a missing finish reason.
 #[rustfmt::skip]
-fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
+fn finish(mut replies: Replies, model: String, clock: DecoderClock,provider:&'static str) -> Frames {
+    let requested = model.clone();
     relay(
         async_stream::stream! {
             let mut shaper = ChunkShaper::new(model.clone(), Some(String::from("bedrock")), false, JsonObject::new());
@@ -250,27 +250,20 @@ fn finish(mut replies: Replies, model: String, clock: DecoderClock) -> Chunks {
             }
             if !done {
                 let mut stop = match projection::stop(model, clock) { Ok(chunk) => chunk, Err(error) => { yield Err(error); return; } };
-                stamp_identity(&mut stop, &shaper);
+                apply_identity(&mut stop, &mut shaper);
                 match encode(&stop) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
+            }
+            if let Some(usage) = shaper.chunks.pop() {
+                let summary = match projection::usage(usage, &mut shaper, clock) {
+                    Ok(chunk) => chunk,
+                    Err(error) => { yield Err(error); return; }
+                };
+                match encode(&summary) { Ok(bytes) => yield Ok(bytes), Err(error) => { yield Err(error); return; } }
             }
             yield Ok(DONE.to_vec());
         }
-        .boxed(),
+        .boxed(), requested,provider,
     )
-}
-
-#[rustfmt::skip]
-fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
-    let mut chunk: StreamChunk = serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?).map_err(Failure::Decode)?;
-    let delta = chunk.choices.first().map_or_else(Default::default, |choice| choice.delta.clone());
-    let finishes = reply.choices.iter().any(|choice| choice.finish_reason.is_some());
-    if !finishes && !is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default()) {
-        return Ok(reply.usage.is_some());
-    }
-    strip_role_from_delta(shaper, &mut chunk);
-    let role = chunk.choices.first().and_then(|choice| choice.delta.role.clone());
-    if let Some(choice) = reply.choices.first_mut() { choice.delta.role = role; }
-    Ok(true)
 }
 
 #[rustfmt::skip]

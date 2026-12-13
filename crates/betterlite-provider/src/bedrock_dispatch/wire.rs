@@ -88,13 +88,9 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         match shared.bedrock_payload(inputs).await? {
             Payload::Body(body) => {
                 let mode = body.json_mode;
+                let simulated = body.fake_stream;
                 let signed = sign(inputs, settings, region_inputs, body).boxed().await?;
-                // The OpenAI-like surfaces honor the caller's fake_stream option; the native Invoke wrapper fakes an Ai21 stream from the URL.
-                #[rustfmt::skip]
-                let explicit = inputs.call.stream.0 && inputs.call.fake_stream.0 && matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions);
-                #[rustfmt::skip]
-                let native = !matches!(inputs.call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::ClaudePlatform | Tag::Mantle) && inputs.call.stream.0 && signed.url.contains("ai21");
-                (signed, mode, explicit || native)
+                (signed, mode, simulated)
             }
             Payload::Signed(signed) => return Ok(signed),
         }
@@ -125,7 +121,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
         let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
         let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
-            api_key, configured_bearer, model, stream, fake_stream: None, region_inputs, now };
+            api_key, configured_bearer, model, stream, fake_stream: Some(payload.fake_stream), region_inputs, now };
         let signer = AwsSigner { credentials: Identity(credentials, settings) };
         return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
     }
@@ -135,7 +131,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
             globals.aws_bearer_token = configured_bearer.cloned();
         }
         let request = mantle::SignRequest { headers, optional_params: &convert(options)?, request_data,
-            api_base: &url, api_key, model, stream, fake_stream: None, globals: &globals, now };
+            api_base: &url, api_key, model, stream, fake_stream: Some(payload.fake_stream), globals: &globals, now };
         return mantle::sign_request(request, resolve).await.map_err(mantle_failure);
     }
     let platform = call.tag == Tag::ClaudePlatform;

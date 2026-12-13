@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::gateway::{classified, mapped, service_failure};
+use super::gateway::{classified, service_failure, stream_error};
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
@@ -15,6 +15,7 @@ use betterlite_bedrock::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::{bedrock_mantle_inputs, bedrock_nova_chat};
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -318,10 +319,13 @@ fn unavailable_adapter_error() {
 
 #[test]
 fn exception_status_mapping() {
-    assert_eq!(mapped(422), (400, "invalid_request_error"));
-    assert_eq!(mapped(429), (429, "throttling_error"));
-    assert_eq!(mapped(500), (503, "internal_server_error"));
-    assert_eq!(mapped(401), (401, "authentication_error"));
+    let error = stream_error("bedrock", "model", 422, "private-value");
+    assert_eq!(error.status, 422);
+    assert_eq!(error.body.error.error_type, WireField::Null);
+    let throttled = stream_error("bedrock", "model", 400, "ThrottlingException");
+    assert_eq!(throttled.status, 429);
+    assert_eq!(stream_error("bedrock", "model", 500, "").status, 503);
+    assert_eq!(stream_error("bedrock", "model", 502, "").status, 502);
 }
 
 #[test]

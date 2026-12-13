@@ -1,6 +1,6 @@
 use super::transform::Inputs;
 use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion};
-use super::{environment, frames, nova, reply, request, wire};
+use super::{environment, frames, nova, reply, request, simulation, wire};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
@@ -13,7 +13,11 @@ use betterlite_bedrock::agentcore_stream::transport::StreamHead;
 use betterlite_bedrock::converse_call::prepare::CallPlan;
 use betterlite_bedrock::invoke_events::fake::FakeStream;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_error::proxy_exception::openai_error_type_for;
+use betterlite_error::{
+    aws_errors::bedrock::{BedrockExceptionInput, map_bedrock_exception},
+    envelope::{ErrorObject, ErrorResponse, WireField},
+    proxy_exception::openai_error_type_for,
+};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -91,12 +95,16 @@ impl fmt::Debug for ServiceFailure {
 impl ServiceFailure {
     #[must_use]
     pub fn response(&self) -> UpstreamResponse {
-        let (status, _kind) = mapped(self.status);
-        let payload = error_payload(self.status, &self.to_string(), false);
+        let mut failure = stream_error("bedrock", "", self.status, &self.cause.to_string());
+        failure.body.error.message = self.to_string();
+        if failure.body.error.error_type == WireField::Null {
+            failure.body.error.error_type =
+                WireField::Text(openai_error_type_for(failure.status).to_owned());
+        }
         UpstreamResponse {
-            status,
+            status: failure.status,
             headers: HeaderMap::new(),
-            body: payload.into_bytes(),
+            body: serde_json::to_vec(&failure.body).unwrap_or_default(),
         }
     }
 }
@@ -173,17 +181,15 @@ impl Adapter for BedrockChat {
         let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment };
         let signed = wire::request(shared, &inputs).await?;
         let request = wire::http(signed.request, deployment.timeout)?;
-        let streaming = inputs.call.stream.0 && !signed.fake;
-        let mut upstream = request.send(client, streaming).await?;
         let mut state = Carried { plan: signed.plan, json_mode: signed.json_mode, fake: None };
-        // The native Invoke wrapper fakes an Ai21 stream by converting the buffered Converse answer.
-        if let Upstream::Buffered(raw) = &mut upstream && raw.status < 400 {
-            if signed.fake && !matches!(inputs.call.tag, Tag::Converse | Tag::OpenAi | Tag::RuntimeChatCompletions | Tag::Mantle) {
-                state.fake = Some(reply::fake_stream(&inputs, shared, &request.http.body, raw, state.json_mode)?);
-            } else {
-                let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
-                raw.body = reply::decode(&inputs, shared, raw, data, &state).boxed().await?;
-            }
+        let mut upstream = if simulation::uses_invoke(inputs.call) {
+            simulation::send(&inputs, shared, &request, client, &mut state).boxed().await?
+        } else {
+            request.send(client, inputs.call.stream.0 && !signed.fake).await?
+        };
+        if let Upstream::Buffered(raw) = &mut upstream && raw.status < 400 && state.fake.is_none() {
+            let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
+            raw.body = reply::decode(&inputs, shared, raw, data, &state).boxed().await?;
         }
         *inner.carried.lock().unwrap_or_else(PoisonError::into_inner) = state;
         Ok(upstream)
@@ -222,36 +228,34 @@ impl Adapter for BedrockChat {
     }
 }
 
-#[derive(serde::Serialize)]
-#[rustfmt::skip]
-pub(super) struct Envelope<'message> {
-    pub(super) error: ErrorBody<'message>,
-}
-#[derive(serde::Serialize)]
-#[rustfmt::skip]
-pub(super) struct ErrorBody<'message> {
-    pub(super) message: &'message str, #[serde(rename = "type")] pub(super) kind: &'static str, pub(super) param: (),
-    pub(super) code: String,
-    // Marks the gateway's own failure, whose message is safe to relay; a raw provider event never carries this.
-    #[serde(skip_serializing_if = "std::ops::Not::not")] pub(super) trusted: bool,
+#[derive(Debug)]
+pub struct StreamFailure {
+    pub status: u16,
+    pub body: ErrorResponse,
 }
 
-// LiteLLM's _map_bedrock_exception: a runtime 500 answers 503, a 422 answers 400, and 429 is the throttling error.
+// The streaming ProxyException uses the mapped exception's nullable type directly.
 #[must_use]
-#[rustfmt::skip]
-pub const fn mapped(status: u16) -> (u16, &'static str) {
-    match status {
-        422 => (400, "invalid_request_error"),
-        429 => (429, "throttling_error"),
-        500 => (503, "internal_server_error"),
-        _ => (status, openai_error_type_for(status)),
+pub fn stream_error(provider: &str, model: &str, status: u16, message: &str) -> StreamFailure {
+    let input = BedrockExceptionInput {
+        model: model.to_owned(),
+        custom_llm_provider: provider.to_owned(),
+        error_str: message.to_owned(),
+        status_code: Some(status),
+    };
+    let (code, error_type) =
+        map_bedrock_exception(&input).map_or((status, WireField::Null), |class| {
+            let metadata = class.metadata();
+            (metadata.status_code, metadata.error_type)
+        });
+    let error = ErrorObject {
+        message: "Bedrock stream failed".to_owned(),
+        error_type,
+        param: WireField::Null,
+        code: WireField::Text(code.to_string()),
+    };
+    StreamFailure {
+        status: code,
+        body: ErrorResponse { error },
     }
-}
-
-// A provider status reaches the client through _map_bedrock_exception; an internal failure keeps its own 500.
-#[rustfmt::skip]
-pub(super) fn error_payload(status: u16, message: &str, trusted: bool) -> String {
-    let (mapped_status, kind) = mapped(status);
-    let error = ErrorBody { message, kind, param: (), code: mapped_status.to_string(), trusted };
-    serde_json::to_string(&Envelope { error }).unwrap_or_default()
 }

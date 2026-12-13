@@ -43,7 +43,6 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
     let mut options = call.optional.clone();
     if call.tag != Tag::Converse {
         options.shift_remove("model_id");
-        options.shift_remove("fake_stream");
     }
     let fields = chat_request_fields(&input.chat.request)?.params;
     let (policy, local) = parameter_policy(&fields, input.deployment)?;
@@ -124,13 +123,8 @@ fn finish( call: &Completion, mut mapped: ParamMap, extra_body: Option<ParamMap>
         mapped.insert("extra_body".to_owned(), ParamValue::Mapping(extra));
     }
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
-    // The native Chat Completions surface always carries the effective stream flag; a simulated stream drops it.
     if call.tag == Tag::RuntimeChatCompletions {
-        if call.fake_stream.0 && call.stream.0 {
-            mapped.shift_remove("stream");
-        } else {
-            mapped.insert("stream".to_owned(), ParamValue::Bool(call.stream.0));
-        }
+        mapped.insert("stream".to_owned(), ParamValue::Bool(call.stream.0));
     }
     let mut result = call.clone();
     if result.tag != Tag::Converse {

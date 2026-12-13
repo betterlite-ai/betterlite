@@ -32,7 +32,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
-use error::{ChatCallsError, promote_model_id_header};
+use error::{ChatCallsError, initial_failure};
 use logging_start::{SuccessInputsError, start_logging};
 use std::io;
 use std::sync::Arc;
@@ -266,10 +266,13 @@ pub(crate) fn failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> AxumResponse {
+    if let Some(response) = initial_failure(error, call, deployment) {
+        return response;
+    }
     let failure = error.failure(&call.errors.redactor);
     let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let redactor = &call.errors.redactor;
-    let message = redactor.redact_internal_details(&error.to_string());
+    let redact = |value: &str| call.errors.redactor.redact_internal_details(value);
+    let message = redact(&error.to_string());
     call.errors
         .log_normalized_error(error, &message, status.as_u16());
     let provider_specific_fields =
@@ -279,18 +282,15 @@ pub(crate) fn failure(
     let body = ErrorBody {
         error: ErrorObject {
             message,
-            error_type: Some(redactor.redact_internal_details(&failure.error_type)),
-            param: failure
-                .param
-                .map(|param| redactor.redact_internal_details(&param)),
+            error_type: Some(redact(&failure.error_type)),
+            param: failure.param.as_deref().map(redact),
             code: status.as_u16().to_string(),
             provider_specific_fields,
             litellm_call_id: error_body_call_id(call.include_in_body, Some(call.id))
                 .map(str::to_owned),
         },
     };
-    let mut headers = failure_headers(Some(error), None, call.id, deployment);
-    promote_model_id_header(&mut headers, error, deployment);
+    let headers = failure_headers(Some(error), None, call.id, deployment);
     (status, headers, Json(body)).into_response()
 }
 

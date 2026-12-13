@@ -39,7 +39,6 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         .transpose()?
         .flatten()
         .unwrap_or_default();
-    let fake_stream = matches!(optional.get("fake_stream"), Some(ParamValue::Bool(true)));
     filter(&mut optional, &plan, stream);
     Ok(Call {
         plan,
@@ -49,7 +48,6 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         optional,
         metadata: ParamMap::new(),
         stream,
-        fake_stream,
         provider,
     })
 }
