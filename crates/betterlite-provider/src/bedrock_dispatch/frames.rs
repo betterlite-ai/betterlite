@@ -59,6 +59,17 @@ fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>>
 }
 
 pub(super) fn stream(inner: &Prepared, head: StreamHead) -> Result<Frames, OperationError> {
+    // A body read that ran out of time arrives as a request error, and a finish reason must not turn it into a clean end.
+    let StreamHead {
+        status,
+        headers,
+        chunks,
+    } = head;
+    let head = StreamHead {
+        status,
+        headers,
+        chunks: chunks.map_err(betterlite_http::proxy::timed_out).boxed(),
+    };
     let call = &inner.completion;
     let shared = &inner.shared;
     let sources = shared.bedrock.as_ref().ok_or_else(unavailable)?.sources;
