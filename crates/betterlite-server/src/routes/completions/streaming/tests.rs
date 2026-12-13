@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_stream::TextStreamResult;
 use betterlite_error::envelope::WireField;
+use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
@@ -43,7 +45,7 @@ use super::chunks::chat_stream_answer;
 use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
-use crate::server::error::stream_error_envelope;
+use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
 
 fn deployment() -> ChatDeployment {
     let listed = ModelDeployment {
@@ -368,48 +370,32 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         .expect("provider");
 }
 
-#[tokio::test]
-async fn chat_stream_answer_ends_on_a_provider_error_event() {
-    let events = concat!(
-        "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
-        "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
-        "data: [DONE]\n\n"
-    );
-    let (status, _, body, _) = streamed_answer(TEXT_REQUEST, events).await;
-    assert_eq!(status, StatusCode::OK);
-    let text = String::from_utf8(body).unwrap();
-    let output = frames(&text);
-    assert_eq!(output.len(), 2, "{text}");
-    assert!(output[0].contains("hello"));
-    assert!(output[1].contains(r#""type":null"#), "{text}");
-    assert!(output[1].contains(r#""code":"500""#), "{text}");
-    assert!(output[1].contains(r#""param":null"#));
-    let failed = r#""message":"APIConnectionError: OpenAIException - upstream failed""#;
-    assert!(output[1].contains(failed), "{text}");
-    assert!(!text.contains("[DONE]"));
-}
+const CHAT_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\ndata: [DONE]\n\n";
+const CHAT_NULL_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\ndata: [DONE]\n\n";
 
-// A null error rides inside a normal chunk, and a provider failure becomes a generic message under its mapped type.
+// A provider error inside a bridged chat stream ends the SSE answer with fixed gateway text under the mapped status.
+#[rstest]
+#[case::error_frame(CHAT_ERROR_EVENTS, "hello")]
+#[case::null_then_error(CHAT_NULL_ERROR_EVENTS, "kept")]
 #[tokio::test]
-async fn chat_stream_answer_sanitizes_a_provider_error_event() {
-    let events = concat!(
-        "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\n",
-        "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n",
-        "data: [DONE]\n\n"
-    );
+async fn chat_stream_answer_ends_on_a_provider_error_event(
+    #[case] events: &str,
+    #[case] content: &str,
+) {
     let (status, _, body, _) = streamed_answer(TEXT_REQUEST, events).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body).unwrap();
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
-    assert!(output[0].contains("kept"));
+    assert!(output[0].contains(content), "{text}");
     assert!(output[1].contains(r#""type":null"#), "{text}");
     assert!(output[1].contains(r#""code":"500""#), "{text}");
-    let failed = r#""message":"APIConnectionError: OpenAIException - upstream failed""#;
-    assert!(output[1].contains(failed), "{text}");
+    assert!(output[1].contains(r#""param":null"#), "{text}");
+    assert!(output[1].contains(STREAM_FAILURE_MESSAGE), "{text}");
     assert!(!text.contains("private-param"));
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
+    assert!(!text.contains("sk-private"), "{text}");
     assert!(!text.contains("[DONE]"));
 }
 
@@ -851,11 +837,11 @@ async fn custom_llm_provider_selects_the_stream_origin(
     #[case] path: &str,
     #[case] request: &str,
 ) {
-    // the typed Bedrock decoder answers its own envelope; the raw OpenAI event carries a key the sanitizer drops
+    // the typed Bedrock decoder answers its own envelope; the raw OpenAI event embeds a credential in its timeout text
     let events = if custom == "bedrock" {
         "data: {\"error\":{\"message\":\"Bedrock stream failed\",\"code\":422}}\n\n"
     } else {
-        "data: {\"error\":{\"message\":\"Request timed out\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":422,\"api_key\":\"sk-private\"}}\n\n"
+        "data: {\"error\":{\"message\":\"Request timed out sk-private\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":422}}\n\n"
     };
     let reply = provider_reply("200 OK", "text/event-stream", events);
     let (code, headers, bytes, _) =
@@ -874,7 +860,7 @@ async fn custom_llm_provider_selects_the_stream_origin(
         assert_eq!(headers["content-type"], "application/json");
         assert!(!headers.contains_key("cache-control"), "{headers:?}");
         assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
-        assert!(text.contains("Request timed out"), "{path}: {text}");
+        assert!(text.contains(STREAM_FAILURE_MESSAGE), "{path}: {text}");
         assert!(text.contains(r#""type":null"#), "{path}: {text}");
         assert!(text.contains(r#""param":null"#), "{path}: {text}");
         assert!(text.contains(r#""code":"408""#), "{path}: {text}");
@@ -910,41 +896,28 @@ async fn ordinary_provider_error() {
     assert!(text.contains(r#""param":"messages""#), "{text}");
 }
 
-// The dispatcher maps the reported message, and the client reads the mapped exception's own message.
+// The provider's message only feeds classification; the client reads fixed gateway text under the mapped code.
 #[rstest]
-#[case::throttling(
-    r#"{"message":"ThrottlingException: slow down","code":400}"#,
-    "bedrock: the provider rate limited the request",
-    "429"
-)]
-#[case::credential_in_message(
-    r#"{"message":"AccessDeniedException: sk-private","code":403}"#,
-    "bedrock: the provider denied permission for the request",
-    "403"
-)]
-#[case::object_without_message(
-    r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#,
-    "BedrockException - ",
-    "500"
-)]
+#[case::throttling(r#"{"message":"ThrottlingException: slow down"}"#, "429")]
+#[case::denied(r#"{"message":"AccessDeniedException: sk-private"}"#, "403")]
+#[case::timeout_credential(r#"{"message":"Request timed out sk-private"}"#, "408")]
+#[case::unknown_credential(r#"{"message":"upstream failed sk-private"}"#, "500")]
+#[case::object_without_message(r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#, "500")]
 #[test]
-fn stream_errors_drop_the_provider_text_and_object(
-    #[case] reported: &str,
-    #[case] message: &str,
-    #[case] code: &str,
-) {
+fn stream_errors_drop_the_provider_text_and_object(#[case] reported: &str, #[case] code: &str) {
     let parsed: Json = serde_json::from_str(reported).expect("error object");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
     let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor);
-    assert_eq!(envelope.error.message, message);
+    assert_eq!(envelope.error.message, STREAM_FAILURE_MESSAGE);
     assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
+    let wire = serde_json::to_string(&envelope).expect("envelope");
+    assert!(!wire.contains("sk-private"), "{wire}");
 }
 
-// A raw provider error event is classified with the slug dispatch resolved, not the adapter family.
+// A raw provider error event is classified with the slug dispatch resolved, and its own text never reaches the client.
 #[tokio::test]
 async fn raw_provider_errors_use_the_resolved_slug() {
-    let events =
-        "data: {\"error\":{\"message\":\"ThrottlingException: slow down\",\"code\":400}}\n\n";
+    let events = "data: {\"error\":{\"message\":\"ThrottlingException: slow down sk-private\",\"code\":400}}\n\n";
     let reply = provider_reply("200 OK", "text/event-stream", events);
     let setup = ("openai/gpt-4o", "amazon_nova", false);
     let (code, headers, bytes, _) =
@@ -952,11 +925,9 @@ async fn raw_provider_errors_use_the_resolved_slug() {
     let text = String::from_utf8(bytes).expect("utf8");
     assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(headers["content-type"], "application/json");
-    assert!(
-        text.contains("Amazon_novaException - ThrottlingException: slow down"),
-        "{text}"
-    );
-    assert!(!text.contains("BedrockException"), "{text}");
+    assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
+    assert!(!text.contains("ThrottlingException"), "{text}");
+    assert!(!text.contains("sk-private"), "{text}");
 }
 
 // A timeout that follows a successful delta keeps the SSE answer, which then ends on the mapped error frame.
@@ -967,14 +938,54 @@ async fn raw_provider_errors_use_the_resolved_slug() {
 async fn a_late_stream_timeout_keeps_the_sse_answer(#[case] path: &str, #[case] request: &str) {
     let events = concat!(
         "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
-        "data: {\"error\":{\"message\":\"Request timed out\"}}\n\n"
+        "data: {\"error\":{\"message\":\"Request timed out sk-private\"}}\n\n"
     );
     let reply = provider_reply("200 OK", "text/event-stream", events);
     let (code, _headers, bytes, _) = provider_answer(request, &reply, path, OPENAI_SETUP).await;
     let text = String::from_utf8(bytes).expect("utf8");
     assert_eq!(code, StatusCode::OK, "{text}");
-    assert!(text.starts_with("data: "), "{text}");
     assert!(text.contains("hello"), "{text}");
+    assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
     assert!(text.contains(r#""code":"408""#), "{text}");
+    assert!(!text.contains("sk-private"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
+}
+
+const CONVERSE: &str = "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0";
+const CONVERSE_USAGE_REQUEST: &str = r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+const CONVERSE_METADATA_FRAME: &str = "AAAA3wAAAEuPia/5CzpldmVudC10eXBlBwAFY2h1bmsNOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJieXRlcyI6ImV5SjFjMkZuWlNJNmV5SnBibkIxZEZSdmEyVnVjeUk2TVRFc0ltOTFkSEIxZEZSdmEyVnVjeUk2TVRjc0luUnZkR0ZzVkc5clpXNXpJam95T0gwc0ltMWxkSEpwWTNNaU9uc2liR0YwWlc1amVVMXpJam8xZlgwPSJ9RdyDzQ==";
+const CONVERSE_USAGE_SUMMARY: &str = r#"{"prompt_tokens":11,"completion_tokens":17,"total_tokens":28,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":11,"cache_write_tokens":0,"cache_creation_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":17}}"#;
+
+// A Converse metadata event through the chat route carries LiteLLM's usage summary without its null modality counters.
+#[tokio::test]
+async fn converse_metadata_usage_omits_null_detail_counters() {
+    let frame = STANDARD.decode(CONVERSE_METADATA_FRAME).unwrap();
+    let mut reply = upstream_reply(
+        "200 OK",
+        &[("content-type", "application/vnd.amazon.eventstream")],
+        &" ".repeat(frame.len()),
+    );
+    reply.truncate(reply.len() - frame.len());
+    reply.extend(frame);
+    let serving = serve(reply, Duration::ZERO).expect("provider");
+    let app = provider_application(serving.address, CONVERSE, "bedrock", false, None).await;
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(CONVERSE_USAGE_REQUEST))
+        .expect("request");
+    let response = app.oneshot(request).await.expect("response");
+    let _sent = serving.finish().expect("provider");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+    let answer = frames(&text);
+    assert_eq!(answer.len(), 3, "{text}");
+    let event: Json = serde_json::from_str(answer[1].strip_prefix("data: ").expect("usage event"))
+        .expect("usage json");
+    let Json::Object(fields) = event else {
+        panic!("usage frame object");
+    };
+    let usage = fields.get("usage").expect("usage");
+    let expected: Json = serde_json::from_str(CONVERSE_USAGE_SUMMARY).expect("expected usage");
+    assert_eq!(usage, &expected, "{text}");
 }

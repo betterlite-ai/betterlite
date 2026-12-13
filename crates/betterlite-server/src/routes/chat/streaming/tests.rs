@@ -40,6 +40,7 @@ use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dis
 use crate::routes::completions::streaming::chunks::Origin;
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -600,16 +601,15 @@ async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
 async fn relay_bytes_ends_on_a_provider_error_event() {
     let failure = concat!(
         "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n",
-        "data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
+        "data: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\n",
         "data: [DONE]\n\n"
     );
     let written = relayed("", failure).await;
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
-    assert!(
-        written.contains(r#""message":"Amazon_novaException - upstream failed""#),
-        "{written}"
-    );
+    assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
+    assert!(!written.contains("Amazon_novaException"), "{written}");
+    assert!(!written.contains("sk-private"), "{written}");
     assert!(written.contains(r#""reasoning_content":"why""#));
     assert!(!written.contains("[DONE]"), "{written}");
 }
@@ -626,16 +626,16 @@ async fn relay_bytes_keeps_a_null_error_chunk() {
 // a raw provider error event reaches the client as its mapped status and type, with none of its own fields
 #[tokio::test]
 async fn relay_bytes_sanitizes_a_provider_error_event() {
-    let failure = "data: {\"error\":{\"message\":\"boom\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
+    let failure = "data: {\"error\":{\"message\":\"boom sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\n";
     let written = relayed("", failure).await;
     assert!(written.contains(r#""type":null"#), "{written}");
     assert!(written.contains(r#""code":"500""#), "{written}");
-    let message = r#""message":"Amazon_novaException - boom""#;
-    assert!(written.contains(message), "{written}");
+    assert!(written.contains(STREAM_FAILURE_MESSAGE), "{written}");
+    assert!(!written.contains("Amazon_novaException"), "{written}");
+    assert!(!written.contains("sk-private"), "{written}");
     assert!(!written.contains("private-param"));
     assert!(!written.contains("provider_details"), "{written}");
     assert!(!written.contains("private-value"), "{written}");
-    assert!(!written.contains("[DONE]"), "{written}");
 }
 
 // the client chat text answered_result writes for one client stream_options value, over a text usage chunk
@@ -984,16 +984,16 @@ async fn imported_simulated_tools() {
 #[tokio::test]
 async fn openai_stream_failure() {
     let events = concat!(
-        r#"data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#,
-        "\n\n",
-        r#"data: {"error":{"message":"ThrottlingException private-value","code":400}}"#,
-        "\n\n"
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"ThrottlingException sk-private\",\"code\":400}}\n\n"
     );
     let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
     let text = bedrock_stream("openai/gpt-4o", response).await;
     assert!(text.contains(r#""content":"hi""#));
     assert!(text.contains(r#""code":"500""#), "{text}");
     assert!(text.contains(r#""type":null"#));
-    assert!(text.contains("ThrottlingException private-value"), "{text}");
+    assert!(text.contains(STREAM_FAILURE_MESSAGE), "{text}");
+    assert!(!text.contains("ThrottlingException"), "{text}");
+    assert!(!text.contains("sk-private"), "{text}");
     assert!(!text.contains("[DONE]"));
 }

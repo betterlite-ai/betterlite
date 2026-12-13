@@ -7,7 +7,6 @@ use betterlite_config::types::RoutingStrategy;
 use betterlite_env::EnvError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
-use betterlite_error::error::class_message;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::DeploymentError;
@@ -112,7 +111,9 @@ pub(crate) fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
     }
 }
 
-// LiteLLM classifies the reported message through exception_type; the client reads the mapped exception's own message.
+// The provider's text only feeds classification; the client reads fixed gateway text under the class's own type and status.
+pub(crate) const STREAM_FAILURE_MESSAGE: &str = "the provider failed while streaming";
+
 pub(crate) fn stream_error_envelope(
     provider: &str,
     model: &str,
@@ -133,7 +134,7 @@ pub(crate) fn stream_error_envelope(
     let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
     let metadata = class.metadata();
     let error = ErrorObject {
-        message: class_message(&class),
+        message: String::from(STREAM_FAILURE_MESSAGE),
         error_type: metadata.error_type,
         param: metadata.param,
         code: WireField::Text(metadata.status_code.to_string()),
@@ -141,7 +142,7 @@ pub(crate) fn stream_error_envelope(
     ErrorResponse { error }
 }
 
-// extract_error_from_chunk reads error.message; an object without one contributes no text the dispatcher could echo.
+// extract_error_from_chunk reads error.message; the dispatcher classifies on it and nothing else reads it.
 fn reported_message(reported: &Json) -> String {
     match reported {
         Json::Object(fields) => fields
@@ -160,11 +161,11 @@ fn reported_message(reported: &Json) -> String {
     }
 }
 
-// The redactor's patterns are static, so its construction only fails on a build defect; the fixed text keeps the frame safe.
+// No redactor reaches this fallback, so it carries the fixed gateway text under the generic 500 status.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn internal_envelope() -> ErrorResponse {
     let error = ErrorObject {
-        message: String::from("the provider failed while streaming"),
+        message: String::from(STREAM_FAILURE_MESSAGE),
         error_type: WireField::Null,
         param: WireField::Null,
         code: WireField::Text(String::from("500")),
