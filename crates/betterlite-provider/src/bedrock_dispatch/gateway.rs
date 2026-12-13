@@ -1,3 +1,4 @@
+use self::failure::mapped_failure;
 use super::transform::Inputs;
 use super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Completion, Frames};
 use super::{environment, frames, nova, reply, request, simulation, wire};
@@ -112,19 +113,6 @@ impl ServiceFailure {
     }
 }
 
-// LiteLLM maps a Bedrock HTTP error through _map_bedrock_exception before the proxy renders it, so the provider body is dropped
-fn mapped_failure(reply: UpstreamResponse) -> UpstreamResponse {
-    if reply.status < 400 {
-        return reply;
-    }
-    let cause = Error::other(String::from_utf8(reply.body).unwrap_or_default());
-    ServiceFailure {
-        status: reply.status,
-        cause,
-    }
-    .response()
-}
-
 // OperationError has no service-specific variant, so the route recovers the status from the typed source chain.
 #[must_use]
 pub fn service_failure(error: &OperationError) -> Option<&ServiceFailure> {
@@ -231,7 +219,7 @@ impl Adapter for BedrockChat {
                 BedrockChatResult::Stream(frames::stream(inner, head)?)
             }
             Upstream::Buffered(reply) => {
-                let body = success(mapped_failure(reply))?.body;
+                let body = success(mapped_failure(inner, reply))?.body;
                 if inner.completion.stream.0 {
                     BedrockChatResult::Stream(frames::fake(inner, &body)?)
                 } else {
@@ -292,3 +280,5 @@ pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpErr
         })
         .boxed()
 }
+
+mod failure;

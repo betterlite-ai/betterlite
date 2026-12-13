@@ -293,6 +293,124 @@ async fn provider_status_fallback() {
     assert!(!text.contains("invalid_value"), "{text}");
 }
 
+fn bytes_answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut head = format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    let mut answer = head.into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
+// The mapped envelope replaces the provider body and status but keeps the upstream headers the route forwards.
+#[tokio::test]
+async fn provider_error_keeps_upstream_headers() {
+    let body = r#"{"error":{"message":"bad request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
+    let serving = serve(
+        answer(
+            "400 Bad Request",
+            &[
+                ("x-request-id", "req-123"),
+                ("x-ratelimit-remaining-tokens", "7"),
+            ],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.status, 400);
+    assert_eq!(response.headers.get("x-request-id").unwrap(), "req-123");
+    assert_eq!(
+        response
+            .headers
+            .get("x-ratelimit-remaining-tokens")
+            .unwrap(),
+        "7"
+    );
+}
+
+// exception_type() checks its timeout phrases before any provider branch, so this text answers 408, not the provider's 400.
+#[tokio::test]
+async fn provider_error_uses_the_shared_timeout_preamble() {
+    let serving = serve(
+        answer("400 Bad Request", &[], "Request Timeout Error"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.status, 408);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"invalid_request_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"408""#), "{text}");
+}
+
+// httpx reads the declared charset, so a Latin-1 error body classifies on its real text instead of an empty string.
+#[tokio::test]
+async fn provider_error_decodes_the_declared_charset() {
+    let body = b"ThrottlingException quota d\xe9pass\xe9";
+    let serving = serve(
+        bytes_answer(
+            "400 Bad Request",
+            &[("content-type", "text/plain; charset=iso-8859-1")],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.status, 429);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"throttling_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"429""#), "{text}");
+}
+
 #[tokio::test]
 async fn fake_stream() {
     let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
