@@ -99,6 +99,105 @@ pub async fn native(
     }
 }
 
+// a resolved deployment with the runtime and clock its action travels through
+struct Call<'call> {
+    dispatch: &'call Dispatch,
+    id: &'call str,
+    target: &'call ChatDeployment,
+    client: &'call ProxiedClient,
+    config: &'call Config,
+    limits: WireDecodeLimits,
+    now: i64,
+    xai: bool,
+}
+
+impl Call<'_> {
+    async fn run(&self, action: Action<'_>) -> Result<UpstreamResponse, NativeError> {
+        match action {
+            Action::List(purpose) => {
+                read_resource(
+                    self.dispatch,
+                    self.id,
+                    Read::List(purpose),
+                    self.config,
+                    self.client,
+                )
+                .await
+            }
+            Action::Read(file) => {
+                read_resource(
+                    self.dispatch,
+                    self.id,
+                    Read::File(file),
+                    self.config,
+                    self.client,
+                )
+                .await
+            }
+            Action::Delete(file) => self.delete(file).await,
+            Action::Upload(data) => self.send_upload(data).await,
+            Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
+                Err(NativeError::Unsupported)
+            }
+            Action::Retrieve(job) => {
+                read_resource(
+                    self.dispatch,
+                    self.id,
+                    Read::Batch(job),
+                    self.config,
+                    self.client,
+                )
+                .await
+            }
+            Action::Create(data) => self.create(data).await,
+        }
+    }
+
+    async fn delete(&self, file: &str) -> Result<UpstreamResponse, NativeError> {
+        let read = Read::File(FilesTarget::File(file));
+        let address = resource(self.target, read, self.config)?.ok_or(NativeError::Unsupported)?;
+        send(
+            self.target,
+            self.client,
+            address,
+            Method::DELETE,
+            RequestBody::Empty,
+        )
+        .await
+    }
+
+    async fn send_upload(&self, data: &FileUploadRequest) -> Result<UpstreamResponse, NativeError> {
+        let (address, parts) =
+            upload(self.target, data, self.config, self.now)?.ok_or(NativeError::Unsupported)?;
+        let body = RequestBody::Multipart {
+            boundary: Uuid::new_v4().simple().to_string(),
+            parts,
+        };
+        send(self.target, self.client, address, Method::POST, body).await
+    }
+
+    async fn create(&self, data: &CreateBatchRequest) -> Result<UpstreamResponse, NativeError> {
+        let model = self
+            .target
+            .litellm_model
+            .strip_prefix("mistral/")
+            .ok_or(NativeError::Unsupported)?;
+        let (address, body) = batch(self.target, model, data, self.config)?;
+        send(self.target, self.client, address, Method::POST, body).await
+    }
+
+    fn finish(&self, reply: UpstreamResponse, kind: ReplyKind) -> Result<Response, NativeError> {
+        let status = reply.status;
+        let headers = reply.headers.clone();
+        let body = decode(reply, kind, self.xai, self.now, &self.limits)?;
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
 pub(super) async fn native_direct(
     dispatch: &Dispatch,
     id: &str,
@@ -113,70 +212,37 @@ pub(super) async fn native_direct(
             Action::Upload(_) | Action::Delete(_) | Action::List(_) | Action::Read(_)
         )
     {
-        let (service, context) = xai_batches(
-            dispatch,
-            id,
-            runtime.config,
-            runtime.client.clone(),
-            runtime.limits,
-        )?;
-        return jobs::execute(&service, context, action).await;
+        return xai_job(dispatch, id, action, runtime).await;
     }
-    let now = Utc::now().timestamp();
-    let kind = reply_kind(action);
-    let config = runtime.config;
-    let reply = match action {
-        Action::List(purpose) => {
-            read_resource(dispatch, id, Read::List(purpose), config, runtime.client).await?
-        }
-        Action::Read(file) => {
-            read_resource(dispatch, id, Read::File(file), config, runtime.client).await?
-        }
-        Action::Delete(file) => {
-            let address = resource(target, Read::File(FilesTarget::File(file)), config)?
-                .ok_or(NativeError::Unsupported)?;
-            let body = RequestBody::Empty;
-            send(target, runtime.client, address, Method::DELETE, body).await?
-        }
-        Action::Upload(data) => send_upload(target, data, config, now, runtime).await?,
-        Action::Cancel(_) | Action::Batches(..) | Action::Results(_) => {
-            return Err(NativeError::Unsupported);
-        }
-        Action::Retrieve(job) => {
-            read_resource(dispatch, id, Read::Batch(job), config, runtime.client).await?
-        }
-        Action::Create(data) => {
-            let model = target
-                .litellm_model
-                .strip_prefix("mistral/")
-                .ok_or(NativeError::Unsupported)?;
-            let (address, body) = batch(target, model, data, config)?;
-            send(target, runtime.client, address, Method::POST, body).await?
-        }
+    let call = Call {
+        dispatch,
+        id,
+        target,
+        client: runtime.client,
+        config: runtime.config,
+        limits: runtime.limits,
+        xai,
+        now: Utc::now().timestamp(),
     };
-    let status = reply.status;
-    let headers = reply.headers.clone();
-    let body = decode(reply, kind, xai, now, &runtime.limits)?;
-    Ok(Response {
-        status,
-        headers,
-        body,
-    })
+    let kind = reply_kind(action);
+    let reply = call.run(action).await?;
+    call.finish(reply, kind)
 }
 
-async fn send_upload(
-    target: &ChatDeployment,
-    data: &FileUploadRequest,
-    config: &Config,
-    now: i64,
+async fn xai_job(
+    dispatch: &Dispatch,
+    id: &str,
+    action: Action<'_>,
     runtime: &Runtime<'_>,
-) -> Result<UpstreamResponse, NativeError> {
-    let (address, parts) = upload(target, data, config, now)?.ok_or(NativeError::Unsupported)?;
-    let body = RequestBody::Multipart {
-        boundary: Uuid::new_v4().simple().to_string(),
-        parts,
-    };
-    send(target, runtime.client, address, Method::POST, body).await
+) -> Result<Response, NativeError> {
+    let (service, context) = xai_batches(
+        dispatch,
+        id,
+        runtime.config,
+        runtime.client.clone(),
+        runtime.limits,
+    )?;
+    jobs::execute(&service, context, action).await
 }
 
 fn batch(

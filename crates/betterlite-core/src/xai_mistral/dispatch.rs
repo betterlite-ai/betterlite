@@ -93,119 +93,91 @@ struct RuntimeInputs<'call> {
     limits: Option<&'call WireDecodeLimits>,
 }
 
-// every file and batch action reaches the native transport through the same runtime the route built
-async fn files(
+// one dispatched call: where it goes, which model, and the runtime its action travels through
+struct Entry<'call> {
+    dispatch: &'call Dispatch,
+    model_id: &'call str,
+    inputs: RuntimeInputs<'call>,
+}
+
+impl Entry<'_> {
+    // every file and batch action reaches the native transport through the same runtime the route built
+    async fn run(&self, action: native::Action<'_>) -> std::result::Result<Result, NativeError> {
+        let runtime = native::Runtime {
+            client: self.inputs.client.ok_or_else(missing_native_context)?,
+            config: self.inputs.config.ok_or_else(missing_native_context)?,
+            limits: *self.inputs.limits.ok_or_else(missing_native_context)?,
+        };
+        let response =
+            native::native_direct(self.dispatch, self.model_id, action, &runtime).await?;
+        Ok(Result::Files(response))
+    }
+}
+
+// the native action a file or batch request carries; OCR and realtime answer through their own arm
+fn to_native(action: &Action) -> Option<native::Action<'_>> {
+    match action {
+        Action::Upload(data) => Some(native::Action::Upload(data)),
+        Action::Delete(id) => Some(native::Action::Delete(id.as_str())),
+        Action::List(purpose) => Some(native::Action::List(purpose.as_deref())),
+        Action::ReadFile(id) => Some(native::Action::Read(FilesTarget::File(id.as_str()))),
+        Action::ReadContent(id) => Some(native::Action::Read(FilesTarget::Content(id.as_str()))),
+        Action::ReadCollection => Some(native::Action::Read(FilesTarget::Collection)),
+        Action::CreateBatch(data) => Some(native::Action::Create(data)),
+        Action::RetrieveBatch(id) => Some(native::Action::Retrieve(id.as_str())),
+        Action::CancelBatch(id) => Some(native::Action::Cancel(id.as_str())),
+        Action::ListBatches { after, limit } => {
+            Some(native::Action::Batches(after.as_deref(), *limit))
+        }
+        Action::BatchResults(id) => Some(native::Action::Results(id.as_str())),
+        Action::Ocr(_) | Action::RealtimeSession(_) | Action::RealtimeEvent { .. } => None,
+    }
+}
+
+fn register(
     dispatch: &Dispatch,
     model_id: &str,
-    action: native::Action<'_>,
-    inputs: RuntimeInputs<'_>,
-) -> std::result::Result<Result, NativeError> {
-    let runtime = native::Runtime {
-        client: inputs.client.ok_or_else(missing_native_context)?,
-        config: inputs.config.ok_or_else(missing_native_context)?,
-        limits: *inputs.limits.ok_or_else(missing_native_context)?,
+    kind: CallType,
+) -> std::result::Result<CallType, NativeError> {
+    let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, model_id, kind)?;
+    let selected = match registered {
+        RegisteredOcr::Ocr => CallType::Ocr,
+        RegisteredOcr::Aocr => CallType::Aocr,
     };
-    let response = native::native_direct(dispatch, model_id, action, &runtime).await?;
-    Ok(Result::Files(response))
+    Ok(selected)
 }
 
 pub async fn execute(
     dispatch: &Dispatch,
     request: Request,
 ) -> std::result::Result<Result, NativeError> {
-    let Request {
-        model_id,
-        config,
-        client,
-        limits,
-        action,
-    } = request;
     let inputs = RuntimeInputs {
-        config: config.as_ref(),
-        client: client.as_ref(),
-        limits: limits.as_ref(),
+        config: request.config.as_ref(),
+        client: request.client.as_ref(),
+        limits: request.limits.as_ref(),
     };
-    let output = match action {
-        Action::Upload(data) => {
-            files(dispatch, &model_id, native::Action::Upload(&data), inputs).await?
-        }
-        Action::Delete(id) => {
-            files(dispatch, &model_id, native::Action::Delete(&id), inputs).await?
-        }
-        Action::RetrieveBatch(id) => {
-            files(dispatch, &model_id, native::Action::Retrieve(&id), inputs).await?
-        }
-        Action::List(purpose) => {
-            files(
-                dispatch,
-                &model_id,
-                native::Action::List(purpose.as_deref()),
-                inputs,
-            )
-            .await?
-        }
-        Action::ReadFile(id) => {
-            files(
-                dispatch,
-                &model_id,
-                native::Action::Read(FilesTarget::File(&id)),
-                inputs,
-            )
-            .await?
-        }
-        Action::ReadContent(id) => {
-            files(
-                dispatch,
-                &model_id,
-                native::Action::Read(FilesTarget::Content(&id)),
-                inputs,
-            )
-            .await?
-        }
-        Action::ReadCollection => {
-            files(
-                dispatch,
-                &model_id,
-                native::Action::Read(FilesTarget::Collection),
-                inputs,
-            )
-            .await?
-        }
-        Action::CreateBatch(data) => {
-            files(dispatch, &model_id, native::Action::Create(&data), inputs).await?
-        }
-        Action::CancelBatch(id) => {
-            files(dispatch, &model_id, native::Action::Cancel(&id), inputs).await?
-        }
-        Action::ListBatches { after, limit } => {
-            files(
-                dispatch,
-                &model_id,
-                native::Action::Batches(after.as_deref(), limit),
-                inputs,
-            )
-            .await?
-        }
-        Action::BatchResults(id) => {
-            files(dispatch, &model_id, native::Action::Results(&id), inputs).await?
-        }
-        Action::Ocr(kind) => {
-            let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, &model_id, kind)?;
-            let selected = match registered {
-                RegisteredOcr::Ocr => CallType::Ocr,
-                RegisteredOcr::Aocr => CallType::Aocr,
-            };
-            Result::Ocr(selected)
-        }
+    let entry = Entry {
+        dispatch,
+        model_id: &request.model_id,
+        inputs,
+    };
+    let output = match request.action {
+        Action::Ocr(kind) => Result::Ocr(register(entry.dispatch, entry.model_id, kind)?),
         Action::RealtimeSession(session) => {
-            Result::RealtimeSession(native::hooks::xai_session(dispatch, &model_id, session).await?)
+            let session =
+                native::hooks::xai_session(entry.dispatch, entry.model_id, session).await?;
+            Result::RealtimeSession(session)
         }
         Action::RealtimeEvent {
             mut normalizer,
             event,
         } => {
-            let event = xai_event(dispatch, &model_id, &mut normalizer, event).await?;
+            let event = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
             Result::RealtimeEvent { normalizer, event }
+        }
+        file => {
+            let native_action = to_native(&file).ok_or(NativeError::Unsupported)?;
+            entry.run(native_action).await?
         }
     };
     Ok(output)
