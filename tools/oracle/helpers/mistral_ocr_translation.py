@@ -57,7 +57,8 @@ async def recording_apply(
     model = inputs.get("model")
     if model is not None:
         observed["model"] = model
-    request_data["seen"] = JSON.validate_python([input_type, observed])
+    seen: list[JsonValue] = [input_type, observed]
+    request_data["seen"] = JSON.validate_python(seen)
     return {"texts": self.replacements}
 
 
