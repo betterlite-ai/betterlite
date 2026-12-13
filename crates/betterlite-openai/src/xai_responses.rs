@@ -256,13 +256,14 @@ pub fn restate_event_usage(event: &mut DecodedStreamResponse) {
 }
 
 // XAIResponsesAPIConfig.transform_streaming_response restates only completed, incomplete and failed events, tested from betterlite-core's xai_mistral because cargo-mutants runs only this package's tests
+#[must_use]
 #[cfg_attr(test, mutants::skip)]
 pub fn restates_terminal_event(kind: Option<&Json>) -> bool {
-    let Some(Json::Text(kind)) = kind else {
+    let Some(Json::Text(event_type)) = kind else {
         return false;
     };
     matches!(
-        kind.as_str(),
+        event_type.as_str(),
         "response.completed" | "response.incomplete" | "response.failed"
     )
 }
