@@ -3,6 +3,7 @@ use rstest::rstest;
 mod edges;
 mod fim_prompts;
 mod fim_transport;
+mod stream_usage;
 use super::fim::fim_target;
 use super::native::hooks::{xai_connection, xai_session};
 use super::native::native;
