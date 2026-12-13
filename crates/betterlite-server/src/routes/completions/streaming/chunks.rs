@@ -25,7 +25,7 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::frames::projection::{bedrock_frame, relayed};
+use betterlite_provider::bedrock_dispatch::frames::projection::{bedrock_frame, projected};
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
@@ -266,7 +266,9 @@ pub(crate) fn client_frame(
 ) -> Result<Option<Json>, io::Error> {
     match origin {
         Origin::Bedrock => bedrock_frame(event, model, include_usage),
-        Origin::Provider(_) => relayed(event, model, include_usage),
+        Origin::Provider(_) => {
+            projected(event, model, include_usage).map(|frame| frame.map(Json::Object))
+        }
     }
     .map_err(io::Error::other)
 }

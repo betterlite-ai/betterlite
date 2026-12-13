@@ -159,7 +159,8 @@ pub(super) fn usage(
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
-fn projected(
+#[must_use]
+pub fn projected(
     event: &[u8],
     model: &str,
     include_usage: bool,
@@ -179,12 +180,6 @@ fn projected(
         return Ok(None);
     };
     Ok(Some(serde_json::from_slice(&serde_json::to_vec(&chunk)?)?))
-}
-
-// One relayed event as the chunk the client parses.
-#[must_use]
-pub fn relayed(event: &[u8], model: &str, include_usage: bool) -> Result<Option<Json>, ChunkError> {
-    Ok(projected(event, model, include_usage)?.map(Json::Object))
 }
 
 // Bedrock's usage carries details the typed reader rejects, so it is kept aside and grafted back after the parse.
