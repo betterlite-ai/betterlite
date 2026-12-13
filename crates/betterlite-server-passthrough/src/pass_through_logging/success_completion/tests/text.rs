@@ -31,10 +31,18 @@ fn text_text_body_is_used_verbatim() {
     );
 }
 
-// betterlite-server reads the success handler's request headers through these re-exported helpers.
+// betterlite-server reads the success handler's request headers through these helpers.
 #[test]
-fn text_re_exported_helpers_keep_the_httpx_text() {
+fn text_shared_helpers_keep_the_httpx_text() {
     let ascii = headers_with(HeaderName::from_static("x-request-id"), b"req-123");
     assert_eq!(header_encoding(&ascii), HeaderEncoding::Ascii);
+    let utf8 = headers_with(HeaderName::from_static("x-request-id"), b"req-\xc3\xa9");
+    assert_eq!(header_encoding(&utf8), HeaderEncoding::Utf8);
+    let latin1 = headers_with(HeaderName::from_static("x-request-id"), &[0xE9]);
+    assert_eq!(header_encoding(&latin1), HeaderEncoding::Latin1);
+    assert_eq!(
+        decode_value(b"h\xc3\xa9llo", HeaderEncoding::Utf8),
+        "h\u{e9}llo"
+    );
     assert_eq!(decode_value(&[0xE9], HeaderEncoding::Latin1), "\u{e9}");
 }

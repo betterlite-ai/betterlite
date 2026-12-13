@@ -1,12 +1,10 @@
+use std::str;
+
 use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_logging::passthrough_logging_state::response::UpstreamBodyText;
 use bytes::Bytes;
 use http::{HeaderMap, Method};
 use url::Url;
-
-pub use betterlite_http::proxy::limits::body_text::{
-    HeaderEncoding, decode_value, header_encoding,
-};
 
 // LiteLLM's httpx.Response as the success handler sees it, with the upstream request it answered.
 pub struct UpstreamExchange {
@@ -31,5 +29,40 @@ pub fn decode_response_text(headers: &HeaderMap, body: &ExchangeBody) -> Upstrea
         ExchangeBody::NotRead => UpstreamBodyText::NotRead,
         ExchangeBody::Text(text) => UpstreamBodyText::Read(text.clone()),
         ExchangeBody::Bytes(bytes) => UpstreamBodyText::Read(body_text(headers, bytes)),
+    }
+}
+
+// httpx decodes every header with one encoding for the whole map: ascii, then utf-8, then iso-8859-1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderEncoding {
+    Ascii,
+    Utf8,
+    Latin1,
+}
+
+#[must_use]
+pub fn header_encoding(headers: &HeaderMap) -> HeaderEncoding {
+    let mut ascii = true;
+    let mut utf8 = true;
+    for (_name, value) in headers {
+        let bytes = value.as_bytes();
+        ascii &= bytes.is_ascii();
+        utf8 &= str::from_utf8(bytes).is_ok();
+    }
+    if ascii {
+        HeaderEncoding::Ascii
+    } else if utf8 {
+        HeaderEncoding::Utf8
+    } else {
+        HeaderEncoding::Latin1
+    }
+}
+
+#[must_use]
+pub fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
+    match (encoding, str::from_utf8(value)) {
+        (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Ok(text)) => text.to_owned(),
+        // ISO-8859-1 maps every byte to the code point with the same value
+        _ => value.iter().map(|byte| char::from(*byte)).collect(),
     }
 }
