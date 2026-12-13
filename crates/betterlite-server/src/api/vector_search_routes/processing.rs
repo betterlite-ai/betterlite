@@ -237,7 +237,7 @@ fn error_headers(state: &Routes, key: &UserAPIKeyAuth, id: &str) -> BTreeMap<Str
 }
 
 #[rustfmt::skip]
-fn wire_text(value: &WireField) -> Option<String> {
+pub(super) fn wire_text(value: &WireField) -> Option<String> {
     match value {
         WireField::Text(text) if text != "None" => Some(text.clone()),
         WireField::Text(_) | WireField::Missing(_) | WireField::Null => None,

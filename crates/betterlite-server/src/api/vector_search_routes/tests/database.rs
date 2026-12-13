@@ -128,6 +128,27 @@ async fn assert_index_flow(app: &Router, admin: AuthContext) {
 }
 
 #[tokio::test]
+async fn missing_index_table_is_not_a_transport_outage() {
+    let fixture = fixture_with(ADD_MANAGED_VECTOR_STORES).await;
+    let app = gateway(
+        &format!("  database_url: '{}'", fixture.options.url.expose_secret()),
+        BTreeMap::new(),
+    );
+    let (_, body) = send(
+        &app,
+        index_request(Method::GET, master_caller()),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(
+        body.pointer("/error/type"),
+        Some(&JsonValue::from("internal_server_error"))
+    );
+    drop(app);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn index_outage_uses_the_shared_database_503() {
     // Nothing listens on port 1, so the pool's connection is refused at the transport level.
     let app = gateway(

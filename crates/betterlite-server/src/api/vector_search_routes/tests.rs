@@ -23,6 +23,7 @@ use crate::routes::tests::empty_config;
 use axum::{middleware, routing::post as post_route};
 use betterlite_auth::ui_session_identity::UiSessionTeams as _;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
+use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -32,6 +33,7 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::processing::wire_text;
 use super::registry::{Stores, registration};
 use super::{routes, target_models};
 use crate::api::vector_file_routes::tests::support::context;
@@ -158,6 +160,15 @@ fn assert_error(body: &JsonValue, kind: &str, code: &str, param: &JsonValue) {
     assert_eq!(error.get("type"), Some(&JsonValue::from(kind)));
     assert_eq!(error.get("param"), Some(param));
     assert_eq!(error.get("code"), Some(&JsonValue::from(code)));
+}
+
+#[test]
+fn provider_error_fields_omit_none_markers() {
+    assert_eq!(wire_text(&WireField::Text("None".to_owned())), None);
+    assert_eq!(wire_text(&WireField::MISSING), None);
+    assert_eq!(wire_text(&WireField::Null), None);
+    let code = WireField::Text("429".to_owned());
+    assert_eq!(wire_text(&code).as_deref(), Some("429"));
 }
 
 #[tokio::test]
