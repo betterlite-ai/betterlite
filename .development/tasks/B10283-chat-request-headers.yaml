@@ -1,0 +1,278 @@
+id: B10283
+title: Chat calls send the request's headers and extra_headers upstream for every provider
+description: >-
+  ChatRequest::parse and parse_with_api_key (crates/betterlite-openai/src/request.rs) answer RequestError::Unsupported
+  for `extra_headers` because LITELLM_REQUEST_KEYS lists it, so a chat request that sends it gets a 400 for every
+  provider. A body `headers` key gets past the parser but lands in the provider's JSON body. LiteLLM's completion()
+  takes `headers` or else `extra_headers`, updates that map with `extra_headers` (main.py L5342-L5349) and hands the
+  result to every provider branch as upstream headers; neither key is ever a body field. B036's out_of_scope named this
+  gap, and B036 reverted its own one-line parser change for scope (0eda71bfc42).
+
+
+  The parser. B309 (44990f088b1) put extra_headers in the list with the comment "betterlite does not act on them yet",
+  to keep LiteLLM's own kwargs out of the forwarded body; B303 (ac67bb1c94e) reworded it for B052's request destination
+  400, a rule about api_base and base_url. Neither needs extra_headers refused: body.rs's chat_fields already drops it as
+  a reserved name (betterlite-models params/classification.rs L59), and every adapter that sends it takes it out of its
+  body first. So drop `extra_headers` from LITELLM_REQUEST_KEYS and keep every other key's 400. Keep the key in
+  `passthrough`: B1137's api/request_intake/replay.rs already copies the intake's value (the client's map plus a
+  forwarded traceparent) there through PROVIDER_FACING_KEYS, and the adapters that send it read it from there
+  (azure_dispatch.rs, foundry_dispatch chat/prepare.rs, anthropic_dispatch gateway/parameters.rs, compatible_providers
+  chat.rs, compatible_providers_m_z chat.rs, provider/subscription/chat.rs, B036's xai_mistral target.rs). A typed
+  field with skip_serializing would hide it from all of them.
+
+
+  The readers. Add two methods to ChatRequest in request.rs, both returning `Result<Option<Headers>, serde_json::Error>`
+  (Headers is openai_base_config's BTreeMap<String, String>): `extra_headers` reads that key (absent or null is None),
+  and `supplied_headers` builds main.py's merged map, the body's `headers` object with `extra_headers` over it (None
+  when neither key holds an object). parse and parse_with_api_key call supplied_headers, so a value that is not an
+  object of strings answers RequestError::Body at the boundary. Delete take_extra_headers (provider/subscription.rs
+  L157-L169): subscription/chat.rs reads `extra_headers`, since the copilot branch merges only that key (main.py
+  L2634-L2646). B036's `supplied_headers` in xai_mistral/target.rs (L105-L118 on B036's branch) keeps its name and its
+  callers in target.rs and failure.rs, and its body becomes a call to the ChatRequest method, so the merge exists once.
+  Every provider caller maps the serde_json::Error to `OperationError::Parameters { source: ParameterError::Encode {
+  source } }`, the mapping `convert` gives today, so a bad value still answers the route's 400; the Vertex sites use
+  VertexChatFailure's From.
+
+
+  No single place builds a chat call's upstream headers for every provider: each Adapter::prepare builds its own
+  HeaderMap in the order its LiteLLM config's validate_environment uses, Bedrock signs its headers inside prepare, and
+  prepared::deployment::Deployment holds only configured values. A header added after prepare (in provider_chat or
+  Provider::execute) would break SigV4 and get the order wrong. So the readers are the shared part, and each adapter
+  that ignores the keys today takes supplied_headers where it already models LiteLLM's `headers` argument. Move the
+  loop that writes a Headers map into a HeaderMap (hosted_platform_dispatch/gateway/chat_headers.rs `headers`,
+  L37-L50; it marks Authorization sensitive through authorization_value and answers a bad name with
+  OperationError::Encode) into crates/betterlite-provider/src/prepared/body.rs as `pub(crate) fn insert_headers(headers:
+  &mut HeaderMap, extra: Option<&Headers>) -> Result<(), OperationError>`. chat_headers.rs calls it, and so does
+  openai_dispatch/headers.rs in place of its own private insert_headers (L104-L120). Delete that copy, and
+  OpenAiProviderError::HeaderName (openai_dispatch/error.rs L32-L36) once nothing builds it, with its arm in
+  provider/subscription/headers.rs (L275); B024's dispatch then marks Authorization sensitive too.
+
+
+  The seven sites. (1) openai_dispatch.rs `chat_request`, the Adapter path every openai/ deployment takes: LiteLLM puts
+  extra_headers in optional_params (main.py L2649-L2651), OpenAIChatCompletion hands the merged `headers` to the SDK as
+  extra_headers (llms/openai/openai.py L695-L696), and the SDK merges them over its own. Insert them after
+  `chat_headers` wrote Authorization, Accept and openai-organization, so a caller's Authorization replaces the
+  deployment's bearer as in LiteLLM. compose.rs's chat_plan already merges them for B024's dispatch, and only the
+  oracle fixtures reach that; leave it. (2) legacy_dispatch/proxy.rs `proxy_headers`: litellm_proxy is in
+  openai_compatible_providers (constants.py L996) and takes the same SDK path, so the same order. (3)
+  legacy_dispatch/custom.rs `chat_call`: _complete_custom posts with `headers=headers` (main.py L4945-L4948), and httpx
+  adds Content-Type only when those headers leave it out, so insert the supplied headers first and Content-Type only
+  when absent. (4) vertex_dispatch/gemini.rs `dispatch` (L58) and vertex_dispatch/partner.rs `dispatch` (L46) pass an
+  empty map where LiteLLM passes `extra_headers=headers` (main.py L3745-L3747 and L3830-L3832); pass the request's
+  map. (5) hosted_platform_dispatch/gateway/chat_call.rs `completion_call` sets `headers: None` (L59): give its Input a
+  headers field that gateway/chat.rs fills from the request, so B10230's arms and chat_headers.rs's wire_headers merge
+  it the way they already port. (6) self_hosted_dispatch/gateway/chat.rs: `resolved` sets `headers: None` (L147) and
+  `resolve`'s fallback (L173) drops it; carry the request's map into the context, keep it in the fallback, and have
+  `wire` hand resolved.headers to chat_choices::endpoint::validate_environment (L246-L247) and to Lemonade's
+  compatible_wire::validate_environment (its `explicit` argument) in place of the empty map. Oobabooga keeps none:
+  _complete_oobabooga passes no headers (main.py L3301-L3334). (7) regional_host_dispatch/gateway/prepare.rs
+  `dispatched` sets `headers: None` (L114) for every regional chat arm; carry the map from gateway/prepare/chat_call.rs
+  `gateway_chat` and nlp_cloud_gateway.rs, and in `minimax_call` start the HeaderMap from call.headers, add
+  Content-Type when absent and set Authorization over them, the order of OpenAIGPTConfig.validate_environment
+  (gpt_transformation.py L745-L762).
+
+
+  The body `headers` key. LiteLLM owns the `headers` kwarg (types/litellm_params.py L71), so filter_out_litellm_params
+  keeps it out of every provider's optional params (utils.py L4196-L4199), and get_non_default_completion_params
+  drops it before the parameter check (utils.py L10239-L10240). betterlite forwards it into bodies: body.rs
+  `chat_parameters` keeps it, so listed_parameters hands it to the provider fields the hosted, regional and self-hosted
+  bodies take; `chat_fields` partitions it into `forwarded` and provider_extra_body flattens it into the OpenAI body; and
+  vertex_dispatch/convert.rs `options` keeps it as a provider option for the Gemini and partner calls. The litellm_proxy
+  and custom bodies keep only names they know, so they don't leak it. Add "headers" to body.rs's OWNED_PARAMETER_NAMES
+  (its comment already cites get_non_default_completion_params), have chat_fields drop the owned names from `forwarded`,
+  and add "headers" to convert.rs's REMOVED_KEYS. Leave RESERVED_PARAMETER_NAMES alone: map_listed_parameters answers
+  a reserved name inside extra_body with a 400 (betterlite-models params/mapping.rs L78), and betterlite-python's
+  completion facts read that list. Leave body.rs's REMOVED_KEYS alone too: azure_dispatch.rs reads `headers` from
+  chat_request_fields through OPTION_KEYS (L30) and merges it itself. With supplied_headers at the seven sites and in
+  the four readers below, the map then goes out as headers.
+
+
+  The four readers. main.py merges `headers` and `extra_headers` before any provider branch, so these adapters swap
+  only their reader for the request's supplied_headers and keep their own header order. (a) compatible_providers/chat.rs
+  takes `extra_headers` out of chat_request_fields (L85-L89) and hands it to wire::headers; read supplied_headers
+  there. (b) compatible_providers_m_z/chat.rs falls back to passthrough `extra_headers` (L88-L96) when its caller
+  passes no `supplied` map; fall back to supplied_headers. (c) embedding_rerank_providers/chat.rs passes common.headers
+  to the settings' resolve_headers (L52-L54), and the Adapter builds Common with `headers: None` and an empty
+  extra_headers (embedding_rerank_providers.rs L185-L193), so Cohere chat sends neither key today; pass the request's
+  supplied_headers as resolve_headers' first argument, the `headers or litellm.headers` step of _complete_cohere_chat
+  (main.py L3082-L3087), and map the error to FamilyError::Encode. (d) anthropic_dispatch/gateway/parameters.rs
+  `take_headers` (L139-L147) reads `extra_headers` from the fields; keep removing that key from the fields so it stays
+  out of the body, and build the map from supplied_headers, carried in a new Sources field that gateway/call.rs (L157)
+  fills from the chat request, so `map` keeps three arguments.
+
+
+  Tests. openai request::tests `extra_headers_stay_in_the_passthrough` (an object of strings parses and stays in
+  passthrough, null parses, a number value answers RequestError::Body, api_base still answers Unsupported, and
+  supplied_headers puts a `headers` map under extra_headers with extra_headers winning a shared name); provider
+  openai_dispatch::tests `chat_request_sends_the_extra_headers` (an x- header goes out, and an Authorization extra
+  header replaces the deployment's bearer) and `body_headers_key_goes_upstream_as_headers` (a request `headers` map
+  reaches the prepared HeaderMap and not the body); legacy_dispatch::tests `proxy_and_custom_send_the_extra_headers`;
+  vertex_dispatch::tests `gemini_and_partner_send_the_extra_headers`, read from the recording client
+  tests/execution.rs uses, with no `headers` option left in the Gemini body; hosted_platform_dispatch::gateway::tests
+  `groq_chat_keeps_the_key_over_extra_headers` (the x- header goes out and Authorization stays the deployment key,
+  since the arm sets it over the caller's map); self_hosted_dispatch::gateway::tests
+  `hosted_vllm_chat_sends_the_extra_headers`; regional_host_dispatch::gateway::tests
+  `minimax_chat_keeps_the_key_over_extra_headers`; and prepared::tests `owned_headers_key_stays_out_of_the_fields`
+  (listed_parameters leaves `headers` out of the provider fields, and chat_fields leaves it out of the body while azure
+  still reads it from chat_request_fields). For the four readers, each sends a body `headers` map with an extra_headers
+  map over it and checks the merged pair upstream: compatible_providers::tests
+  `compatible_chat_sends_the_supplied_headers`, compatible_providers_m_z::tests `m_z_chat_sends_the_supplied_headers`,
+  embedding_rerank_providers::tests `cohere_chat_sends_the_supplied_headers` and anthropic_dispatch::tests
+  `anthropic_gateway_sends_the_supplied_headers`. Add the fuzz seed
+  crates/betterlite-openai/fuzz/corpus/chat_request/extra-headers-object.json; chat::tests'
+  replays_the_chat_request_corpus replays the folder. HTTP cases in tools/oracle/cases/chat/, in the style of
+  chat/openai-extra-param.yaml: openai-extra-headers.yaml sends `extra_headers: {x-oracle-trace: trace-1}` to an
+  openai/ deployment with api_key and compares `upstream_headers: [authorization, content-type, x-oracle-trace]`;
+  openai-body-headers.yaml sends `headers: {x-oracle-trace: trace-2}` and compares the same headers, and the upstream
+  body comparison the oracle runs by default shows no `headers` field.
+scope:
+  paths:
+    - crates/betterlite-openai/src/request.rs
+    - crates/betterlite-openai/src/request/tests.rs
+    - crates/betterlite-openai/fuzz/corpus/chat_request/extra-headers-*
+    - crates/betterlite-provider/src/prepared/body.rs
+    - crates/betterlite-provider/src/prepared/tests.rs
+    - crates/betterlite-provider/src/prepared/tests/**
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/openai_dispatch/headers.rs
+    - crates/betterlite-provider/src/openai_dispatch/error.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/**
+    - crates/betterlite-provider/src/legacy_dispatch/proxy.rs
+    - crates/betterlite-provider/src/legacy_dispatch/custom.rs
+    - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+    - crates/betterlite-provider/src/vertex_dispatch/gemini.rs
+    - crates/betterlite-provider/src/vertex_dispatch/partner.rs
+    - crates/betterlite-provider/src/vertex_dispatch/convert.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests/**
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_call.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_headers.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_headers/**
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/tests/**
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests/**
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare/chat_call.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/**
+    - crates/betterlite-provider/src/provider/subscription.rs
+    - crates/betterlite-provider/src/provider/subscription/chat.rs
+    - crates/betterlite-provider/src/provider/subscription/headers.rs
+    - crates/betterlite-provider/src/compatible_providers/chat.rs
+    - crates/betterlite-provider/src/compatible_providers/tests.rs
+    - crates/betterlite-provider/src/compatible_providers/tests/**
+    - crates/betterlite-provider/src/compatible_providers_m_z/chat.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests/**
+    - crates/betterlite-provider/src/embedding_rerank_providers/chat.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests/**
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/parameters.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/call.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/**
+    - crates/betterlite-provider/src/provider/subscription/tests.rs
+    - crates/betterlite-provider/src/xai_mistral/target.rs
+    - tools/oracle/cases/chat/openai-extra-headers.yaml
+    - tools/oracle/cases/chat/openai-body-headers.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349
+    why: completion() takes headers or else extra_headers and updates the map with extra_headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/litellm_params.py#L71
+    why: headers is a LiteLLM-owned kwarg.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4196-L4199
+    why: LiteLLM-owned kwargs never reach a provider's optional params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10239-L10240
+    why: get_non_default_completion_params drops the owned kwargs before the parameter check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2634-L2646
+    why: The github_copilot branch merges only extra_headers over its own headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2649-L2651
+    why: The OpenAI branch, litellm_proxy included, hands extra_headers to the SDK through optional_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L695-L696
+    why: The merged headers reach the SDK as extra_headers, and those win over its own.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L996
+    why: litellm_proxy is an OpenAI-compatible provider, so it takes the OpenAI branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4945-L4948
+    why: The custom provider posts with the merged headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3745-L3747
+    why: The Gemini branch passes the merged headers as extra_headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3830-L3832
+    why: The Vertex branch passes the merged headers as extra_headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L745-L762
+    why: The base handler order, caller headers first, Content-Type when absent, Authorization over them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/aiohttp_openai/chat/transformation.py#L48-L58
+    why: aiohttp_openai sends only its Authorization header.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3301-L3334
+    why: The Oobabooga branch passes no headers.
+dod:
+  - text: A chat request's extra_headers parses and stays in passthrough while every other LiteLLM-owned key keeps its 400, and the ChatRequest readers replace subscription's take_extra_headers and back B036's supplied_headers.
+    proof: [extra-headers-tests, chat-request-corpus, extra-headers-touched]
+  - text: One insert_headers in body.rs replaces the hosted and OpenAI copies, and the OpenAI, litellm_proxy, custom, Vertex, hosted platform, self-hosted and regional adapters send the merged headers in their LiteLLM config's order.
+    proof: [extra-headers-tests, extra-headers-touched, oracle]
+  - text: A request's `headers` key goes upstream as headers at the seven sites and in the compatible, compatible_m_z, Cohere chat and anthropic gateway adapters, and never into an OpenAI, Vertex, hosted, regional or self-hosted body.
+    proof: [headers-leak-tests, extra-headers-touched, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: extra-headers-tests
+      why: the parser still refuses extra_headers, a second reader or header loop is left, or an adapter LiteLLM hands the headers to drops them
+      run: >-
+        test -f crates/betterlite-provider/src/provider/subscription.rs &&
+        test -z "$(grep -n 'fn take_extra_headers' crates/betterlite-provider/src/provider/subscription.rs)" &&
+        test -z "$(grep -n 'fn insert_headers' crates/betterlite-provider/src/openai_dispatch/headers.rs)" &&
+        grep -q '\.supplied_headers()' crates/betterlite-provider/src/xai_mistral/target.rs &&
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/extra_headers_stay_in_the_passthrough/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/chat_request_sends_the_extra_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/proxy_and_custom_send_the_extra_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/gemini_and_partner_send_the_extra_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/groq_chat_keeps_the_key_over_extra_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/hosted_vllm_chat_sends_the_extra_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/minimax_chat_keeps_the_key_over_extra_headers/)'
+    - id: headers-leak-tests
+      why: the request's headers key still reaches a provider body
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/owned_headers_key_stays_out_of_the_fields/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/compatible_chat_sends_the_supplied_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/m_z_chat_sends_the_supplied_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/cohere_chat_sends_the_supplied_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/anthropic_gateway_sends_the_supplied_headers/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/body_headers_key_goes_upstream_as_headers/)'
+    - id: chat-request-corpus
+      why: the parser's new branch has no fuzz seed, or a seed no longer parses the way the replay expects
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-openai/fuzz/corpus/chat_request)" &&
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(replays_the_chat_request_corpus)'
+    - id: extra-headers-touched
+      why: the readers, the moved header loop, the owned name or a changed adapter broke the modules that use them
+      run: >-
+        grep -q 'fn supplied_headers' crates/betterlite-openai/src/request.rs &&
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^(request|chat)::/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^(prepared|openai_dispatch|legacy_dispatch|vertex_dispatch|hosted_platform_dispatch|self_hosted_dispatch|regional_host_dispatch|provider|xai_mistral|azure_dispatch|compatible_providers|compatible_providers_m_z|embedding_rerank_providers|anthropic_dispatch|aiohttp_openai_dispatch)::/) - test(/replays_the_.*_corpus/)'
+oracle_cases:
+  - tools/oracle/cases/chat/openai-extra-headers.yaml
+  - tools/oracle/cases/chat/openai-body-headers.yaml
+deviations: []
+out_of_scope:
+  - "extra_headers on aiohttp_openai: its validate_environment returns only Authorization (aiohttp_openai/chat/transformation.py L48-L58), so LiteLLM sends no caller header there either."
+  - "extra_headers on aleph_alpha and oobabooga: _complete_aleph_alpha (main.py L2998-L3046) and _complete_oobabooga (main.py L3301-L3334) pass no headers."
+  - "extra_headers on Bedrock chat: B028's converse call takes the supplied extra_headers and signs them."
+  - "The adapters that already send both keys (azure, foundry, B036's xai_mistral) keep their own reader and order; beyond the seven sites, only the four readers swap."
+pitfalls:
+  - "legacy_dispatch/proxy.rs is at 296 lines and vertex_dispatch/gemini.rs and anthropic_dispatch/gateway/call.rs at 293, so each site there is one insert_headers or supplied_headers call; anything longer moves out of those files."
+  - "regional `dispatched` already takes five arguments; carry the headers inside a value it already takes (one input struct with messages and options) rather than as a sixth."
+  - "The OpenAI adapter's chat_headers sends Accept text/event-stream on a stream where B024's headers.rs sends application/json; that difference is not this task's, so leave Accept alone."
+  - "Don't touch replay.rs: PROVIDER_FACING_KEYS already copies extra_headers into passthrough, and a route test without an auth caller skips intake, so there the parsed value reaches the adapter as sent."
+  - "A caller's header can carry its own Authorization; where this task writes pairs into a HeaderMap (openai_dispatch.rs, proxy.rs, custom.rs, minimax_call), it goes through insert_headers so that value is marked sensitive and never prints in a Debug of the prepared request."
+  - "azure_dispatch.rs takes `headers` and `extra_headers` out of chat_request_fields' params through OPTION_KEYS, so the body fix stays out of chat_request_fields; the azure tests in extra-headers-touched catch a slip."
+  - "B036's failure.rs posts target.rs's supplied_headers as the logged headers, so keep that function's name and return type and change only its body."
+review_level: security
+budget:
+  max_changed_lines: 580
+  max_new_expects: 0
