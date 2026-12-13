@@ -1,3 +1,4 @@
+pub(super) mod projection;
 mod provider;
 mod reply;
 mod sdk;
@@ -161,7 +162,7 @@ impl Call<'_> {
         };
         let result = Box::pin(args.invoke(&provider, operation, &logging)).await;
         prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
-        reply::respond(self, &prepared, result)
+        reply::respond(self, route_type, &prepared, result)
     }
 }
 

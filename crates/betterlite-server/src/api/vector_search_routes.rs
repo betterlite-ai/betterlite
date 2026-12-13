@@ -36,7 +36,6 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
-use crate::error_handlers::request::ErrorRequest;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
@@ -64,23 +63,6 @@ impl ClientSource for sdk::Pending<'_> {
 }
 
 impl Routes {
-    pub(super) fn error_request<'request>(
-        &'request self,
-        parts: &'request Parts,
-    ) -> ErrorRequest<'request> {
-        let settings = &self.server.config.sections.error_body_call_id;
-        ErrorRequest {
-            method: &parts.method,
-            path: parts.uri.path(),
-            headers: &parts.headers,
-            span: None,
-            span_logger: None,
-            otel_v2: false,
-            notices: self.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: settings.include_call_id_in_error_body,
-        }
-    }
-
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
         let settings = &server.config.sections.moderation_model;
         let defaults = ModelDefaults {

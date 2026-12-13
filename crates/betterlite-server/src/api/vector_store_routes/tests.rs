@@ -15,13 +15,14 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::Operation;
-use super::reply::text;
+use super::projection::{response_cost, wire_text};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_search_routes::{registry::Stores, routes};
@@ -489,12 +490,36 @@ async fn hidden_fields_become_headers() {
 
 #[test]
 fn absent_error_fields_stay_null() {
-    assert_eq!(text(WireField::Text("None".to_owned())), None);
-    assert_eq!(text(WireField::Null), None);
-    assert_eq!(text(WireField::MISSING), None);
+    assert_eq!(wire_text(&WireField::Text("None".to_owned())), None);
+    assert_eq!(wire_text(&WireField::Null), None);
+    assert_eq!(wire_text(&WireField::MISSING), None);
     assert_eq!(
-        text(WireField::Text("field".to_owned())).as_deref(),
+        wire_text(&WireField::Text("field".to_owned())).as_deref(),
         Some("field")
+    );
+}
+
+#[test]
+fn vector_response_cost_preserves_route_defaults() {
+    let data = Object::new();
+    let hidden = serde_json::from_str(r#"{"response_cost":0.25}"#).unwrap();
+    let cost = |route, params| response_cost(route, params, &data);
+    assert_eq!(cost(RouteType::VectorStoreSearch, &data), None);
+    assert_eq!(
+        cost(RouteType::VectorStoreSearch, &hidden),
+        Some(JsonValue::from(0.25_f64))
+    );
+    assert_eq!(
+        cost(RouteType::VectorStoreCreate, &hidden),
+        Some(JsonValue::from("0.0"))
+    );
+    assert_eq!(
+        cost(RouteType::VectorStoreList, &data),
+        Some(JsonValue::from("0.0"))
+    );
+    assert_eq!(
+        cost(RouteType::VectorStoreUpdate, &hidden),
+        Some(JsonValue::from(0.25_f64))
     );
 }
 
