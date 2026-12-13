@@ -27,8 +27,15 @@ pub(super) fn kwargs(
     chat: &ChatOperation,
     model: &str,
     stream: bool,
+    deployment: &Deployment,
 ) -> Result<Vec<u8>, OperationError> {
-    let fields = chat_request_fields(&chat.request)?;
+    let mut fields = chat_request_fields(&chat.request)?;
+    let (policy, _) = super::body::parameter_policy(&fields.params, deployment)?;
+    for name in policy.additional_drop_params {
+        if !name.contains('.') && !name.contains('[') {
+            fields.params.shift_remove(&name);
+        }
+    }
     let mut args = IndexMap::from([
         ("model", Json::Text(model.to_owned())),
         ("custom_llm_provider", Json::Text("xai".to_owned())),
@@ -69,7 +76,7 @@ impl ResponsesExecution<ProxiedClient> for Search<'_> {
         let raw = match outgoing.send(client, streaming).await? {
             Upstream::Buffered(raw) => raw,
             Upstream::Streaming(stream) => {
-                let (events, connection) = events::receive(stream);
+                let (events, connection) = events::receive(stream, true);
                 self.connection
                     .set(connection)
                     .map_err(|_established| unavailable())?;

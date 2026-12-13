@@ -10,7 +10,7 @@ fn mistral_chat_maps_parameters_extras_and_nested_tools() {
         model: deployment.model.clone(),
         control: ControlOptions::default(),
         request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2,"seed":84,"use_xai_oauth":true,"headers":{"x-id":"supplied"},"extra_body":{"x-custom":1},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","$id":"root","properties":{"where":{"type":"object","$id":"nested"}}}}}]}"#,
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"temperature":0.2,"seed":84,"max_tokens":12,"max_completion_tokens":21,"use_xai_oauth":true,"headers":{"x-id":"supplied"},"extra_body":{"x-custom":1,"random_seed":7},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","$id":"root","properties":{"where":{"type":"object","$id":"nested"}}}}}]}"#,
         )
         .unwrap(),
     };
@@ -26,7 +26,8 @@ fn mistral_chat_maps_parameters_extras_and_nested_tools() {
     };
     let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
     assert_eq!(body.get("temperature").unwrap().as_f64(), Some(0.2_f64));
-    assert_eq!(body.get("random_seed").unwrap().as_i64(), Some(84_i64));
+    assert_eq!(body.get("random_seed").unwrap().as_i64(), Some(7_i64));
+    assert_eq!(body.get("max_tokens").unwrap().as_i64(), Some(21_i64));
     assert!(!body.contains_key("extra_body"));
     assert_eq!(body.get("x-custom").unwrap().as_i64(), Some(1_i64));
     assert!(!body.contains_key("headers"));
@@ -92,6 +93,106 @@ fn embedding_drops_a_name_the_deployment_lists() {
     };
     let body: Object = serde_json::from_slice(&plan.http.body).unwrap();
     assert!(!body.contains_key("dimensions"));
+}
+
+#[test]
+fn chat_nested_additional_drop_paths_remove_mapped_fields() {
+    let mut deployment = listed("xai/grok");
+    deployment
+        .additional_drop_params
+        .push(String::from("logit_bias.1"));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"logit_bias":{"1":0.5,"2":0.25}}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert!(body["logit_bias"].get("1").is_none());
+    assert_eq!(body["logit_bias"]["2"].as_f64(), Some(0.25_f64));
+}
+
+#[test]
+fn xai_forwards_provider_extras_from_extra_body() {
+    let deployment = listed("xai/grok");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"extra_body":{"search_parameters":{"mode":"auto"}}}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["search_parameters"]["mode"], "auto");
+}
+
+#[test]
+fn xai_search_still_rejects_an_unsupported_chat_parameter() {
+    let deployment = listed("xai/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"stop":["END"]}"#,
+        )
+        .unwrap(),
+    };
+    assert!(matches!(
+        XaiMistral.prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        ),
+        Err(OperationError::Parameters { .. })
+    ));
+}
+
+#[test]
+fn xai_search_removes_an_explicitly_dropped_supported_parameter() {
+    let deployment = listed("xai/grok");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"temperature":0.4,"additional_drop_params":["temperature"]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let bridge: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert!(bridge["optional_params"].get("temperature").is_none());
 }
 
 // LiteLLM keeps an API base that already ends at the chat endpoint

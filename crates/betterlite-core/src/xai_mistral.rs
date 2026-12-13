@@ -104,9 +104,12 @@ pub async fn fim(
     // completion() keys the custom prompt template by the model the codestral handler receives
     let templates = fim::custom_prompts(input, model)?;
     // the body's timeout is the call's deadline; the deployment's applies only when the body names none
-    let seconds = input.timeout.unwrap_or(target.timeout_seconds);
-    let timeout = Duration::try_from_secs_f64(seconds)
-        .map_err(|error| Failure::new(400, None, format!("invalid timeout: {error}")))?;
+    let timeout = input
+        .timeout
+        .map(Duration::try_from_secs_f64)
+        .transpose()
+        .map_err(|error| Failure::new(400, None, format!("invalid timeout: {error}")))?
+        .map_or(target.timeout, |requested| requested.min(target.timeout));
     let request = CodestralRequest {
         api_key: key.as_ref(),
         api_base: Some(&url),

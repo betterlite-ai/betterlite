@@ -152,7 +152,7 @@ impl TextCompletionCall for CompletionCalls {
                 .deployment
                 .litellm_model
                 .strip_prefix("text-completion-codestral/")
-                .unwrap_or(provider_model);
+                .unwrap_or(&call.deployment.litellm_model);
             let prompts = &self.anthropic()?.prompt_factory;
             let settings = &self.state.config.sections.codestral_credentials;
             let client = self.execution.client.clone();

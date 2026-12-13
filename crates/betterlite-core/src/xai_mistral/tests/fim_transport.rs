@@ -72,3 +72,32 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
     assert_eq!(error.status, 500);
     server.finish().unwrap();
 }
+
+#[tokio::test]
+async fn fim_request_timeout_cannot_outlive_the_call_deadline() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], WIRE),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    let mut target = deployment("id", Duration::from_millis(40));
+    target.api_base = format!("http://{}/fill", server.address);
+    let input = CompletionRequest::parse(br#"{"prompt":"before","timeout":2.0}"#).unwrap();
+    let call = TextCompletionCallInput {
+        deployment: target,
+        request: &input,
+    };
+    let Err(error) = codestral_fim(
+        &call,
+        "codestral-latest",
+        proxied_client(),
+        &fim_prompts(),
+        &Settings::default(),
+    )
+    .await
+    else {
+        panic!("expected the caller deadline to bound the request")
+    };
+    assert_eq!(error.status, 500);
+    server.finish().unwrap();
+}

@@ -175,6 +175,7 @@ fn speech_options(data: &JsonObject) -> SpeechOptions {
             | None => None,
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
+        ref_audio: text_field(data, "ref_audio").map(str::to_owned),
         extra_headers: IndexMap::new(),
     }
 }

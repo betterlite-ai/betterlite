@@ -1,5 +1,5 @@
 import asyncio
-from typing import Final, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.base_llm.ocr.transformation import OCRResponse
@@ -7,8 +7,6 @@ from litellm.llms.mistral.ocr.guardrail_translation import OCRHandler
 from pydantic import JsonValue, TypeAdapter
 
 Fields = dict[str, JsonValue]
-GUARD: Final = TypeAdapter(type[CustomGuardrail])
-BASE: Final = type(CustomGuardrail(guardrail_name=None))
 
 
 class Input(TypedDict):
@@ -33,16 +31,22 @@ class Handler(Protocol):
     ) -> OCRResponse: ...
 
 
-class Script(Protocol):
-    replacements: list[JsonValue]
+class Fixture(CustomGuardrail):
+    def __init__(self, replacements: list[JsonValue]) -> None:
+        super().__init__(guardrail_name="ocr")
+        self.replacements = replacements
+        self.records_own_guardrail_information = True
 
-
-async def replace(
-    self: Script, inputs: Fields, request_data: Fields, input_type: str, **_extra: JsonValue
-) -> Fields:
-    observed = {key: value for key, value in inputs.items() if key in {"texts", "model"}}
-    request_data["seen"] = [input_type, observed]
-    return {"texts": self.replacements}
+    async def apply_guardrail(
+        self,
+        inputs: Fields,
+        request_data: Fields,
+        input_type: str,
+        **_extra: JsonValue,
+    ) -> Fields:
+        observed = {key: value for key, value in inputs.items() if key in {"texts", "model"}}
+        request_data["seen"] = [input_type, observed]
+        return {"texts": self.replacements}
 
 
 async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> list[JsonValue]:
@@ -59,10 +63,5 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> li
 
 
 def run(input_value: Input) -> JsonValue:
-    members = {
-        "apply_guardrail": replace,
-        "replacements": input_value["texts"],
-        "records_own_guardrail_information": True,
-    }
-    guard = GUARD.validate_python(type("Fixture", (BASE,), members))(guardrail_name="ocr")
+    guard = Fixture(input_value["texts"])
     return asyncio.run(translate(input_value, OCRHandler(), guard))

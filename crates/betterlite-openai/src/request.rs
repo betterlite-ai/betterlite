@@ -6,7 +6,7 @@ use crate::chat::{ChatRequest, RequestError};
 mod tests;
 
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
-const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict extra_headers max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
+const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 
 impl ChatRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, RequestError> {

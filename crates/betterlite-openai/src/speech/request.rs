@@ -46,6 +46,8 @@ pub struct SpeechOptions {
     pub speed: Option<Decimal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ref_audio: Option<String>,
     #[serde(skip_serializing)]
     pub extra_headers: IndexMap<String, String>,
 }
@@ -101,6 +103,9 @@ pub fn logged_body(request: &SpeechRequest<'_>) -> Result<IndexMap<String, Json>
             String::from("instructions"),
             Json::Text(instructions.clone()),
         );
+    }
+    if let Some(ref_audio) = &options.ref_audio {
+        body.insert(String::from("ref_audio"), Json::Text(ref_audio.clone()));
     }
     Ok(body)
 }

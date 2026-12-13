@@ -113,6 +113,7 @@ async fn voice_and_format() {
         response_format: Some(SpeechFormat::Wav),
         speed: None,
         instructions: None,
+        ref_audio: None,
         extra_headers: IndexMap::from([(String::from("x-trace"), String::from("trace-1"))]),
     };
     let (first, recorder) = call(&fixture, &options, connection(), false, "Hello speech").await;
@@ -149,6 +150,7 @@ async fn speed_and_instructions() {
         response_format: None,
         speed: Some(Decimal::from_str("1.234567890123456789").expect("the speed is a decimal")),
         instructions: Some(String::from("calm and clear")),
+        ref_audio: Some(String::from("data:audio/wav;base64,AA")),
         extra_headers: IndexMap::new(),
     };
     let (first, recorder) = call(&fixture, &options, connection(), false, "Hi").await;
@@ -159,6 +161,7 @@ async fn speed_and_instructions() {
         body["instructions"],
         serde_json::Value::String(String::from("calm and clear"))
     );
+    assert_eq!(body["ref_audio"], "data:audio/wav;base64,AA");
     assert_eq!(
         recorder.records[0].body.get("speed"),
         Some(&Json::Number(
@@ -395,6 +398,7 @@ async fn speech_logging_projection() {
         response_format: None,
         speed: Some(Decimal::from_str("0.5").expect("the speed is a decimal")),
         instructions: None,
+        ref_audio: None,
         extra_headers: IndexMap::from([(String::from("x-trace"), String::from("trace-1"))]),
     };
     let (first, mut recorder) = call(&fixture, &options, connection(), false, "Hello speech").await;

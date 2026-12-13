@@ -255,9 +255,8 @@ pub fn restate_event_usage(event: &mut DecodedStreamResponse) {
     }
 }
 
-// XAIResponsesAPIConfig.transform_streaming_response restates only completed, incomplete and failed events, tested from betterlite-core's xai_mistral because cargo-mutants runs only this package's tests
+// XAIResponsesAPIConfig.transform_streaming_response restates only completed, incomplete and failed events.
 #[must_use]
-#[cfg_attr(test, mutants::skip)]
 pub fn restates_terminal_event(kind: Option<&Json>) -> bool {
     let Some(Json::Text(event_type)) = kind else {
         return false;
@@ -268,8 +267,7 @@ pub fn restates_terminal_event(kind: Option<&Json>) -> bool {
     )
 }
 
-// XAIResponsesAPIConfig.transform_streaming_response restates a terminal event's ticks as the usage cost, tested from betterlite-core's xai_mistral because cargo-mutants runs only this package's tests
-#[cfg_attr(test, mutants::skip)]
+// XAIResponsesAPIConfig.transform_streaming_response restates a terminal event's ticks as the usage cost.
 pub fn restate_stream_event(
     provider: &str,
     terminal: bool,

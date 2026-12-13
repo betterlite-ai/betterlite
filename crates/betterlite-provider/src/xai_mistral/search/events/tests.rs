@@ -14,9 +14,25 @@ async fn keeps_stream_metadata_and_finishes_a_partial_frame() {
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: hidden.clone(),
+        xai: false,
     };
     assert_eq!(events.hidden_params(), &hidden);
     assert_eq!(events.next_event().await.unwrap().unwrap(), b"first");
     assert_eq!(events.next_event().await.unwrap().unwrap(), b"second");
     assert!(events.next_event().await.is_none());
+}
+
+#[tokio::test]
+async fn search_stream_restates_terminal_cost_ticks() {
+    let wire = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"created_at\":7,\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3,\"cost_in_usd_ticks\":5000000000}}}\n\n";
+    let mut events = Events {
+        response: Response::from(http::Response::new(Body::from(wire))),
+        parser: SseParser::default(),
+        pending: VecDeque::new(),
+        hidden: Object::new(),
+        xai: true,
+    };
+    let event = events.next_event().await.unwrap().unwrap();
+    let fields: serde_json::Value = serde_json::from_slice(&event).unwrap();
+    assert_eq!(fields["response"]["usage"]["cost"], 0.5_f64);
 }

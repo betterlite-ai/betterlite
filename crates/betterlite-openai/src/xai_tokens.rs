@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use betterlite_config::sections::xai_oauth_settings::Settings;
@@ -37,7 +39,21 @@ pub struct XaiOauth<F, C, T> {
     pub transport: T,
     pub deadline: Duration,
     pub auth_file: PathBuf,
-    pub refresh_lock: Mutex<()>,
+    pub refresh_lock: Arc<Mutex<()>>,
+}
+
+static REFRESH_LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn refresh_lock(path: &Path) -> Arc<Mutex<()>> {
+    let locks = REFRESH_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        locks
+            .entry(path.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
 }
 
 impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
@@ -50,7 +66,7 @@ impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
             transport,
             deadline,
             auth_file,
-            refresh_lock: Mutex::new(()),
+            refresh_lock: refresh_lock(&auth_file),
         }
     }
 

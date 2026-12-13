@@ -15,6 +15,10 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::params::{
+    CallType,
+    classification::{ParameterClass, classify_parameter},
+};
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
@@ -152,7 +156,11 @@ impl<'call> Audio<'call> {
     pub async fn speak(&self, request: SpeechRequest<'_>) -> Result<SpeechResponse, AudioError> {
         let options = convert(request.options)?;
         let voice = SpeechVoice::Name(request.voice.to_owned());
-        let (id, params) = speech::map_openai_params(&options, Some(&voice), &Object::new());
+        let mut kwargs = Object::new();
+        if let Some(ref_audio) = options.shift_remove("ref_audio") {
+            kwargs.insert("ref_audio".to_owned(), ref_audio);
+        }
+        let (id, params) = speech::map_openai_params(&options, Some(&voice), &kwargs);
         let data = speech::request_body(request.model, request.input, id.as_deref(), &params);
         let auth = speech::validate_environment(
             &request.options.extra_headers,
@@ -246,6 +254,10 @@ impl<'call> Audio<'call> {
         for name in INTERNAL_CALL_FIELDS {
             options.remove(name);
         }
+        options.retain(|name, _| {
+            classify_parameter(name, CallType::Transcription) != ParameterClass::Reserved
+                && name != "metadata"
+        });
         let (answer, response) =
             if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
                 policy::apply_transcription_policy(

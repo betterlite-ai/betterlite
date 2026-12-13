@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use super::error::XaiResponsesError;
 use super::{
     Environment, OauthAccess, SUPPORTS_NATIVE_WEBSOCKET, UrlInput, get_complete_url,
-    map_openai_params, restate_event_usage, restate_reply_usage, validate_environment,
+    map_openai_params, restate_event_usage, restate_reply_usage, restate_stream_event,
+    restates_terminal_event, validate_environment,
 };
 use crate::api::responses_event_records::records::KnownResponseEvent;
 use crate::api::responses_objects::ResponsesApiResponse;
@@ -770,4 +771,29 @@ fn a_restated_cost_keeps_the_ticks_beside_it() {
         Some(&ticks(json!(1_i64)))
     );
     assert_eq!(usage.cost, Some(Decimal::new(1, 10)));
+}
+
+#[rstest]
+#[case::completed(Some("response.completed"), true)]
+#[case::incomplete(Some("response.incomplete"), true)]
+#[case::failed(Some("response.failed"), true)]
+#[case::created(Some("response.created"), false)]
+#[case::missing(None, false)]
+fn streaming_terminal_classification_is_provider_specific(
+    #[case] event_type: Option<&str>,
+    #[case] expected: bool,
+) {
+    let event_type = event_type.map(Json::Text);
+    assert_eq!(restates_terminal_event(event_type.as_ref()), expected);
+}
+
+#[test]
+fn streaming_usage_conversion_restates_cost_ticks_for_xai_terminal_events() {
+    let mut event = serde_json::from_str::<IndexMap<String, Json>>(
+        r#"{"type":"response.completed","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#,
+    )
+    .unwrap();
+    restate_stream_event("xai", true, &mut event).unwrap();
+    let sent = serde_json::to_value(event).unwrap();
+    assert_eq!(sent["response"]["usage"]["cost"], json!(0.5_f64));
 }

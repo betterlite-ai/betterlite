@@ -169,6 +169,7 @@ async fn speech_providers_live_speech(
         response_format: Some(SpeechFormat::Mp3),
         speed: None,
         instructions: None,
+        ref_audio: None,
         extra_headers: IndexMap::from([(String::from("x-caller"), String::from("test"))]),
     };
     let reply = operations

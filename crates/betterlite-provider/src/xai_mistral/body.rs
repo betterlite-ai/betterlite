@@ -3,6 +3,7 @@ use super::{
 };
 use betterlite_config::sections::{Section as _, mistral_options as mistral_options_section};
 use betterlite_core::xai_mistral::Efforts;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterMapping;
 use betterlite_openai::chat_content::{ChatContent, RefuseDownloads};
 use betterlite_openai::mistral_chat::request;
@@ -47,12 +48,9 @@ pub(super) fn chat_body(
         })
         .map_err(|error| failed(error.to_string()))?;
         for (name, value) in convert::<_, Body>(extras)? {
-            if !LOCAL_CONTROLS.contains(&name.as_str()) {
-                output.insert(name, value);
-            }
+            output.insert(name, value);
         }
-        let (policy, _) = parameter_policy(&fields, deployment)?;
-        drop_nested_paths(&mut output, &policy.additional_drop_params)?;
+        apply_overrides(&mut output, &fields, deployment)?;
         Ok(output)
     }
     let supported = mistral_options::supported_openai_params(model, supports);
@@ -99,9 +97,28 @@ fn mistral_body(
     .map_err(|error| failed(error.to_string()))?;
     let mut body = hoist_extra_body(body, extras)?;
     let fields = chat_request_fields(&chat.request)?.params;
-    let (policy, _) = parameter_policy(&fields, deployment)?;
-    drop_nested_paths(&mut body, &policy.additional_drop_params)?;
+    apply_overrides(&mut body, &fields, deployment)?;
     Ok(body)
+}
+
+fn apply_overrides(
+    body: &mut Body,
+    fields: &indexmap::IndexMap<String, JsonValue>,
+    deployment: &Deployment,
+) -> Result<(), OperationError> {
+    let (policy, _) = parameter_policy(fields, deployment)?;
+    for name in &policy.allowed_openai_params {
+        if let Some(value) = fields.get(name) {
+            body.insert(name.clone(), convert(value)?);
+        }
+    }
+    if let Some(JsonValue::Object(extra)) = fields.get("extra_body") {
+        for (name, value) in extra {
+            body.insert(name.clone(), convert(value)?);
+        }
+    }
+    drop_nested_paths(body, &policy.additional_drop_params)?;
+    Ok(())
 }
 
 // LiteLLM pops extra_body before the transform and merges it over the body after, top level and winning

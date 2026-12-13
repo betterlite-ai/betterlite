@@ -27,6 +27,7 @@ fn operation(api_key: Option<&str>) -> SpeechOperation {
             response_format: Some(SpeechFormat::Wav),
             speed: Some(Decimal::new(15, 1)),
             instructions: Some(String::from("calm")),
+            ref_audio: None,
             extra_headers: IndexMap::from([(String::from("x-clip"), String::from("keep"))]),
         },
         connection: SpeechConnection {

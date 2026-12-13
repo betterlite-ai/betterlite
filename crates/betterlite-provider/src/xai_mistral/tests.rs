@@ -304,7 +304,10 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     });
     assert_eq!(provider.failure(&error).code, "429");
     if speech {
-        let options = SpeechOptions::default();
+        let options = SpeechOptions {
+            ref_audio: Some(String::from("data:audio/wav;base64,AA")),
+            ..SpeechOptions::default()
+        };
         let response = provider
             .speak(SpeechRequest {
                 input: "hello",
@@ -322,7 +325,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             file_content: b"clip bytes".to_vec(),
         };
         let data = serde_json::from_str(
-            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9"}"#,
+            r#"{"model":"up","language":"en","user":"actor-7","litellm_call_id":"call-9","timeout":8,"api_key":"caller-key","metadata":{"trace":"x"}}"#,
         )
         .unwrap();
         let TranscriptionAnswer::Reply(answer) = provider.transcribe(&data, &upload).await.unwrap()
@@ -334,12 +337,21 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     let sent = server.finish().unwrap();
     assert!(sent.head.contains("Bearer audio-key"));
     assert!(sent.line.starts_with(&format!("POST {path} ")));
-    if !speech {
+    if speech {
+        assert!(
+            sent.body
+                .contains(r#""ref_audio":"data:audio/wav;base64,AA""#)
+        );
+    } else {
         assert!(sent.body.contains("clip bytes"));
         assert!(sent.body.contains("name=\"language\""));
         assert!(sent.body.contains("name=\"model\""));
         assert!(!sent.body.contains("actor-7"));
         assert!(!sent.body.contains("call-9"));
+        assert!(!sent.body.contains("caller-key"));
+        assert!(!sent.body.contains("name=\"timeout\""));
+        assert!(!sent.body.contains("name=\"api_key\""));
+        assert!(!sent.body.contains("name=\"metadata\""));
     }
 }
 
@@ -716,7 +728,7 @@ async fn chat_oauth_uses_the_configured_origin() {
     let (client, deployment) = oauth_setup(server.address, dir.path());
     let chat=ChatOperation{
         model:deployment.model.clone(),control:ControlOptions::default(),
-        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#).unwrap(),
+        request:ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true,"extra_headers":{"Authorization":"Bearer caller"}}"#).unwrap(),
     };
     let operation = OperationRequest::Chat(Box::new(chat));
     let prepared = XaiMistral
@@ -733,6 +745,7 @@ async fn chat_oauth_uses_the_configured_origin() {
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     assert!(sent.head.contains("Bearer stored"));
+    assert!(!sent.head.contains("Bearer caller"));
     assert!(!sent.body.contains("use_xai_oauth"));
 }
 

@@ -5,9 +5,12 @@ use betterlite_core::api::{
     response_chat_dispatch::port::{BridgeStream, ResponsesEventStream},
 };
 use betterlite_http::proxy::{StreamResponse, stream::Lease};
+use betterlite_models::decisions::Json;
 use betterlite_openai::stream::SseParser;
+use betterlite_openai::xai_responses::restate_stream_event;
 use futures_util::stream;
 use http::header::CONTENT_LENGTH;
+use indexmap::IndexMap;
 use reqwest::{Body, Response};
 use std::{collections::VecDeque, io};
 
@@ -21,9 +24,13 @@ struct Events {
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
     hidden: Object,
+    xai: bool,
 }
 
-pub(super) fn receive(stream: StreamResponse) -> (Box<dyn ResponsesEventStream>, Connection) {
+pub(super) fn receive(
+    stream: StreamResponse,
+    xai: bool,
+) -> (Box<dyn ResponsesEventStream>, Connection) {
     let StreamResponse { response, lease } = stream;
     let mut head = http::Response::new(());
     *head.status_mut() = response.status();
@@ -35,6 +42,7 @@ pub(super) fn receive(stream: StreamResponse) -> (Box<dyn ResponsesEventStream>,
         parser: SseParser::default(),
         pending: VecDeque::new(),
         hidden: Object::new(),
+        xai,
     };
     (Box::new(events), connection)
 }
@@ -44,7 +52,41 @@ impl ResponsesEventStream for Events {
     async fn next_event(&mut self) -> Option<Result<Vec<u8>, StreamFailure>> {
         loop {
             if let Some(frame) = self.pending.pop_front() {
-                return (frame != b"[DONE]").then_some(Ok(frame));
+                if frame == b"[DONE]" {
+                    return None;
+                }
+                if !self.xai {
+                    return Some(Ok(frame));
+                }
+                let mut event = match serde_json::from_slice::<IndexMap<String, Json>>(&frame) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        return Some(Err(StreamFailure::Unclassified {
+                            text: error.to_string(),
+                        }));
+                    }
+                };
+                let terminal = event.get("type").is_some_and(|kind| match kind {
+                    Json::Text(kind) => matches!(
+                        kind.as_str(),
+                        "response.completed" | "response.incomplete" | "response.failed"
+                    ),
+                    Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::List(_)
+                    | Json::Object(_) => false,
+                });
+                if let Err(error) = restate_stream_event("xai", terminal, &mut event) {
+                    return Some(Err(StreamFailure::Unclassified {
+                        text: error.to_string(),
+                    }));
+                }
+                return Some(serde_json::to_vec(&event).map_err(|error| {
+                    StreamFailure::Unclassified {
+                        text: error.to_string(),
+                    }
+                }));
             }
             match self.response.chunk().await {
                 Err(error) => {
@@ -130,7 +172,7 @@ impl AsyncChunkStream for ChatEvents {
 }
 
 pub(in crate::xai_mistral) fn native(stream: StreamResponse, xai: bool) -> Upstream {
-    let (events, connection) = receive(stream);
+    let (events, connection) = receive(stream, xai);
     let wire = ChatEvents { events, xai };
     connection.deliver(BridgeStream::Wire(Box::new(wire)))
 }

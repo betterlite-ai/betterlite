@@ -91,6 +91,14 @@ fn a_plain_parse_still_refuses_a_request_api_key() {
 }
 
 #[test]
+fn chat_extra_headers_are_available_to_the_provider_adapter() {
+    let request =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":{"x-call":"value"}}"#)
+            .unwrap();
+    assert_eq!(request.passthrough["extra_headers"]["x-call"], "value");
+}
+
+#[test]
 fn a_non_string_api_key_is_refused_by_name() {
     let error =
         ChatRequest::parse_with_api_key(br#"{"model":"m","messages":[],"api_key":5}"#).unwrap_err();

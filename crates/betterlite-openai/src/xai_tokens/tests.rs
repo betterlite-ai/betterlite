@@ -218,6 +218,23 @@ async fn two_callers_observe_one_refresh() {
 }
 
 #[tokio::test]
+async fn separate_services_for_one_auth_file_share_the_refresh_lock() {
+    let fixture = Fixture::new(Some(STALE), vec![Reply::Body(200, FRESH_REPLY)]);
+    let another = XaiOauth::new(
+        fixture.oauth.settings.clone(),
+        LocalFiles,
+        Fixed,
+        Script::default(),
+        Duration::from_secs(5),
+    );
+    let (first, second) =
+        tokio::join!(fixture.oauth.get_access_token(), another.get_access_token());
+    assert_eq!(first.unwrap().expose_secret(), "new-access");
+    assert_eq!(second.unwrap().expose_secret(), "new-access");
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[tokio::test]
 async fn file_rewritten_while_waiting_skips_the_exchange() {
     let fixture = Fixture::new(Some(STALE), vec![]);
     let guard = fixture.oauth.refresh_lock.lock().await;
