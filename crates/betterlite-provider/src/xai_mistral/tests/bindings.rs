@@ -1,8 +1,10 @@
 #![cfg(test)]
 use super::*;
+use betterlite_http_fixture::server::Serving;
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::SecretString;
+use tempfile::TempDir;
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
 #[test]
@@ -649,9 +651,15 @@ fn search_bridge_drops_an_unsupported_name_under_drop_params() {
     assert_eq!(optional["temperature"].as_f64(), Some(0.3_f64));
 }
 
-// a URL userinfo header is not a provider API key, so the login still signs the call
-#[tokio::test]
-async fn oauth_signs_a_call_whose_credential_is_a_url_userinfo_header() {
+struct UrlUserinfoOauth {
+    _dir: TempDir,
+    client: Arc<ProxiedClient>,
+    deployment: Deployment,
+    prepared: PreparedRequest,
+    server: Serving,
+}
+
+fn url_userinfo_oauth() -> UrlUserinfoOauth {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("auth.json"),
@@ -681,16 +689,34 @@ async fn oauth_signs_a_call_whose_credential_is_a_url_userinfo_header() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    UrlUserinfoOauth {
+        _dir: dir,
+        client,
+        deployment,
+        prepared,
+        server,
+    }
+}
+
+// a URL userinfo header is not a provider API key, so the login still signs the call
+#[test]
+fn oauth_signs_a_call_whose_credential_is_a_url_userinfo_header() {
+    let fixture = url_userinfo_oauth();
+    let PreparedRequest::XaiMistral(plan) = &fixture.prepared else {
         panic!("wrong provider")
     };
     assert_eq!(plan.auth, XaiMistralAuth::OAuth);
+}
+
+#[tokio::test]
+async fn url_userinfo_oauth_sends_the_login_bearer() {
+    let fixture = url_userinfo_oauth();
     let upstream = XaiMistral
-        .execute(&client, &prepared, &deployment)
+        .execute(&fixture.client, &fixture.prepared, &fixture.deployment)
         .await
         .unwrap();
     assert!(matches!(upstream, Upstream::Buffered(_)));
-    let sent = server.finish().unwrap();
+    let sent = fixture.server.finish().unwrap();
     assert!(sent.head.contains("Bearer stored"));
     assert!(!sent.head.contains("Basic "));
 }

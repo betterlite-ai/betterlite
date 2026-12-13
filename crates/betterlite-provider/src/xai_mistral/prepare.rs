@@ -17,13 +17,7 @@ pub(super) fn prepare_chat(
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
     let xai = slug == "xai";
-    let search = (xai
-        && chat
-            .request
-            .passthrough
-            .get("web_search_options")
-            .is_some_and(|options| !options.is_null()))
-    .then(|| model.replace("responses/", ""));
+    let search = if xai { search_model(chat, model) } else { None };
     // LiteLLM uses the login only when neither the deployment nor the environment supplies an API key; a URL's userinfo authorization is a header, not a key
     let oauth = xai
         && chat
@@ -59,6 +53,14 @@ pub(super) fn prepare_chat(
         search,
         failure,
     }))
+}
+
+fn search_model(chat: &ChatOperation, model: &str) -> Option<String> {
+    chat.request
+        .passthrough
+        .get("web_search_options")
+        .is_some_and(|options| !options.is_null())
+        .then(|| model.replace("responses/", ""))
 }
 
 fn payload(
