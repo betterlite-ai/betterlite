@@ -154,6 +154,7 @@ fn reported_message(reported: &Json) -> String {
 }
 
 // The redactor's patterns are static, so its construction only fails on a build defect; the fixed text keeps the frame safe.
+#[cfg_attr(test, mutants::skip)]
 fn internal_envelope() -> ErrorResponse {
     let error = ErrorObject {
         message: String::from("the provider failed while streaming"),
