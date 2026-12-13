@@ -474,7 +474,7 @@ async fn provider_answer(
 ) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
-    let application = provider_application(address, model, custom, include).await;
+    let application = provider_application(address, model, custom, include, None).await;
     let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
@@ -498,6 +498,7 @@ async fn provider_application(
     model: &str,
     custom: &str,
     include: bool,
+    timeout: Option<&str>,
 ) -> Router {
     let environment = BTreeMap::new();
     let region = if custom == "bedrock" || model == BEDROCK {
@@ -510,8 +511,10 @@ async fn provider_application(
     } else {
         format!("custom_llm_provider: {custom}, ")
     };
+    let declared_timeout =
+        timeout.map_or_else(String::new, |seconds| format!("timeout: {seconds}, "));
     let source = format!(
-        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}{declared}api_base: 'http://{address}/v1', api_key: k}}}}\n"
+        "general_settings: {{include_call_id_in_error_body: {include}}}\nmodel_list:\n  - {{model_name: chat-model, litellm_params: {{model: {model}, {region}{declared}{declared_timeout}api_base: 'http://{address}/v1', api_key: k}}}}\n"
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -755,24 +758,10 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
 async fn stalled_bedrock_body(#[case] opening: &str, #[case] status: StatusCode) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let config=ConfigLoader{lookup:BTreeMap::new()}.load(&format!(
-        "model_list:\n  - model_name: slow\n    litellm_params:\n      model: bedrock/chat_completions/test\n      api_key: trusted\n      api_base: 'http://{address}'\n      timeout: 0.5\n      aws_region_name: us-east-1\n"
-    )).unwrap();
-    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-    let app = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap();
+    let app = provider_application(address, BEDROCK, "", false, Some("0.5")).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"slow","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        ))
+        .body(Body::from(CHAT_REQUEST))
         .unwrap();
     let stalled = async {
         let (mut socket, _) = listener.accept().await.unwrap();
