@@ -3,9 +3,9 @@ deviations:
   - what: The Codestral proxy returns 400 if an optional request URL would send the deployment credential to a different origin.
     why: A caller must not be able to redirect a configured API key. The configured base still wins and a caller can select another path on that origin.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4011-L4019
-  - what: A Codestral text completion runs with no custom prompt templates, because betterlite keeps no in-process register_prompt registry for the planner to read.
-    why: The completion context LiteLLM hands the Codestral handler only carries the templates completion() builds from initial_prompt_value, roles, final_prompt_value, bos_token and eos_token; betterlite models none of these in its text completion request, so a proxy request that sends one is refused as an unsupported parameter instead of being applied.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5373-L5380
+  - what: A Codestral custom prompt template that omits roles, initial_prompt_value or final_prompt_value answers 400 naming the missing field.
+    why: LiteLLM leaves the absent key out of the template dict and the Codestral handler indexes it, so the same request fails inside the handler with a KeyError and answers 500; a 400 names what the caller must send instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/codestral/completion/handler.py#L261-L268
   - what: An unsupported transcription parameter is dropped when the deployment's drop_params or additional_drop_params names it, where LiteLLM's transcription path reads only its module-level litellm.drop_params flag.
     why: betterlite applies one drop policy to every provider call, so an operator who drops a parameter for a deployment expects it dropped here too; the alternative is a 400 for a deployment whose chat calls already drop it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3545-L3558

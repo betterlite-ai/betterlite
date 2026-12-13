@@ -39,10 +39,7 @@ use betterlite_prompts::factory::PromptFactory;
 use chrono::Utc;
 use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 pub mod native;
 pub mod oauth;
@@ -94,8 +91,8 @@ pub async fn fim(
         .map_err(|error| Failure::new(400, None, error.to_string()))?;
     // main.py hands the handler no user headers, so the FIM call carries only its bearer credential
     let headers = Headers::new();
-    // the proxy never fills the SDK's in-process register_prompt registry, so the planner sees no custom templates
-    let custom_prompts = BTreeMap::new();
+    // completion() keys the custom prompt template by the model the codestral handler receives
+    let templates = fim::custom_prompts(input, model)?;
     // the body's timeout is the call's deadline; the deployment's applies only when the body names none
     let seconds = input.timeout.unwrap_or(target.timeout_seconds);
     let timeout = Duration::try_from_secs_f64(seconds)
@@ -107,7 +104,7 @@ pub async fn fim(
         messages: &messages,
         model,
         optional_params: &params,
-        custom_prompts: &custom_prompts,
+        custom_prompts: &templates,
         settings: &CodestralSettings::default(),
         mode: Mode::Async,
         timeout,

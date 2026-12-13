@@ -13,6 +13,15 @@ use crate::chat::{
 use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
+// completion() turns these five kwargs into one custom prompt template and never forwards them to a provider
+pub const CUSTOM_PROMPT_PARAMS: [&str; 5] = [
+    "bos_token",
+    "eos_token",
+    "final_prompt_value",
+    "initial_prompt_value",
+    "roles",
+];
+
 // main.py's text_completion reads these off the request and never forwards them to a provider
 const CONTROL_PARAMS: [&str; 11] = [
     "api_base",
@@ -252,6 +261,7 @@ impl CompletionRequest {
             if CONTROL_PARAMS.contains(&name.as_str())
                 || SUPPORTED_PARAMS.contains(&name.as_str())
                 || FIM_PARAMS.contains(&name.as_str())
+                || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
             {
                 continue;
             }
