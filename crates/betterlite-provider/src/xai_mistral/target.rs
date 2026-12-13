@@ -134,7 +134,8 @@ pub(super) async fn sign<'call>(
     client: &ProxiedClient,
 ) -> Result<Cow<'call, PreparedChat>, OperationError> {
     let chat = plan.chat.as_ref();
-    if plan.auth != super::XaiMistralAuth::OAuth || deployment.credential().is_some() {
+    // prepare decided the auth mode from the resolved key, so nothing here re-reads the deployment's credential
+    if plan.auth != super::XaiMistralAuth::OAuth {
         return Ok(Cow::Borrowed(chat));
     }
     let (url, credential) = oauth_target(deployment, client).await?;

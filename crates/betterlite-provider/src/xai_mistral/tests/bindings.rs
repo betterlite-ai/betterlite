@@ -1,7 +1,8 @@
 #![cfg(test)]
 use super::*;
-use crate::xai_mistral::search::kwargs;
 use betterlite_test_ports::refused_port::RefusedPort;
+use rstest::rstest;
+use secrecy::SecretString;
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
 #[test]
@@ -351,9 +352,9 @@ async fn a_missing_oauth_token_reports_401() {
     assert_eq!(response.status, 401);
 }
 
-// a literal top-level name that looks like a nested path is not the path the drop names
+// a literal top-level name that looks like a path is not the path the drop names, so the drop leaves it alone
 #[test]
-fn search_keeps_a_literal_dotted_parameter_out_of_the_nested_drop() {
+fn a_literal_dotted_parameter_is_not_the_nested_drop_path() {
     let mut deployment = listed("xai/grok");
     deployment
         .additional_drop_params
@@ -366,11 +367,330 @@ fn search_keeps_a_literal_dotted_parameter_out_of_the_nested_drop() {
         )
         .unwrap(),
     };
-    let args: Object =
-        serde_json::from_slice(&kwargs(&chat, "grok", false, &deployment).unwrap()).unwrap();
-    let optional = args.get("optional_params").unwrap();
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body.get("logit_bias.1").unwrap().as_f64(), Some(0.5_f64));
+}
+
+// LiteLLM maps tool_choice before the allowed-name override runs, so the mapped value is not written back
+#[test]
+fn mistral_keeps_the_mapped_tool_choice_for_an_allowed_name() {
+    let deployment = listed("mistral/up");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}],"tool_choice":"required","allowed_openai_params":["tool_choice"]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body.get("tool_choice").unwrap(), "any");
+}
+
+// the override reads the filtered non-default names, so an explicitly dropped name is not restored
+#[test]
+fn xai_does_not_restore_an_allowed_but_dropped_parameter() {
+    let deployment = listed("xai/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"frequency_penalty":0.4,"allowed_openai_params":["frequency_penalty"],"additional_drop_params":["frequency_penalty"]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert!(!body.contains_key("frequency_penalty"), "{body:?}");
+}
+
+// the provider extras cannot replace the model the call sent, and a genuine provider name still travels
+#[test]
+fn xai_extra_body_cannot_override_the_model() {
+    let deployment = listed("xai/grok");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"extra_body":{"model":"evil","top_k":5,"search_parameters":{"mode":"auto"}}}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body.get("model").unwrap(), "grok");
+    assert_eq!(body.get("top_k").unwrap().as_i64(), Some(5_i64));
+    assert_eq!(body["search_parameters"]["mode"], "auto");
+}
+
+// a drop of the whole extra_body and a drop of one entry both keep it off the wire
+#[rstest]
+#[case::whole("extra_body")]
+#[case::entry("top_k")]
+fn xai_extra_body_respects_the_deployment_drops(#[case] dropped: &str) {
+    let mut deployment = listed("xai/grok");
+    deployment
+        .additional_drop_params
+        .push(String::from(dropped));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"extra_body":{"top_k":5}}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert!(!body.contains_key("top_k"));
+    assert!(!body.contains_key("extra_body"));
+}
+
+// the nested drop path runs while extra_body is still nested, before the transform flattens it
+#[test]
+fn a_nested_extra_body_drop_runs_before_the_hoist() {
+    let mut deployment = listed("xai/grok");
+    deployment
+        .additional_drop_params
+        .push(String::from("extra_body.search_parameters.mode"));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"extra_body":{"search_parameters":{"mode":"auto","max_search_results":3}}}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let search = body.get("search_parameters").unwrap().as_object().unwrap();
+    assert!(search.get("mode").is_none(), "{search:?}");
     assert_eq!(
-        optional.get("logit_bias.1").unwrap().as_f64(),
-        Some(0.5_f64)
+        search.get("max_search_results").unwrap().as_i64(),
+        Some(3_i64)
     );
+    assert!(!body.contains_key("extra_body"));
+}
+
+// LiteLLM reads tags and client_secret itself, so they never become provider extras
+#[rstest]
+#[case::xai("xai/grok")]
+#[case::mistral("mistral/up")]
+fn chat_extras_leave_litellm_owned_kwargs_out(#[case] model: &str) {
+    let deployment = listed(model);
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"tags":["release"],"client_secret":"do-not-send","top_k":5}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let body: Object = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    assert_eq!(body["top_k"].as_i64(), Some(5_i64));
+    assert!(!body.contains_key("tags"));
+    assert!(!body.contains_key("client_secret"));
+}
+
+// main.py lets reasoning_effort through the Responses bridge alongside allowed_openai_params
+#[test]
+fn search_bridge_carries_the_allowed_reasoning_effort() {
+    let deployment = listed("xai/responses/grok-4");
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoning_effort":"high"}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let input = bridge_input(&kwargs).unwrap();
+    let optional = serde_json::to_value(&input.optional_params).unwrap();
+    assert_eq!(optional.get("reasoning_effort").unwrap(), "high");
+}
+
+// the bridge reads the mapped options, so a nested drop path applies to the tools it sends
+#[test]
+fn search_bridge_applies_the_nested_drop_to_the_mapped_tools() {
+    let mut deployment = listed("xai/responses/grok-4");
+    deployment
+        .additional_drop_params
+        .push(String::from("tools[0].function.parameters.properties.q"));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"q":{"type":"string"},"r":{"type":"string"}}}}}]}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let input = bridge_input(&kwargs).unwrap();
+    let optional = serde_json::to_value(&input.optional_params).unwrap();
+    let properties = &optional["tools"][0]["function"]["parameters"]["properties"];
+    assert!(properties.get("q").is_none(), "{properties}");
+    assert!(properties.get("r").is_some(), "{properties}");
+}
+
+// under drop_params an unsupported name never reaches the bridge, while a supported one still does
+#[test]
+fn search_bridge_drops_an_unsupported_name_under_drop_params() {
+    let mut deployment = listed("xai/responses/grok-4");
+    deployment.global_drop_params = true;
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"stop":["END"],"temperature":0.3}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = prepared else {
+        panic!("wrong provider")
+    };
+    let kwargs = serde_json::from_slice(&plan.chat.http.body).unwrap();
+    let input = bridge_input(&kwargs).unwrap();
+    let optional = serde_json::to_value(&input.optional_params).unwrap();
+    assert!(optional.get("stop").is_none(), "{optional}");
+    assert_eq!(optional["temperature"].as_f64(), Some(0.3_f64));
+}
+
+// a URL userinfo header is not a provider API key, so the login still signs the call
+#[tokio::test]
+async fn oauth_signs_a_call_whose_credential_is_a_url_userinfo_header() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("auth.json"),
+        br#"{"access_token":"stored","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    let wire = r#"{"id":"id","model":"grok","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], wire),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (client, mut deployment) = oauth_setup(server.address, dir.path());
+    deployment.authorization = Some(SecretString::from(String::from("Basic dXNlcjpwYXNz")));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
+        )
+        .unwrap(),
+    };
+    let prepared = XaiMistral
+        .prepare(
+            &OperationRequest::Chat(Box::new(chat)),
+            &deployment,
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::XaiMistral(plan) = &prepared else {
+        panic!("wrong provider")
+    };
+    assert_eq!(plan.auth, XaiMistralAuth::OAuth);
+    let upstream = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    assert!(matches!(upstream, Upstream::Buffered(_)));
+    let sent = server.finish().unwrap();
+    assert!(sent.head.contains("Bearer stored"));
+    assert!(!sent.head.contains("Basic "));
 }

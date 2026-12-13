@@ -1,7 +1,7 @@
 pub(super) mod events;
 use super::{
-    ChatOperation, Deployment, Object, OperationError, PreparedChat, ProxiedClient, Upstream,
-    chat_request_fields, convert, failed, success, unavailable,
+    Body, ChatOperation, Deployment, Object, OperationError, PreparedChat, ProxiedClient, Upstream,
+    convert, failed, success, unavailable,
 };
 use crate::api::rerank_operations::logging::logging_state;
 use async_trait::async_trait;
@@ -27,20 +27,14 @@ pub(super) fn kwargs(
     chat: &ChatOperation,
     model: &str,
     stream: bool,
-    deployment: &Deployment,
+    optional: &Body,
 ) -> Result<Vec<u8>, OperationError> {
-    let mut fields = chat_request_fields(&chat.request)?;
-    let (policy, _) = super::parameter_policy(&fields.params, deployment)?;
-    for name in policy.additional_drop_params {
-        if !name.contains('.') && !name.contains('[') {
-            fields.params.shift_remove(&name);
-        }
-    }
     let mut args = IndexMap::from([
         ("model", Json::Text(model.to_owned())),
         ("custom_llm_provider", Json::Text("xai".to_owned())),
-        ("messages", convert(fields.messages)?),
-        ("optional_params", convert(fields.params)?),
+        ("messages", convert(&chat.request.messages)?),
+        // the validated and mapped options the bridge reads, never a rebuild from the raw fields
+        ("optional_params", convert(optional)?),
         ("stream", Json::Bool(stream)),
         ("acompletion", Json::Bool(true)),
     ]);

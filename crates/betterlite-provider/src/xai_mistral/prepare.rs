@@ -5,6 +5,7 @@ use super::{
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_prompts::arguments::json::Json;
 use http::Method;
+use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 use url::Url;
 
@@ -23,12 +24,18 @@ pub(super) fn prepare_chat(
             .get("web_search_options")
             .is_some_and(|options| !options.is_null()))
     .then(|| model.replace("responses/", ""));
+    // LiteLLM uses the login only when neither the deployment nor the environment supplies an API key; the
+    // authorization a URL's userinfo becomes is a header, not a key
     let oauth = xai
         && chat
             .request
             .passthrough
             .get("use_xai_oauth")
-            .is_some_and(|value| value.as_bool() == Some(true));
+            .is_some_and(|value| value.as_bool() == Some(true))
+        && deployment
+            .api_key
+            .as_ref()
+            .is_none_or(|key| key.expose_secret().is_empty());
     let failure = if xai && search.is_none() {
         Some(Arc::new(failure::Failure::new(chat, model)?))
     } else {
@@ -63,9 +70,10 @@ fn payload(
     stream: bool,
 ) -> Result<(Url, Vec<u8>), OperationError> {
     if let Some(name) = search_model {
-        // LiteLLM validates the optional chat parameters before it invokes the Responses bridge.
-        let _validated = body::chat_body(chat, deployment, model)?;
-        let body = search::kwargs(chat, name, stream, deployment)?;
+        // LiteLLM validates and maps the optional parameters before the Responses bridge runs, and main.py lets
+        // reasoning_effort through the bridge by appending it to allowed_openai_params.
+        let optional = body::optional_params(chat, deployment, model, &["reasoning_effort"])?;
+        let body = search::kwargs(chat, name, stream, &optional)?;
         return Ok((deployment.endpoint_for("responses"), body));
     }
     let mut data = body::chat_body(chat, deployment, model)?;
