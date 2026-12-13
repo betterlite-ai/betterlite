@@ -10,15 +10,18 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_core::api::vector_store_http_write::service::ClientSource;
 use betterlite_openai::openai_base_config::Object;
 use serde::Serialize;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 
 use self::registry::{RegistryError, Stores};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -28,6 +31,7 @@ use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::api::vector_store_routes::{Call, Operation, validate_destination};
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
@@ -41,11 +45,19 @@ use crate::state::ServerState;
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
 const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the proxy is initialized with database support.";
 
-struct Routes {
-    server: Arc<ServerState>,
+pub(super) struct Routes {
+    pub(super) server: Arc<ServerState>,
     stores: Result<Stores, RegistryError>,
-    step: Admission,
-    version: Option<String>,
+    pub(super) step: Admission,
+    pub(super) version: Option<String>,
+}
+
+impl ClientSource for sdk::Pending<'_> {
+    type Client = Self;
+
+    fn client(&self, verify: Option<bool>) -> Result<Self, ClientError> {
+        Ok(Self { verify, ..*self })
+    }
 }
 
 impl Routes {
@@ -71,14 +83,6 @@ impl Routes {
     }
 
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
-        let ProcessorSettings {
-            user_model,
-            user_temperature,
-            user_request_timeout,
-            user_max_tokens,
-            user_api_base,
-            version,
-        } = options;
         let settings = &server.config.sections.moderation_model;
         let defaults = ModelDefaults {
             completion_model: settings.completion_model.clone(),
@@ -89,19 +93,19 @@ impl Routes {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
             overrides: CliOverrides {
-                temperature: user_temperature,
-                request_timeout: user_request_timeout,
-                max_tokens: user_max_tokens,
-                api_base: user_api_base,
+                temperature: options.user_temperature,
+                request_timeout: options.user_request_timeout,
+                max_tokens: options.user_max_tokens,
+                api_base: options.user_api_base,
             },
-            user_model,
+            user_model: options.user_model,
             model_defaults: defaults,
         });
         Self {
             stores: Stores::new(&server, cli_writer_store(&server)),
             server,
             step: Admission(Arc::new(step)),
-            version,
+            version: options.version,
         }
     }
 }
@@ -117,12 +121,14 @@ pub(super) fn timeout_response() -> Response {
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
     let state = Routes::new(Arc::clone(server), options);
+    let collection = get(handle).post(handle);
+    let item = collection.clone().delete(handle);
     Router::new()
-        .route("/v1/vector_stores", post(handle))
-        .route("/vector_stores", post(handle))
-        .route("/v1/vector_stores/{*tail}", post(handle))
-        .route("/vector_stores/{*tail}", post(handle))
-        .route(INDEX_PATH, get(handle).post(handle))
+        .route("/v1/vector_stores", collection.clone())
+        .route("/vector_stores", collection.clone())
+        .route("/v1/vector_stores/{*tail}", item.clone())
+        .route("/vector_stores/{*tail}", item)
+        .route(INDEX_PATH, collection)
         .with_state(Arc::new(state))
 }
 
@@ -153,7 +159,36 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
         let payload = (parts.method == Method::POST).then_some(body.as_ref());
         return indexes::handle(&state, stores, &parts, &auth, payload).await;
     }
+    if let Some(operation) = Operation::resolve(&path, parts.method.as_str()) {
+        let call = Call {
+            state: &state,
+            stores,
+            key: &auth,
+            request: &parts,
+        };
+        return Box::pin(serve_store(call, operation, &body)).await;
+    }
     Box::pin(dispatch(&state, stores, &auth, &parts, (&path, &body))).await
+}
+
+async fn serve_store(call: Call<'_>, operation: Operation<'_>, body: &[u8]) -> Response {
+    let failure = OnceCell::new();
+    let source = sdk::Pending {
+        server: &call.state.server,
+        pool: &call.stores.clients,
+        failure: &failure,
+        studio_create: None,
+        verify: None,
+    };
+    let response = call.run(operation, body, source).await;
+    match failure.into_inner() {
+        None => response,
+        Some(sdk::InvokeError::Deadline(_)) => timeout_response(),
+        Some(error) => {
+            tracing::error!(%error, "vector store transport unavailable");
+            internal_error()
+        }
+    }
 }
 
 async fn dispatch(
@@ -163,6 +198,9 @@ async fn dispatch(
     parts: &Parts,
     (path, body): (&str, &[u8]),
 ) -> Response {
+    if parts.method != Method::POST {
+        return detail_response(404, "Not Found");
+    }
     let settings = &state.server.config.sections.request_body;
     let mut data = match request_json(parts, body, settings, &ApiLimits::default()) {
         Ok(RequestJson::Object(data)) => data,
@@ -190,16 +228,7 @@ async fn prepare(
     {
         return Err(Box::new(response));
     }
-    // A caller-supplied destination or header could send configured credentials to another host.
-    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
-        .into_iter()
-        .find(|field| data.contains_key(*field))
-    {
-        return Err(Box::new(detail_response(
-            400,
-            &format!("{field} is reserved for server configuration"),
-        )));
-    }
+    validate_destination(data)?;
     if let Some(id) = search {
         data.insert(
             "vector_store_id".to_owned(),
@@ -209,7 +238,7 @@ async fn prepare(
         return Ok(RouteType::VectorStoreSearch);
     }
     if !matches!(path, "/v1/vector_stores" | "/vector_stores") {
-        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
+        return Err(Box::new(detail_response(404, "Not Found")));
     }
     let names = target_models(data.remove("target_model_names"))
         .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;

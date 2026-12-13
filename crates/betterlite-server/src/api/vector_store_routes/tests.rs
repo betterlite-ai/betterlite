@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::WireField;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -20,11 +21,16 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::Operation;
+use super::reply::text;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_search_routes::{registry::Stores, routes};
+use crate::auth::route_match::admit;
+use crate::pre_call::route_type::RouteType;
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const STORE: &str = r#"{"id":"vs_a","object":"vector_store"}"#;
 const DELETED: &str = r#"{"id":"vs_a","object":"vector_store.deleted","deleted":true}"#;
@@ -40,12 +46,16 @@ fn gateway(status: &str, body: &str) -> (Router, Serving) {
         body,
     );
     let server = serve(answer, Duration::ZERO).unwrap();
-    let config=ConfigLoader{lookup:BTreeMap::<String,String>::new()}.load(&format!(
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(&format!(
         "general_settings: {{master_key: sk-master}}
 litellm_settings: {{api_base: 'http://{address}/v1', api_key: sk-provider}}
 vector_store_registry:
   - vector_store_name: managed
-    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_base: 'http://{address}/managed', api_key: sk-registered}}",address=server.address
+    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_base: 'http://{address}/managed', api_key: sk-registered}}",
+        address = server.address
     )).unwrap();
     let app = router(
         state_for(&config),
@@ -152,7 +162,8 @@ async fn invalid_limit_names_query() {
     let (app, server) = gateway("200 OK", PAGE);
     let call = request(Method::GET, "/v1/vector_stores?limit=bad", "");
     let (_, body) = send(app, call, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert_eq!(body,serde_json::from_str::<JsonValue>(r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#).unwrap());
+    let detail = r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(detail).unwrap());
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
 
@@ -187,10 +198,10 @@ async fn registered_key_ignores_body(#[case] method: Method) {
     success(call, STORE, &target).await;
 }
 
-fn assert_error(body: &JsonValue, kind: &str, code: &str, param: JsonValue) {
+fn assert_error(body: &JsonValue, kind: &str, code: &str, param: &JsonValue) {
     assert_eq!(body.pointer("/error/type"), Some(&JsonValue::from(kind)));
     assert_eq!(body.pointer("/error/code"), Some(&JsonValue::from(code)));
-    assert_eq!(body.pointer("/error/param"), Some(&param));
+    assert_eq!(body.pointer("/error/param"), Some(param));
 }
 
 #[rstest]
@@ -208,13 +219,13 @@ async fn store_route_auth_and_errors(#[case] method: Method, #[case] path: &str)
     let mut call = request(method.clone(), path, "{}");
     call.headers_mut().remove("authorization");
     let (_, missing) = send(app.clone(), call, StatusCode::UNAUTHORIZED).await;
-    assert_error(&missing, "authentication_error", "401", JsonValue::Null);
+    assert_error(&missing, "authentication_error", "401", &JsonValue::Null);
     let mut wrong = request(method, path, "{}");
     wrong
         .headers_mut()
         .insert("authorization", "Bearer sk-invalid".parse().unwrap());
     let (_, invalid) = send(app, wrong, StatusCode::UNAUTHORIZED).await;
-    assert_error(&invalid, "authentication_error", "401", JsonValue::Null);
+    assert_error(&invalid, "authentication_error", "401", &JsonValue::Null);
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
 
@@ -240,8 +251,9 @@ async fn provider_failure_headers(
 ) {
     let (app, server) = gateway(answer, r#"{"error":{"message":"provider failed"}}"#);
     let (headers, body) = send(app, request(method, PATH, "{}"), status).await;
-    assert_error(&body, kind, status.as_str(), JsonValue::Null);
+    assert_error(&body, kind, status.as_str(), &JsonValue::Null);
     assert_eq!(headers.get("retry-after").unwrap(), "17");
+    assert_eq!(headers.get("llm_provider-retry-after").unwrap(), "17");
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "stores-call");
     assert_eq!(headers.get("x-litellm-response-cost").unwrap(), "0");
     assert!(finish(server).await.unwrap().line.contains("vs_path"));
@@ -275,7 +287,7 @@ async fn null_and_malformed_updates() {
         &malformed,
         "invalid_request_error",
         "400",
-        JsonValue::from("request_body"),
+        &JsonValue::from("request_body"),
     );
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
@@ -332,4 +344,255 @@ async fn injected_settings_reach_list() {
         finish(server).await.unwrap().line,
         "GET /custom/vector_stores?limit=20&order=desc HTTP/1.1"
     );
+}
+
+#[test]
+fn segment_and_method_boundaries() {
+    assert_eq!(
+        Operation::resolve("/vector_stores", "GET"),
+        Some(Operation::List)
+    );
+    assert_eq!(
+        Operation::resolve("/v1/vector_stores/id", "DELETE"),
+        Some(Operation::Delete("id"))
+    );
+    assert_eq!(Operation::resolve("/vector_stores/", "GET"), None);
+    assert_eq!(Operation::resolve("/v1/vector_stores/id", "PATCH"), None);
+    assert_eq!(Operation::resolve("/vector_stores", "POST"), None);
+    assert_eq!(Operation::resolve("/vector_stores/a/b", "GET"), None);
+    assert_eq!(
+        Operation::resolve("/v1/vector_stores/a/files", "POST"),
+        None
+    );
+    assert_eq!(
+        Operation::resolve("/v1/vector_stores/a/b/search", "POST"),
+        None
+    );
+    assert_eq!(
+        Operation::resolve("/vector_stores/search", "POST"),
+        Some(Operation::Update("search"))
+    );
+    assert_eq!(
+        Operation::resolve("/v1/vector_stores/item", "GET"),
+        Some(Operation::Retrieve("item"))
+    );
+}
+
+#[rstest]
+#[case::base("api_base")]
+#[case::alias("base_url")]
+#[case::override_headers("extra_headers")]
+#[case::mock("mock_response")]
+#[tokio::test]
+async fn blocks_update_redirects(#[case] field: &str) {
+    let (app, server) = gateway("200 OK", STORE);
+    let mut call = request(Method::POST, PATH, &format!(r#"{{"{field}":"reserved"}}"#));
+    call.extensions_mut().insert(master_caller());
+    let (_, body) = send(app, call, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        body.get("detail"),
+        Some(&JsonValue::from(format!(
+            "{field} is reserved for server configuration"
+        )))
+    );
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::caller_key(r#""api_key":"sk-custom""#)]
+#[case::user_config(r#""user_config":{}"#)]
+#[tokio::test]
+async fn direct_call_skips_overrides(#[case] field: &str) {
+    let (app, server) = gateway("200 OK", STORE);
+    let payload = format!(r#"{{{field},"router_settings_override":{{"timeout":"invalid"}}}}"#);
+    let mut call = request(Method::POST, PATH, &payload);
+    call.extensions_mut().insert(master_caller());
+    send(app, call, StatusCode::OK).await;
+    assert!(finish(server).await.unwrap().line.contains("/vs_path"));
+}
+
+#[tokio::test]
+async fn timeout_override_is_validated() {
+    let (app, server) = gateway("200 OK", STORE);
+    let call = request(
+        Method::POST,
+        PATH,
+        r#"{"router_settings_override":{"timeout":"invalid"}}"#,
+    );
+    let (_, body) = send(app, call, StatusCode::BAD_REQUEST).await;
+    assert!(body.to_string().contains("timeout"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn registered_tls_policy_is_used() {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], STORE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(&format!(
+        "litellm_settings: {{ssl_verify: false}}
+credential_list:
+  - credential_name: verified
+    credential_info: {{}}
+    credential_values: {{ssl_verify: true}}
+vector_store_registry:
+  - vector_store_name: managed
+    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_base: 'http://{}/v1', litellm_credential_name: verified}}",
+        server.address
+    )).unwrap();
+    let state = state_for(&config);
+    let env = BTreeMap::from([(
+        "SSL_CERT_FILE".to_owned(),
+        "/nonexistent/ca-for-vector-stores".to_owned(),
+    )]);
+    let injected = shared(
+        Arc::clone(&state.executor.bundled_catalog),
+        state.shared.client.clone(),
+        env,
+    )
+    .unwrap();
+    let configured = Arc::new(ServerState::new(
+        &config,
+        Arc::clone(&state.executor),
+        Arc::new(injected),
+    ));
+    let app = routes(&configured, ProcessorSettings::default());
+    let mut call = request(Method::GET, "/vector_stores/registered", "");
+    call.extensions_mut().insert(master_caller());
+    send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn hidden_fields_become_headers() {
+    let response = r#"{"object":"list","data":[],"_hidden_params":{"model_id":"model-1","response_cost":0.25,"additional_headers":{"x-region":"west"}}}"#;
+    let (app, server) = gateway("200 OK", response);
+    let (headers, body) = send(
+        app,
+        request(Method::GET, "/vector_stores", ""),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(body.get("_hidden_params").is_none());
+    assert_eq!(headers.get("x-region").unwrap(), "west");
+    assert_eq!(headers.get("x-litellm-model-id").unwrap(), "model-1");
+    assert_eq!(headers.get("x-litellm-response-cost").unwrap(), "0.25");
+    finish(server).await.unwrap();
+}
+
+#[test]
+fn absent_error_fields_stay_null() {
+    assert_eq!(text(WireField::Text("None".to_owned())), None);
+    assert_eq!(text(WireField::Null), None);
+    assert_eq!(text(WireField::MISSING), None);
+    assert_eq!(
+        text(WireField::Text("field".to_owned())).as_deref(),
+        Some("field")
+    );
+}
+
+#[rstest]
+#[case::list(
+    Operation::List,
+    RouteType::VectorStoreList,
+    r#"{"limit":20,"order":"desc"}"#
+)]
+#[case::retrieve(
+    Operation::Retrieve("vs_path"),
+    RouteType::VectorStoreRetrieve,
+    r#"{"vector_store_id":"vs_path"}"#
+)]
+#[case::delete(
+    Operation::Delete("vs_path"),
+    RouteType::VectorStoreDelete,
+    r#"{"vector_store_id":"vs_path"}"#
+)]
+#[case::update(Operation::Update("vs_path"), RouteType::VectorStoreUpdate, RENAME)]
+#[tokio::test]
+async fn processor_receives_route_data(
+    #[case] operation: Operation<'_>,
+    #[case] expected: RouteType,
+    #[case] fields: &str,
+) {
+    let stores = Stores::new(&state_for(&empty_config()), None).unwrap();
+    let key = context(r#"{"user_role":"internal_user"}"#)
+        .principal
+        .source_key
+        .0
+        .unwrap();
+    let (parts, _) = request(Method::POST, PATH, RENAME).into_parts();
+    let (route, data) = operation
+        .data(&stores, &key, &parts, RENAME.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(route, expected);
+    assert_eq!(
+        JsonValue::Object(data),
+        serde_json::from_str::<JsonValue>(fields).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn provider_error_call_id() {
+    let server = serve(
+        reply(
+            "404 Not Found",
+            &[("content-type", "application/json")],
+            "[]",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "general_settings: {{include_call_id_in_error_body: true}}
+litellm_settings: {{api_base: 'http://{}/v1', api_key: sk-provider}}",
+        server.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut call = request(Method::GET, PATH, "");
+    call.extensions_mut().insert(master_caller());
+    let (_, body) = send(app, call, StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        body.pointer("/error/litellm_call_id"),
+        Some(&JsonValue::from("stores-call"))
+    );
+    assert_eq!(
+        finish(server).await.unwrap().line,
+        "GET /v1/vector_stores/vs_path HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn shared_router_keeps_search_and_create() {
+    admit("/vector_stores/a/b/search", "POST").unwrap();
+    admit("/v1/indexes", "GET").unwrap();
+    admit("/vector_stores/a/b/unknown", "POST").unwrap_err();
+    admit("/unrelated/path", "GET").unwrap_err();
+
+    let app = routes(&state_for(&empty_config()), ProcessorSettings::default());
+    let mut call = request(Method::GET, "/vector_stores/a/b/search", "");
+    call.extensions_mut().insert(master_caller());
+    let (_, missing) = send(app, call, StatusCode::NOT_FOUND).await;
+    assert_eq!(missing.get("detail"), Some(&JsonValue::from("Not Found")));
+
+    let create = request(Method::POST, "/vector_stores", r#"{"name":"notes"}"#);
+    let created = success(create, STORE, "POST /v1/vector_stores").await;
+    assert!(created.body.contains("notes"));
+
+    let (mounted, server) = gateway("200 OK", STORE);
+    let mut search = request(Method::POST, "/vector_stores/a/b/search", "{}");
+    search.headers_mut().remove("authorization");
+    let (_, denied) = send(mounted, search, StatusCode::UNAUTHORIZED).await;
+    assert_error(&denied, "authentication_error", "401", &JsonValue::Null);
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }

@@ -43,7 +43,7 @@ steps:
         body: {error: {message: provider failed}}
     compare:
       body: whole
-      headers: [content-type, x-litellm-call-id, retry-after]
+      headers: [content-type, x-litellm-call-id, llm_provider-retry-after]
       upstream_headers: [authorization, content-type, openai-beta]
       ignore: [{pointer: /error/message, why: betterlite writes its own message}]
   - name: slash
