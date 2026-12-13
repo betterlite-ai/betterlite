@@ -298,3 +298,51 @@ async fn ocr_selects_the_registered_translation_for_mistral_only() {
         Err(NativeError::Unsupported)
     ));
 }
+
+use crate::operation::{CallResult, Operation};
+use crate::xai_mistral::dispatch::{
+    Action as DispatchAction, Request as DispatchRequest, Result as DispatchResult,
+};
+
+#[tokio::test]
+async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
+    let context = context(None, UNIX_EPOCH);
+    let answered = gateway("mistral")
+        .execute(
+            Operation::XaiMistralNative(DispatchRequest {
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                action: DispatchAction::Ocr(CallType::Ocr),
+            }),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        answered,
+        CallResult::XaiMistralNative(DispatchResult::Ocr(CallType::Ocr))
+    ));
+    let event = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
+    let answered = gateway("xai")
+        .execute(
+            Operation::XaiMistralNative(DispatchRequest {
+                model_id: String::from("id"),
+                config: None,
+                client: None,
+                limits: None,
+                action: DispatchAction::RealtimeEvent {
+                    normalizer: XaiRealtimeNormalizer::default(),
+                    event,
+                },
+            }),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        answered,
+        CallResult::XaiMistralNative(DispatchResult::RealtimeEvent { event: None, .. })
+    ));
+}

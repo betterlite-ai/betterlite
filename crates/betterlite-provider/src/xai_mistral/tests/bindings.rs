@@ -349,3 +349,29 @@ async fn a_missing_oauth_token_reports_401() {
     };
     assert_eq!(response.status, 401);
 }
+
+// a literal top-level name that looks like a nested path is not the path the drop names
+#[test]
+fn search_keeps_a_literal_dotted_parameter_out_of_the_nested_drop() {
+    let mut deployment = listed("xai/grok");
+    deployment
+        .additional_drop_params
+        .push(String::from("logit_bias.1"));
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"logit_bias.1":0.5}"#,
+        )
+        .unwrap(),
+    };
+    let args: serde_json::Value = serde_json::from_slice(
+        &crate::xai_mistral::search::kwargs(&chat, "grok", false, &deployment).unwrap(),
+    )
+    .unwrap();
+    let optional = args.get("optional_params").unwrap();
+    assert_eq!(
+        optional.get("logit_bias.1").unwrap().as_f64(),
+        Some(0.5_f64)
+    );
+}
