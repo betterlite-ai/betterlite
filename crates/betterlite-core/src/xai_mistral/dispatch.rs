@@ -94,15 +94,15 @@ pub async fn invoke(
         deadline: None,
         privacy: false,
     });
-    match dispatch
+    let CallResult::XaiMistralNative(answer) = dispatch
         .execute(Operation::XaiMistralNative(request), &context)
         .await?
-    {
-        CallResult::XaiMistralNative(answer) => Ok(answer),
-        _ => Err(DispatchError::NotBuilt {
+    else {
+        return Err(DispatchError::NotBuilt {
             entry: "xai_mistral_native",
-        }),
-    }
+        });
+    };
+    Ok(answer)
 }
 
 // the provider runtime a direct action needs; the route builds it, and the in-process dispatcher passes none

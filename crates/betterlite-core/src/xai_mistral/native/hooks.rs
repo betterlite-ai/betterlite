@@ -49,16 +49,18 @@ pub async fn xai_session(
     id: &str,
     session: Json,
 ) -> Result<Json, NativeError> {
-    match super::super::dispatch::invoke(
+    let answered = super::super::dispatch::invoke(
         dispatch,
         id,
         super::super::dispatch::Action::RealtimeSession(session),
     )
     .await
-    .map_err(NativeError::Dispatch)?
-    {
+    .map_err(NativeError::Dispatch)?;
+    match answered {
         super::super::dispatch::Result::RealtimeSession(session) => Ok(session),
-        _ => Err(NativeError::Unsupported),
+        super::super::dispatch::Result::Files(_)
+        | super::super::dispatch::Result::Ocr(_)
+        | super::super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
     }
 }
 

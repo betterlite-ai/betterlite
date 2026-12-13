@@ -39,7 +39,7 @@ pub async fn xai_event(
     event: Json,
 ) -> Result<Option<Json>, NativeError> {
     let replaced = std::mem::take(session);
-    match super::dispatch::invoke(
+    let answered = super::dispatch::invoke(
         dispatch,
         id,
         super::dispatch::Action::RealtimeEvent {
@@ -48,13 +48,15 @@ pub async fn xai_event(
         },
     )
     .await
-    .map_err(NativeError::Dispatch)?
-    {
+    .map_err(NativeError::Dispatch)?;
+    match answered {
         super::dispatch::Result::RealtimeEvent { normalizer, event } => {
             *session = normalizer;
             Ok(event)
         }
-        _ => Err(NativeError::Unsupported),
+        super::dispatch::Result::Files(_)
+        | super::dispatch::Result::Ocr(_)
+        | super::dispatch::Result::RealtimeSession(_) => Err(NativeError::Unsupported),
     }
 }
 

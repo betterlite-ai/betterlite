@@ -100,18 +100,18 @@ pub async fn native(
         deadline: None,
         privacy: false,
     });
-    match dispatch
+    let result = dispatch
         .execute(Operation::XaiMistralNative(request), &context)
         .await
-        .map_err(NativeError::Dispatch)?
-    {
-        CallResult::XaiMistralNative(super::dispatch::Result::Files(response)) => Ok(response),
-        CallResult::XaiMistralNative(
-            super::dispatch::Result::Ocr(_)
-            | super::dispatch::Result::RealtimeSession(_)
-            | super::dispatch::Result::RealtimeEvent { .. },
-        ) => Err(NativeError::Unsupported),
-        _ => Err(NativeError::Unsupported),
+        .map_err(NativeError::Dispatch)?;
+    let CallResult::XaiMistralNative(result) = result else {
+        return Err(NativeError::Unsupported);
+    };
+    match result {
+        super::dispatch::Result::Files(response) => Ok(response),
+        super::dispatch::Result::Ocr(_)
+        | super::dispatch::Result::RealtimeSession(_)
+        | super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
     }
 }
 
