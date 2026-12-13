@@ -1,5 +1,6 @@
 use super::NativeError;
 use super::native;
+use super::resources::xai_event;
 use crate::dispatch::Dispatch;
 use crate::dispatch::error::DispatchError;
 use crate::routes::CallType;
@@ -17,6 +18,18 @@ pub struct Request {
     pub client: Option<ProxiedClient>,
     pub limits: Option<WireDecodeLimits>,
     pub action: Action,
+}
+
+impl Request {
+    pub fn in_process(model_id: &str, action: Action) -> Self {
+        Self {
+            model_id: model_id.to_owned(),
+            config: None,
+            client: None,
+            limits: None,
+            action,
+        }
+    }
 }
 
 pub enum Action {
@@ -71,24 +84,6 @@ pub enum Result {
         normalizer: XaiRealtimeNormalizer,
         event: Option<Json>,
     },
-}
-
-pub async fn invoke(
-    dispatch: &Dispatch,
-    model_id: &str,
-    action: Action,
-) -> std::result::Result<Result, NativeError> {
-    execute(
-        dispatch,
-        Request {
-            model_id: model_id.to_owned(),
-            config: None,
-            client: None,
-            limits: None,
-            action,
-        },
-    )
-    .await
 }
 
 // the provider runtime a direct action needs; the route builds it, and the in-process dispatcher passes none
@@ -202,15 +197,14 @@ pub async fn execute(
             };
             Result::Ocr(selected)
         }
-        Action::RealtimeSession(session) => Result::RealtimeSession(
-            native::hooks::xai_session_direct(dispatch, &model_id, session)?,
-        ),
+        Action::RealtimeSession(session) => {
+            Result::RealtimeSession(native::hooks::xai_session(dispatch, &model_id, session).await?)
+        }
         Action::RealtimeEvent {
             mut normalizer,
             event,
         } => {
-            let event =
-                native::resources::xai_event_direct(dispatch, &model_id, &mut normalizer, event)?;
+            let event = xai_event(dispatch, &model_id, &mut normalizer, event).await?;
             Result::RealtimeEvent { normalizer, event }
         }
     };

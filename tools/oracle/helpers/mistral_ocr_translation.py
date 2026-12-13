@@ -1,5 +1,5 @@
 import asyncio
-from typing import Protocol, TypedDict
+from typing import Protocol, TypedDict, cast
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.base_llm.ocr.transformation import OCRResponse
@@ -31,9 +31,8 @@ class Handler(Protocol):
     ) -> OCRResponse: ...
 
 
-class Fixture(CustomGuardrail):
+class Fixture:
     def __init__(self, replacements: list[JsonValue]) -> None:
-        super().__init__(guardrail_name="ocr")
         self.replacements = replacements
         self.records_own_guardrail_information = True
 
@@ -63,5 +62,5 @@ async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> li
 
 
 def run(input_value: Input) -> JsonValue:
-    guard = Fixture(input_value["texts"])
+    guard = cast(CustomGuardrail, Fixture(input_value["texts"]))  # pyright: ignore[reportInvalidCast]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L172
     return asyncio.run(translate(input_value, OCRHandler(), guard))

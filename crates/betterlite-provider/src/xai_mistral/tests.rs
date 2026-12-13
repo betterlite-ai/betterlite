@@ -10,6 +10,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
 use http::HeaderMap;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -305,8 +306,11 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     assert_eq!(provider.failure(&error).code, "429");
     if speech {
         let options = SpeechOptions {
+            response_format: None,
+            speed: None,
+            instructions: None,
             ref_audio: Some(String::from("data:audio/wav;base64,AA")),
-            ..SpeechOptions::default()
+            extra_headers: IndexMap::new(),
         };
         let response = provider
             .speak(SpeechRequest {

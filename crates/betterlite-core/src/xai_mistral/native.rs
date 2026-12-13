@@ -124,27 +124,8 @@ pub(super) async fn native_direct(
     }
     let now = Utc::now().timestamp();
     let kind = reply_kind(action);
-    let reply = transfer(dispatch, id, action, runtime, now).await?;
-    let status = reply.status;
-    let headers = reply.headers.clone();
-    let body = decode(reply, kind, xai, now, &runtime.limits)?;
-    Ok(Response {
-        status,
-        headers,
-        body,
-    })
-}
-
-async fn transfer(
-    dispatch: &Dispatch,
-    id: &str,
-    action: Action<'_>,
-    runtime: &Runtime<'_>,
-    now: i64,
-) -> Result<UpstreamResponse, NativeError> {
-    let target = dispatch.deployment(id)?;
     let config = runtime.config;
-    Ok(match action {
+    let reply = match action {
         Action::List(purpose) => {
             read_resource(dispatch, id, Read::List(purpose), config, runtime.client).await?
         }
@@ -172,6 +153,14 @@ async fn transfer(
             let (address, body) = batch(target, model, data, config)?;
             send(target, runtime.client, address, Method::POST, body).await?
         }
+    };
+    let status = reply.status;
+    let headers = reply.headers.clone();
+    let body = decode(reply, kind, xai, now, &runtime.limits)?;
+    Ok(Response {
+        status,
+        headers,
+        body,
     })
 }
 

@@ -38,36 +38,7 @@ pub async fn xai_event(
     session: &mut XaiRealtimeNormalizer,
     event: Json,
 ) -> Result<Option<Json>, NativeError> {
-    let replaced = std::mem::take(session);
-    let answered = super::dispatch::invoke(
-        dispatch,
-        id,
-        super::dispatch::Action::RealtimeEvent {
-            normalizer: replaced,
-            event,
-        },
-    )
-    .await?;
-    match answered {
-        super::dispatch::Result::RealtimeEvent { normalizer, event } => {
-            *session = normalizer;
-            Ok(event)
-        }
-        super::dispatch::Result::Files(_)
-        | super::dispatch::Result::Ocr(_)
-        | super::dispatch::Result::RealtimeSession(_) => Err(NativeError::Unsupported),
-    }
-}
-
-pub(crate) fn xai_event_direct(
-    dispatch: &Dispatch,
-    id: &str,
-    session: &mut XaiRealtimeNormalizer,
-    event: Json,
-) -> Result<Option<Json>, NativeError> {
-    if !dispatch.deployment(id)?.litellm_model.starts_with("xai/") {
-        return Err(NativeError::Unsupported);
-    }
+    require_xai(dispatch, id)?;
     if should_drop(&event) {
         return Ok(None);
     }
@@ -75,6 +46,13 @@ pub(crate) fn xai_event_direct(
         tracing::debug!(%error, "closing the websocket at the content-part cache bound");
         NativeError::Close(1009)
     })
+}
+
+pub(super) fn require_xai(dispatch: &Dispatch, id: &str) -> Result<(), NativeError> {
+    if dispatch.deployment(id)?.litellm_model.starts_with("xai/") {
+        return Ok(());
+    }
+    Err(NativeError::Unsupported)
 }
 
 pub async fn read_resource(

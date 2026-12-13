@@ -5,6 +5,7 @@ use betterlite_openai::xai_realtime::session::patch_outgoing_session;
 
 use crate::routes::CallType;
 
+use super::super::resources::require_xai;
 use super::super::{Dispatch, Json, NativeError};
 use super::OcrTranslations;
 
@@ -12,9 +13,9 @@ pub async fn ocr<T>(dispatch: &Dispatch, id: &str, kind: CallType) -> Result<T, 
 where
     T: OcrTranslations,
 {
-    let registered =
-        super::super::dispatch::invoke(dispatch, id, super::super::dispatch::Action::Ocr(kind))
-            .await?;
+    let entry =
+        super::super::dispatch::Request::in_process(id, super::super::dispatch::Action::Ocr(kind));
+    let registered = super::super::dispatch::execute(dispatch, entry).await?;
     let super::super::dispatch::Result::Ocr(selected) = registered else {
         return Err(NativeError::Unsupported);
     };
@@ -48,28 +49,7 @@ pub async fn xai_session(
     id: &str,
     session: Json,
 ) -> Result<Json, NativeError> {
-    let answered = super::super::dispatch::invoke(
-        dispatch,
-        id,
-        super::super::dispatch::Action::RealtimeSession(session),
-    )
-    .await?;
-    match answered {
-        super::super::dispatch::Result::RealtimeSession(session) => Ok(session),
-        super::super::dispatch::Result::Files(_)
-        | super::super::dispatch::Result::Ocr(_)
-        | super::super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
-    }
-}
-
-pub(crate) fn xai_session_direct(
-    dispatch: &Dispatch,
-    id: &str,
-    session: Json,
-) -> Result<Json, NativeError> {
-    if !dispatch.deployment(id)?.litellm_model.starts_with("xai/") {
-        return Err(NativeError::Unsupported);
-    }
+    require_xai(dispatch, id)?;
     Ok(patch_outgoing_session(session))
 }
 
