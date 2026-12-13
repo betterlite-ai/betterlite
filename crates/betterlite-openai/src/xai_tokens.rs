@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::xai_oauth_settings::Settings;
@@ -42,13 +42,13 @@ pub struct XaiOauth<F, C, T> {
     pub refresh_lock: Arc<Mutex<()>>,
 }
 
-static REFRESH_LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+type RefreshLocks = StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>;
+
+static REFRESH_LOCKS: OnceLock<RefreshLocks> = OnceLock::new();
 
 fn refresh_lock(path: &Path) -> Arc<Mutex<()>> {
-    let locks = REFRESH_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut locks = locks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let registry = REFRESH_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut locks = registry.lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(
         locks
             .entry(path.to_owned())
