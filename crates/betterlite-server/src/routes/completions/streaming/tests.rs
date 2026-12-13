@@ -316,7 +316,7 @@ async fn chat_events(listener: TcpListener) {
 }
 
 // the chat executor, its one deployment and the chat stream request these tests send
-async fn chat_stream_setup() -> (ChatExecutor, ChatDeployment, ChatRequest, JoinSet<()>) {
+async fn chat_stream_setup() -> (Arc<ChatExecutor>, ChatDeployment, ChatRequest, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
     let executor = chat_setup(address);
@@ -327,7 +327,7 @@ async fn chat_stream_setup() -> (ChatExecutor, ChatDeployment, ChatRequest, Join
         br#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .expect("chat request");
-    (executor, deployment, parsed, tasks)
+    (Arc::new(executor), deployment, parsed, tasks)
 }
 
 // the chat provider's events reach the text route as the chunks the client reads, restamped with the caller's model
@@ -354,13 +354,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
     let OperationResult::Stream(stream) = result else {
         panic!("the provider answers a stream");
     };
-    let answer = chat_stream_answer(
-        *stream,
-        Some("client"),
-        false,
-        Duration::ZERO,
-        Arc::new(executor),
-    );
+    let answer = chat_stream_answer(*stream, Some("client"), false, Duration::ZERO, executor);
     let items = timeout(Duration::from_secs(5), answer.body.collect::<Vec<_>>())
         .await
         .expect("the stream ends within five seconds");
