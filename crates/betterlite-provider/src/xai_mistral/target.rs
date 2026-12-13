@@ -139,7 +139,7 @@ pub(super) async fn sign<'call>(
     client: &ProxiedClient,
 ) -> Result<Cow<'call, PreparedChat>, OperationError> {
     let chat = plan.chat.as_ref();
-    if plan.auth != super::XaiMistralAuth::OAuth || chat.http.headers.contains_key(AUTHORIZATION) {
+    if plan.auth != super::XaiMistralAuth::OAuth || deployment.credential().is_some() {
         return Ok(Cow::Borrowed(chat));
     }
     let (url, credential) = oauth_target(deployment, client).await?;
@@ -150,6 +150,7 @@ pub(super) async fn sign<'call>(
     } else {
         url
     };
+    outgoing.http.headers.remove(AUTHORIZATION);
     outgoing.http.headers.insert(AUTHORIZATION, credential);
     Ok(Cow::Owned(outgoing))
 }

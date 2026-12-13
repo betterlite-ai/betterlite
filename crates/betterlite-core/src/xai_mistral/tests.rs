@@ -980,6 +980,10 @@ fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     let mut same: Object =
         serde_json::from_str(r#"{"api_base":"https://codestral.test/custom"}"#).unwrap();
     let (custom, _) = fim_target(None, None, &mut same, &settings);
-    fim::validate_origin(&custom, None, &settings).unwrap();
-    assert_eq!(custom, "https://codestral.test/custom");
+    assert_eq!(
+        fim::validate_origin(&custom, None, &settings)
+            .unwrap_err()
+            .status,
+        400
+    );
 }

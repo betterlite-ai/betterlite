@@ -63,6 +63,8 @@ fn payload(
     stream: bool,
 ) -> Result<(Url, Vec<u8>), OperationError> {
     if let Some(name) = search_model {
+        // LiteLLM validates the optional chat parameters before it invokes the Responses bridge.
+        let _validated = body::chat_body(chat, deployment, model)?;
         let body = search::kwargs(chat, name, stream)?;
         return Ok((deployment.endpoint_for("responses"), body));
     }

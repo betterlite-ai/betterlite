@@ -22,7 +22,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -141,8 +141,18 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-        let name = &call.deployment.litellm_model;
-        if let Some(model) = name.strip_prefix("text-completion-codestral/") {
+        let provider_model = match &call.deployment.provider {
+            Provider::Unsupported { model } if model == "text-completion-codestral" => {
+                Some(model.as_str())
+            }
+            Provider::OpenAi { .. } | Provider::Unsupported { .. } => None,
+        };
+        if let Some(provider_model) = provider_model {
+            let model = call
+                .deployment
+                .litellm_model
+                .strip_prefix("text-completion-codestral/")
+                .unwrap_or(provider_model);
             let prompts = &self.anthropic()?.prompt_factory;
             let settings = &self.state.config.sections.codestral_credentials;
             let client = self.execution.client.clone();

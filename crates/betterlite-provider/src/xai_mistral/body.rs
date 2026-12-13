@@ -11,7 +11,7 @@ use betterlite_openai::xai_chat::{params, request as grok};
 use betterlite_prompts::arguments::json::Json;
 use std::collections::BTreeMap;
 
-use crate::prepared::body::listed_parameters;
+use crate::prepared::body::{drop_nested_paths, listed_parameters, parameter_policy};
 
 // request controls betterlite reads itself; they never belong in a provider body
 const LOCAL_CONTROLS: [&str; 2] = ["headers", "use_xai_oauth"];
@@ -29,12 +29,12 @@ pub(super) fn chat_body(
     });
     if xai {
         let supported = params::supported_with(model, supports);
-        let (mapped, _extras) =
+        let (mapped, extras) =
             accepted(listed_parameters(&fields, &supported, model, deployment)?)?;
         let mut optional = Body::new();
         params::map_openai_params(model, supports, &convert(mapped)?, &mut optional)
             .map_err(|error| failed(error.to_string()))?;
-        return grok::transform_request(&ChatContent {
+        let mut output = grok::transform_request(&ChatContent {
             model,
             messages,
             optional_params: &optional,
@@ -45,7 +45,15 @@ pub(super) fn chat_body(
             environment: &BTreeMap::new(),
             downloads: &RefuseDownloads,
         })
-        .map_err(|error| failed(error.to_string()));
+        .map_err(|error| failed(error.to_string()))?;
+        for (name, value) in convert::<_, Body>(extras)? {
+            if !LOCAL_CONTROLS.contains(&name.as_str()) {
+                output.insert(name, value);
+            }
+        }
+        let (policy, _) = parameter_policy(&fields, deployment)?;
+        drop_nested_paths(&mut output, &policy.additional_drop_params)?;
+        Ok(output)
     }
     let supported = mistral_options::supported_openai_params(model, supports);
     let (mapped, extras) = accepted(listed_parameters(&fields, &supported, model, deployment)?)?;
@@ -69,8 +77,14 @@ fn mistral_body(
     let messages = &chat.request.messages;
     let mut output = Object::new();
     let selector = Efforts(deployment.anthropic.as_deref().map(|runtime| &runtime.map));
+    let mut ordered = input.into_iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|(name, _)| match name.as_str() {
+        "max_tokens" => 0_u8,
+        "max_completion_tokens" => 1_u8,
+        _ => 2_u8,
+    });
     mistral_options::map_openai_params(
-        &input.into_iter().collect::<Vec<_>>(),
+        &ordered,
         &mut output,
         model,
         &selector,
@@ -83,7 +97,11 @@ fn mistral_body(
         downloads: &RefuseDownloads,
     })
     .map_err(|error| failed(error.to_string()))?;
-    hoist_extra_body(body, extras)
+    let mut body = hoist_extra_body(body, extras)?;
+    let fields = chat_request_fields(&chat.request)?.params;
+    let (policy, _) = parameter_policy(&fields, deployment)?;
+    drop_nested_paths(&mut body, &policy.additional_drop_params)?;
+    Ok(body)
 }
 
 // LiteLLM pops extra_body before the transform and merges it over the body after, top level and winning

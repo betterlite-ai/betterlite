@@ -36,7 +36,7 @@ pub fn fim_target(
     (url, key.or(settings.fim_key.as_ref()).cloned())
 }
 
-use betterlite_http::url_policy::origin::assert_same_origin;
+use url::Url;
 
 pub fn validate_origin(
     url: &str,
@@ -46,9 +46,18 @@ pub fn validate_origin(
     let trusted = explicit
         .or(settings.global_base.as_deref())
         .unwrap_or(DEFAULT_ENDPOINT);
-    assert_same_origin(url, trusted)
-        .map(|_| ())
-        .map_err(|error| Failure::new(400, None, error.to_string()))
+    let selected = Url::parse(url).map_err(|error| Failure::new(400, None, error.to_string()))?;
+    let configured =
+        Url::parse(trusted).map_err(|error| Failure::new(400, None, error.to_string()))?;
+    if selected == configured {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            400,
+            None,
+            "Codestral FIM URL must match the configured endpoint".to_owned(),
+        ))
+    }
 }
 
 // completion() builds one template from the five prompt kwargs and leaves out the key it never received

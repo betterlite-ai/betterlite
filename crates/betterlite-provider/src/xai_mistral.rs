@@ -117,19 +117,19 @@ where
     let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
     let mut unsupported = Vec::new();
     for name in EMBEDDING_STANDARD_NAMES {
+        if policy
+            .additional_drop_params
+            .iter()
+            .any(|dropped| dropped.as_str() == *name)
+        {
+            continue;
+        }
         if MistralEmbeddingConfig::SUPPORTED_PARAMS.contains(name) {
             continue;
         }
         if fields
             .get(*name)
             .is_none_or(|value| matches!(value, JsonValue::Null))
-        {
-            continue;
-        }
-        if policy
-            .additional_drop_params
-            .iter()
-            .any(|dropped| dropped.as_str() == *name)
         {
             continue;
         }
@@ -171,8 +171,17 @@ impl Adapter for XaiMistral {
                 validate_embedding_fields(&input.request, model, &resolved)?;
                 let mut fields = Object::new();
                 MistralEmbeddingConfig::map_openai_params(&convert(&input.request)?, &mut fields);
-                embedding.request.encoding_format =
-                    fields.remove("encoding_format").map(convert).transpose()?;
+                let (policy, _) =
+                    parameter_policy(&request_fields(&input.request, "embeddings")?, &resolved)?;
+                embedding.request.encoding_format = if policy
+                    .additional_drop_params
+                    .iter()
+                    .any(|name| name == "encoding_format")
+                {
+                    None
+                } else {
+                    fields.remove("encoding_format").map(convert).transpose()?
+                };
                 embedding.request.user = None;
                 embedding.request.dimensions = None;
                 embedding.request.passthrough.clear();
