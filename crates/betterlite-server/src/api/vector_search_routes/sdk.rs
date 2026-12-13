@@ -195,7 +195,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let runtime = Runtime {
         transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
         studio: FileSearch {
-            settings: studio::settings(&server.config, &server.shared.environment),
+            settings: stores.studio.clone(),
             local: LocalTimeContext { zone: TimeZone::UTC },
         },
     };

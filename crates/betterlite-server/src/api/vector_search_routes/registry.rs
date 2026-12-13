@@ -1,7 +1,4 @@
-use std::sync::Arc;
-use std::time::Duration;
-
-use super::sdk::transport::Clients;
+use super::sdk::{studio, transport::Clients};
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::auth_prefetch::permission::lookup::{
@@ -18,6 +15,7 @@ use betterlite_auth::auth_resource_grants::rows::ManagedVectorStoreTable;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_core::api::managed_store_access::assertion::assert_can_access_vector_store;
 use betterlite_core::api::managed_store_access::lookup::{
     ManagedStoreLookup, get_managed_vector_store,
@@ -33,6 +31,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -41,8 +40,7 @@ use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
-use crate::state::central_auth_checks::build::stores::permission_store;
-use crate::state::central_auth_checks::build::{GatewayCache, tracker};
+use crate::state::central_auth_checks::build::{GatewayCache, stores::permission_store, tracker};
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
 mod credentials;
@@ -58,6 +56,7 @@ pub(crate) enum RegistryError {
 
 pub(crate) struct Stores {
     pub(super) clients: Clients,
+    pub(super) studio: StudioSettings,
     pub(crate) registry: VectorStoreRegistry,
     pub(crate) database: Option<PostgresVectorDatabase>,
     pub(crate) credentials: Arc<ConfigCredentials>,
@@ -93,6 +92,7 @@ impl Stores {
         Ok(Self {
             registry,
             clients: Clients::default(),
+            studio: studio::settings(&state.config, &state.shared.environment),
             database: db.map(PostgresVectorDatabase::new),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
