@@ -112,8 +112,7 @@ pub(crate) fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
     }
 }
 
-// LiteLLM's mid-stream handler maps the failure through exception_type before it writes ProxyException's fields.
-// The reported message only feeds classification; the client reads the mapped exception's own message.
+// LiteLLM classifies the reported message through exception_type; the client reads the mapped exception's own message.
 pub(crate) fn stream_error_envelope(
     provider: &str,
     model: &str,
