@@ -267,6 +267,32 @@ async fn provider_status_classified_from_text() {
     assert!(!text.contains("private-value"), "{text}");
 }
 
+// no error text matches this body, so the status alone decides the mapped exception
+#[tokio::test]
+async fn provider_status_fallback() {
+    let body = r#"{"error":{"message":"request denied by policy","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
+    let serving = serve(answer("401 Unauthorized", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = prepare(&inputs, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+        panic!("lost upstream error")
+    };
+    assert_eq!(response.status, 401);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"authentication_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"401""#), "{text}");
+    assert!(!text.contains("invalid_value"), "{text}");
+}
+
 #[tokio::test]
 async fn fake_stream() {
     let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
