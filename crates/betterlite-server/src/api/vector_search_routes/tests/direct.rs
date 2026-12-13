@@ -1,9 +1,20 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::api::response_tail::{header_input, logging_view};
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::KeyHeaderView;
+use crate::pre_call_step::PreCallOutput;
 use axum::http::StatusCode;
+use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::Redactor;
 use rstest::rstest;
 
 use super::{
@@ -146,4 +157,75 @@ async fn requested_guardrail_response(#[case] bucket: &str) {
             .body
             .contains("include_guardrail_response")
     );
+}
+
+fn credential_request() -> PreCallOutput {
+    let init = serde_json::from_str(
+        r#"{"model":"vector-store","call_type":"avector_store_search",
+        "start_time":"2026-01-01T00:00:00Z","litellm_call_id":"search-id","function_id":"search",
+        "litellm_params":{"api_key":"sk-named-secret","litellm_credential_name":"stored-secret",
+        "extra_headers":{"authorization":"Bearer sk-header-secret"},
+        "metadata":{"deployment":"fallback","api_key":"sk-nested-secret"},
+        "litellm_metadata":{"deployment":"primary","api_key":"sk-nested-secret"}}}"#,
+    )
+    .unwrap();
+    let mut context = CorrelationContext::default();
+    let logging = LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &Redactor::new(8).unwrap(),
+        || "trace".to_owned(),
+        || Duration::ZERO,
+    )
+    .unwrap();
+    let data = serde_json::from_str(
+        r#"{"api_key":"sk-inline-secret","litellm_credential_name":"stored-secret",
+        "litellm_call_id":"search-id","query":"query-secret",
+        "metadata":{"model_group":"notes","litellm-key-remaining-requests-notes":5,
+        "litellm-key-remaining-tokens-notes":42,"applied_guardrails":["check"],
+        "api_key":"sk-metadata-secret","routing_decision":{"classifier_cost":0.25,"api_key":"sk-route-secret"}},
+        "litellm_metadata":{"model_info":{"id":"vs-id","api_key":"sk-model-secret"},
+        "applied_policies":["policy"],"user_api_key":"sk-user-secret"}}"#,
+    )
+    .unwrap();
+    PreCallOutput { data, logging }
+}
+
+#[test]
+fn header_views_omit_credentials() {
+    let prepared = credential_request();
+    let (log, fields) = logging_view(&prepared).unwrap();
+    assert!(!format!("{log:?}").contains("secret"));
+    let mut input = header_input(
+        KeyHeaderView::default(),
+        None,
+        &Object::new(),
+        &fields,
+        None,
+    );
+    input.logging = Some(log);
+    assert!(!format!("{input:?}").contains("secret"));
+    let headers = custom_headers(&input, DetailedTiming::default());
+    assert_eq!(headers.get("x-litellm-call-id").unwrap(), "search-id");
+    assert_eq!(headers.get("x-litellm-model-id").unwrap(), "vs-id");
+    assert_eq!(headers.get("x-litellm-model-name").unwrap(), "primary");
+    assert_eq!(
+        headers
+            .get("x-litellm-key-remaining-requests-notes")
+            .unwrap(),
+        "5"
+    );
+    assert_eq!(
+        headers.get("x-litellm-key-remaining-tokens-notes").unwrap(),
+        "42"
+    );
+    assert_eq!(headers.get("x-litellm-classifier-cost").unwrap(), "0.25");
+    assert_eq!(
+        headers.get("x-litellm-applied-guardrails").unwrap(),
+        "check"
+    );
+    assert_eq!(headers.get("x-litellm-applied-policies").unwrap(), "policy");
 }

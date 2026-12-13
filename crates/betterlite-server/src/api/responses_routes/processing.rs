@@ -122,16 +122,16 @@ pub(super) fn headers(
     source_key: Option<&UserAPIKeyAuth>,
 ) -> Result<CustomHeadersInput, HeaderError> {
     let auth = default_management_auth(source_key)?;
-    let PreCallOutput { data, logging } = prepared;
+    let (logging, request_data) = logging_view(prepared)?;
     let key = KeyHeaderView::from_key(&auth)?;
     let model_region = key.allowed_model_region.clone();
     Ok(CustomHeadersInput {
         key,
-        call_id: Some(logging.litellm_call_id.clone()),
+        call_id: Some(prepared.logging.litellm_call_id.clone()),
         version: Some(version.to_owned()),
         model_region,
-        request_data: data.clone(),
-        logging: Some(logging_view(logging)?),
+        request_data,
+        logging: Some(logging),
         read_timing_from_logging: true,
         model_id: None,
         cache_key: None,
