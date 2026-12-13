@@ -70,6 +70,8 @@ description: >-
 scope:
   paths:
     - "crates/betterlite-provider/src/provider.rs"
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-core/src/api/subscription_dispatch.rs
     - crates/betterlite-server/src/api/responses_routes/stream.rs
     - crates/betterlite-openai/src/xai_responses.rs
     - "crates/betterlite-openai/src/chat/response.rs"
@@ -174,6 +176,7 @@ oracle_cases:
   - tools/oracle/cases/helpers/mistral-ocr-translation/present-null-metadata.yaml
 deviations: []
 out_of_scope:
+  - "B10282 adds the DispatchError variant that keeps NativeError as its typed source, in crates/betterlite-core/src/dispatch/error.rs and its matches in crates/betterlite-server/src/routes/completions/error.rs, crates/betterlite-server/src/routes/chat.rs and crates/betterlite-sdk/src/completion_call/error.rs. Until then the xAI and Mistral dispatcher maps NativeError into DispatchError::Rejected."
   - "Request extra_headers on chat calls: ChatRequest::parse in crates/betterlite-openai/src/request.rs refuses extra_headers for every provider, while LiteLLM's completion merges them into the upstream headers (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349). B10283 fixes it for every provider, so this task keeps no extra_headers merge test."
   - B1400–B1413 own the provider files listed by their covers; this entry retains package exports, documentation-only mistral/embedding.py, empty mistral_embedding_transformation.py, OCR translation and the listed shared-file spans.
   - B500's main.py callable inventory remains authoritative for all other dispatchers; only its three named provider dispatchers, Mistral embedding arm and the xAI bridge arm move here.
