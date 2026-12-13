@@ -588,6 +588,45 @@ async fn direct_mantle_stream() {
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
+// A message_delta reports zero prompt-side usage, so the counters its message_start reported survive the summary.
+#[tokio::test]
+async fn platform_stream_keeps_reported_cache_counters() {
+    let body = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0,\"cache_creation_input_tokens\":5,\"cache_read_input_tokens\":3}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":0,\"output_tokens\":2,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let serving = serve(
+        answer("200 OK", &[("content-type", "text/event-stream")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut inputs = deployment();
+    inputs.model = "claude_platform/claude-sonnet-4-5".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(&inputs, r#""temperature":0.5"#, BedrockChat::Runtime, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let adapter = BedrockChat::Runtime;
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(
+        text.contains(r#""cache_creation_input_tokens":5"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""cache_read_input_tokens":3"#), "{text}");
+}
+
 // Converse maps response_format to json_mode, and the buffered converter turns the synthetic tool into content
 #[tokio::test]
 async fn converse_json_mode() {

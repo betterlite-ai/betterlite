@@ -19,7 +19,9 @@ use betterlite_streaming::stream_chunk_shaping::{
     records::{ChunkResponseObject, StreamChunk},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
+use betterlite_streaming::stream_usage_assembly::accumulate::absorb_cache_counters;
 use serde::Serialize;
+use serde_json::Number;
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -133,23 +135,50 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         }
     }
     if reply.usage.take().is_some() {
-        // LiteLLM's streamed usage keeps the two cache counters at the top level, so the sum keeps the latest chunk's.
-        let mut counters = Vec::new();
-        for key in ["cache_creation_input_tokens", "cache_read_input_tokens"] {
-            if let Some(value) = chunk.usage.as_ref().and_then(|usage| usage.extra.get(key)) {
-                counters.push((key.to_owned(), value.clone()));
-            }
-        }
-        // Keep only the running summary, including details omitted from later cumulative counters.
-        record_usage_only_chunk(shaper, chunk);
-        let mut total = calculate_total_usage(&shaper.chunks);
-        total.extra.extend(counters);
-        shaper.chunks.truncate(1);
-        if let Some(summary) = shaper.chunks.first_mut() {
-            summary.usage = Some(total);
-        }
+        record_usage_summary(shaper, chunk);
     }
     Ok(emit)
+}
+
+const CACHE_CREATION: &str = "cache_creation_input_tokens";
+const CACHE_READ: &str = "cache_read_input_tokens";
+
+// LiteLLM's streamed usage keeps the cache counters at the top level, so the summary keeps one a later event leaves out.
+fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
+    let previous = shaper
+        .chunks
+        .first()
+        .and_then(|summary| summary.usage.as_ref());
+    let incoming = chunk.usage.as_ref();
+    let (creation, read) = absorb_cache_counters(
+        cache_counter(previous, CACHE_CREATION),
+        cache_counter(previous, CACHE_READ),
+        cache_counter(incoming, CACHE_CREATION),
+        cache_counter(incoming, CACHE_READ),
+        incoming.map_or(0, |usage| usage.prompt_tokens),
+    );
+    record_usage_only_chunk(shaper, chunk);
+    let mut total = calculate_total_usage(&shaper.chunks);
+    if let Some(count) = creation {
+        total.extra.insert(
+            String::from(CACHE_CREATION),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    if let Some(count) = read {
+        total.extra.insert(
+            String::from(CACHE_READ),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    shaper.chunks.truncate(1);
+    if let Some(summary) = shaper.chunks.first_mut() {
+        summary.usage = Some(total);
+    }
+}
+
+fn cache_counter(usage: Option<&Usage>, key: &str) -> Option<i64> {
+    usage?.extra.get(key).and_then(JsonValue::as_i64)
 }
 
 pub(super) fn usage(
