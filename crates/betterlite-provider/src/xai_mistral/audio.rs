@@ -1,3 +1,6 @@
+mod form;
+mod policy;
+
 use crate::operation::{OperationError, success};
 use crate::prepared::body::convert;
 use betterlite_config::types::Config;
@@ -24,14 +27,13 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
-use betterlite_openai::xai_stt::{self, FormText, FormValue, error::XaiSttError};
+use betterlite_openai::xai_stt::{self, FormValue, error::XaiSttError};
 use betterlite_redact::secret::Redactor;
 use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use url::Url;
-use uuid::Uuid;
 
 pub struct Audio<'call> {
     base: Option<&'call str>,
@@ -59,51 +61,8 @@ pub enum AudioError {
     Json(#[from] serde_json::Error),
 }
 
-// get_optional_params_transcription validates exactly these names against the provider's list
-const TRANSCRIPTION_PARAMS: [&str; 5] = [
-    "language",
-    "prompt",
-    "response_format",
-    "temperature",
-    "timestamp_granularities",
-];
 // the proxy's own call fields never reach a provider form
 const INTERNAL_CALL_FIELDS: [&str; 3] = ["litellm_call_id", "model", "user"];
-
-// an unsupported non-default name is dropped under drop_params or refused the way UnsupportedParamsError is
-fn apply_transcription_policy(
-    options: &mut Object,
-    model: &str,
-    supported: &[&str],
-    deployment: &ChatDeployment,
-) -> Result<(), AudioError> {
-    let drop_params =
-        deployment.global_drop_params || deployment.drop_policy.drop_params == Some(true);
-    let mut unsupported = Vec::new();
-    for name in TRANSCRIPTION_PARAMS {
-        if supported.contains(&name) || options.get(name).is_none_or(|value| value.is_null()) {
-            continue;
-        }
-        if drop_params
-            || deployment
-                .drop_policy
-                .additional_drop_params
-                .iter()
-                .any(|dropped| dropped.as_str() == name)
-        {
-            options.remove(name);
-            continue;
-        }
-        unsupported.push(name.to_owned());
-    }
-    if unsupported.is_empty() {
-        return Ok(());
-    }
-    Err(AudioError::UnsupportedParams {
-        model: model.to_owned(),
-        names: unsupported,
-    })
-}
 
 impl<'call> Audio<'call> {
     #[must_use]
@@ -237,7 +196,7 @@ impl<'call> Audio<'call> {
             .transpose()?
             .unwrap_or_default();
         let form = xai_stt::transcription_form(model, file, &extra, &convert(options)?);
-        let body = multipart(form.fields, form.file);
+        let body = form::multipart(form.fields, form.file);
         let answer = self.send(&base, auth, body).await?;
         let limit = self.client.limits.body_bytes;
         let limits = WireDecodeLimits {
@@ -262,7 +221,7 @@ impl<'call> Audio<'call> {
         let url = transcription::complete_url(self.base);
         let mapped = transcription::transcription_request(model, file, options)?;
         let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
-        let body = multipart(
+        let body = form::multipart(
             fields,
             MultipartPart {
                 name: "file".to_owned(),
@@ -289,7 +248,7 @@ impl<'call> Audio<'call> {
         }
         let (answer, response) =
             if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
-                apply_transcription_policy(
+                policy::apply_transcription_policy(
                     &mut options,
                     model,
                     xai_stt::SUPPORTED_OPENAI_PARAMS,
@@ -298,7 +257,7 @@ impl<'call> Audio<'call> {
                 self.grok(model, options, file).await?
             } else {
                 let model = self.deployment.litellm_model.trim_start_matches("mistral/");
-                apply_transcription_policy(
+                policy::apply_transcription_policy(
                     &mut options,
                     model,
                     &transcription::OPENAI_PARAMS,
@@ -316,31 +275,5 @@ impl<'call> Audio<'call> {
                 provider_headers,
             },
         )))
-    }
-}
-
-fn multipart<P>(fields: P, file: MultipartPart) -> RequestBody
-where
-    P: IntoIterator<Item = (String, FormValue)>,
-{
-    let mut parts = Vec::new();
-    for (name, field) in fields {
-        let values = match field.form_text() {
-            FormText::Scalar(text) => vec![text],
-            FormText::Repeated(values) => values,
-        };
-        for value in values {
-            parts.push(MultipartPart {
-                name: name.clone(),
-                file_name: None,
-                content_type: None,
-                data: value.into_bytes(),
-            });
-        }
-    }
-    parts.push(file);
-    RequestBody::Multipart {
-        boundary: Uuid::new_v4().simple().to_string(),
-        parts,
     }
 }

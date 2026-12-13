@@ -1,6 +1,7 @@
 pub mod audio;
 mod body;
 mod failure;
+mod prepare;
 mod search;
 mod target;
 mod tests;
@@ -23,7 +24,6 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
 use betterlite_openai::chat::response::ChatUsage;
-use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
@@ -36,7 +36,7 @@ use betterlite_openai::xai_login::{
 };
 use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_openai::xai_usage::XaiUsage;
-use betterlite_prompts::arguments::json::{Json, Object as Body};
+use betterlite_prompts::arguments::json::Object as Body;
 use http::Method;
 use serde::Serialize;
 use serde_json::Number;
@@ -149,8 +149,8 @@ impl Adapter for XaiMistral {
         }
         let resolved = target::resolve(deployment, slug)?;
         match request.kind() {
-            RequestKind::Chat(chat) => prepare_chat(chat, &resolved, model, slug, false),
-            RequestKind::Stream(chat) => prepare_chat(chat, &resolved, model, slug, true),
+            RequestKind::Chat(chat) => prepare::prepare_chat(chat, &resolved, model, slug, false),
+            RequestKind::Stream(chat) => prepare::prepare_chat(chat, &resolved, model, slug, true),
             RequestKind::Embedding(input) if slug == "mistral" => {
                 let mut embedding = input.clone();
                 model.clone_into(&mut embedding.model);
@@ -266,91 +266,4 @@ fn carry_xai_usage(usage: &mut ChatUsage, reconciled: &XaiUsage) -> Result<(), O
         );
     }
     Ok(())
-}
-
-fn prepare_chat(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    model: &str,
-    slug: &str,
-    stream: bool,
-) -> Result<PreparedRequest, OperationError> {
-    let xai = slug == "xai";
-    let search = (xai
-        && chat
-            .request
-            .passthrough
-            .get("web_search_options")
-            .is_some_and(|options| !options.is_null()))
-    .then(|| model.replace("responses/", ""));
-    let oauth = xai
-        && chat
-            .request
-            .passthrough
-            .get("use_xai_oauth")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-    let failure = if xai && search.is_none() {
-        Some(Arc::new(failure::Failure::new(chat, model)?))
-    } else {
-        None
-    };
-    let built = prepare_http(chat, deployment, model, search.as_deref(), stream);
-    let http = built.inspect_err(|error| {
-        if let Some(log) = &failure {
-            log.post(error);
-        }
-    })?;
-    let prepared = PreparedChat {
-        http,
-        retry: TransformRetry::DISABLED,
-        client_model: chat.request.model.clone(),
-    };
-    Ok(PreparedRequest::XaiMistral(XaiMistralPrepared {
-        chat: Box::new(prepared),
-        xai,
-        stream,
-        oauth,
-        search,
-        failure,
-    }))
-}
-fn payload(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    model: &str,
-    search_model: Option<&str>,
-    stream: bool,
-) -> Result<(Url, Vec<u8>), OperationError> {
-    if let Some(name) = search_model {
-        let body = search::kwargs(chat, name, stream)?;
-        return Ok((deployment.endpoint_for("responses"), body));
-    }
-    let mut data = body::chat_body(chat, deployment, model)?;
-    if stream {
-        data.insert("stream".to_owned(), Json::Bool(true));
-    }
-    let body = serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?;
-    let url = Url::parse(&complete_url(Some(&deployment.api_base)))
-        .map_err(|error| failed(error.to_string()))?;
-    Ok((url, body))
-}
-
-fn prepare_http(
-    chat: &ChatOperation,
-    deployment: &Deployment,
-    model: &str,
-    search: Option<&str>,
-    stream: bool,
-) -> Result<PreparedHttp, OperationError> {
-    let headers = target::headers(deployment, chat)?;
-    let (url, body) = payload(chat, deployment, model, search, stream)?;
-    Ok(PreparedHttp {
-        method: Method::POST,
-        url,
-        headers,
-        body,
-        deadline: deployment.timeout,
-        body_limit: None,
-    })
 }
