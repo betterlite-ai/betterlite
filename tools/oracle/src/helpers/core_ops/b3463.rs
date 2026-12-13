@@ -100,8 +100,8 @@ fn project(
 
 // The cases put all registration fields in litellm_params, the projection the server supplies.
 fn registration(store: &ManagedVectorStore) -> Result<Object, serde_json::Error> {
-    match &store.0.litellm_params {
-        Some(params) => serde_json::from_value(params.clone()),
-        None => Ok(Object::new()),
-    }
+    store.0.litellm_params.as_ref().map_or_else(
+        || Ok(Object::new()),
+        |params| serde_json::from_value(params.clone()),
+    )
 }

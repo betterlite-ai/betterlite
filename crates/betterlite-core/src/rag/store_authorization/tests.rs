@@ -31,6 +31,7 @@ use rstest::rstest;
 use crate::api::managed_store_access::error::{ACCESS_DENIED_DETAIL, UNABLE_TO_VALIDATE_DETAIL};
 use crate::api::managed_store_access::lookup::{ManagedStoreLookup, ManagedStoreRegistry};
 use crate::api::vector_store_access::VectorStoreAccess;
+use crate::api::vector_store_access::auth::ObjectPermissionLookup;
 use crate::api::vector_store_access::store::ManagedVectorStore;
 
 use super::options::{
