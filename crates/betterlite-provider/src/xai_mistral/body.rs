@@ -86,14 +86,14 @@ fn mistral_body(
         &selector,
         max_recurse_depth(deployment),
     );
-    let body = request::transform_request(&request::RequestTransform {
+    let transformed = request::transform_request(&request::RequestTransform {
         model,
         messages,
         optional_params: &convert(output)?,
         downloads: &RefuseDownloads,
     })
     .map_err(|error| failed(error.to_string()))?;
-    let mut body = hoist_extra_body(body, extras)?;
+    let mut body = hoist_extra_body(transformed, extras)?;
     let fields = chat_request_fields(&chat.request)?.params;
     apply_overrides(&mut body, &fields, deployment)?;
     Ok(body)

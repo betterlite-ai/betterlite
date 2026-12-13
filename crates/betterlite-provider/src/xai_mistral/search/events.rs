@@ -112,8 +112,8 @@ impl Events {
 
 fn is_terminal(event: &IndexMap<String, Json>) -> bool {
     event.get("type").is_some_and(|kind| match kind {
-        Json::Text(kind) => matches!(
-            kind.as_str(),
+        Json::Text(event_type) => matches!(
+            event_type.as_str(),
             "response.completed" | "response.incomplete" | "response.failed"
         ),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => false,

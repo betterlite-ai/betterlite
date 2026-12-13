@@ -33,8 +33,20 @@ async fn search_stream_restates_terminal_cost_ticks() {
         xai: true,
     };
     let event = events.next_event().await.unwrap().unwrap();
-    let fields: serde_json::Value = serde_json::from_slice(&event).unwrap();
-    assert_eq!(fields["response"]["usage"]["cost"], 0.5_f64);
+    let decoded: Json = serde_json::from_slice(&event).unwrap();
+    let Json::Object(body) = decoded else {
+        panic!("the restated event is a JSON object");
+    };
+    let Some(Json::Object(response)) = body.get("response") else {
+        panic!("the restated event carries a response object");
+    };
+    let Some(Json::Object(usage)) = response.get("usage") else {
+        panic!("the restated response carries usage");
+    };
+    assert_eq!(
+        usage.get("cost"),
+        Some(&serde_json::from_str::<Json>("0.5").unwrap())
+    );
 }
 
 // a created event carries the same ticks as a terminal one, so only the terminal three turn them into a cost
@@ -49,10 +61,19 @@ async fn leaves_non_terminal_events_unrestated() {
         xai: true,
     };
     let event = events.next_event().await.unwrap().unwrap();
-    let fields: serde_json::Value = serde_json::from_slice(&event).unwrap();
-    assert!(fields["response"]["usage"].get("cost").is_none());
+    let decoded: Json = serde_json::from_slice(&event).unwrap();
+    let Json::Object(body) = decoded else {
+        panic!("the created event is a JSON object");
+    };
+    let Some(Json::Object(response)) = body.get("response") else {
+        panic!("the created event carries a response object");
+    };
+    let Some(Json::Object(usage)) = response.get("usage") else {
+        panic!("the created response carries usage");
+    };
+    assert!(usage.get("cost").is_none());
     assert_eq!(
-        fields["response"]["usage"]["cost_in_usd_ticks"],
-        5_000_000_000_i64
+        usage.get("cost_in_usd_ticks"),
+        Some(&serde_json::from_str::<Json>("5000000000").unwrap())
     );
 }
