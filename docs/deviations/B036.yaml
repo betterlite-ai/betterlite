@@ -3,4 +3,13 @@ deviations:
   - what: The Codestral proxy returns 400 if an optional request URL would send the deployment credential to a different origin.
     why: A caller must not be able to redirect a configured API key. The configured base still wins and a caller can select another path on that origin.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4011-L4019
+  - what: A Codestral text completion runs with no custom prompt templates, because betterlite keeps no in-process register_prompt registry for the planner to read.
+    why: The completion context LiteLLM hands the Codestral handler only carries the templates completion() builds from initial_prompt_value, roles, final_prompt_value, bos_token and eos_token; betterlite models none of these in its text completion request, so a proxy request that sends one is refused as an unsupported parameter instead of being applied.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5373-L5380
+  - what: An unsupported transcription parameter is dropped when the deployment's drop_params or additional_drop_params names it, where LiteLLM's transcription path reads only its module-level litellm.drop_params flag.
+    why: betterlite applies one drop policy to every provider call, so an operator who drops a parameter for a deployment expects it dropped here too; the alternative is a 400 for a deployment whose chat calls already drop it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3545-L3558
+  - what: A Voxtral speech request drops ref_audio, where LiteLLM forwards it into the provider body.
+    why: The speech request betterlite hands a provider carries only the OpenAI voice, input and options, and the route builds those options from the fields it models; there is no provider-kwarg carrier until the speech options grow one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8292-L8300
 kept_bugs: []
