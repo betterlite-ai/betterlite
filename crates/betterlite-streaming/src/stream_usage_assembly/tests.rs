@@ -7,7 +7,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::UsageAssemblyError;
-use super::accumulate::absorb_cache_counters;
+use super::accumulate::{UsageCounts, absorb_usage_counts};
 use super::details::apply_grounding_request_counts;
 use super::wire::{CompletionTokensDetails, PromptTokensDetails};
 
@@ -282,14 +282,77 @@ async fn cache_counts_retain_earlier_values(redactor: &Arc<Redactor>) {
 
 // A counter's first report sets it even at zero, since no earlier value exists to keep.
 #[test]
-fn absorb_cache_counters_keeps_a_first_explicit_zero() {
+fn absorb_usage_counts_keeps_a_first_explicit_zero() {
+    let reported = UsageCounts {
+        prompt: Some(0),
+        completion: Some(0),
+        cache_creation: Some(0),
+        cache_read: Some(0),
+    };
     assert_eq!(
-        absorb_cache_counters(None, None, Some(0), Some(0), 0),
-        (Some(0), Some(0))
+        absorb_usage_counts(UsageCounts::default(), reported),
+        UsageCounts {
+            prompt: Some(0),
+            completion: Some(0),
+            cache_creation: Some(0),
+            cache_read: Some(0),
+        }
     );
+    let earlier = UsageCounts {
+        prompt: Some(7),
+        completion: None,
+        cache_creation: Some(7),
+        cache_read: None,
+    };
     assert_eq!(
-        absorb_cache_counters(Some(7), None, Some(0), Some(0), 0),
-        (Some(7), Some(0))
+        absorb_usage_counts(earlier, reported),
+        UsageCounts {
+            prompt: Some(7),
+            completion: Some(0),
+            cache_creation: Some(7),
+            cache_read: Some(0),
+        }
+    );
+}
+
+// A later positive count replaces the earlier one, while a later zero leaves it alone.
+#[test]
+fn absorb_usage_counts_prefers_a_later_positive_count() {
+    let earlier = UsageCounts {
+        prompt: Some(3),
+        completion: Some(2),
+        cache_creation: None,
+        cache_read: None,
+    };
+    let positive = UsageCounts {
+        prompt: Some(5),
+        completion: Some(4),
+        cache_creation: None,
+        cache_read: None,
+    };
+    assert_eq!(
+        absorb_usage_counts(earlier, positive),
+        UsageCounts {
+            prompt: Some(5),
+            completion: Some(4),
+            cache_creation: None,
+            cache_read: None,
+        }
+    );
+    let zeros = UsageCounts {
+        prompt: Some(0),
+        completion: Some(0),
+        cache_creation: None,
+        cache_read: None,
+    };
+    assert_eq!(
+        absorb_usage_counts(positive, zeros),
+        UsageCounts {
+            prompt: Some(5),
+            completion: Some(4),
+            cache_creation: None,
+            cache_read: None,
+        }
     );
 }
 

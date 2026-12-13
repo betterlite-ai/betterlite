@@ -19,7 +19,7 @@ use betterlite_streaming::stream_chunk_shaping::{
     records::{ChunkResponseObject, StreamChunk},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
-use betterlite_streaming::stream_usage_assembly::accumulate::absorb_cache_counters;
+use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use serde::Serialize;
 use serde_json::Number;
 
@@ -143,29 +143,37 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
 const CACHE_CREATION: &str = "cache_creation_input_tokens";
 const CACHE_READ: &str = "cache_read_input_tokens";
 
-// LiteLLM's streamed usage keeps the cache counters at the top level, so the summary keeps one a later event leaves out.
+// LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     let previous = shaper
         .chunks
         .first()
         .and_then(|summary| summary.usage.as_ref());
-    let incoming = chunk.usage.as_ref();
-    let (creation, read) = absorb_cache_counters(
-        previous.and_then(|usage| usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64)),
-        previous.and_then(|usage| usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64)),
-        incoming.and_then(|usage| usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64)),
-        incoming.and_then(|usage| usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64)),
-        incoming.map_or(0, |usage| usage.prompt_tokens),
-    );
+    let previous = previous.map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let incoming = chunk.usage.as_ref().map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let counts = absorb_usage_counts(previous.unwrap_or_default(), incoming.unwrap_or_default());
     record_usage_only_chunk(shaper, chunk);
     let mut total = calculate_total_usage(&shaper.chunks);
-    if let Some(count) = creation {
+    total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
+    total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
+    total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
+    if let Some(count) = counts.cache_creation {
         total.extra.insert(
             String::from(CACHE_CREATION),
             JsonValue::Number(Number::from(count)),
         );
     }
-    if let Some(count) = read {
+    if let Some(count) = counts.cache_read {
         total.extra.insert(
             String::from(CACHE_READ),
             JsonValue::Number(Number::from(count)),

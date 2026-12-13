@@ -588,7 +588,7 @@ async fn direct_mantle_stream() {
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
-// A message_delta reports zero prompt-side usage, so the counters its message_start reported survive the summary.
+// A message_delta reports zero prompt-side usage, so the counts and cache counters its message_start reported survive the summary.
 #[tokio::test]
 async fn platform_stream_keeps_reported_cache_counters() {
     let body = concat!(
@@ -625,6 +625,9 @@ async fn platform_stream_keeps_reported_cache_counters() {
         "{text}"
     );
     assert!(text.contains(r#""cache_read_input_tokens":3"#), "{text}");
+    assert!(text.contains(r#""prompt_tokens":18"#), "{text}");
+    assert!(text.contains(r#""completion_tokens":2"#), "{text}");
+    assert!(text.contains(r#""total_tokens":20"#), "{text}");
 }
 
 // Converse maps response_format to json_mode, and the buffered converter turns the synthetic tool into content
