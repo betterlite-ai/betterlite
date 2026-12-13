@@ -47,9 +47,7 @@ pub(super) fn chat_body(
             downloads: &RefuseDownloads,
         })
         .map_err(|error| failed(error.to_string()))?;
-        for (name, value) in convert::<_, Body>(extras)? {
-            output.insert(name, value);
-        }
+        insert_extras(&mut output, extras)?;
         apply_overrides(&mut output, &fields, deployment)?;
         Ok(output)
     }
@@ -127,15 +125,21 @@ fn hoist_extra_body(mut body: Body, extras: Object) -> Result<Body, OperationErr
         Some(Json::Object(fields)) => fields,
         Some(_) | None => Body::new(),
     };
+    insert_extras(&mut body, extras)?;
+    for (name, value) in generated {
+        body.insert(name, value);
+    }
+    Ok(body)
+}
+
+// both chat families forward the provider's own extras, but the request controls stay with betterlite
+fn insert_extras(body: &mut Body, extras: Object) -> Result<(), OperationError> {
     for (name, value) in convert::<_, Body>(extras)? {
         if !LOCAL_CONTROLS.contains(&name.as_str()) {
             body.insert(name, value);
         }
     }
-    for (name, value) in generated {
-        body.insert(name, value);
-    }
-    Ok(body)
+    Ok(())
 }
 
 fn max_recurse_depth(deployment: &Deployment) -> i64 {
