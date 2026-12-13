@@ -451,18 +451,30 @@ fn include_usage(body: &Json) -> Option<bool> {
 // LiteLLM's _OUTPUT_TOKEN_LIMIT_ERROR_MARKER inside the provider's own sentence
 const LIMIT_ERROR: &str = r#"{"error":{"message":"You could not finish the message because max_tokens or model output limit was reached. Please try again with higher max_tokens.","type":"invalid_request_error","param":"max_tokens","code":"invalid_request_error"}}"#;
 
+// Copy so a helper that only reads the fields keeps it by value without clippy's needless_pass_by_value firing
+#[derive(Clone, Copy)]
+struct ProviderDeployment<'a> {
+    model: &'a str,
+    custom: &'a str,
+    include: bool,
+}
+
 // one booted application whose chat deployment points at a loopback provider answering the given reply
 async fn provider_answer(
     body: &str,
     reply: &str,
-    model: &str,
-    custom: &str,
     path: &str,
-    include: bool,
+    deployment: ProviderDeployment<'_>,
 ) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
-    let application = provider_application(address, model, custom, include).await;
+    let application = provider_application(
+        address,
+        deployment.model,
+        deployment.custom,
+        deployment.include,
+    )
+    .await;
     let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
@@ -538,13 +550,33 @@ fn provider_reply(status: &str, content_type: &str, body: &str) -> String {
 // the output-limit 400 LiteLLM repairs, and the body the route was asked with
 async fn output_limit_answer(body: &str) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let reply = provider_reply("400 Bad Request", "application/json", LIMIT_ERROR);
-    provider_answer(body, &reply, "openai/gpt-4o", "", "/v1/completions", false).await
+    provider_answer(
+        body,
+        &reply,
+        "/v1/completions",
+        ProviderDeployment {
+            model: "openai/gpt-4o",
+            custom: "",
+            include: false,
+        },
+    )
+    .await
 }
 
 // the route's frames for one chat-deployment stream, with the body the provider was sent
 async fn streamed_answer(body: &str, events: &str) -> (StatusCode, HeaderMap, Vec<u8>, Vec<u8>) {
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    provider_answer(body, &reply, "openai/gpt-4o", "", "/v1/completions", false).await
+    provider_answer(
+        body,
+        &reply,
+        "/v1/completions",
+        ProviderDeployment {
+            model: "openai/gpt-4o",
+            custom: "",
+            include: false,
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -803,8 +835,17 @@ async fn bedrock_error_response(
     let events =
         format!("data: {{\"error\":{{\"message\":\"private-value\",\"code\":{input}}}}}\n\n");
     let reply = provider_reply("200 OK", "text/event-stream", &events);
-    let (code, headers, bytes, _) =
-        provider_answer(request, &reply, BEDROCK, "", path, include).await;
+    let (code, headers, bytes, _) = provider_answer(
+        request,
+        &reply,
+        path,
+        ProviderDeployment {
+            model: BEDROCK,
+            custom: "",
+            include,
+        },
+    )
+    .await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(code.as_u16(), status, "{text}");
     assert_eq!(headers["content-type"], "application/json");
@@ -849,8 +890,17 @@ async fn custom_llm_provider_selects_the_stream_origin(
         "data: {\"error\":{\"message\":\"Request timed out\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":422,\"api_key\":\"sk-private\"}}\n\n"
     };
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (code, headers, bytes, _) =
-        provider_answer(request, &reply, model, custom, path, false).await;
+    let (code, headers, bytes, _) = provider_answer(
+        request,
+        &reply,
+        path,
+        ProviderDeployment {
+            model,
+            custom,
+            include: false,
+        },
+    )
+    .await;
     let text = String::from_utf8(bytes).expect("utf8");
     if code == StatusCode::UNPROCESSABLE_ENTITY {
         // the Bedrock decoder answered its typed first-frame error as JSON
@@ -877,8 +927,17 @@ async fn bedrock_text_stream() {
         "text/event-stream",
         "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
     );
-    let (status, _, bytes, _) =
-        provider_answer(TEXT_REQUEST, &reply, BEDROCK, "", "/v1/completions", false).await;
+    let (status, _, bytes, _) = provider_answer(
+        TEXT_REQUEST,
+        &reply,
+        "/v1/completions",
+        ProviderDeployment {
+            model: BEDROCK,
+            custom: "",
+            include: false,
+        },
+    )
+    .await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains(r#""text":"hello""#), "{text}");
@@ -920,8 +979,17 @@ async fn bedrock_usage_summary() {
     );
     let request = r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (status, _, bytes, _) =
-        provider_answer(request, &reply, BEDROCK, "", "/v1/chat/completions", false).await;
+    let (status, _, bytes, _) = provider_answer(
+        request,
+        &reply,
+        "/v1/chat/completions",
+        ProviderDeployment {
+            model: BEDROCK,
+            custom: "",
+            include: false,
+        },
+    )
+    .await;
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(status, StatusCode::OK, "{text}");
     let emitted = frames(&text);
@@ -947,8 +1015,17 @@ async fn bedrock_usage_keeps_nested_cache_creation_details() {
     );
     let request = r#"{"model":"chat-model","prompt":"hi","stream":true,"stream_options":{"include_usage":true}}"#;
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (status, _, bytes, _) =
-        provider_answer(request, &reply, BEDROCK, "", "/v1/completions", false).await;
+    let (status, _, bytes, _) = provider_answer(
+        request,
+        &reply,
+        "/v1/completions",
+        ProviderDeployment {
+            model: BEDROCK,
+            custom: "",
+            include: false,
+        },
+    )
+    .await;
     let text = String::from_utf8(bytes).expect("utf8");
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(
@@ -966,10 +1043,12 @@ async fn ordinary_provider_error() {
     let (status, _, bytes, _) = provider_answer(
         CHAT_REQUEST,
         &reply,
-        "openai/gpt-4o",
-        "",
         "/v1/chat/completions",
-        false,
+        ProviderDeployment {
+            model: "openai/gpt-4o",
+            custom: "",
+            include: false,
+        },
     )
     .await;
     let text = String::from_utf8(bytes).unwrap();
