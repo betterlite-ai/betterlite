@@ -965,7 +965,7 @@ async fn converse_metadata_usage_omits_null_detail_counters() {
         &[("content-type", "application/vnd.amazon.eventstream")],
         &" ".repeat(frame.len()),
     );
-    reply.truncate(reply.len() - frame.len());
+    reply.truncate(reply.len().checked_sub(frame.len()).expect("padding"));
     reply.extend(frame);
     let serving = serve(reply, Duration::ZERO).expect("provider");
     let app = provider_application(serving.address, CONVERSE, "bedrock", false, None).await;
