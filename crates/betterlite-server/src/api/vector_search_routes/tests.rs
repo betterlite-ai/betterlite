@@ -735,8 +735,14 @@ fn registered_credential_snapshot() {
     );
 }
 
+#[rstest]
+#[case::credential_default(r#"{"query":"hello"}"#, 3_u8)]
+#[case::explicit_request(r#"{"query":"hello","max_num_results":7}"#, 7_u8)]
 #[tokio::test]
-async fn structured_credential_fields_reach_the_provider() {
+async fn structured_credential_fields_reach_the_provider(
+    #[case] payload: &str,
+    #[case] expected: u8,
+) {
     let server = serve(
         reply("200 OK", &[("content-type", "application/json")], RESULT),
         Duration::ZERO,
@@ -748,13 +754,16 @@ async fn structured_credential_fields_reach_the_provider() {
     );
     let (_, body) = send(
         &gateway(&config, BTreeMap::new()),
-        post(SEARCH, r#"{"query":"hello"}"#),
+        post(SEARCH, payload),
         StatusCode::OK,
     )
     .await;
     assert_eq!(body.get("search_query"), Some(&JsonValue::from("hello")));
     let wire: JsonValue = serde_json::from_str(&server.finish().unwrap().body).unwrap();
-    assert_eq!(wire.get("max_num_results"), Some(&JsonValue::from(3_u8)));
+    assert_eq!(
+        wire.get("max_num_results"),
+        Some(&JsonValue::from(expected))
+    );
 }
 
 #[tokio::test]

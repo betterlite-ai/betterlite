@@ -35,15 +35,16 @@ impl ConfigCredentials {
             if !CREDENTIAL_FIELDS.contains(&key.as_str()) {
                 return Err(CredentialFieldError::Unsupported { field: key.clone() });
             }
-            if !data.contains_key(key) {
-                let field = serde_json::to_value(value.expose_json()).map_err(|source| {
-                    CredentialFieldError::Invalid {
-                        field: key.clone(),
-                        source,
-                    }
-                })?;
-                data.insert(key.clone(), field);
+            if data.contains_key(key) {
+                continue;
             }
+            let field = serde_json::to_value(value.expose_json()).map_err(|source| {
+                CredentialFieldError::Invalid {
+                    field: key.clone(),
+                    source,
+                }
+            })?;
+            data.insert(key.clone(), field);
         }
         Ok(None)
     }
