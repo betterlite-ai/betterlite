@@ -45,7 +45,7 @@ use thiserror::Error;
 use tokio::sync::AcquireError;
 use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
-
+pub(super) mod studio;
 pub(super) mod transport;
 use self::transport::Clients;
 
@@ -195,7 +195,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let runtime = Runtime {
         transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
         studio: FileSearch {
-            settings: server.config.sections.studio_identity.clone(),
+            settings: studio::settings(&server.config, &server.shared.environment),
             local: LocalTimeContext { zone: TimeZone::UTC },
         },
     };

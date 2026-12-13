@@ -3,7 +3,7 @@ deviations:
   - what: Nonempty target_model_names returns the MIT 500 detail without creating stores across models.
     why: The open-source proxy has no enterprise managed_vector_stores hook.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L221-L244
-  - what: Search and creation reject caller api_base, base_url, extra_headers and mock_response with a field-specific 400.
+  - what: Search and creation reject caller api_base, base_url, extra_headers and mock_response with a field-specific 400 if they reach the handler. The shared request policy rejects URLs earlier with a 401 auth_error.
     why: A request must not redirect server credentials, replace authentication headers or fabricate a provider response. Server registrations and injected settings can still supply provider parameters.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L135-L150
   - what: Gemini model names containing path or query delimiters after the provider prefix are rejected.

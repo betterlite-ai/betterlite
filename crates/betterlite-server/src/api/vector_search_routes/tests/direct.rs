@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::api::response_tail::{header_input, logging_view};
+use crate::api::vector_search_routes::sdk::studio;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::pre_call_step::PreCallOutput;
 use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::studio_identity::DEFAULT_API_BASE;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
@@ -16,12 +19,64 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 
 use super::{
     CREATE, RESULT, SEARCH, assert_error, finish, gateway, post, provider, reply, send, serve,
 };
 
 const MOCK_SEARCH: &str = r#"{"query":"hello","mock_testing_rate_limit_error":true}"#;
+
+#[rstest]
+#[case::startup("{}", "https://startup.example", Some("startup-google"))]
+#[case::yaml_base(
+    "{GEMINI_API_BASE: 'https://yaml.example'}",
+    "https://yaml.example",
+    Some("startup-google")
+)]
+#[case::google_first(
+    "{GEMINI_API_KEY: yaml-gemini}",
+    "https://startup.example",
+    Some("startup-google")
+)]
+#[case::override_key(
+    "{GOOGLE_API_KEY: yaml-google}",
+    "https://startup.example",
+    Some("yaml-google")
+)]
+#[case::empty_google(
+    "{GOOGLE_API_KEY: '', GEMINI_API_BASE: ''}",
+    DEFAULT_API_BASE,
+    Some("startup-gemini")
+)]
+#[case::unset(
+    "{GOOGLE_API_KEY: null, GEMINI_API_KEY: ''}",
+    "https://startup.example",
+    None
+)]
+fn studio_environment(#[case] values: &str, #[case] base: &str, #[case] key: Option<&str>) {
+    let lookup = BTreeMap::from([
+        (
+            "GEMINI_API_BASE".to_owned(),
+            "https://startup.example".to_owned(),
+        ),
+        ("GOOGLE_API_KEY".to_owned(), "startup-google".to_owned()),
+        ("GEMINI_API_KEY".to_owned(), "startup-gemini".to_owned()),
+    ]);
+    let loader = ConfigLoader { lookup };
+    let config = loader
+        .load(&format!("environment_variables: {values}"))
+        .unwrap();
+    let settings = studio::settings(&config, &loader.lookup);
+    assert_eq!(settings.api_base, base);
+    assert_eq!(
+        settings
+            .environment_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        key
+    );
+}
 
 #[rstest]
 #[case::search(SEARCH, MOCK_SEARCH, RESULT)]
@@ -87,7 +142,13 @@ async fn override_limits_slow_search() {
 #[case::timeout(r#""timeout":30"#)]
 #[tokio::test]
 async fn explicit_values_skip_override(#[case] setting: &str) {
-    let (app, server) = provider("200 OK", RESULT);
+    let answer = reply("200 OK", &[("content-type", "application/json")], RESULT);
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let config = format!(
+        "  allow_client_side_credentials: true\nlitellm_settings:\n  api_base: http://{}/v1\n  api_key: sk-provider",
+        server.address
+    );
+    let app = gateway(&config, BTreeMap::new());
     let payload = format!(
         r#"{{"query":"hello",{setting},"router_settings_override":{{"timeout":"invalid"}}}}"#
     );

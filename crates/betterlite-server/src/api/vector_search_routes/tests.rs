@@ -522,7 +522,13 @@ async fn studio_dispatch(
         Duration::ZERO,
     )
     .unwrap();
-    let app = studio_gateway(&format!("http://{}", server.address));
+    let app = gateway(
+        &format!(
+            "environment_variables:\n  GEMINI_API_BASE: http://{}\n  GEMINI_API_KEY: studio-key",
+            server.address
+        ),
+        BTreeMap::new(),
+    );
     let (_, response) = send(&app, post(path, payload), StatusCode::OK).await;
     let sent = finish(server).await.unwrap();
     assert_eq!(sent.line, format!("POST {expected} HTTP/1.1"));
@@ -630,14 +636,38 @@ async fn studio_rate_limit(#[case] path: &str, #[case] payload: &str) {
 #[case::mock("mock_response", "{}")]
 #[tokio::test]
 async fn caller_cannot_redirect_provider(#[case] field: &str, #[case] value: &str) {
-    let request = post(SEARCH, &format!(r#"{{"query":"hello","{field}":{value}}}"#));
+    let mut request = post(SEARCH, &format!(r#"{{"query":"hello","{field}":{value}}}"#));
+    // URL fields are already rejected by B003, so exercise the handler's own protection too.
+    if matches!(field, "base_url" | "api_base") {
+        request.extensions_mut().insert(master_caller());
+    }
     let (_, body) = send(
         &gateway("", BTreeMap::new()),
         request,
         StatusCode::BAD_REQUEST,
     )
     .await;
+    assert_eq!(
+        body.get("detail"),
+        Some(&JsonValue::from(format!(
+            "{field} is reserved for server configuration"
+        )))
+    );
+}
+
+#[rstest]
+#[case::alias("base_url", r#""http://127.0.0.1:1""#)]
+#[case::base("api_base", r#""http://127.0.0.1:1""#)]
+#[case::user_config("user_config", "{}")]
+#[tokio::test]
+async fn request_policy_precedes_sdk(#[case] field: &str, #[case] value: &str) {
+    let (app, server) = provider("200 OK", RESULT);
+    let request = post(SEARCH, &format!(r#"{{"query":"hello","{field}":{value}}}"#));
+    let (_, body) = send(&app, request, StatusCode::UNAUTHORIZED).await;
+    assert_error(&body, "auth_error", "401", &JsonValue::from("None"));
     assert!(body.to_string().contains(field));
+    assert!(!body.to_string().contains("127.0.0.1"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -716,7 +746,16 @@ async fn empty_model_uses_direct_sdk_dispatch() {
 #[tokio::test]
 async fn bad_input_never_reaches_sdk() {
     let app = gateway("", BTreeMap::new());
-    let (_, body) = send(&app, post(SEARCH, "[]"), StatusCode::BAD_REQUEST).await;
+    let (_, rejected) = send(&app, post(SEARCH, "[]"), StatusCode::BAD_REQUEST).await;
+    assert_error(
+        &rejected,
+        "invalid_request_error",
+        "400",
+        &JsonValue::from("request_body"),
+    );
+    let mut request = post(SEARCH, "[]");
+    request.extensions_mut().insert(master_caller());
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
     assert_eq!(
         body.get("detail"),
         Some(&JsonValue::from("Expected an object, got list"))

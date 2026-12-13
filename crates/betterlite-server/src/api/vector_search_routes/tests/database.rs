@@ -62,13 +62,22 @@ async fn database_permissions_fail_closed() {
     ))
     .unwrap();
     let state = state_for(&config);
-    let stores = Stores::new(&state, cli_writer_store(&state)).unwrap();
+    let mut stores = Stores::new(&state, cli_writer_store(&state)).unwrap();
     assert!(ObjectPermissionLookup::has_database(&stores));
     assert!(stores.users.has_database());
-    // The fixture only installs indexes. Failure to read a permission or user must not yield an empty grant.
-    stores.load_permission("unknown").await.unwrap_err();
+    // Cache-first permission reads treat a missing table as no grant.
+    assert!(stores.load_permission("unknown").await.unwrap().is_none());
     stores.users.user_teams("unknown", true).await.unwrap_err();
     let mut data = Object::new();
+    stores.registry.add_store(serde_json::from_str(r#"{"vector_store_id":"private","team_id":"owner","litellm_params":{"api_key":"server"}}"#).unwrap());
+    let caller = context(r#"{"user_role":"internal_user","object_permission_id":"unknown"}"#);
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let denied = stores
+        .overlay(&mut data, "private", Some(key))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(data.is_empty());
     let error = stores.overlay(&mut data, "absent", None).await.unwrap_err();
     assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
     drop(stores);
