@@ -18,8 +18,7 @@ use betterlite_streaming::stream_chunk_shaping::{
     records::{ChunkResponseObject, StreamChunk},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
-use serde::Serialize;
-use serde_json::Number;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -191,36 +190,73 @@ pub fn frame(
         return Ok(None);
     };
     let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
-    if include_usage && let Some(Json::Object(mut fields)) = usage {
-        fill_completion_details(&mut fields);
-        reply.insert(String::from("usage"), Json::Object(fields));
+    if include_usage && let Some(raw @ Json::Object(_)) = usage {
+        let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(&raw)?)?;
+        record.fill_completion_details();
+        let projected: Json = serde_json::from_value(serde_json::to_value(record)?)?;
+        reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))
 }
 
-// The typed chunk reader adds the two completion counters a Bedrock usage object can leave out.
-fn fill_completion_details(fields: &mut JsonObject) {
-    let Some(Json::Number(tokens)) = fields.get("completion_tokens") else {
-        return;
-    };
-    if matches!(
-        fields.get("completion_tokens_details"),
-        None | Some(Json::Null)
-    ) {
-        let text_tokens = tokens.as_u64().unwrap_or_default();
-        let details = JsonObject::from([
-            (
-                String::from("reasoning_tokens"),
-                Json::Number(Number::from(0_u8)),
-            ),
-            (
-                String::from("text_tokens"),
-                Json::Number(Number::from(text_tokens)),
-            ),
-        ]);
-        fields.insert(
-            String::from("completion_tokens_details"),
-            Json::Object(details),
-        );
+// The usage fields LiteLLM models; the rest of a Bedrock usage object rides along untouched.
+#[derive(Deserialize, Serialize)]
+struct UsageRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_tokens_details: Option<PromptTokensDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion_tokens_details: Option<CompletionTokensDetails>,
+    #[serde(flatten)]
+    extra: JsonObject,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PromptTokensDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cached_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_creation_token_details: Option<CacheCreationDetails>,
+    #[serde(flatten)]
+    extra: JsonObject,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CacheCreationDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ephemeral_5m_input_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ephemeral_1h_input_tokens: Option<i64>,
+    #[serde(flatten)]
+    extra: JsonObject,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CompletionTokensDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_tokens: Option<i64>,
+    #[serde(flatten)]
+    extra: JsonObject,
+}
+
+impl UsageRecord {
+    // The typed chunk reader adds the two completion counters a Bedrock usage object can leave out.
+    fn fill_completion_details(&mut self) {
+        if self.completion_tokens_details.is_none()
+            && let Some(tokens) = self.completion_tokens
+        {
+            self.completion_tokens_details = Some(CompletionTokensDetails {
+                reasoning_tokens: Some(0),
+                text_tokens: Some(tokens),
+                extra: JsonObject::new(),
+            });
+        }
     }
 }

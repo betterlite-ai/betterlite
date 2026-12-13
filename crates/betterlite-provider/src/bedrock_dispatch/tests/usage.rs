@@ -1,0 +1,58 @@
+#![cfg(test)]
+
+use super::super::frames::projection::{UsageMode, frame};
+
+// A Bedrock chat summary reports null token details the typed reader cannot carry; the relayed usage omits them.
+#[test]
+fn totals_only_summary_omits_prompt_details() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":null,"completion_tokens_details":null}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""prompt_tokens":3"#), "{text}");
+    assert!(text.contains(r#""completion_tokens":1"#), "{text}");
+    assert!(text.contains(r#""total_tokens":4"#), "{text}");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
+    assert!(!text.contains("prompt_tokens_details"), "{text}");
+}
+
+// The usage record keeps a nested cache creation breakdown the typed chunk reader rejects.
+#[test]
+fn nested_cache_creation_details_survive() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2,"cache_creation_token_details":{"ephemeral_5m_input_tokens":2}},"completion_tokens_details":null}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""cached_tokens":2"#), "{text}");
+    let nested = r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":2}"#;
+    assert!(text.contains(nested), "{text}");
+    assert!(text.contains(r#""total_tokens":4"#), "{text}");
+}
+
+// A completion detail the provider reported stays as sent; the typed reader only fills it when it is absent.
+#[test]
+fn reported_completion_details_are_kept() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":7,"total_tokens":10,"completion_tokens_details":{"reasoning_tokens":5,"text_tokens":2}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":5,"text_tokens":2}"#;
+    assert!(text.contains(details), "{text}");
+    assert!(!text.contains(r#""reasoning_tokens":0"#), "{text}");
+}
+
+// The usage object leaves a Bedrock frame unless the client's stream_options asked for it.
+#[test]
+fn usage_is_omitted_unless_requested() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = frame(event.as_bytes(), "m", false, UsageMode::Grafted)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains("hi"), "{text}");
+    assert!(!text.contains("usage"), "{text}");
+}
