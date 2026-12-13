@@ -4,14 +4,16 @@ use std::future::Future;
 use std::slice::from_ref;
 
 use betterlite_config::sections::xai_identity::Settings as IdentitySettings;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::api::responses_event_records::records::KnownResponseEvent;
 use crate::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
 use crate::openai_base_config::{Headers, Object};
-use crate::response_events::event_decode::DecodedStreamResponse;
+use crate::response_events::event_decode::{DecodedStreamResponse, transform_streaming_response};
 use crate::response_events::{ReplyBody, ResponsesReply};
 use crate::xai_identity::{KeyOrder, get_api_key};
 use crate::xai_tokens::error::XaiOauthError;
@@ -250,6 +252,50 @@ pub fn restate_event_usage(event: &mut DecodedStreamResponse) {
     | KnownResponseEvent::ResponseFailed(fields) = record.as_mut()
     {
         restate_response_usage(&mut fields.response);
+    }
+}
+
+// XAIResponsesAPIConfig.transform_streaming_response: an xAI terminal event restates its ticks as the usage cost
+pub fn restate_stream_event(
+    provider: &str,
+    terminal: bool,
+    body: &mut IndexMap<String, Json>,
+) -> Result<(), serde_json::Error> {
+    if provider != "xai" || !terminal {
+        return Ok(());
+    }
+    // a terminal payload that fails its model stays a dict, which betterlite keeps as sent
+    let event = transform_streaming_response(body);
+    if !matches!(event, DecodedStreamResponse::Known { .. }) {
+        return Ok(());
+    }
+    let Some(Json::Object(response)) = body.get_mut("response") else {
+        return Ok(());
+    };
+    let Some(Json::Object(usage)) = response.get_mut("usage") else {
+        return Ok(());
+    };
+    let decoded: ResponseApiUsage = serde_json::from_value(serde_json::to_value(&*usage)?)?;
+    let Some(cost) = restated_cost(&decoded) else {
+        return Ok(());
+    };
+    let number = cost.normalize().to_string().parse::<Number>()?;
+    usage.insert(String::from("cost"), Json::Number(number));
+    Ok(())
+}
+
+#[cfg(test)]
+mod stream_usage {
+    use super::*;
+    const EVENT: &str = r#"{"type":"response.completed","response":{"id":"r","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#;
+    const RESTATED: &str = r#"{"type":"response.completed","response":{"id":"r","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000,"cost":0.5}}}"#;
+    #[test]
+    fn xai_terminal_events_restate_the_reported_ticks() {
+        let mut body = serde_json::from_str::<IndexMap<String, Json>>(EVENT).unwrap();
+        restate_stream_event("openai", true, &mut body).unwrap();
+        assert_eq!(serde_json::to_string(&body).unwrap(), EVENT);
+        restate_stream_event("xai", true, &mut body).unwrap();
+        assert_eq!(serde_json::to_string(&body).unwrap(), RESTATED);
     }
 }
 

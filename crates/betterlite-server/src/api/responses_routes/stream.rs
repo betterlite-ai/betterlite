@@ -33,6 +33,7 @@ use betterlite_openai::api::responses_event_records::records::{
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
+use betterlite_openai::xai_responses::restate_stream_event;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -174,7 +175,12 @@ fn events(
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
                 Ok(mut body) => {
-                    terminal |= matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
+                    let event_terminal = matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
+                    terminal |= event_terminal;
+                    if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
+                        yield Err(failure(error.to_string()));
+                        return;
+                    }
                     cost.stamp(&mut body, &mut state).await;
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
@@ -255,4 +261,41 @@ pub(super) async fn synthetic(
         setup: value.setup,
         source: Box::new(PrefetchedSource::new(items)),
     })
+}
+
+#[cfg(test)]
+mod xai_usage {
+    use super::{IndexMap, Json, restate_stream_event};
+
+    fn event(kind: &str) -> IndexMap<String, Json> {
+        let text = format!(
+            r#"{{"type":"{kind}","response":{{"id":"resp-1","created_at":7,"output":[],"usage":{{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}}}}"#
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn cost(body: &IndexMap<String, Json>) -> Option<f64> {
+        serde_json::to_value(body).unwrap()["response"]["usage"]["cost"].as_f64()
+    }
+
+    #[test]
+    fn only_xai_terminal_events_restate_the_reported_ticks() {
+        for (provider, terminal, kind, expected) in [
+            ("xai", true, "response.completed", Some(0.5_f64)),
+            ("xai", true, "response.incomplete", Some(0.5_f64)),
+            ("xai", true, "response.failed", Some(0.5_f64)),
+            ("xai", false, "response.created", None),
+            ("openai", true, "response.completed", None),
+        ] {
+            let mut body = event(kind);
+            restate_stream_event(provider, terminal, &mut body).unwrap();
+            assert_eq!(cost(&body), expected, "{provider} {kind}");
+        }
+        let mut lax = serde_json::from_str::<IndexMap<String, Json>>(
+            r#"{"type":"response.completed","response":{"usage":{"cost_in_usd_ticks":5000000000}}}"#,
+        )
+        .unwrap();
+        restate_stream_event("xai", true, &mut lax).unwrap();
+        assert_eq!(cost(&lax), None);
+    }
 }
