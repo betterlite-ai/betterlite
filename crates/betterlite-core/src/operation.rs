@@ -43,7 +43,7 @@ pub enum Operation {
     VideoExtension(video_extension::VideoExtensionRequest),
     LlmPassthrough(llm_passthrough::LlmPassthroughRequest),
     ContainerCall(container_call::ContainerCallRequest),
-    XaiMistralNative(dispatch::Request),
+    XaiMistralNative(Box<dispatch::Request>),
 }
 
 impl Operation {

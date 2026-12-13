@@ -21,7 +21,7 @@ where
     };
     T::HANDLERS
         .into_iter()
-        .find(|(registered, _)| *registered == selected)
+        .find(|(candidate, _)| *candidate == selected)
         .map(|(_, handler)| handler)
         .ok_or(NativeError::Unsupported)
 }
@@ -44,11 +44,7 @@ where
         .ok_or(NativeError::Unsupported)
 }
 
-pub async fn xai_session(
-    dispatch: &Dispatch,
-    id: &str,
-    session: Json,
-) -> Result<Json, NativeError> {
+pub fn xai_session(dispatch: &Dispatch, id: &str, session: Json) -> Result<Json, NativeError> {
     require_xai(dispatch, id)?;
     Ok(patch_outgoing_session(session))
 }

@@ -11,6 +11,7 @@ use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits
 use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_openai::xai_files::FilesTarget;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
+use std::result::Result as StdResult;
 
 pub struct Request {
     pub model_id: String,
@@ -21,6 +22,7 @@ pub struct Request {
 }
 
 impl Request {
+    #[must_use]
     pub fn in_process(model_id: &str, action: Action) -> Self {
         Self {
             model_id: model_id.to_owned(),
@@ -81,7 +83,7 @@ struct Entry<'call> {
 
 impl Entry<'_> {
     // every file and batch action reaches the native transport through the same runtime the route built
-    async fn run(&self, action: native::Action<'_>) -> std::result::Result<Result, NativeError> {
+    async fn run(&self, action: native::Action<'_>) -> StdResult<Result, NativeError> {
         let runtime = native::Runtime {
             client: self.inputs.client.ok_or_else(missing_native_context)?,
             config: self.inputs.config.ok_or_else(missing_native_context)?,
@@ -117,7 +119,7 @@ fn register(
     dispatch: &Dispatch,
     model_id: &str,
     kind: CallType,
-) -> std::result::Result<CallType, NativeError> {
+) -> StdResult<CallType, NativeError> {
     let registered = native::hooks::ocr_direct::<RegisteredOcr>(dispatch, model_id, kind)?;
     let selected = match registered {
         RegisteredOcr::Ocr => CallType::Ocr,
@@ -126,10 +128,7 @@ fn register(
     Ok(selected)
 }
 
-pub async fn execute(
-    dispatch: &Dispatch,
-    request: Request,
-) -> std::result::Result<Result, NativeError> {
+pub async fn execute(dispatch: &Dispatch, request: Request) -> StdResult<Result, NativeError> {
     let inputs = RuntimeInputs {
         config: request.config.as_ref(),
         client: request.client.as_ref(),
@@ -143,18 +142,30 @@ pub async fn execute(
     let output = match request.action {
         Action::Ocr(kind) => Result::Ocr(register(entry.dispatch, entry.model_id, kind)?),
         Action::RealtimeSession(session) => {
-            let session =
-                native::hooks::xai_session(entry.dispatch, entry.model_id, session).await?;
-            Result::RealtimeSession(session)
+            let patched = native::hooks::xai_session(entry.dispatch, entry.model_id, session)?;
+            Result::RealtimeSession(patched)
         }
         Action::RealtimeEvent {
             mut normalizer,
             event,
         } => {
-            let event = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
-            Result::RealtimeEvent { normalizer, event }
+            let replied = xai_event(entry.dispatch, entry.model_id, &mut normalizer, event).await?;
+            Result::RealtimeEvent {
+                normalizer,
+                event: replied,
+            }
         }
-        file => {
+        file @ Action::Upload(_)
+        | file @ Action::Delete(_)
+        | file @ Action::List(_)
+        | file @ Action::ReadFile(_)
+        | file @ Action::ReadContent(_)
+        | file @ Action::ReadCollection
+        | file @ Action::CreateBatch(_)
+        | file @ Action::RetrieveBatch(_)
+        | file @ Action::CancelBatch(_)
+        | file @ Action::ListBatches { .. }
+        | file @ Action::BatchResults(_) => {
             let native_action = to_native(&file).ok_or(NativeError::Unsupported)?;
             entry.run(native_action).await?
         }

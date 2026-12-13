@@ -118,7 +118,7 @@ impl Dispatch {
             Operation::VideoExtension(request) => Box::pin(async move { video_extension::execute(request, context).await.map(CallResult::VideoExtension) }),
             Operation::LlmPassthrough(request) => Box::pin(async move { llm_passthrough::execute(request, context).await.map(CallResult::LlmPassthrough) }),
             Operation::ContainerCall(request) => Box::pin(async move { container_call::execute(request, context).await.map(CallResult::ContainerCall) }),
-            Operation::XaiMistralNative(request) => Box::pin(async move { native_dispatch::execute(self, request).await.map(CallResult::XaiMistralNative).map_err(DispatchError::from) }),
+            Operation::XaiMistralNative(request) => Box::pin(async move { native_dispatch::execute(self, *request).await.map(CallResult::XaiMistralNative).map_err(DispatchError::from) }),
         }
     }
 

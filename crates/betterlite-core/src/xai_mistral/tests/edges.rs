@@ -1,8 +1,8 @@
 #![cfg(test)]
 use super::*;
 use crate::routes::CallType;
-use crate::xai_mistral::native::OcrTranslations;
 use crate::xai_mistral::native::hooks::ocr;
+use crate::xai_mistral::native::{Action, OcrTranslations, Reply, Runtime};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_openai::xai_chat;
 use betterlite_openai::xai_tokens::Clock as _;
@@ -346,13 +346,13 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
     let context = context(None, UNIX_EPOCH);
     let answered = gateway("mistral")
         .execute(
-            Operation::XaiMistralNative(DispatchRequest {
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
                 model_id: String::from("id"),
                 config: None,
                 client: None,
                 limits: None,
                 action: DispatchAction::Ocr(CallType::Ocr),
-            }),
+            })),
             &context,
         )
         .await
@@ -364,7 +364,7 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
     let event = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
     let answered = gateway("xai")
         .execute(
-            Operation::XaiMistralNative(DispatchRequest {
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
                 model_id: String::from("id"),
                 config: None,
                 client: None,
@@ -373,7 +373,7 @@ async fn the_dispatch_entry_reaches_native_ocr_and_realtime() {
                     normalizer: XaiRealtimeNormalizer::default(),
                     event,
                 },
-            }),
+            })),
             &context,
         )
         .await
@@ -405,7 +405,7 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
     );
     let answered = dispatch
         .execute(
-            Operation::XaiMistralNative(DispatchRequest {
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
                 model_id: String::from("id"),
                 config: Some(config),
                 client: Some(client),
@@ -415,7 +415,7 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
                     max_event_bytes: 64,
                 }),
                 action: DispatchAction::RetrieveBatch(String::from("batch_a")),
-            }),
+            })),
             &context(None, UNIX_EPOCH),
         )
         .await
@@ -436,13 +436,13 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
 async fn the_dispatch_entry_reports_a_missing_native_runtime() {
     let Err(error) = gateway("xai")
         .execute(
-            Operation::XaiMistralNative(DispatchRequest {
+            Operation::XaiMistralNative(Box::new(DispatchRequest {
                 model_id: String::from("id"),
                 config: None,
                 client: None,
                 limits: None,
                 action: DispatchAction::List(None),
-            }),
+            })),
             &context(None, UNIX_EPOCH),
         )
         .await

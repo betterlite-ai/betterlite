@@ -783,8 +783,8 @@ fn streaming_terminal_classification_is_provider_specific(
     #[case] event_type: Option<&str>,
     #[case] expected: bool,
 ) {
-    let event_type = event_type.map(|text| Json::Text(text.to_owned()));
-    assert_eq!(restates_terminal_event(event_type.as_ref()), expected);
+    let typed = event_type.map(|text| Json::Text(text.to_owned()));
+    assert_eq!(restates_terminal_event(typed.as_ref()), expected);
 }
 
 // the restatement is xAI-only and terminal-only, so another provider's or a non-terminal event keeps its body as sent
@@ -793,19 +793,16 @@ fn non_xai_and_non_terminal_stream_events_keep_their_ticks() {
     let terminal = r#"{"type":"response.completed","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#;
     let mut openai = serde_json::from_str::<IndexMap<String, Json>>(terminal).unwrap();
     restate_stream_event("openai", true, &mut openai).unwrap();
-    let openai = serde_json::to_value(openai).unwrap();
-    assert!(
-        openai["response"]["usage"].get("cost").is_none(),
-        "{openai}"
-    );
+    let sent = serde_json::to_value(openai).unwrap();
+    assert!(sent["response"]["usage"].get("cost").is_none(), "{sent}");
 
     let created = r#"{"type":"response.created","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#;
     let mut non_terminal = serde_json::from_str::<IndexMap<String, Json>>(created).unwrap();
     restate_stream_event("xai", false, &mut non_terminal).unwrap();
-    let non_terminal = serde_json::to_value(non_terminal).unwrap();
+    let sent_event = serde_json::to_value(non_terminal).unwrap();
     assert!(
-        non_terminal["response"]["usage"].get("cost").is_none(),
-        "{non_terminal}"
+        sent_event["response"]["usage"].get("cost").is_none(),
+        "{sent_event}"
     );
 }
 

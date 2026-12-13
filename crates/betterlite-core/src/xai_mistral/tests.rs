@@ -19,50 +19,42 @@ use secrecy::ExposeSecret as _;
 async fn native(
     dispatch: &Dispatch,
     id: &str,
-    action: super::native::Action<'_>,
-    runtime: &super::native::Runtime<'_>,
-) -> Result<super::native::Response, NativeError> {
-    let request = super::dispatch::Request {
+    action: native::Action<'_>,
+    runtime: &native::Runtime<'_>,
+) -> Result<native::Response, NativeError> {
+    let request = dispatch::Request {
         model_id: id.to_owned(),
         config: Some(runtime.config.clone()),
         client: Some(runtime.client.clone()),
         limits: Some(runtime.limits),
         action: into_dispatch(action),
     };
-    match super::dispatch::execute(dispatch, request).await? {
-        super::dispatch::Result::Files(response) => Ok(response),
-        super::dispatch::Result::Ocr(_)
-        | super::dispatch::Result::RealtimeSession(_)
-        | super::dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
+    match dispatch::execute(dispatch, request).await? {
+        dispatch::Result::Files(response) => Ok(response),
+        dispatch::Result::Ocr(_)
+        | dispatch::Result::RealtimeSession(_)
+        | dispatch::Result::RealtimeEvent { .. } => Err(NativeError::Unsupported),
     }
 }
 
-fn into_dispatch(action: super::native::Action<'_>) -> super::dispatch::Action {
+fn into_dispatch(action: native::Action<'_>) -> dispatch::Action {
     match action {
-        super::native::Action::Upload(data) => super::dispatch::Action::Upload(data.clone()),
-        super::native::Action::Delete(id) => super::dispatch::Action::Delete(id.to_owned()),
-        super::native::Action::List(purpose) => {
-            super::dispatch::Action::List(purpose.map(str::to_owned))
+        native::Action::Upload(data) => dispatch::Action::Upload(data.clone()),
+        native::Action::Delete(id) => dispatch::Action::Delete(id.to_owned()),
+        native::Action::List(purpose) => dispatch::Action::List(purpose.map(str::to_owned)),
+        native::Action::Read(FilesTarget::Collection) => dispatch::Action::ReadCollection,
+        native::Action::Read(FilesTarget::File(id)) => dispatch::Action::ReadFile(id.to_owned()),
+        native::Action::Read(FilesTarget::Content(id)) => {
+            dispatch::Action::ReadContent(id.to_owned())
         }
-        super::native::Action::Read(FilesTarget::Collection) => {
-            super::dispatch::Action::ReadCollection
-        }
-        super::native::Action::Read(FilesTarget::File(id)) => {
-            super::dispatch::Action::ReadFile(id.to_owned())
-        }
-        super::native::Action::Read(FilesTarget::Content(id)) => {
-            super::dispatch::Action::ReadContent(id.to_owned())
-        }
-        super::native::Action::Create(data) => super::dispatch::Action::CreateBatch(data.clone()),
-        super::native::Action::Retrieve(id) => {
-            super::dispatch::Action::RetrieveBatch(id.to_owned())
-        }
-        super::native::Action::Cancel(id) => super::dispatch::Action::CancelBatch(id.to_owned()),
-        super::native::Action::Batches(after, limit) => super::dispatch::Action::ListBatches {
+        native::Action::Create(data) => dispatch::Action::CreateBatch(data.clone()),
+        native::Action::Retrieve(id) => dispatch::Action::RetrieveBatch(id.to_owned()),
+        native::Action::Cancel(id) => dispatch::Action::CancelBatch(id.to_owned()),
+        native::Action::Batches(after, limit) => dispatch::Action::ListBatches {
             after: after.map(str::to_owned),
             limit,
         },
-        super::native::Action::Results(id) => super::dispatch::Action::BatchResults(id.to_owned()),
+        native::Action::Results(id) => dispatch::Action::BatchResults(id.to_owned()),
     }
 }
 
@@ -870,7 +862,7 @@ async fn realtime_uses_the_deployment_and_patches_sessions() {
     assert!(plan.url.contains("127.0.0.1:9"));
     assert_eq!(plan.max_message_size_bytes, 1024);
     let session = serde_json::from_str(r#"{"turn_detection":{"type":"server_vad"}}"#).unwrap();
-    let patched = xai_session(&dispatch, "id", session).await.unwrap();
+    let patched = xai_session(&dispatch, "id", session).unwrap();
     assert!(
         serde_json::to_string(&patched)
             .unwrap()
@@ -878,7 +870,7 @@ async fn realtime_uses_the_deployment_and_patches_sessions() {
     );
     let mistral = gateway("mistral");
     assert!(matches!(
-        xai_session(&mistral, "id", Json::Null).await,
+        xai_session(&mistral, "id", Json::Null),
         Err(NativeError::Unsupported)
     ));
     assert!(matches!(
