@@ -69,6 +69,9 @@ description: >-
   provider.rs, operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/provider.rs"
+    - "crates/betterlite-openai/src/chat/response.rs"
+    - "crates/betterlite-guardrails/src/guardrail_base/inputs.rs"
     - "crates/betterlite-server/src/routes/completions.rs"
     - "crates/betterlite-server/src/routes/completions/bridge.rs"
     - "crates/betterlite-openai/src/text_completion_request.rs"
