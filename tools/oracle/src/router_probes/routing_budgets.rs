@@ -54,7 +54,7 @@ impl SpendRedis for Input {
 fn configured(input: &Input) -> BudgetWindows {
     let period = Some(BudgetPeriod {
         spec: "1d".to_owned(),
-        seconds: Duration::from_secs(86_400),
+        seconds: Duration::from_hours(24),
     });
     let limit = Some(Decimal::from(input.limit));
     let provider = ProviderBudget {

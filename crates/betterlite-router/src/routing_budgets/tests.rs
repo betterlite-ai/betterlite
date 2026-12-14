@@ -51,7 +51,7 @@ impl SpendRedis for Read {
 fn windows(limit: Option<Decimal>) -> BudgetWindows {
     let period = Some(BudgetPeriod {
         spec: "1d".to_owned(),
-        seconds: Duration::from_secs(86_400),
+        seconds: Duration::from_hours(24),
     });
     let provider = ProviderBudget {
         budget_limit: limit,
@@ -167,7 +167,10 @@ struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Capture {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(buf)
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("budget log capture was poisoned"))?
+            .write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -244,35 +247,22 @@ async fn budget_precedes_affinity() {
         DEPLOYMENT.to_owned(),
         Some(Decimal::ONE),
     )])));
-    let policy = Filter {
-        windows: &windows(Some(Decimal::ONE)),
+    let database = TimeZoneDatabase::none();
+    let mut policy = Filter {
+        windows: &BudgetWindows::default(),
         cache: &read,
         catalog: &ModelCatalog::default(),
         observer: None,
     };
-    let unrestricted = Filter {
-        windows: &BudgetWindows::default(),
-        catalog: policy.catalog,
-        cache: policy.cache,
-        observer: None,
-    };
-    let pinned = unrestricted
-        .apply(
-            candidates(),
-            &route,
-            DateTime::UNIX_EPOCH,
-            &TimeZoneDatabase::none(),
-        )
+    let pinned = policy
+        .apply(candidates(), &route, DateTime::UNIX_EPOCH, &database)
         .await
         .unwrap();
     assert_eq!(ids(&pinned.deployments), ["a"]);
+    let limits = windows(Some(Decimal::ONE));
+    policy.windows = &limits;
     let result = policy
-        .apply(
-            candidates(),
-            &route,
-            DateTime::UNIX_EPOCH,
-            &TimeZoneDatabase::none(),
-        )
+        .apply(candidates(), &route, DateTime::UNIX_EPOCH, &database)
         .await
         .unwrap();
     assert_eq!(ids(&result.deployments), ["b"]);

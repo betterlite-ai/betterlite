@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::{collections::BTreeMap, sync::PoisonError};
 
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -33,12 +32,13 @@ where
                     missing.push(key.clone());
                 }
             }
+            drop(memory);
         }
         if let (Some(redis), [_, ..]) = (&self.redis, missing.as_slice()) {
             match redis.read_spends(&missing).await {
                 SpendRead::Values(shared) => values.extend(shared),
                 SpendRead::Failed => {
-                    tracing::warn!("shared budget spend unavailable, using local values")
+                    tracing::warn!("shared budget spend unavailable, using local values");
                 }
             }
         }
