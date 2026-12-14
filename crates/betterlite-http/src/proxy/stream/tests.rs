@@ -301,7 +301,10 @@ async fn http_pool_tests_behavior(#[case] scenario: Scenario, #[case] expected: 
 #[tokio::test]
 async fn into_parts_keeps_the_status_headers_body_and_lease() {
     let server = serve(
-        reply(&["201 Created", "x-marker: kept"], b"abc"),
+        reply(
+            &["201 Created", "x-marker: kept", "content-length: 3"],
+            b"abc",
+        ),
         Duration::ZERO,
     )
     .await;
