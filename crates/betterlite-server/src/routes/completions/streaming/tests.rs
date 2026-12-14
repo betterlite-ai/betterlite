@@ -819,7 +819,7 @@ async fn bedrock_error_response(
     assert_eq!(text_field(error, "litellm_call_id"), include.then_some(id));
 }
 
-// The origin follows the provider dispatch resolved, so a custom_llm_provider override outranks the model prefix.
+// Only catalogued OpenAI chat models take the completions bridge. Direct chat also accepts a conflicting prefix.
 #[rstest]
 #[case::bedrock_completions("bedrock", "chat_completions/test", "/v1/completions", TEXT_REQUEST)]
 #[case::bedrock_chat(
@@ -828,7 +828,7 @@ async fn bedrock_error_response(
     "/v1/chat/completions",
     CHAT_REQUEST
 )]
-#[case::openai_completions("openai", "bedrock/foo", "/v1/completions", TEXT_REQUEST)]
+#[case::openai_completions("openai", "gpt-4o", "/v1/completions", TEXT_REQUEST)]
 #[case::openai_chat("openai", "bedrock/foo", "/v1/chat/completions", CHAT_REQUEST)]
 #[tokio::test]
 async fn custom_llm_provider_selects_the_stream_origin(
@@ -844,22 +844,21 @@ async fn custom_llm_provider_selects_the_stream_origin(
         "data: {\"error\":{\"message\":\"Request timed out sk-private\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":422}}\n\n"
     };
     let reply = provider_reply("200 OK", "text/event-stream", events);
-    let (code, headers, bytes, _) =
+    let (code, headers, bytes, sent) =
         provider_answer(request, &reply, path, (model, custom, false)).await;
+    let upstream = ChatRequest::parse(&sent).expect("upstream chat request");
+    assert_eq!(upstream.messages.len(), 1, "{path}");
+    assert!(upstream.stream, "{path}");
     let text = String::from_utf8(bytes).expect("utf8");
-    if code == StatusCode::UNPROCESSABLE_ENTITY {
-        // the Bedrock decoder answered its typed first-frame error as JSON
-        assert_eq!(headers["content-type"], "application/json");
-        assert!(!headers.contains_key("cache-control"), "{headers:?}");
-        assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
+    assert_eq!(headers["content-type"], "application/json");
+    assert!(!headers.contains_key("cache-control"), "{headers:?}");
+    assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
+    if custom == "bedrock" {
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {text}");
         assert!(text.contains("Bedrock stream failed"), "{text}");
         assert!(text.contains(r#""code":"422""#), "{text}");
     } else {
-        // the shared dispatcher maps the raw event: a first-frame error answers 408 JSON on both routes
         assert_eq!(code, StatusCode::REQUEST_TIMEOUT, "{path}: {text}");
-        assert_eq!(headers["content-type"], "application/json");
-        assert!(!headers.contains_key("cache-control"), "{headers:?}");
-        assert!(!headers.contains_key("x-accel-buffering"), "{headers:?}");
         assert!(text.contains(STREAM_FAILURE_MESSAGE), "{path}: {text}");
         assert!(text.contains(r#""type":null"#), "{path}: {text}");
         assert!(text.contains(r#""param":null"#), "{path}: {text}");
