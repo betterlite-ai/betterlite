@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, pin::pin};
@@ -205,10 +206,12 @@ async fn isolation(kind: Kind) {
     let missing = unavailable.get("a", general).await;
     assert!(matches!(missing, Err(Failure::Missing(..))));
 }
-#[test]
-fn replays_the_fallback_corpus() {
-    let files = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/fallback")).unwrap();
-    for file in files {
-        let _parsed = parse(&fs::read(file.unwrap().path()).unwrap());
+#[rstest]
+fn replays_the_fallback_corpus(#[files("fuzz/corpus/fallback/*")] path: PathBuf) {
+    let parsed = parse(&fs::read(&path).unwrap());
+    if path.ends_with("fallback-management-valid.json") {
+        assert_eq!(parsed.unwrap().fallback_type, Kind::ContextWindow);
+    } else if path.ends_with("fallback-management-invalid.json") {
+        assert!(parsed.unwrap_err().to_string().contains("fallback_models"));
     }
 }
