@@ -1,10 +1,9 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, pin::pin};
+use std::{fs, path::PathBuf, pin::pin};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -171,9 +170,9 @@ async fn isolation(kind: Kind) {
         fail: AtomicBool::new(false),
     });
     let config = empty_config();
-    let store: Arc<dyn Repository> = Arc::<Rows>::clone(&rows);
-    let mut service = Service::new(&config, settings_store(&config), Some(Arc::clone(&store)));
-    service.models = Some(["a", "b", "c"].map(String::from).into_iter().collect());
+    let store: Option<Arc<dyn Repository>> = Some(Arc::<Rows>::clone(&rows));
+    let make = |models| Service::new(&config, settings_store(&config), store.clone(), models);
+    let service = make(Some(BTreeSet::from(["a", "b", "c"].map(String::from))));
     let general = Kind::General;
     let get = |category| service.get("a", category);
     let change = |category, targets| service.change("a", category, targets);
@@ -198,11 +197,10 @@ async fn isolation(kind: Kind) {
     change(general, None).await.unwrap();
     assert_eq!(get(general).await.unwrap().fallback_models.unwrap(), ["d"]);
     assert_eq!(get(kind).await.unwrap().fallback_models.unwrap(), ["c"]);
-    service.models = None;
-    let absent = service.get("a", kind).await;
+    let absent = make(None).get("a", kind).await;
     assert!(matches!(absent, Err(Failure::NoRouter)));
     drop(rows.row.send_replace(JsonData::Null));
-    let unavailable = Service::new(&config, settings_store(&config), Some(store));
+    let unavailable = make(Some(BTreeSet::new()));
     let missing = unavailable.get("a", general).await;
     assert!(matches!(missing, Err(Failure::Missing(..))));
 }

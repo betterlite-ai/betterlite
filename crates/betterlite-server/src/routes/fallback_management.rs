@@ -3,24 +3,24 @@ use crate::app::spend::cli_writer_store;
 use crate::router_settings::view::settings_store;
 use crate::routing::fallback_management::{Invalid, parse};
 use crate::state::ServerState;
-use axum::body::Bytes;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::http::{Method, StatusCode};
 use axum::response::Result as HttpResult;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Json, Router, body::Bytes};
 use betterlite_server_ops::fallback_management::{Kind, Reply, Repository, Service};
 use serde::Deserialize;
 use std::sync::Arc;
 type Answer = HttpResult<Json<Reply>>;
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {
-    let config = &state.config;
-    let store = if config.sections.model_patch.store_model_in_db {
+    let cfg = &state.config;
+    let store = if cfg.sections.model_patch.store_model_in_db {
         cli_writer_store(state).map(|writer| -> Arc<dyn Repository> { writer })
     } else {
         None
     };
-    let service = Service::new(config, settings_store(config), store);
+    let names = cfg.model_list.iter().map(|item| item.model_name.clone());
+    let service = Service::new(cfg, settings_store(cfg), store, Some(names.collect()));
     let layers = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
             StatusCode::REQUEST_TIMEOUT

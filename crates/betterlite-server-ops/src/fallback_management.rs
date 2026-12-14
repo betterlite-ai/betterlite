@@ -78,11 +78,13 @@ impl Repository for PostgresStore {
         Ok(())
     }
 }
+type Store = Option<Arc<dyn Repository>>;
+type Models = Option<BTreeSet<String>>;
 pub struct Service {
-    pub models: Option<BTreeSet<String>>,
-    store: Option<Arc<dyn Repository>>,
-    yaml: SettingsStore,
     initial: Plans,
+    models: Models,
+    store: Store,
+    yaml: SettingsStore,
     live: OnceCell<Snapshot>,
     writer: Semaphore,
     registry: JSONProviderRegistry,
@@ -90,19 +92,17 @@ pub struct Service {
 }
 impl Service {
     #[must_use]
-    pub fn new(config: &Config, yaml: SettingsStore, store: Option<Arc<dyn Repository>>) -> Self {
-        let models = config.model_list.iter().map(|item| item.model_name.clone());
+    pub fn new(config: &Config, yaml: SettingsStore, store: Store, models: Models) -> Self {
         let plans = &config.sections.fallback_plans;
-        let initial = BTreeMap::from([
-            (Kind::General, plans.fallbacks.clone()),
-            (Kind::ContextWindow, plans.context_window_fallbacks.clone()),
-            (Kind::ContentPolicy, plans.content_policy_fallbacks.clone()),
-        ]);
         Self {
-            models: Some(models.collect()),
+            initial: BTreeMap::from([
+                (Kind::General, plans.fallbacks.clone()),
+                (Kind::ContextWindow, plans.context_window_fallbacks.clone()),
+                (Kind::ContentPolicy, plans.content_policy_fallbacks.clone()),
+            ]),
+            models,
             store,
             yaml,
-            initial,
             live: OnceCell::new(),
             writer: Semaphore::new(1),
             registry: JSONProviderRegistry::load(),
@@ -110,16 +110,17 @@ impl Service {
         }
     }
     async fn load(&self) -> Result<(SettingsStore, Plans), Failure> {
-        let mut settings = self.yaml.clone();
-        let mut plans = self.initial.clone();
-        if let Some(store) = &self.store
-            && let Some(data) = store.read().await?
-        {
-            settings.apply_db_row(DbRow::RouterSettings, from_slice(&to_vec(&data)?)?);
-            for (kind, chain) in &mut plans {
-                if let Some(value) = settings.get(kind.key()) {
-                    *chain = from_value(value.clone())?;
-                }
+        let (mut settings, mut plans) = (self.yaml.clone(), self.initial.clone());
+        let Some(store) = &self.store else {
+            return Ok((settings, plans));
+        };
+        let Some(data) = store.read().await? else {
+            return Ok((settings, plans));
+        };
+        settings.apply_db_row(DbRow::RouterSettings, from_slice(&to_vec(&data)?)?);
+        for (kind, chain) in &mut plans {
+            if let Some(value) = settings.get(kind.key()) {
+                *chain = from_value(value.clone())?;
             }
         }
         Ok((settings, plans))

@@ -46,8 +46,9 @@ pub(crate) fn run(
         .map_err(|error| OperationError::InvalidRequest {
             message: error.to_string(),
         })?;
-    let mut service = Service::new(&config, settings_store(&config), Some(Arc::new(Failing)));
-    service.models = Some(["a", "old", "new"].map(String::from).into_iter().collect());
+    let models = ["a", "old", "new"].map(String::from).into_iter().collect();
+    let store: Arc<dyn Repository> = Arc::new(Failing);
+    let service = Service::new(&config, settings_store(&config), Some(store), Some(models));
     let mut body = input.body.as_bytes().to_vec();
     body.resize(input.size.min(1_048_577).max(body.len()), b' ');
     let response = match parse(&body) {
