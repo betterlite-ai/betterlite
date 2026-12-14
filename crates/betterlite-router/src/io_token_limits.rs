@@ -217,17 +217,7 @@ impl Attempt {
         model: Option<&str>,
     ) {
         let reported = usage.reported.and_then(UsageTokens::from_usage);
-        let response = reported.map(|tokens| UsageTokens {
-            cached_tokens: usage
-                .normalized
-                .prompt_tokens_details
-                .as_ref()
-                .and_then(|details| details.cached_tokens)
-                .filter(|value| *value != 0)
-                .unwrap_or(tokens.cached_tokens),
-            ..tokens
-        });
-        let resolved = resolve_reconcile_usage(response, usage.logged);
+        let resolved = resolve_reconcile_usage(reported, usage.logged);
         self.hook.finish(Outcome::Success(resolved)).await;
         let totals = SuccessUsage {
             model_id,

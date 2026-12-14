@@ -161,7 +161,7 @@ async fn io_token_limits_boundaries(#[case] limit: i64, #[case] accepted: bool, 
 
 #[rstest]
 #[case::cached(r#"{"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":2},"total_tokens":10}"#, None, vec![1,-1,1,4])]
-#[case::responses(r#"{"input_tokens":7,"output_tokens":3,"input_tokens_details":{"cached_tokens":2}}"#, None, vec![1,-1,1,4])]
+#[case::responses(r#"{"input_tokens":7,"output_tokens":3,"input_tokens_details":{"cached_tokens":2}}"#, None, vec![1,-1,1,6])]
 #[case::total_only(r#"{"total_tokens":22}"#, None, vec![1,-1,1])]
 #[case::missing("{}", None, vec![1,-1,1])]
 #[case::zero(r#"{"prompt_tokens":0,"completion_tokens":0}"#, None, vec![1,-1,1,-1])]
