@@ -5,9 +5,11 @@ use crate::xai_mistral::native::hooks::ocr;
 use crate::xai_mistral::native::{Action, OcrTranslations, Reply, Runtime};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_http_fixture::request::Request as RecordedRequest;
+use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_openai::xai_chat;
 use betterlite_openai::xai_tokens::Clock as _;
 use betterlite_openai::xai_tokens::transport::Transport;
+use betterlite_prompts::media_metadata::{FileBody, FileData};
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -410,6 +412,25 @@ use crate::operation::{CallResult, Operation};
 use crate::xai_mistral::dispatch::{
     Action as DispatchAction, Request as DispatchRequest, Result as DispatchResult,
 };
+
+#[test]
+fn native_action_debug_names_operations_without_payloads() {
+    let batch = serde_json::from_str(
+        r#"{"input_file_id":"file-1","extra_headers":{"Authorization":"Bearer private-key"}}"#,
+    )
+    .unwrap();
+    let create = DispatchAction::CreateBatch(batch);
+    let upload = DispatchAction::Upload(FileUploadRequest {
+        file: FileData::Direct(FileBody::Bytes(b"private document".to_vec())),
+        purpose: None,
+    });
+    let realtime = DispatchAction::RealtimeEvent {
+        event: serde_json::from_str(r#"{"type":"input_text","text":"private message"}"#).unwrap(),
+    };
+    assert_eq!(format!("{create:?}"), "CreateBatch");
+    assert_eq!(format!("{upload:?}"), "Upload");
+    assert_eq!(format!("{realtime:?}"), "RealtimeEvent");
+}
 
 // the route's dispatch entry for a native action, with the runtime and session the route supplies
 fn native_request(
