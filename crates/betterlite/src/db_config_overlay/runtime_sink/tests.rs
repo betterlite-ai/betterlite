@@ -698,7 +698,7 @@ async fn a_stored_decimal_alerting_threshold_is_applied_exactly() {
     let case = Case::new().await;
     let session = case.store.session().await.unwrap();
     let name = "general_settings";
-    let stored = r#"{"alerting_args": {"daily_spend_per_user_threshold": 1.50}}"#;
+    let stored = r#"{"alerting_args": {"daily_report_frequency": 60.0, "daily_spend_per_user_threshold": 1.50}}"#;
     let values: &[&(dyn ToSql + Sync)] = &[&name, &stored];
     session.execute(INSERT_CONFIG_SQL, values).await.unwrap();
     drop(session);
@@ -713,6 +713,7 @@ async fn a_stored_decimal_alerting_threshold_is_applied_exactly() {
     assert_eq!(stored_threshold.to_string(), "1.50");
     let (sink, logging, _) = live_sink();
     sink.apply(RuntimeEffect::AlertingArgs(args.clone()));
+    assert_eq!(logging.alerting_args().daily_report_frequency, 60);
     let threshold = logging
         .alerting_args()
         .daily_user_spend_threshold
