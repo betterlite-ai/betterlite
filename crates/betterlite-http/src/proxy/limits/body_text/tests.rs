@@ -2,6 +2,7 @@
 
 use http::header::{CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, HeaderValue};
+use rstest::rstest;
 
 use super::{HeaderEncoding, body_text, decode_value, header_encoding};
 
@@ -90,6 +91,19 @@ fn text_utf16le_label_keeps_the_byte_order_mark() {
         ),
         "\u{FEFF}h"
     );
+}
+
+#[rstest]
+#[case::little("utf-32", &[0xff, 0xfe, 0, 0, 0xe9, 0, 0, 0], "\u{e9}")]
+#[case::big("UTF-32", &[0, 0, 0xfe, 0xff, 0, 0, 0, 0xe9], "\u{e9}")]
+#[case::little_explicit("utf-32-le", &[0xff, 0xfe, 0, 0, 0xe9, 0, 0, 0], "\u{feff}\u{e9}")]
+#[case::big_explicit("utf-32-be", &[0, 0, 0xfe, 0xff, 0, 0, 0, 0xe9], "\u{feff}\u{e9}")]
+#[case::little_no_mark("utf-32le", &[0, 0xf6, 1, 0], "\u{1f600}")]
+#[case::big_no_mark("utf-32be", &[0, 1, 0xf6, 0], "\u{1f600}")]
+#[case::invalid("utf-32-le", &[0, 0xd8, 0, 0, b'A', 0, 0, 0, 0, 0, 0x11, 0, 1], "\u{fffd}A\u{fffd}\u{fffd}")]
+fn text_utf32(#[case] charset: &str, #[case] bytes: &[u8], #[case] expected: &str) {
+    let content_type = format!("text/plain; charset={charset}");
+    assert_eq!(text(Some(&content_type), bytes), expected);
 }
 
 #[test]
@@ -191,4 +205,16 @@ fn text_decode_value_keeps_utf8_text() {
         decode_value("h\u{e9}llo".as_bytes(), HeaderEncoding::Utf8),
         "h\u{e9}llo"
     );
+}
+
+#[rstest]
+#[case::ascii(HeaderEncoding::Ascii, &[0xe9], "\u{e9}")]
+#[case::utf8(HeaderEncoding::Utf8, &[0xe9], "\u{e9}")]
+#[case::latin1(HeaderEncoding::Latin1, &[0xc3, 0xa9], "\u{c3}\u{a9}")]
+fn text_header_latin1(
+    #[case] encoding: HeaderEncoding,
+    #[case] bytes: &[u8],
+    #[case] expected: &str,
+) {
+    assert_eq!(decode_value(bytes, encoding), expected);
 }

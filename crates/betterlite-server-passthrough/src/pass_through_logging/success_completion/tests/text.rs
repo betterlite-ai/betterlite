@@ -45,4 +45,10 @@ fn text_shared_helpers_keep_the_httpx_text() {
         "h\u{e9}llo"
     );
     assert_eq!(decode_value(&[0xE9], HeaderEncoding::Latin1), "\u{e9}");
+    assert_eq!(decode_value(&[0xE9], HeaderEncoding::Ascii), "\u{e9}");
+    assert_eq!(decode_value(&[0xE9], HeaderEncoding::Utf8), "\u{e9}");
+    assert_eq!(
+        decode_value(&[0xC3, 0xA9], HeaderEncoding::Latin1),
+        "\u{c3}\u{a9}"
+    );
 }

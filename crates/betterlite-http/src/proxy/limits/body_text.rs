@@ -1,6 +1,7 @@
 use std::mem;
 use std::str;
 
+use betterlite_models::fetch_policy::encoding::{Endian, utf32, utf32_bom};
 use encoding_rs::{Encoding, UTF_8};
 use http::HeaderMap;
 use http::header::CONTENT_TYPE;
@@ -12,6 +13,20 @@ pub fn body_text(headers: &HeaderMap, body: &[u8]) -> String {
         return String::new();
     }
     let label = charset_label(headers);
+    // Only the generic codec consumes a byte-order mark. Explicit byte orders keep U+FEFF.
+    let wide = match label.as_deref() {
+        Some("utf-32" | "utf_32" | "utf32" | "u32") => {
+            Some(utf32_bom(body).unwrap_or((body, Endian::Little)))
+        }
+        Some("utf-32-le" | "utf-32le" | "utf_32_le" | "utf_32le") => Some((body, Endian::Little)),
+        Some("utf-32-be" | "utf-32be" | "utf_32_be" | "utf_32be") => Some((body, Endian::Big)),
+        Some(_) | None => None,
+    };
+    if let Some((bytes, endian)) = wide {
+        return utf32(bytes, endian)
+            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+    }
     let encoding = label
         .as_deref()
         .and_then(|name| Encoding::for_label(name.as_bytes()))
@@ -75,7 +90,9 @@ pub fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
     match (encoding, str::from_utf8(value)) {
         (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Ok(text)) => text.to_owned(),
         // ISO-8859-1 maps every byte to the code point with the same value
-        _ => value.iter().map(|byte| char::from(*byte)).collect(),
+        (HeaderEncoding::Latin1, _) | (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Err(_)) => {
+            value.iter().map(|byte| char::from(*byte)).collect()
+        }
     }
 }
 

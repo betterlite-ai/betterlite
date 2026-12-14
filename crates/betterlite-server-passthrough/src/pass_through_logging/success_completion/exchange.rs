@@ -63,6 +63,8 @@ pub fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
     match (encoding, str::from_utf8(value)) {
         (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Ok(text)) => text.to_owned(),
         // ISO-8859-1 maps every byte to the code point with the same value
-        _ => value.iter().map(|byte| char::from(*byte)).collect(),
+        (HeaderEncoding::Latin1, _) | (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Err(_)) => {
+            value.iter().map(|byte| char::from(*byte)).collect()
+        }
     }
 }
