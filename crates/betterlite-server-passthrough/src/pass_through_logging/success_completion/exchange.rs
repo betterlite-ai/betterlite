@@ -28,7 +28,9 @@ pub fn decode_response_text(headers: &HeaderMap, body: &ExchangeBody) -> Upstrea
     match body {
         ExchangeBody::NotRead => UpstreamBodyText::NotRead,
         ExchangeBody::Text(text) => UpstreamBodyText::Read(text.clone()),
-        ExchangeBody::Bytes(bytes) => UpstreamBodyText::Read(body_text(headers, bytes)),
+        ExchangeBody::Bytes(bytes) => {
+            body_text(headers, bytes).map_or(UpstreamBodyText::NotRead, UpstreamBodyText::Read)
+        }
     }
 }
 

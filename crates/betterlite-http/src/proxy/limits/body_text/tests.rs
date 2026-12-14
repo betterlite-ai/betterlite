@@ -4,14 +4,14 @@ use http::header::{CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 
-use super::{HeaderEncoding, body_text, decode_value, header_encoding};
+use super::{DecodeError, HeaderEncoding, body_text, decode_value, header_encoding};
 
 fn text(content_type: Option<&str>, bytes: &[u8]) -> String {
     let mut headers = HeaderMap::new();
     if let Some(value) = content_type {
         headers.insert(CONTENT_TYPE, HeaderValue::from_str(value).unwrap());
     }
-    body_text(&headers, bytes)
+    body_text(&headers, bytes).unwrap()
 }
 
 fn headers_with(name: HeaderName, value: &[u8]) -> HeaderMap {
@@ -100,10 +100,31 @@ fn text_utf16le_label_keeps_the_byte_order_mark() {
 #[case::big_explicit("utf-32-be", &[0, 0, 0xfe, 0xff, 0, 0, 0, 0xe9], "\u{feff}\u{e9}")]
 #[case::little_no_mark("utf-32le", &[0, 0xf6, 1, 0], "\u{1f600}")]
 #[case::big_no_mark("utf-32be", &[0, 1, 0xf6, 0], "\u{1f600}")]
+#[case::mixed_little("utf-32_le", &[0xe9, 0, 0, 0], "\u{e9}")]
+#[case::mixed_big("utf_32-be", &[0, 0, 0, 0xe9], "\u{e9}")]
+#[case::separators("UTF--32__BE", &[0, 0, 0, 0xe9], "\u{e9}")]
+#[case::unknown("utf.32-le", b"abcd", "abcd")]
+#[case::empty("utf-32", &[], "")]
+#[case::partial("utf-32", &[0xff, 0xfe, 0], "\u{fffd}")]
+#[case::mark_only("utf-32", &[0xff, 0xfe, 0, 0], "")]
 #[case::invalid("utf-32-le", &[0, 0xd8, 0, 0, b'A', 0, 0, 0, 0, 0, 0x11, 0, 1], "\u{fffd}A\u{fffd}\u{fffd}")]
 fn text_utf32(#[case] charset: &str, #[case] bytes: &[u8], #[case] expected: &str) {
     let content_type = format!("text/plain; charset={charset}");
     assert_eq!(text(Some(&content_type), bytes), expected);
+}
+
+#[rstest]
+#[case::first_unit("utf-32", &[b'A', 0, 0, 0])]
+#[case::alias("utf_32", &[0, 0, 0, b'A', 0])]
+#[case::compact("utf32", &[0, 0, 0, b'A'])]
+#[case::short_name("u32", &[0, 0, 0, b'A'])]
+fn utf32_requires_mark(#[case] charset: &str, #[case] bytes: &[u8]) {
+    let content_type = format!("text/plain; charset={charset}");
+    let headers = headers_with(CONTENT_TYPE, content_type.as_bytes());
+    assert!(matches!(
+        body_text(&headers, bytes),
+        Err(DecodeError::MissingUtf32Bom)
+    ));
 }
 
 #[test]
@@ -167,7 +188,7 @@ fn text_header_with_an_obs_text_byte_keeps_the_charset() {
     let mut bytes = b"text/plain; charset=windows-1252; x=".to_vec();
     bytes.push(0xFF);
     let headers = headers_with(CONTENT_TYPE, &bytes);
-    assert_eq!(body_text(&headers, &[0x80]), "\u{20ac}");
+    assert_eq!(body_text(&headers, &[0x80]).unwrap(), "\u{20ac}");
 }
 
 #[test]
@@ -176,7 +197,7 @@ fn text_header_with_utf8_text_keeps_the_charset() {
         CONTENT_TYPE,
         "text/plain; charset=windows-1252; note=h\u{e9}llo".as_bytes(),
     );
-    assert_eq!(body_text(&headers, &[0x80]), "\u{20ac}");
+    assert_eq!(body_text(&headers, &[0x80]).unwrap(), "\u{20ac}");
 }
 
 // httpx picks the header encoding from the whole map, and the value's text is decoded with it.

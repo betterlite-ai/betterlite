@@ -21,6 +21,15 @@ fn text_unread_body_stays_unread() {
 }
 
 #[test]
+fn text_missing_bom_is_unreadable() {
+    let body = ExchangeBody::Bytes(Bytes::from_static(b"A\0\0\0"));
+    assert_eq!(
+        decoded(Some("text/plain; charset=utf-32"), &body),
+        UpstreamBodyText::NotRead
+    );
+}
+
+#[test]
 fn text_text_body_is_used_verbatim() {
     assert_eq!(
         decoded(

@@ -6,26 +6,40 @@ use encoding_rs::{Encoding, UTF_8};
 use http::HeaderMap;
 use http::header::CONTENT_TYPE;
 
-// httpx Response.text: the Content-Type charset when it names a known codec, else utf-8, errors="replace".
-#[must_use]
-pub fn body_text(headers: &HeaderMap, body: &[u8]) -> String {
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error("the UTF-32 response has no byte-order mark")]
+    MissingUtf32Bom,
+}
+
+// httpx uses an incremental decoder, so a complete generic UTF-32 unit requires a mark even with errors="replace".
+pub fn body_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError> {
     if body.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let label = charset_label(headers);
+    let codec: Vec<_> = label
+        .as_deref()
+        .unwrap_or_default()
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.')
+        .filter(|part| !part.is_empty())
+        .collect();
     // Only the generic codec consumes a byte-order mark. Explicit byte orders keep U+FEFF.
-    let wide = match label.as_deref() {
-        Some("utf-32" | "utf_32" | "utf32" | "u32") => {
-            Some(utf32_bom(body).unwrap_or((body, Endian::Little)))
+    let wide = match codec.as_slice() {
+        ["utf", "32"] | ["utf32" | "u32"] => {
+            if body.len() < 4 {
+                return Ok(char::REPLACEMENT_CHARACTER.to_string());
+            }
+            Some(utf32_bom(body).ok_or(DecodeError::MissingUtf32Bom)?)
         }
-        Some("utf-32-le" | "utf-32le" | "utf_32_le" | "utf_32le") => Some((body, Endian::Little)),
-        Some("utf-32-be" | "utf-32be" | "utf_32_be" | "utf_32be") => Some((body, Endian::Big)),
-        Some(_) | None => None,
+        ["utf", "32", "le"] | ["utf", "32le"] => Some((body, Endian::Little)),
+        ["utf", "32", "be"] | ["utf", "32be"] => Some((body, Endian::Big)),
+        _ => None,
     };
     if let Some((bytes, endian)) = wide {
-        return utf32(bytes, endian)
+        return Ok(utf32(bytes, endian)
             .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
+            .collect());
     }
     let encoding = label
         .as_deref()
@@ -33,9 +47,9 @@ pub fn body_text(headers: &HeaderMap, body: &[u8]) -> String {
         .unwrap_or(UTF_8);
     // Python's "utf-16" codec reads the byte-order mark; its explicit-endian siblings keep it as U+FEFF
     if label.as_deref() == Some("utf-16") {
-        return encoding.decode(body).0.into_owned();
+        return Ok(encoding.decode(body).0.into_owned());
     }
-    encoding.decode_without_bom_handling(body).0.into_owned()
+    Ok(encoding.decode_without_bom_handling(body).0.into_owned())
 }
 
 // httpx joins repeated headers with ", " before parsing the parameter list.

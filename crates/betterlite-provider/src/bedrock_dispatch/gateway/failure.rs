@@ -15,12 +15,16 @@ pub(super) fn mapped_failure(
     if reply.status < 400 {
         return reply;
     }
-    let text = body_text(&reply.headers, &reply.body);
+    // A decoding exception has no HTTP status for the Bedrock mapper to fall back to.
+    let (text, status_code) = match body_text(&reply.headers, &reply.body) {
+        Ok(text) => (text, Some(reply.status)),
+        Err(error) => (error.to_string(), None),
+    };
     let raw = RawException {
         model: inner.completion.model.clone(),
         custom_llm_provider: provider.to_owned(),
         error_str: text.clone(),
-        status_code: Some(reply.status),
+        status_code,
         status_code_is_synthesized: false,
         message: Some(text),
         body: None,

@@ -398,9 +398,39 @@ async fn provider_error_uses_the_shared_timeout_preamble() {
     assert!(text.contains(r#""code":"408""#), "{text}");
 }
 
+fn wide_body(text: &str, encode: fn(u32) -> [u8; 4]) -> Vec<u8> {
+    text.chars()
+        .flat_map(|character| encode(u32::from(character)))
+        .collect()
+}
+
+#[tokio::test]
+async fn unmarked_utf32_failure() {
+    let body = wide_body("Service unavailable", u32::to_le_bytes);
+    let reply = bytes_answer(
+        "503 Service Unavailable",
+        &[("content-type", "text/plain; charset=utf-32")],
+        &body,
+    );
+    let OperationError::Provider { response } =
+        buffered_error(BedrockChat::Runtime, "chat_completions/test", reply).await
+    else {
+        panic!("lost decoding failure")
+    };
+    assert_eq!(response.status, 500);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"internal_server_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(r#""code":"500""#), "{text}");
+}
+
+const THROTTLED: &str = "ThrottlingException quota d\u{e9}pass\u{e9}";
+
 #[rstest]
 #[case::latin1("iso-8859-1", b"ThrottlingException quota d\xe9pass\xe9".to_vec())]
-#[case::utf32("utf-32", "\u{feff}ThrottlingException quota d\u{e9}pass\u{e9}".chars().flat_map(|character| u32::from(character).to_le_bytes()).collect::<Vec<_>>())]
+#[case::utf32("utf-32", wide_body(&format!("\u{feff}{THROTTLED}"), u32::to_le_bytes))]
+#[case::mixed_little("utf-32_le", wide_body(THROTTLED, u32::to_le_bytes))]
+#[case::mixed_big("utf_32-be", wide_body(THROTTLED, u32::to_be_bytes))]
 #[tokio::test]
 async fn provider_error_decodes_the_declared_charset(#[case] charset: &str, #[case] body: Vec<u8>) {
     let content_type = format!("text/plain; charset={charset}");
