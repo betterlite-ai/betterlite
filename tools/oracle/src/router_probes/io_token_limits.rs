@@ -7,6 +7,7 @@ use betterlite_router::io_token_limits::{Outcome, settle};
 use betterlite_router::io_token_reservations::counter::{
     CountObservation, DualIoCounter, IoCounter as _,
 };
+use betterlite_router::io_token_reservations::reservation::clear_reservation;
 use betterlite_router::io_token_reservations::usage::{UsageTokens, resolve_reconcile_usage};
 use betterlite_server::routing::routing_value_store::local_store;
 use betterlite_tokenizer::reservation::RequestBody;
@@ -31,6 +32,7 @@ enum Event {
     Success { usage: Option<Json> },
     Failure,
     Retry,
+    ClientRequest,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -58,17 +60,7 @@ pub(crate) fn run(
         let _seeded = block_on(cache.increment_counter(key, *value, 60));
     }
     for event in &input.events {
-        let outcome = match event {
-            Event::Success { usage } => {
-                let logged = request
-                    .get("standard_logging_object")
-                    .and_then(UsageTokens::from_standard_logging);
-                let response = usage.as_ref().and_then(UsageTokens::from_usage);
-                Outcome::Success(resolve_reconcile_usage(response, logged))
-            }
-            Event::Failure | Event::Retry => Outcome::Failure,
-        };
-        block_on(settle(&cache, &mut request, outcome));
+        dispatch(event, &cache, &mut request);
     }
     for (key, value) in &mut counters {
         let CountObservation::Counted(current) = block_on(cache.increment_counter(key, 0, 60))
@@ -80,4 +72,21 @@ pub(crate) fn run(
         *value = current;
     }
     Ok(ProbeOutput::IoTokenLimits(Output { request, counters }))
+}
+
+fn dispatch(event: &Event, cache: &DualIoCounter, request: &mut RequestBody) {
+    match event {
+        Event::Success { usage } => {
+            let logged = request
+                .get("standard_logging_object")
+                .and_then(UsageTokens::from_standard_logging);
+            let response = usage.as_ref().and_then(UsageTokens::from_usage);
+            let outcome = Outcome::Success(resolve_reconcile_usage(response, logged));
+            block_on(settle(cache, request, outcome));
+        }
+        Event::Failure | Event::Retry => {
+            block_on(settle(cache, request, Outcome::Failure));
+        }
+        Event::ClientRequest => clear_reservation(request),
+    }
 }

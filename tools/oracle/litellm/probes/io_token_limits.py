@@ -17,7 +17,7 @@ from probes.protocol import Operation, Strict
 
 
 class Event(Strict):
-    kind: Literal["success", "failure", "retry"]
+    kind: Literal["success", "failure", "retry", "client_request"]
     usage: dict[str, JsonValue] | None = None
 
 
@@ -42,6 +42,6 @@ class IoTokenLimits(Operation):
                     io_token_reconcile_success(cache, self.request, {"usage": event.usage})
                 case "failure":
                     io_token_refund_failure(cache, self.request)
-                case "retry":
+                case "retry" | "client_request":
                     refund_stale_reservation_before_retry(cache, self.request)
         return Output(request=self.request, counters={key: counter_value(cache, key) for key in self.counters})
