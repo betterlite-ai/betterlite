@@ -269,18 +269,21 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             }),
         }
     }
+
+    async fn resolved_callbacks(&self) -> Vec<Arc<dyn ProxyCallback>> {
+        let mut listed: Vec<Arc<dyn ProxyCallback>> = Vec::new();
+        for (_, pending) in self.pending().await {
+            let Some(callback) = pending.resolve().await else {
+                continue;
+            };
+            listed.push(callback);
+        }
+        listed
+    }
 }
 
 impl<R: GuardrailRows + 'static> ProxyCallbackSource for GuardrailClasses<R> {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
-        Box::pin(async move {
-            let mut listed: Vec<Arc<dyn ProxyCallback>> = Vec::new();
-            for (_, pending) in self.pending().await {
-                if let Some(callback) = pending.resolve().await {
-                    listed.push(callback);
-                }
-            }
-            listed
-        })
+        Box::pin(self.resolved_callbacks())
     }
 }

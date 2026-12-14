@@ -38,8 +38,8 @@ use super::{
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback as _,
-    ProxyCallbackSource as _, RequestHooks, StreamingHooks,
+    GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, RequestHooks,
+    StreamingHooks,
 };
 
 const SEMANTIC: &str = concat!(
@@ -622,7 +622,7 @@ async fn live_stream_default_channels() {
         ))
         .await
         .unwrap();
-    let Some(Ok(StreamEvent::Other(sent))) = reader.recv().await else {
+    let Some(StreamEvent::Other(sent)) = reader.recv().await else {
         panic!("expected output channel");
     };
     assert_eq!(sent.get(), r#"{"ok":true}"#);

@@ -85,26 +85,26 @@ impl SemanticRouterBuilder for RouterSemanticBuilder<'_> {
             return Err(SemanticError::Threshold);
         }
         let index = parse_inline(&serde_json::to_string(&RouteConfig { routes })?)?;
-        let mut router = GuardRouter {
+        let mut scorer = GuardRouter {
             entries: Vec::with_capacity(index.rows.len()),
             model: self.embedding_model.to_owned(),
             embedder: Arc::clone(embedder),
         };
         // The local index probes the encoder width before synchronizing the utterances.
-        let _probe = router.batch(&["test".to_owned()]).await?;
+        let _probe = scorer.batch(&["test".to_owned()]).await?;
         if !index.rows.is_empty() {
             let texts: Vec<_> = index.rows.iter().map(|row| row.text.clone()).collect();
-            let vectors = router.batch(&texts).await?;
+            let vectors = scorer.batch(&texts).await?;
             validate_documents(&vectors)?;
             for (row, vector) in index.rows.into_iter().zip(vectors) {
-                router.entries.push(BuiltEntry {
+                scorer.entries.push(BuiltEntry {
                     route: row.route,
                     threshold: row.threshold,
                     vector,
                 });
             }
         }
-        Ok(router)
+        Ok(scorer)
     }
 }
 

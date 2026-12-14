@@ -30,9 +30,9 @@ use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets}
 use crate::guardrails::pipeline_execution::result::mapped_failure;
 
 pub struct LiveCallback {
-    pub live: Arc<LiveGuardrail>,
-    pub base: Arc<GuardrailBase>,
-    pub scoping: CallbackScoping,
+    pub(super) live: Arc<LiveGuardrail>,
+    pub(super) base: Arc<GuardrailBase>,
+    pub(super) scoping: CallbackScoping,
     pub(super) token: PreCallToken,
 }
 
@@ -214,7 +214,11 @@ impl ProxyCallback for LiveCallback {
     }
 }
 
-fn convert<T: Serialize, U: DeserializeOwned>(value: &T) -> Result<U, ProxyHookError> {
+fn convert<T, U>(value: &T) -> Result<U, ProxyHookError>
+where
+    T: Serialize,
+    U: DeserializeOwned,
+{
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| invalid(&error))

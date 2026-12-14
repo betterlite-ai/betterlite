@@ -7,11 +7,7 @@ use super::classes::GuardrailClasses;
 use super::live::{ClassPorts, LiveGuardrail};
 use super::stream::{PresidioStream, StreamCall};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, GuardrailEvent, HookOverrides, ProxyCallback as _,
-    ProxyCallbackSource as _,
-};
-use crate::guardrails::pipeline_executor::hooks::PipelineGuardrail as _;
+use crate::guardrails::callback_caps::traits::{GuardrailEvent, HookOverrides};
 use crate::guardrails::pipeline_executor::hooks::{
     OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
 };
@@ -130,10 +126,10 @@ async fn semantic_late_embedder() {
     slot.set(Arc::<Embeddings>::clone(&embedder))
         .unwrap_or_else(|_error| panic!("fresh slot was occupied"));
     assert!(slot.set(Arc::new(Embeddings::default())).is_err());
-    let router = builder.build(routes, 0.75).await.unwrap();
-    assert!(router.score("orthogonal").await.unwrap().is_empty());
+    let scorer = builder.build(routes, 0.75).await.unwrap();
+    assert!(scorer.score("orthogonal").await.unwrap().is_empty());
     assert_eq!(
-        router.score("hit").await.unwrap(),
+        scorer.score("hit").await.unwrap(),
         [RouteChoice {
             name: Some("blocked".to_owned()),
             similarity_score: Some(1.0),

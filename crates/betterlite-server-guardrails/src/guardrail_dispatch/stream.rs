@@ -45,10 +45,13 @@ pub(super) fn tool_failure(error: ResponseToolError) -> GuardrailFailure {
 impl LiveGuardrail {
     #[must_use]
     // A class with no iterator hook leaves the caller's channels untouched.
-    pub async fn streaming_iterator<'call, A: StreamAssembly>(
+    pub async fn streaming_iterator<'call, A>(
         &self,
         stream: StreamCall<'call, A>,
-    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure> {
+    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure>
+    where
+        A: StreamAssembly,
+    {
         match (self, stream) {
             (Self::ToolPermission(guard), StreamCall::ToolPermission(tool)) => {
                 streaming_iterator_hook(guard, tool.limits, tool.services, tool.input, tool.output)

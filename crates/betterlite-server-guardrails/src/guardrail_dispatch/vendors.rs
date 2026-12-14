@@ -5,7 +5,6 @@ use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::presidio_runtime::{
     PresidioDefaults, PresidioGuard, PresidioGuardParams,
 };
@@ -36,8 +35,8 @@ struct VigilPost(ProxiedClient);
 
 const fn map_transport(error: &HttpTransportError) -> TransportError {
     match error {
-        HttpTransportError::Connect => TransportError::Connect,
-        HttpTransportError::ConnectTimeout => TransportError::ConnectTimeout,
+        HttpTransportError::Connect(_) => TransportError::Connect,
+        HttpTransportError::ConnectTimeout(_) => TransportError::ConnectTimeout,
         HttpTransportError::Deadline(_) => TransportError::Timeout,
         HttpTransportError::Body(_)
         | HttpTransportError::BodyTooLarge { .. }
