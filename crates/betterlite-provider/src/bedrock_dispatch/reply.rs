@@ -146,7 +146,15 @@ struct MessageMetadata {
     #[serde(rename = "content", default, skip_serializing)]
     _content: IgnoredAny,
     #[serde(skip_serializing_if = "Option::is_none")]
-    function_call: Option<FunctionCall>,
+    function_call: Option<MantleFunctionCall>,
+    #[serde(flatten)]
+    extra: Fields,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MantleFunctionCall {
+    #[serde(flatten)]
+    function: FunctionCall,
     #[serde(flatten)]
     extra: Fields,
 }
@@ -166,6 +174,9 @@ fn mantle_reply(body: &[u8], mut response: ChatResponse) -> Result<Fields, Opera
                 .insert("native_finish_reason".to_owned(), Json::Text(original));
         }
         choice.extra.retain(|_, value| !matches!(value, Json::Null));
+        if let Some(call) = &mut choice.message.function_call {
+            call.extra.retain(|_, value| !matches!(value, Json::Null));
+        }
         let message = &mut choice.message.extra;
         message.retain(|_, value| !matches!(value, Json::Null));
         message.insert("content".to_owned(), convert(mapped.message.content)?);

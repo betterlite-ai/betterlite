@@ -302,13 +302,13 @@ async fn buffered_mantle_reply() {
 #[tokio::test]
 async fn mantle_legacy_function_call() {
     let body = r#"{"model":"upstream","choices":[
-        {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"name":null,"arguments":"{}"}}},
-        {"index":1,"finish_reason":"stop","message":{"role":"assistant","function_call":{"name":"lookup","arguments":"{\"id\":1}"}}}
+        {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"name":null,"arguments":"{}","id":"call_1"}}},
+        {"index":1,"finish_reason":"stop","message":{"role":"assistant","function_call":{"name":"lookup","arguments":"{\"id\":1}","index":0,"extra":null,"metadata":{"key":null}}}}
     ]}"#;
     let reply = mantle_response(body, r#""temperature":0.5"#).await;
     let expected = r#"[
-        {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"arguments":"{}"}}},
-        {"index":1,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\"id\":1}"}}}
+        {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"arguments":"{}","id":"call_1"}}},
+        {"index":1,"finish_reason":"stop","message":{"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\"id\":1}","index":0,"metadata":{"key":null}}}}
     ]"#;
     assert_eq!(
         reply.get("choices"),
