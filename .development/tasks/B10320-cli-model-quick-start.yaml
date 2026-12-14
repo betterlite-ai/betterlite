@@ -28,7 +28,7 @@ description: >-
   hosted_chat_settings.drop_params, deepinfra_settings.drop_params and transcription_call.drop_params (Some(true)),
   and applies `--max_budget` to config.sections.auth_key_validation.max_budget, both after the config load. B10298's
   start keeps `user_model: Option<String>` and `cli_overrides: CliOverrides` (betterlite-server-management
-  pre_call::rewrites, temperature, request_timeout and api_base from the CLI, max_tokens always None) in Started
+  pre_call::rewrites: temperature, request_timeout, max_tokens, api_base and headers from the CLI) in Started
   (lifespan/started.rs). B8610's StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs) gain
   the same two fields, and run_proxy (crates/betterlite/src/lifespan.rs) copies them across. Every Shared and
   StartupOutputs literal in the files below gets the two fields. ProductionStartup's `install_cli_model`
@@ -57,14 +57,26 @@ description: >-
   unchanged: LiteLLM only reaches the user_model branch when llm_router is None.
 
 
-  Kept bugs, recorded in docs/deviations/B10320.yaml under kept_bugs with the pinned links: --max_tokens never reaches a
-  request, because initialize declares the global as user_user_max_tokens (L9168) and only writes dynamic_config
-  (L9256-L9257), so user_max_tokens stays None; --alias and --headers only fill dynamic_config (L9241, L9248-L9250,
-  L9264-L9265), which nothing reads. A setup that passes these flags today gets no truncation and no extra headers.
+  Three LiteLLM bugs fixed on purpose, each a deviation row (what, why, pinned link) in docs/deviations/B10320.yaml.
+  --max_tokens: initialize declares the global as user_user_max_tokens (L9168) and only writes dynamic_config
+  (L9256-L9257), so user_max_tokens stays None and the rewrite at common_request_processing.py L2089-L2090 never runs;
+  betterlite carries the CLI value into CliOverrides.max_tokens (non-zero only), which apply_overrides already writes.
+  --alias: LiteLLM only writes dynamic_config (L9264-L9265), which nothing reads, though the flag's help
+  (proxy_cli.py L737-L740) promises a friendly name; initialize::run inserts alias to model into
+  config.sections.pre_call.model_alias_map after the config load, so apply_aliases maps a request for the alias to the
+  CLI model. --headers: LiteLLM parses the JSON object (proxy_cli.py L1119-L1120) and stores it in user_headers and
+  dynamic_config (L9248-L9250), neither read; CliOverrides gains `headers: Option<BTreeMap<String, String>>`, and
+  apply_overrides merges it into the request's extra_headers, a CLI header replacing a client one of the same name
+  (compared case-insensitively). api/vector_search_routes.rs builds its CliOverrides from Shared's like the other sites,
+  and the CliOverrides literals in the tests in scope get the field.
 
 
   Tests. lifespan/tests/initialize_cases.rs: `null_request_timeout_sets_no_override` (null and 0 give None, a missing
-  key gives 600), `cli_drop_params_sets_every_section_flag` and `cli_max_budget_wins_over_the_config_file`.
+  key gives 600), `cli_drop_params_sets_every_section_flag`, `cli_max_budget_wins_over_the_config_file` and
+  `cli_alias_maps_to_the_cli_model` (the alias map holds alias to model, over a config entry with the same name).
+  lifespan/handoff_tests.rs also gets `handoff_cli_max_tokens_and_headers_reach_started`. betterlite-server-management
+  pre_call/tests.rs: `cli_headers_merge_into_extra_headers` (a CLI header is added, replaces a client header of the
+  same name in any case, and leaves the others).
   lifespan/handoff_tests.rs: `handoff_cli_model_reaches_started` (Started carries the CLI model and overrides from a
   WORKER_CONFIG object). production/tests.rs: `cli_model_install_is_accepted`. In betterlite-server,
   routing/simple_shuffle/tests.rs tests named `cli_model_` (no router plus a CLI model resolves one deployment with the
@@ -109,6 +121,11 @@ scope:
     - crates/betterlite-server/src/routes/completions.rs
     - crates/betterlite-server/src/routes/embeddings.rs
     - docs/deviations/B10320.yaml
+    - crates/betterlite-server-management/src/pre_call/rewrites.rs
+    - crates/betterlite-server-management/src/pre_call/tests.rs
+    - crates/betterlite-server/src/api/vector_search_routes.rs
+    - crates/betterlite-server/src/pre_call_step/tests.rs
+    - crates/betterlite-server/src/invitation_routes/tests/queue.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9143-L9275
@@ -119,6 +136,12 @@ references:
     why: The user_model branch when llm_router is None, and the not-found when neither applies.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L729-L792
     why: The CLI flags and their defaults; --request_timeout is None when absent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9160-L9172
+    why: The global statement names user_user_max_tokens, the --max_tokens deviation row's link.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9264-L9265
+    why: --alias only reaches dynamic_config, the --alias deviation row's link.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9248-L9250
+    why: --headers only reaches user_headers and dynamic_config, the --headers deviation row's link.
 dod:
   - text: A null or zero request_timeout in WORKER_CONFIG sets no override, a missing key gives 600, and --drop_params and --max_budget win over the config file.
     proof: [initialize-cli]
@@ -128,8 +151,10 @@ dod:
     proof: [cli-routes]
   - text: The routes and lifespan tests that build Shared, the pre-call settings and the admission facts still pass.
     proof: [cli-regression]
-  - text: docs/deviations/B10320.yaml keeps the unread --max_tokens, --alias and --headers as kept_bugs with pinned links.
-    proof: [kept-bugs]
+  - text: --max_tokens reaches every rewritten request, --alias maps to the CLI model, and --headers merge into the upstream extra_headers.
+    proof: [cli-flag-fixes]
+  - text: docs/deviations/B10320.yaml records the three fixes as deviation rows with pinned LiteLLM links.
+    proof: [cli-deviations]
 checks:
   optional: []
   commands:
@@ -144,12 +169,21 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::cli_model_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::cli_model_/)'
     - id: cli-regression
       why: a route or lifespan test that builds the changed values broke
-      run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
-    - id: kept-bugs
-      why: the unread CLI flags would look like an oversight instead of a kept LiteLLM bug
-      run: grep -q 'proxy_server.py#L9168' docs/deviations/B10320.yaml && grep -q 'kept_bugs' docs/deviations/B10320.yaml
+      run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^pre_call_step::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
+    - id: cli-flag-fixes
+      why: --max_tokens, --alias or --headers is still read and then dropped, as in LiteLLM
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::cli_alias_maps_to_the_cli_model/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_max_tokens_and_headers_reach_started/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::tests::cli_headers_merge_into_extra_headers/)'
+    - id: cli-deviations
+      why: a fixed LiteLLM bug has no deviation row, so the difference looks accidental
+      run: grep -q '^deviations:' docs/deviations/B10320.yaml && grep -q 'proxy_server.py#L9160-L9172' docs/deviations/B10320.yaml && grep -q 'proxy_server.py#L9264-L9265' docs/deviations/B10320.yaml && grep -q 'proxy_server.py#L9248-L9250' docs/deviations/B10320.yaml
 oracle_cases: []
-deviations: []
+deviations:
+  - what: --max_tokens sets max_tokens on every request the pre-call step rewrites; LiteLLM never applies it.
+    why: LiteLLM's initialize declares user_user_max_tokens instead of user_max_tokens (proxy_server.py L9168), so the flag is read and dropped.
+  - what: --alias maps the alias to the CLI model through the pre-call model alias map; LiteLLM never applies it.
+    why: LiteLLM only writes the alias into dynamic_config, which nothing reads, while the flag's help promises a friendly model name.
+  - what: --headers (a JSON object) goes out on every rewritten upstream call through extra_headers; LiteLLM never sends it.
+    why: LiteLLM stores the headers in user_headers and dynamic_config and reads neither.
 out_of_scope:
   - "--add_function_to_prompt: litellm.add_function_to_prompt has no reader on betterlite's proxy path, only in the SDK crates."
   - "HTTP oracle cases: tools/oracle/src/gateway.rs always boots both proxies with --config, so a --model boot needs a harness change; the native tests above cover it."
