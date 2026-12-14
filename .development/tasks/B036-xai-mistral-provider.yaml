@@ -85,6 +85,9 @@ scope:
     - "crates/betterlite-core/src/api/responses_routes/configs.rs"
     - crates/betterlite-provider/src/xai_mistral.rs
     - crates/betterlite-provider/src/xai_mistral/**
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch.rs
+    - crates/betterlite-provider/src/legacy_dispatch/aleph.rs
+    - crates/betterlite-provider/src/legacy_dispatch/custom.rs
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-http/src/proxy/stream.rs
     - crates/betterlite-core/src/dispatch/tests.rs
