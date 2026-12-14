@@ -22,6 +22,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::filter;
+use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot;
@@ -184,5 +185,45 @@ async fn routing_budgets_provider(
         policy.filter(candidate(), &[]).await,
         Err(BudgetError::Exceeded)
     ));
+    shutdown(&tasks).await;
+}
+
+#[tokio::test]
+async fn routing_budgets_local_provider() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:
+  - model_name: group
+    model_info: {id: declared}
+    litellm_params: {model: first, custom_llm_provider: acme}
+router_settings:
+  provider_budget_config:
+    acme: {budget_limit: 1, time_period: 1d}",
+    )
+    .unwrap();
+    let state = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let cache = installed.runtime.increments.cache.as_ref();
+    set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();
+    let mut deployments = DeploymentSet::from_config(&config).unwrap().catalog.models;
+    assert_eq!(deployments.len(), 1);
+    // A later deployment uses the same prefix without declaring a provider.
+    let prefixed = DeploymentSpec::new(
+        "group".to_owned(),
+        IndexMap::from([("model".to_owned(), Json::Text("acme/second".to_owned()))]),
+        IndexMap::new(),
+        IndexMap::new(),
+        || "prefixed".to_owned(),
+    )
+    .unwrap();
+    deployments.push(prefixed.clone());
+    let policy = filter(&state, None).unwrap();
+    let pool = CandidateSet { deployments };
+    let kept = policy.filter(pool, &[]).await.unwrap();
+    assert_eq!(kept.deployments, [prefixed]);
     shutdown(&tasks).await;
 }

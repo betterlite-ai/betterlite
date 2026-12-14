@@ -14,6 +14,7 @@ use betterlite_router::budget_windows::window::init_provider_budget_in_cache;
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
 use betterlite_router::routing_budgets::{Filter, Observation};
 use betterlite_router::routing_value_store::Clock;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::OnceCell;
@@ -100,14 +101,8 @@ fn providers(state: &ServerState) -> ProviderResolution {
             .iter()
             .map(|row| row.model_name.clone())
             .collect(),
-        custom_providers: config
-            .sections
-            .provider_resolution
-            .deployments
-            .iter()
-            .flatten()
-            .cloned()
-            .collect(),
+        // Only custom_provider_map registers prefixes. B10006 owns that setting.
+        custom_providers: BTreeSet::new(),
         registry: JSONProviderRegistry::load(),
         environment: state.shared.environment.clone(),
         globals: GlobalCredentials::from(config),
