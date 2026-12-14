@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_db::finops::vantage_settings::{VantageSettingsWrite, set_vantage_settings};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -30,7 +30,7 @@ use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use chrono::{DateTime, TimeZone as _, Utc};
 use jiff::tz::TimeZoneDatabase;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 
 use super::super::FinopsExports;
@@ -44,7 +44,26 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::scheduled_job_stagger::Trigger;
 
 #[derive(Clone)]
-struct FakeFocusFactory(Arc<AtomicUsize>);
+struct FakeFocusFactory {
+    count: Arc<AtomicUsize>,
+    destination: Arc<Mutex<Option<(Option<String>, Option<String>, Option<String>)>>>,
+}
+
+impl FakeFocusFactory {
+    fn counting(count: Arc<AtomicUsize>) -> Self {
+        Self {
+            count,
+            destination: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn observed_destination(&self) -> Option<(Option<String>, Option<String>, Option<String>)> {
+        self.destination
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
 
 struct FakeFocusEngine(Arc<AtomicUsize>);
 
@@ -72,8 +91,25 @@ impl FocusExporter for FakeFocusEngine {
 impl FocusEngineFactory for FakeFocusFactory {
     type Engine = FakeFocusEngine;
 
-    fn create(&self, _settings: ExportSettings) -> Result<FakeFocusEngine, FakeError> {
-        Ok(FakeFocusEngine(Arc::clone(&self.0)))
+    fn create(&self, settings: ExportSettings) -> Result<FakeFocusEngine, FakeError> {
+        let observed = (
+            settings
+                .destination_config
+                .api_key
+                .as_ref()
+                .map(|value| value.expose_secret().to_owned()),
+            settings
+                .destination_config
+                .integration_token
+                .as_ref()
+                .map(|value| value.expose_secret().to_owned()),
+            settings.destination_config.base_url,
+        );
+        *self
+            .destination
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(observed);
+        Ok(FakeFocusEngine(Arc::clone(&self.count)))
     }
 }
 
@@ -210,7 +246,7 @@ fn base_exports(database: DatabaseHandle) -> TestExports {
         cloudzero_loggers: Vec::new(),
         focus_loggers: Vec::new(),
         mavvrik_loggers: Vec::new(),
-        focus_factory: FakeFocusFactory(Arc::new(AtomicUsize::new(0))),
+        focus_factory: FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0))),
         mavvrik_factory: FakeMavvrikFactory(Arc::new(AtomicUsize::new(0))),
         environment: empty_env(),
         clock: Arc::new(FixedClock::at_fixed_now()),
@@ -301,9 +337,9 @@ async fn export_focus_job_needs_logger_and_runs_engine_once() {
     let absent = base_exports(handle_without_database());
     assert!(matches!(absent.job(SpendExportKind::Focus).await, None));
     let counter = Arc::new(AtomicUsize::new(0));
-    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let mut exports = base_exports(handle_without_database());
-    exports.focus_factory = FakeFocusFactory(Arc::clone(&counter));
+    exports.focus_factory = FakeFocusFactory::counting(Arc::clone(&counter));
     exports.focus_loggers = vec![RegisteredFocusLogger {
         logger: focus_logger(factory, "interval", Some(120)),
         logger_type: FocusLoggerType::Focus,
@@ -319,7 +355,7 @@ async fn export_focus_job_needs_logger_and_runs_engine_once() {
 #[tokio::test]
 async fn export_focus_job_is_absent_for_unsupported_frequency() {
     let counter = Arc::new(AtomicUsize::new(0));
-    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let mut exports = base_exports(handle_without_database());
     exports.focus_loggers = vec![RegisteredFocusLogger {
         logger: focus_logger(factory, "weekly", None),
@@ -331,7 +367,7 @@ async fn export_focus_job_is_absent_for_unsupported_frequency() {
 #[tokio::test]
 async fn export_vantage_job_runs_registered_logger_once() {
     let counter = Arc::new(AtomicUsize::new(0));
-    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let loggers = Arc::new(VantageLoggers::new());
     let _ = vantage_logger(factory, Arc::clone(&loggers));
     let mut exports = base_exports(handle_without_database());
@@ -402,13 +438,27 @@ async fn export_register_vantage_from_db_adds_logger() {
     let seed_handle = case.handle();
     seed_vantage(&seed_handle).await;
     let handle = case.handle();
-    let exports = base_exports(handle);
+    let mut exports = base_exports(handle);
+    exports.focus_factory = FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0)));
     exports.register_vantage_from_db().await;
-    assert_eq!(exports.vantage_loggers.snapshot().len(), 1);
+    let registered = exports.vantage_loggers.snapshot();
+    assert_eq!(registered.len(), 1);
     assert!(
         exports
             .vantage_loggers
             .has_registered_in(VantageCallbackList::Callbacks)
+    );
+    registered[0]
+        .export_usage_data(None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        exports.focus_factory.observed_destination(),
+        Some((
+            Some(String::from("vantage-key")),
+            Some(String::from("vantage-token")),
+            Some(String::from("https://vantage.example")),
+        ))
     );
     case.close().await;
 }

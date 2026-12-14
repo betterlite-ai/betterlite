@@ -15,12 +15,14 @@ use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::budget_sweep::phase::ResetPhase;
 use betterlite_db::queues::pod_lock::LockCache as _;
+use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendFlushPass as _;
-use betterlite_db::spend_flush::redis::tags::DailyTagCommit as _;
+use betterlite_db::spend_flush::redis::tags::{DailyTagCommit as _, TagCommitFailure as _};
 use betterlite_db::spend_flush::service::SpendLogsService as _;
 use betterlite_db::spend_retention::batches::settings::{
     CleanupGeneralSettings, DurationParser as _, SettingValue,
 };
+use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_models::decisions::Json;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
@@ -36,6 +38,7 @@ use super::super::adapters::{
     AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, FlushPassAdapter, LogsAdapter,
     PhasesAdapter, RowsAdapter, TagAdapter, cleanup_general_settings,
 };
+use super::super::error::JobBodyError;
 use super::super::inputs::{JobBodyInputs, SpendFlushInputs};
 use super::super::jobs::job_handles;
 use super::super::locks::SharedLockCache;
@@ -533,7 +536,7 @@ fn cleanup_general_settings_reads_every_known_key() {
         "\"maximum_spend_logs_retention_period\":\"30d\",",
         "\"maximum_autorouter_session_retention_period\":{\"days\":1},",
         "\"maximum_health_check_retention_period\":true,",
-        "\"maximum_daily_tag_spend_retention_period\":null,",
+        "\"maximum_daily_tag_spend_retention_period\":\"14d\",",
         "\"use_spend_logs_partitioning\":true,",
         "\"unrelated_key\":\"x\"",
         "}"
@@ -564,7 +567,10 @@ fn cleanup_general_settings_reads_every_known_key() {
         general.health_check_retention,
         Some(SettingValue::Flag(true))
     );
-    assert_eq!(general.tag_spend_retention, None);
+    assert_eq!(
+        general.tag_spend_retention,
+        Some(SettingValue::Text(String::from("14d")))
+    );
     assert_eq!(
         general.use_spend_logs_partitioning,
         Some(SettingValue::Flag(true))
@@ -584,11 +590,37 @@ fn duration_adapter_parses_and_rejects_specs() {
 
 #[tokio::test]
 async fn adapters_forward_every_port_method() {
-    let rows = RecordingRows::empty();
+    let rows = RecordingRows::with_rows(
+        Some(ReloadSchedule {
+            interval_hours: Some(2_u32),
+            reload_revision: 3_u32,
+            last_run_at: None,
+        }),
+        Some(ConfigParamRow {
+            param_name: String::from("anthropic_beta_headers"),
+            param_value: JsonData::Null,
+        }),
+    );
     let rows_adapter = RowsAdapter(Arc::clone(&rows));
-    let _ = rows_adapter.read_schedule().await.unwrap();
+    assert_eq!(
+        rows_adapter
+            .read_schedule()
+            .await
+            .unwrap()
+            .unwrap()
+            .reload_revision,
+        3_u32
+    );
     rows_adapter.record_run(fixed_now()).await.unwrap();
-    let _ = rows_adapter.read_beta_headers().await.unwrap();
+    assert_eq!(
+        rows_adapter
+            .read_beta_headers()
+            .await
+            .unwrap()
+            .unwrap()
+            .param_name,
+        "anthropic_beta_headers"
+    );
     rows_adapter
         .write_beta_headers(JsonData::Null)
         .await
@@ -704,5 +736,16 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
     assert_eq!(
         unavailable.events(),
         vec![String::from("acquire:demo:Some(5):true")]
+    );
+}
+
+#[test]
+fn job_body_error_marks_only_cancelled_failures() {
+    assert!(JobBodyError::Cancelled.is_cancelled());
+    assert!(
+        !JobBodyError::Message {
+            message: String::from("failed"),
+        }
+        .is_cancelled()
     );
 }

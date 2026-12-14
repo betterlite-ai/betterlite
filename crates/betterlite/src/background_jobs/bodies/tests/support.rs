@@ -485,16 +485,27 @@ pub struct RecordingRows {
     pub beta_reads: AtomicUsize,
     pub beta_writes: AtomicUsize,
     pub beta_evicts: AtomicUsize,
+    schedule: Option<ReloadSchedule>,
+    beta_headers: Option<ConfigParamRow>,
 }
 
 impl RecordingRows {
     pub fn empty() -> Arc<Self> {
+        Self::with_rows(None, None)
+    }
+
+    pub fn with_rows(
+        schedule: Option<ReloadSchedule>,
+        beta_headers: Option<ConfigParamRow>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             schedule_reads: AtomicUsize::new(0),
             recorded_runs: AtomicUsize::new(0),
             beta_reads: AtomicUsize::new(0),
             beta_writes: AtomicUsize::new(0),
             beta_evicts: AtomicUsize::new(0),
+            schedule,
+            beta_headers,
         })
     }
 }
@@ -503,7 +514,7 @@ impl RecordingRows {
 impl ReloadRowsPort for RecordingRows {
     async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, JobBodyError> {
         self.schedule_reads.fetch_add(1, Ordering::SeqCst);
-        Ok(None)
+        Ok(self.schedule.clone())
     }
 
     async fn record_run(&self, _ran_at: DateTime<Utc>) -> Result<(), JobBodyError> {
@@ -513,7 +524,7 @@ impl ReloadRowsPort for RecordingRows {
 
     async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, JobBodyError> {
         self.beta_reads.fetch_add(1, Ordering::SeqCst);
-        Ok(None)
+        Ok(self.beta_headers.clone())
     }
 
     async fn write_beta_headers(&self, _value: JsonData) -> Result<(), JobBodyError> {
