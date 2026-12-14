@@ -261,7 +261,7 @@ fn logged(captured: &Captured) -> String {
 async fn read_through_find_active_returns_the_active_row() {
     let stored = row("g-1", "pii-guard", BEDROCK_PARAMS, "active");
     let (runtime, queries, active_reads) = runtime_with(vec![Ok(Some(stored.clone()))]);
-    let sync = runtime_sync(&runtime);
+    let sync = RuntimeGuardrailSync { runtime };
     let found = sync.find_active("pii-guard").await.unwrap();
     assert_eq!(found, Some(stored));
     assert_eq!(
@@ -275,7 +275,7 @@ async fn read_through_find_active_returns_the_active_row() {
 async fn read_through_find_active_answers_none_for_an_inactive_row() {
     let stored = row("g-1", "pii-guard", BEDROCK_PARAMS, "inactive");
     let (runtime, queries, _) = runtime_with(vec![Ok(Some(stored))]);
-    let sync = runtime_sync(&runtime);
+    let sync = RuntimeGuardrailSync { runtime };
     let found = sync.find_active("pii-guard").await.unwrap();
     assert!(found.is_none());
     assert_eq!(queries.lock().unwrap().len(), 1);
@@ -284,7 +284,7 @@ async fn read_through_find_active_answers_none_for_an_inactive_row() {
 #[tokio::test]
 async fn read_through_find_active_answers_none_for_a_missing_row() {
     let (runtime, queries, _) = runtime_with(vec![Ok(None)]);
-    let sync = runtime_sync(&runtime);
+    let sync = RuntimeGuardrailSync { runtime };
     let found = sync.find_active("pii-guard").await.unwrap();
     assert!(found.is_none());
     assert_eq!(queries.lock().unwrap().len(), 1);
@@ -293,7 +293,7 @@ async fn read_through_find_active_answers_none_for_a_missing_row() {
 #[tokio::test]
 async fn read_through_find_active_maps_a_rows_failure() {
     let (runtime, queries, _) = runtime_with(vec![Err(RowsError::MissingRow)]);
-    let sync = runtime_sync(&runtime);
+    let sync = RuntimeGuardrailSync { runtime };
     let error = sync.find_active("pii-guard").await.unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -327,7 +327,7 @@ async fn read_through_malformed_other_row_does_not_hide_the_active_row() {
         vec![ObjectType::Guardrails]
     );
     assert!(
-        runtime_lookup(&runtime)
+        RuntimeGuardrailLookup { runtime }
             .initialized("pii-guard")
             .await
             .is_some()
@@ -451,7 +451,7 @@ async fn read_through_attempt_loads_the_active_row_and_the_lookup_finds_it() {
         checked.lock().unwrap().clone(),
         vec![ObjectType::Guardrails]
     );
-    let callback = runtime_lookup(&runtime)
+    let callback = RuntimeGuardrailLookup { runtime }
         .initialized("pii-guard")
         .await
         .unwrap();
@@ -474,7 +474,7 @@ async fn read_through_attempt_skips_the_database_when_disabled() {
         vec![ObjectType::Guardrails]
     );
     assert!(
-        runtime_lookup(&runtime)
+        RuntimeGuardrailLookup { runtime }
             .initialized("pii-guard")
             .await
             .is_none()
@@ -510,7 +510,7 @@ async fn read_through_attempt_retries_after_a_decode_error() {
     assert!(read_through.attempt("pii-guard").await);
     assert_eq!(queries.lock().unwrap().len(), 2);
     assert!(
-        runtime_lookup(&runtime)
+        RuntimeGuardrailLookup { runtime }
             .initialized("pii-guard")
             .await
             .is_some()
@@ -534,7 +534,7 @@ async fn read_through_attempt_retries_after_a_sync_error() {
     assert!(read_through.attempt("pii-guard").await);
     assert_eq!(queries.lock().unwrap().len(), 2);
     assert!(
-        runtime_lookup(&runtime)
+        RuntimeGuardrailLookup { runtime }
             .initialized("pii-guard")
             .await
             .is_some()
@@ -547,7 +547,7 @@ async fn read_through_resync_keeps_the_typed_decode_error() {
     let (runtime, _, _) = runtime_with(vec![Ok(Some(broken))]);
     let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
     let adapter = RuntimeGuardrailResync {
-        sync: runtime_sync(&runtime),
+        sync: RuntimeGuardrailSync { runtime },
         db: db_objects,
     };
     let error = adapter.resync("pii-guard").await.unwrap_err();
@@ -563,7 +563,7 @@ async fn read_through_resync_keeps_the_typed_sync_error() {
     let (runtime, _, _) = runtime_with(vec![Ok(Some(unsupported))]);
     let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
     let adapter = RuntimeGuardrailResync {
-        sync: runtime_sync(&runtime),
+        sync: RuntimeGuardrailSync { runtime },
         db: db_objects,
     };
     let error = adapter.resync("pii-guard").await.unwrap_err();
@@ -593,7 +593,7 @@ async fn read_through_missing_row_is_remembered_for_the_default_ttl() {
     assert!(read_through.attempt("pii-guard").await);
     assert_eq!(queries.lock().unwrap().len(), 2);
     assert!(
-        runtime_lookup(&runtime)
+        RuntimeGuardrailLookup { runtime }
             .initialized("pii-guard")
             .await
             .is_some()

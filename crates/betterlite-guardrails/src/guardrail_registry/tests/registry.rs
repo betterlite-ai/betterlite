@@ -355,7 +355,7 @@ fn registry_returns_the_stored_callback_arc() {
     let callback = registry
         .get_initialized_guardrail_callback(&handler, "pii-guard")
         .unwrap();
-    let stored = handler.stored_callback_arcs().next().unwrap();
+    let stored = handler.primary_callbacks().next().unwrap();
     assert!(Arc::ptr_eq(&callback, stored));
     drop(handler);
     assert_eq!(
