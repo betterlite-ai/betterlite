@@ -37,8 +37,8 @@ struct Counts(Mutex<Vec<i64>>);
 
 #[async_trait]
 impl IoCounter for Counts {
-    async fn increment_counter(&self, key: &str, value: i64, ttl: u64) -> CountObservation {
-        assert_eq!(ttl, 60);
+    async fn increment_counter(&self, key: &str, value: i64, ttl_seconds: u64) -> CountObservation {
+        assert_eq!(ttl_seconds, 60);
         self.0.lock().unwrap().push(value);
         if key == "lost" {
             return CountObservation::Unavailable;

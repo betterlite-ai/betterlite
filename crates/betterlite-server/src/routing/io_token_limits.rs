@@ -22,7 +22,7 @@ use crate::state::ServerState;
 mod tests;
 
 pub struct Runtime {
-    pub counters: Arc<RouterCounters<RoutingStateStore>>,
+    counters: Arc<RouterCounters<RoutingStateStore>>,
     local: Arc<RoutingValueStore>,
     io: Arc<DualIoCounter>,
     pool: Arc<BoundedPool>,

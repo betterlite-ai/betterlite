@@ -72,10 +72,10 @@ async fn apply(counter: &dyn IoCounter, held: IoReservation, outcome: Outcome) {
 }
 
 async fn adjust(counter: &dyn IoCounter, key: &str, reserved: i64, used: Option<i64>) {
-    let delta = match used {
-        Some(tokens) => tokens.saturating_sub(reserved),
-        None => reserved.max(0).saturating_neg(),
-    };
+    let delta = used.map_or_else(
+        || reserved.max(0).saturating_neg(),
+        |tokens| tokens.saturating_sub(reserved),
+    );
     if delta == 0 {
         return;
     }
@@ -151,7 +151,7 @@ impl IoTokenReservationHook for Hook {
 }
 
 pub struct Attempt {
-    pub check: ModelRateLimits,
+    check: ModelRateLimits,
     hook: Arc<Hook>,
 }
 
