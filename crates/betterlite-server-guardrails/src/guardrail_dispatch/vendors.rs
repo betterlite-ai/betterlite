@@ -5,6 +5,7 @@ use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::presidio_runtime::{
     PresidioDefaults, PresidioGuard, PresidioGuardParams,
 };
@@ -18,10 +19,12 @@ use betterlite_guardrails::vigil_guard::handler_protocol::{
 use betterlite_guardrails::vigil_guard::transient::TransportError;
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::limits::read_bounded;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError as HttpTransportError;
 use futures_util::future::BoxFuture;
-use http::HeaderMap;
+use http::{HeaderMap, Method, StatusCode};
 use secrecy::ExposeSecret as _;
+use url::Url;
 
 use super::error::DispatchError;
 use super::live::{Build, ClassPorts, LiveGuardrail};
@@ -31,6 +34,34 @@ use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 struct VigilPost(ProxiedClient);
 
+fn map_transport(error: HttpTransportError) -> TransportError {
+    match error {
+        HttpTransportError::Connect => TransportError::Connect,
+        HttpTransportError::ConnectTimeout => TransportError::ConnectTimeout,
+        HttpTransportError::Deadline(_) => TransportError::Timeout,
+        HttpTransportError::Body(_)
+        | HttpTransportError::BodyTooLarge { .. }
+        | HttpTransportError::HeadersTooLarge { .. } => TransportError::RemoteProtocol,
+        HttpTransportError::Rejected(_)
+        | HttpTransportError::Build(_)
+        | HttpTransportError::Request(_)
+        | HttpTransportError::InvalidHeader { .. }
+        | HttpTransportError::MultipartContentType { .. }
+        | HttpTransportError::MultipartBoundaryHeader { .. }
+        | HttpTransportError::MultipartBoundary { .. }
+        | HttpTransportError::Mock(_)
+        | HttpTransportError::Closed
+        | HttpTransportError::DrainTimeout { .. }
+        | HttpTransportError::TooManyRedirects { .. }
+        | HttpTransportError::RedirectTarget { .. }
+        | HttpTransportError::RedirectUrl { .. }
+        | HttpTransportError::RedirectUserinfo
+        | HttpTransportError::RedirectScheme { .. }
+        | HttpTransportError::InsecureRedirect
+        | HttpTransportError::RedirectBody => TransportError::Other,
+    }
+}
+
 impl AsyncPostHandler for VigilPost {
     fn post<'call>(
         &'call self,
@@ -39,27 +70,26 @@ impl AsyncPostHandler for VigilPost {
         json: &AnalyzePayload,
         timeout: RequestTimeout,
     ) -> BoxFuture<'call, Result<HttpResponse, TransportError>> {
-        let request = self
-            .0
-            .client
-            .post(url)
-            .headers(headers.clone())
-            .json(json)
-            .timeout(timeout.total);
+        let request = match (Url::parse(url), serde_json::to_vec(json)) {
+            (Ok(url), Ok(body)) => Ok(OutboundRequest {
+                method: Method::POST,
+                url,
+                query: Vec::new(),
+                headers: headers.clone(),
+                body: RequestBody::Json(body),
+                deadline: timeout.total,
+            }),
+            (Err(_), _) | (_, Err(_)) => Err(TransportError::Other),
+        };
         Box::pin(async move {
-            let mut answer = request.send().await.map_err(|error| {
-                match (error.is_connect(), error.is_timeout()) {
-                    (true, true) => TransportError::ConnectTimeout,
-                    (true, false) => TransportError::Connect,
-                    (false, true) => TransportError::Timeout,
-                    (false, false) => TransportError::Other,
-                }
-            })?;
-            let status = answer.status();
-            let body = read_bounded(&mut answer, self.0.limits.body_bytes)
-                .await
+            let request = request?;
+            let answer = self.0.send_buffered(request).await.map_err(map_transport)?;
+            let status = StatusCode::from_u16(answer.status)
                 .map_err(|_error| TransportError::RemoteProtocol)?;
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse {
+                status,
+                body: answer.body,
+            })
         })
     }
 }
@@ -71,18 +101,20 @@ macro_rules! vendor_dispatch {
             &'ports self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<Build<'ports>, DispatchError> {
             let pending: Build<'ports> = match kind {
-                HookKind::SemanticGuard(args) => Box::pin(LiveGuardrail::semantic(*args.clone(), self)),
+                HookKind::SemanticGuard(args) => {
+                    Box::pin(LiveGuardrail::semantic((**args).clone(), self))
+                }
                 HookKind::VigilGuard(args) => {
-                    let vigil = args.clone();
-                    Box::pin(async move { self.vigil(*vigil) })
+                    let vigil = (**args).clone();
+                    Box::pin(async move { self.vigil(vigil) })
                 }
                 HookKind::Typesafe(args) => {
-                    let typesafe = args.clone();
+                    let typesafe = (**args).clone();
                     let settings = base.clone();
                     Box::pin(async move { self.typesafe(&typesafe, settings) })
                 }
                 HookKind::Xecguard(args) => {
-                    let xec = args.clone();
+                    let xec = (**args).clone();
                     let settings = base.clone();
                     Box::pin(async move {
                         let guard = XecGuardGuard::new(
@@ -95,7 +127,7 @@ macro_rules! vendor_dispatch {
                     })
                 }
                 HookKind::Conduct(args) => {
-                    conduct::build(args)?;
+                    conduct::build(&**args)?;
                     return Err(DispatchError::NotBuilt { kind: wire::CONDUCT });
                 }
                 HookKind::Headroom(_) | HookKind::Compresr(_) => {

@@ -1,13 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::{presidio_runtime, xecguard_runtime};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
@@ -32,10 +29,8 @@ use serde_json::value::to_raw_value;
 
 use super::error::DispatchError;
 use super::semantic::{EmbedderSlot, GuardRouter, RouterSemanticBuilder, SemanticError};
-use super::stream::{StreamCall, tool_failure};
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::HookOverrides;
-use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
-use betterlite_guardrails::tool_permission_responses::streaming::streaming_iterator_hook;
 
 pub struct ClassPorts {
     pub client: ProxiedClient,
@@ -60,6 +55,7 @@ pub enum LiveGuardrail {
 pub type Build<'ports> = BoxFuture<'ports, Result<LiveGuardrail, DispatchError>>;
 
 impl LiveGuardrail {
+    #[must_use]
     // Only owned arguments escape the handler read lock. The cache polls one constructor per slot.
     pub fn build<'ports>(callback: &GuardrailCallback, ports: &'ports ClassPorts) -> Build<'ports> {
         match Self::plan(callback, ports) {
@@ -156,6 +152,7 @@ impl LiveGuardrail {
         hooks
     }
 
+    #[must_use]
     pub async fn pre_call(
         &self,
         data: &mut Object,
@@ -179,41 +176,7 @@ impl LiveGuardrail {
         Ok(PreCallOutcome::Unchanged)
     }
 
-    // A class with no iterator hook leaves the caller's channels untouched.
-    pub async fn streaming_iterator<'call, A: StreamAssembly>(
-        &self,
-        stream: StreamCall<'call, A>,
-    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure> {
-        match (self, stream) {
-            (Self::ToolPermission(guard), StreamCall::ToolPermission(tool)) => {
-                streaming_iterator_hook(guard, tool.limits, tool.services, tool.input, tool.output)
-                    .await
-                    .map_err(tool_failure)?;
-            }
-            (Self::Presidio(guard), StreamCall::Presidio(mut pii)) => {
-                guard
-                    .streaming_iterator(pii.data, pii.assembly, &mut pii.input, &pii.output)
-                    .await?;
-            }
-            (Self::ToolPermission(_), StreamCall::Presidio(_))
-            | (Self::Presidio(_), StreamCall::ToolPermission(_)) => {
-                return Err(GuardrailFailure::Other(
-                    "incompatible guardrail stream".to_owned(),
-                ));
-            }
-            (
-                Self::ToolPolicy(_)
-                | Self::Compression
-                | Self::SemanticGuard(_)
-                | Self::Typesafe(_)
-                | Self::Xecguard(_)
-                | Self::VigilGuard(_),
-                original,
-            ) => return Ok(Some(original)),
-        }
-        Ok(None)
-    }
-
+    #[must_use]
     pub async fn post_call_success(
         &self,
         data: &mut Object,
@@ -223,21 +186,8 @@ impl LiveGuardrail {
             return Ok(None);
         };
         match self {
-            Self::ToolPermission(guard) => {
-                let chat = matches!(body, GuardrailValue::Object(fields) if fields.contains_key("choices"));
-                let format = if chat {
-                    ResponseFormat::OpenAi
-                } else {
-                    ResponseFormat::Anthropic
-                };
-                post_call_success_hook(guard, data, format, &BTreeSet::new(), body)?;
-            }
-            Self::Presidio(guard) => {
-                let mut parsed =
-                    ResponseBody::from_raw(to_raw_value(body).map_err(invalid_response)?)?;
-                guard.post_call_success(data, &mut parsed).await?;
-                *body = serde_json::from_str(parsed.into_raw()?.get()).map_err(invalid_response)?;
-            }
+            Self::ToolPermission(guard) => post_permission(guard, data, &mut *body)?,
+            Self::Presidio(guard) => presidio_response(guard, data, &mut *body).await?,
             Self::SemanticGuard(guard) => {
                 return Ok(Some(
                     guard
@@ -254,28 +204,91 @@ impl LiveGuardrail {
         }
         Ok(Some(body.clone()))
     }
-}
 
-impl GuardrailContract for LiveGuardrail {
-    async fn apply_guardrail(
+    #[must_use]
+    pub async fn moderation(
         &self,
-        inputs: GuardrailApiInputs,
-        data: &mut Object,
-        kind: GuardrailInputType,
-        log: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        _data: &mut Object,
+        _call_type: &str,
+    ) -> Result<(), GuardrailFailure> {
         match self {
-            Self::ToolPolicy(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
-            Self::Presidio(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
-            Self::VigilGuard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
-            Self::Xecguard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
-            Self::Typesafe(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
-            Self::ToolPermission(_) | Self::Compression | Self::SemanticGuard(_) => Ok(inputs),
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => Ok(()),
+        }
+    }
+
+    #[must_use]
+    pub async fn post_call_failure(
+        &self,
+        _data: &mut Object,
+        _original_exception: &ProxyHookError,
+        _traceback: Option<&str>,
+    ) -> Result<Option<HttpException>, GuardrailFailure> {
+        match self {
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => Ok(None),
+        }
+    }
+
+    #[must_use]
+    pub async fn response_headers(
+        &self,
+        _data: &Object,
+        _response: &GuardrailValue,
+    ) -> Result<BTreeMap<String, String>, GuardrailFailure> {
+        match self {
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => Ok(BTreeMap::new()),
         }
     }
 }
 
-fn invalid_response(error: serde_json::Error) -> GuardrailFailure {
+fn post_permission(
+    guard: &ToolPermissionGuardrail,
+    data: &mut Object,
+    body: &mut GuardrailValue,
+) -> Result<(), GuardrailFailure> {
+    let chat = matches!(body, GuardrailValue::Object(fields) if fields.contains_key("choices"));
+    let format = if chat {
+        ResponseFormat::OpenAi
+    } else {
+        ResponseFormat::Anthropic
+    };
+    post_call_success_hook(guard, data, format, &BTreeSet::new(), body)
+}
+
+async fn presidio_response(
+    guard: &PresidioGuard,
+    data: &mut Object,
+    body: &mut GuardrailValue,
+) -> Result<(), GuardrailFailure> {
+    let mut parsed =
+        ResponseBody::from_raw(to_raw_value(body).map_err(|error| invalid_response(&error))?)?;
+    guard.post_call_success(data, &mut parsed).await?;
+    *body =
+        serde_json::from_str(parsed.into_raw()?.get()).map_err(|error| invalid_response(&error))?;
+    Ok(())
+}
+
+fn invalid_response(error: &serde_json::Error) -> GuardrailFailure {
     GuardrailFailure::Http {
         status: 500,
         detail: error.to_string(),

@@ -1,5 +1,6 @@
 use super::callback::LiveCallback;
 use super::classes::GuardrailClasses;
+use super::live::LiveGuardrail;
 use crate::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
 };
@@ -9,13 +10,32 @@ use betterlite_core::guardrails::streaming_rewrite::traits::{
 };
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use std::sync::Arc;
+
+impl GuardrailContract for LiveGuardrail {
+    async fn apply_guardrail(
+        &self,
+        inputs: GuardrailApiInputs,
+        data: &mut Object,
+        kind: GuardrailInputType,
+        log: Option<&mut GuardrailLogTarget>,
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        match self {
+            Self::ToolPolicy(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::Presidio(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::VigilGuard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::Xecguard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::Typesafe(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::ToolPermission(_) | Self::Compression | Self::SemanticGuard(_) => Ok(inputs),
+        }
+    }
+}
 
 impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
     fn pre_call<'hook>(

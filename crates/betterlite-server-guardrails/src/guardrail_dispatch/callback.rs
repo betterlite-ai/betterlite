@@ -1,16 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::failure::{
-    GuardrailFailure, ModifyResponseFailure, SensitiveDataRouteFailure,
-};
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::{PreCallMarkers as _, PreCallToken};
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
@@ -22,13 +21,13 @@ use serde::de::DeserializeOwned;
 
 use super::live::LiveGuardrail;
 use crate::failure_hook::lift::call_type_name;
-use crate::guardrails::callback_caps::errors::{
-    GuardrailGateError, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
-};
+use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, GuardrailEvent, HookOverrides, PreCallReturn, ProxyCallback,
+    FailureReply, GuardrailCallback, GuardrailEvent, HeadersContext, HookOverrides, PreCallReturn,
+    ProxyCallback,
 };
 use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets};
+use crate::guardrails::pipeline_execution::result::mapped_failure;
 
 pub struct LiveCallback {
     pub live: Arc<LiveGuardrail>,
@@ -124,7 +123,7 @@ impl ProxyCallback for LiveCallback {
         false
     }
     fn enforces_request_content(&self) -> bool {
-        !matches!(self.live.as_ref(), LiveGuardrail::Compression)
+        false
     }
     fn use_native_lifecycle_hooks(&self) -> bool {
         self.base.settings.switches.use_native_lifecycle_hooks
@@ -138,17 +137,28 @@ impl ProxyCallback for LiveCallback {
         data: &mut JsonMap,
         call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let mut fields = serde_json::from_value::<OpaqueParams>(JsonValue::Object(data.clone()))
-            .map_err(invalid)?;
+        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
         let name = call_type_name(call_type).unwrap_or_default();
         let outcome = self.live.pre_call(&mut fields.0, &name).await;
         *data = convert(&fields)?;
-        match outcome.map_err(proxy_error)? {
+        match outcome.map_err(|failure| proxy_error(&failure))? {
             PreCallOutcome::Unchanged => Ok(PreCallReturn::Unchanged),
             PreCallOutcome::Data(replacement) => Ok(PreCallReturn::Data(convert(&replacement)?)),
             PreCallOutcome::Text(text) => Ok(PreCallReturn::Text(text)),
-            PreCallOutcome::Failure(error) => Err(proxy_error(*error)),
+            PreCallOutcome::Failure(error) => Err(proxy_error(&error)),
         }
+    }
+    async fn moderation(
+        &self,
+        data: &mut JsonMap,
+        _user_api_key_dict: Option<&UserAPIKeyAuth>,
+        call_type: CallType,
+    ) -> Result<(), ProxyHookError> {
+        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let name = call_type_name(call_type).unwrap_or_default();
+        let outcome = self.live.moderation(&mut fields.0, &name).await;
+        *data = convert(&fields)?;
+        outcome.map_err(|failure| proxy_error(&failure))
     }
     async fn post_call_success(
         &self,
@@ -156,100 +166,69 @@ impl ProxyCallback for LiveCallback {
         _key: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let mut fields = serde_json::from_value::<OpaqueParams>(JsonValue::Object(data.clone()))
-            .map_err(invalid)?;
+        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
         let envelope = JsonMap::from_iter([("response".to_owned(), response)]);
-        let mut body =
-            serde_json::from_value::<OpaqueParams>(JsonValue::Object(envelope)).map_err(invalid)?;
+        let mut body: OpaqueParams = convert(&JsonValue::Object(envelope))?;
         let outcome = self
             .live
             .post_call_success(&mut fields.0, body.0.get_mut("response"))
             .await;
         *data = convert(&fields)?;
         outcome
-            .map_err(proxy_error)?
+            .map_err(|failure| proxy_error(&failure))?
             .as_ref()
             .map(convert)
             .transpose()
+    }
+    async fn post_call_failure(
+        &self,
+        data: &mut JsonMap,
+        original: &ProxyHookError,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        traceback: Option<&str>,
+    ) -> Result<FailureReply, ProxyHookError> {
+        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let outcome = self
+            .live
+            .post_call_failure(&mut fields.0, original, traceback)
+            .await;
+        *data = convert(&fields)?;
+        match outcome.map_err(|failure| proxy_error(&failure))? {
+            Some(exception) => Ok(FailureReply::Replace(exception)),
+            None => Ok(FailureReply::Original),
+        }
+    }
+    async fn response_headers(
+        &self,
+        data: &JsonMap,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        response: &JsonValue,
+        _context: &HeadersContext<'_>,
+    ) -> Result<BTreeMap<String, String>, ProxyHookError> {
+        let fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let body: GuardrailValue = convert(response)?;
+        self.live
+            .response_headers(&fields.0, &body)
+            .await
+            .map_err(|failure| proxy_error(&failure))
     }
 }
 
 fn convert<T: Serialize, U: DeserializeOwned>(value: &T) -> Result<U, ProxyHookError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
-        .map_err(invalid)
+        .map_err(|error| invalid(&error))
 }
 
-fn invalid(error: serde_json::Error) -> ProxyHookError {
+fn invalid(error: &serde_json::Error) -> ProxyHookError {
     ProxyHookError::Http {
         status: 500,
         detail: error.to_string(),
     }
 }
 
-fn proxy_error(failure: GuardrailFailure) -> ProxyHookError {
-    let message = failure.to_string();
-    match failure {
-        GuardrailFailure::Http { status, .. } | GuardrailFailure::HttpObject { status, .. } => {
-            ProxyHookError::Http {
-                status,
-                detail: message,
-            }
-        }
-        GuardrailFailure::GuardrailRaised {
-            guardrail_name,
-            status_code,
-            blocked_content,
-            ..
-        } => ProxyHookError::GuardrailRaised {
-            message,
-            guardrail_name,
-            status: status_code,
-            blocked_content,
-        },
-        GuardrailFailure::BlockedPii {
-            status_code,
-            guardrail_name,
-            ..
-        } => ProxyHookError::GuardrailRaised {
-            message,
-            guardrail_name,
-            status: status_code,
-            blocked_content: true,
-        },
-        GuardrailFailure::SensitiveDataRoute(details) => route_error(*details),
-        GuardrailFailure::ModifyResponse(details) => modified_error(*details),
-        GuardrailFailure::Undeliverable(_) | GuardrailFailure::Other(_) => {
-            ProxyHookError::Other(message)
-        }
+fn proxy_error(failure: &GuardrailFailure) -> ProxyHookError {
+    match mapped_failure(failure) {
+        Ok(error) | Err(error) => error,
     }
-}
-
-fn route_error(details: SensitiveDataRouteFailure) -> ProxyHookError {
-    let detection_info = match convert(&details.detection_info) {
-        Ok(info) => info,
-        Err(error) => return error,
-    };
-    ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
-        session_id: details.session_id,
-        route_to_model: details.route_to_model,
-        guardrail_name: details.guardrail_name,
-        sticky_session_routing: details.sticky_session_routing,
-        detection_info,
-    }))
-}
-
-fn modified_error(details: ModifyResponseFailure) -> ProxyHookError {
-    let translated = convert(&(details.detection_info, details.original_response));
-    let (detection_info, original_response) = match translated {
-        Ok(pair) => pair,
-        Err(error) => return error,
-    };
-    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-        message: details.message,
-        model: details.model,
-        guardrail_name: details.guardrail_name,
-        detection_info,
-        original_response,
-    }))
 }

@@ -48,13 +48,15 @@ impl Entry {
         let mut siblings = Vec::new();
         if matches!(callback.spec, CallbackSpec::Presidio(_)) {
             match initialize_presidio(&row.litellm_params, Some(&row.guardrail_name)) {
-                Ok(roles) => siblings.extend(roles.iter().skip(1).map(|_role| Slot::default())),
+                Ok(roles) => {
+                    siblings.extend(roles.iter().skip(1).map(|_role| Arc::new(OnceCell::new())))
+                }
                 Err(error) => tracing::error!(%error,"cannot recover Presidio roles"),
             }
         }
         Self {
             row,
-            primary: Slot::default(),
+            primary: Arc::new(OnceCell::new()),
             siblings,
         }
     }
@@ -92,11 +94,13 @@ pub struct GuardrailClasses<R: GuardrailRows> {
 }
 
 impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
+    #[must_use]
     pub fn new(
         runtime: Arc<GuardrailRuntime<R>>,
         ports: ClassPorts,
     ) -> Result<Self, DispatchError> {
-        for callback in runtime.handler().try_read()?.all_callbacks() {
+        let handler = runtime.handler().try_read()?;
+        for callback in handler.all_callbacks() {
             drop(LiveGuardrail::plan(callback, &ports).map_err(|source| {
                 DispatchError::Startup {
                     name: callback
@@ -109,6 +113,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
                 }
             })?);
         }
+        drop(handler);
         Ok(Self {
             runtime,
             ports,
@@ -118,15 +123,18 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::embedder so the lifespan can set the slot
     pub const fn embedder(&self) -> &EmbedderSlot {
         &self.ports.embedder
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::callbacks for add_guardrail_callbacks
     pub fn callbacks(self: &Arc<Self>) -> Arc<dyn ProxyCallbackSource> {
         Arc::<Self>::clone(self)
     }
 
+    #[must_use]
     pub async fn pipeline(&self) -> RegisteredGuardrails {
         let mut entries = Vec::new();
         for (_, pending) in self.pending().await {
@@ -137,6 +145,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         RegisteredGuardrails(entries)
     }
 
+    #[must_use]
     pub async fn live(&self, id: &str) -> Option<Arc<LiveGuardrail>> {
         let pending = self
             .pending()
@@ -150,6 +159,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             .map(|callback| Arc::clone(&callback.live))
     }
 
+    #[must_use]
     pub async fn by_name(&self, name: &str) -> Option<Arc<LiveGuardrail>> {
         let id = {
             let handler = self.runtime.handler().read().await;
@@ -231,8 +241,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             return Pending::Ready(Arc::clone(ready));
         }
         let name = row.guardrail_name.clone();
-        // B3682 replaces TypeSafe's HookSpec with a compression marker. Its ordinary
-        // pre-call path still needs the same compactor, built from the resolved row.
+        // TypeSafe's compression marker still builds its compactor from the resolved row.
         let build: Build<'ports> = if matches!(
             callback.spec,
             CallbackSpec::Compression(CompressionKind::Typesafe)
