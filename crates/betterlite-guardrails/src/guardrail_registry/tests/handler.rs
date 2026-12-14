@@ -189,6 +189,25 @@ fn handler_init_rejects_an_unknown_kind_without_storing_it() {
 }
 
 #[test]
+fn handler_callback_by_name_returns_the_stored_arc() {
+    let mut handler = handler();
+    handler
+        .initialize_guardrail(
+            guardrail(None, "pii-guard", PRESIDIO_PARAMS),
+            GuardrailDefinitionLocation::Config,
+        )
+        .unwrap();
+    let first = handler.callback_by_name("pii-guard").unwrap();
+    let second = handler.callback_by_name("pii-guard").unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(matches!(
+        &first.spec,
+        CallbackSpec::Presidio(args) if args.role == PresidioRole::Scan && !args.apply_to_output
+    ));
+    assert!(handler.callback_by_name("other").is_none());
+}
+
+#[test]
 fn handler_init_passes_strict_modes_to_the_builders() {
     let mut handler = handler();
     let error = handler
