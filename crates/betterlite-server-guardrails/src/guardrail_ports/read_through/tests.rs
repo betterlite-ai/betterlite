@@ -143,24 +143,17 @@ impl GuardrailRows for FakeRows {
     }
 }
 
-fn runtime_with(
-    responses: Vec<Result<Option<GuardrailRow>, RowsError>>,
-) -> (
-    Arc<GuardrailRuntime<FakeRows>>,
-    Arc<Mutex<Vec<String>>>,
-    Arc<AtomicUsize>,
-) {
+type ScriptedRows = Vec<Result<Option<GuardrailRow>, RowsError>>;
+type TestRuntime = Arc<GuardrailRuntime<FakeRows>>;
+type RecordedQueries = Arc<Mutex<Vec<String>>>;
+type ActiveReads = Arc<AtomicUsize>;
+type RuntimeFixture = (TestRuntime, RecordedQueries, ActiveReads);
+
+fn runtime_with(responses: ScriptedRows) -> RuntimeFixture {
     runtime_with_active(responses, Vec::new())
 }
 
-fn runtime_with_active(
-    responses: Vec<Result<Option<GuardrailRow>, RowsError>>,
-    active: Vec<GuardrailRow>,
-) -> (
-    Arc<GuardrailRuntime<FakeRows>>,
-    Arc<Mutex<Vec<String>>>,
-    Arc<AtomicUsize>,
-) {
+fn runtime_with_active(responses: ScriptedRows, active: Vec<GuardrailRow>) -> RuntimeFixture {
     let queries = Arc::new(Mutex::new(Vec::new()));
     let active_reads = Arc::new(AtomicUsize::new(0));
     let rows = FakeRows {
@@ -176,13 +169,13 @@ fn runtime_with_active(
     (runtime, queries, active_reads)
 }
 
-fn runtime_sync(runtime: &Arc<GuardrailRuntime<FakeRows>>) -> RuntimeGuardrailSync<FakeRows> {
+fn runtime_sync(runtime: &TestRuntime) -> RuntimeGuardrailSync<FakeRows> {
     RuntimeGuardrailSync {
         runtime: Arc::clone(runtime),
     }
 }
 
-fn runtime_lookup(runtime: &Arc<GuardrailRuntime<FakeRows>>) -> RuntimeGuardrailLookup<FakeRows> {
+fn runtime_lookup(runtime: &TestRuntime) -> RuntimeGuardrailLookup<FakeRows> {
     RuntimeGuardrailLookup {
         runtime: Arc::clone(runtime),
     }
@@ -338,7 +331,9 @@ async fn read_through_load_row_synchronizes_and_finds_the_callback() {
         held.get_source("g-1"),
         Some(GuardrailDefinitionLocation::Db)
     );
-    assert!(held.callback_by_name("pii-guard").is_some());
+    let initialized = held.callback_by_name("pii-guard");
+    drop(held);
+    assert!(initialized.is_some());
 }
 
 #[tokio::test]
@@ -377,7 +372,9 @@ async fn read_through_load_row_answers_false_without_an_initialized_callback() {
     let unidentified = row("", "pii-guard", BEDROCK_PARAMS, "active");
     assert!(!runtime_sync(&runtime).load_row(unidentified).await);
     let held = runtime.handler().read().await;
-    assert!(held.callback_by_name("pii-guard").is_none());
+    let callback = held.callback_by_name("pii-guard");
+    drop(held);
+    assert!(callback.is_none());
 }
 
 #[tokio::test]
