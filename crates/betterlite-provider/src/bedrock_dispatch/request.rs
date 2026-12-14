@@ -39,11 +39,7 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         .transpose()?
         .flatten()
         .unwrap_or_default();
-    // Mantle treats the buffered stream flag as an ordinary droppable option.
-    if provider == BedrockChat::Mantle {
-        optional.insert("stream".to_owned(), ParamValue::Bool(stream));
-    }
-    filter(&mut optional, &plan, stream);
+    filter(&mut optional, &plan, provider, stream);
     Ok(Call {
         plan,
         headers,
@@ -56,7 +52,12 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
     })
 }
 
-fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, stream: bool) {
+fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockChat, stream: bool) {
+    // Direct Mantle treats both stream values as droppable options, independently of the transport.
+    let direct_mantle = provider == BedrockChat::Mantle;
+    if direct_mantle {
+        optional.insert("stream".to_owned(), ParamValue::Bool(stream));
+    }
     optional.retain(|name, value| {
         !matches!(value, ParamValue::Null)
             && !matches!(
@@ -69,7 +70,7 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, stream: bool) {
             && !AUTHENTICATION_PARAMS.contains(&name.as_str())
             && !plan.additional_drop_params.contains(name)
     });
-    if stream {
+    if stream && !direct_mantle {
         optional.insert("stream".to_owned(), ParamValue::Bool(true));
     }
 }

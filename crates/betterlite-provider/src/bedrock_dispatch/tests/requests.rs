@@ -724,13 +724,16 @@ async fn mantle_complete_endpoint() {
     assert_eq!(url, "https://target.example/v1/chat/completions");
 }
 
+#[rstest]
+#[case::buffered(false)]
+#[case::streaming(true)]
 #[tokio::test]
-async fn mantle_drops_buffered_stream() {
+async fn mantle_drops_stream(#[case] stream: bool) {
     let mut inputs = deployment();
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "openai.gpt-oss-20b".to_owned();
-    let fields = r#""stream":false,"additional_drop_params":["stream"],"max_tokens":5"#;
-    let prepared = with_params(&inputs, fields, BedrockChat::Mantle, false);
+    let fields = format!(r#""stream":{stream},"additional_drop_params":["stream"],"max_tokens":5"#);
+    let prepared = with_params(&inputs, &fields, BedrockChat::Mantle, stream);
     let (_, _, body) = signed_call(&inputs, prepared).await;
     assert!(!body.contains_key("stream"));
     assert!(body.contains_key("max_tokens"));
