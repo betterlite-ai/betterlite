@@ -5,6 +5,7 @@ use crate::xai_mistral::fim as codestral_fim;
 use betterlite_config::sections::codestral_credentials::Settings;
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::text_completion_request::CompletionRequest;
+use rstest::rstest;
 use std::time::Duration;
 
 use super::{fim_prompts, finish_server, proxied_client};
@@ -99,29 +100,30 @@ async fn fim_request_timeout_can_extend_the_deployment_timeout() {
     finish_server(server).await;
 }
 
+#[rstest]
+#[case::negative("-1")]
+#[case::overflow("1e30")]
 #[tokio::test]
-async fn fim_rejects_timeouts_outside_duration_range() {
-    for timeout in ["-1", "1e30"] {
-        let body = format!(r#"{{"prompt":"before","timeout":{timeout}}}"#);
-        let input = CompletionRequest::parse(body.as_bytes()).unwrap();
-        let call = TextCompletionCallInput {
-            deployment: deployment("id", Duration::from_secs(8)),
-            request: &input,
-        };
-        let Err(error) = codestral_fim(
-            &call,
-            "codestral-latest",
-            proxied_client(),
-            &fim_prompts(),
-            &Settings::default(),
-        )
-        .await
-        else {
-            panic!("expected invalid timeout")
-        };
-        assert_eq!(error.status, 400);
-        assert!(error.error_type.is_none());
-        assert!(error.param.is_none());
-        assert!(error.message.starts_with("invalid timeout:"));
-    }
+async fn fim_rejects_timeouts_outside_duration_range(#[case] timeout: &str) {
+    let body = format!(r#"{{"prompt":"before","timeout":{timeout}}}"#);
+    let input = CompletionRequest::parse(body.as_bytes()).unwrap();
+    let call = TextCompletionCallInput {
+        deployment: deployment("id", Duration::from_secs(8)),
+        request: &input,
+    };
+    let Err(error) = codestral_fim(
+        &call,
+        "codestral-latest",
+        proxied_client(),
+        &fim_prompts(),
+        &Settings::default(),
+    )
+    .await
+    else {
+        panic!("expected invalid timeout")
+    };
+    assert_eq!(error.status, 400);
+    assert!(error.error_type.is_none());
+    assert!(error.param.is_none());
+    assert!(error.message.starts_with("invalid timeout:"));
 }
