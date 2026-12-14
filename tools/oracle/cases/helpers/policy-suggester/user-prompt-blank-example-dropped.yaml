@@ -1,0 +1,9 @@
+kind: helper
+name: user-prompt-blank-example-dropped
+call:
+  b3253:
+    function: user_prompt
+    attack_examples: [first, "", "  ", "\t", last]
+    description: " "
+env: {}
+compare: {ignore: []}

@@ -15,9 +15,11 @@ use self::search_tools::load::load_search_tools;
 use self::settings::{apply_safe_overrides, sync_settings};
 use crate::db_config_overlay::state::OverlayState;
 
+pub mod object_rows;
 pub mod ports;
 pub mod prompts;
 pub mod search_tools;
+pub mod settings_reloads;
 
 mod json;
 mod objects;

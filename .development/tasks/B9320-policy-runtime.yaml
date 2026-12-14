@@ -7,7 +7,7 @@ description: >-
   policy_attachments has a typed config section. Build the missing state and configuration boundary here. Do not
   port the registry, validator, startup algorithm or database refresh again. B8613 lands first:
   its binary-side adapter for B8590's policy-init port stops startup with "no policy engine is installed for 'policies'" for a
-  non-empty policies key and hands the bare B3241 registries on. Replace that adapter in B8613's crates/betterlite/src/lifespan.rs
+  non-empty policies key and hands the bare B3241 registries on. Replace that adapter in B10295's crates/betterlite/src/lifespan/config_load.rs
   with one over this module. The architect attaches it to B8610's handoff and the existing consumers before dispatch;
   those shared files are not in scope.
 
@@ -76,6 +76,8 @@ scope:
     - tools/oracle/src/helpers/server/b9320.rs
     - tools/oracle/src/helpers/server/b9320/**
     - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/config_load.rs
+    - crates/betterlite/src/lifespan/config_load/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/__init__.py#L1-L58
