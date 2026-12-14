@@ -1,7 +1,6 @@
 use super::{Duration, HandleErrorLayer, ServiceBuilder};
 use crate::app::spend::cli_writer_store;
-use crate::router_settings::view::settings_store;
-use crate::routing::fallback_management::{Invalid, parse};
+use crate::routing::fallback_management::{Invalid, configuration::settings_store, parse};
 use crate::state::ServerState;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::http::{Method, StatusCode};

@@ -173,10 +173,11 @@ impl Service {
         let store = self.store.as_ref().ok_or(Failure::Disabled)?;
         let _permit = self.writer.acquire().await?;
         let (settings, plans) = self.load().await?;
-        let mut chain = plans.get(&kind).cloned().unwrap_or_default();
+        let mut row = settings.resolved();
+        let stored = row.remove(kind.key()).map(from_value).transpose()?;
+        let mut chain = stored.unwrap_or_default();
         let action = edit(&mut chain, model, targets.as_deref())
             .ok_or_else(|| Failure::Missing(kind, model.to_owned()))?;
-        let mut row = settings.resolved();
         row.insert(kind.key().to_owned(), to_value(&chain)?);
         let data = decode_config_json(&to_vec(&row)?).map_err(ConfigError::Json)?;
         let start = async { watch::Sender::new(Arc::new(plans)) };

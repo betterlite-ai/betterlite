@@ -1,0 +1,6 @@
+router_settings:
+  max_fallbacks: 2
+  default_fallbacks: [b]
+  enable_tag_filtering: false
+  tag_filtering_match_any: true
+  retry_after: 0

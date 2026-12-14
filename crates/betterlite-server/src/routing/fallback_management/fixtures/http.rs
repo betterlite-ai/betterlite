@@ -1,0 +1,53 @@
+#![cfg(test)]
+use crate::routes::router;
+use crate::routes::tests::state_for;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::Request;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use clap::Parser;
+use secrecy::SecretString;
+use std::{collections::BTreeMap, sync::Arc, sync::atomic::AtomicBool};
+use tower::ServiceExt as _;
+const CONFIG: &str = include_str!("gateway.yaml");
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+pub(crate) fn app(extra: &str) -> Router {
+    let lookup = BTreeMap::<String, String>::new();
+    let yaml = format!("{CONFIG}{extra}");
+    let config = ConfigLoader { lookup }.load(&yaml).unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    router(state_for(&config), shutdown, Router::new(), Router::new())
+}
+
+pub(crate) async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: &'static str,
+) -> (u16, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", "Bearer sk-test")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+pub(crate) async fn provision() -> PostgresFixture {
+    let environment = Environment::parse_from(["test"]);
+    let url = environment.url.map(SecretString::from);
+    let schema = pinned_schema::statements().await.unwrap();
+    let mut task = PostgresFixture::provision_with_statements(url.as_ref(), schema);
+    task.resolve().await.unwrap()
+}

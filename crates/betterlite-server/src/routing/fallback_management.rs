@@ -1,75 +1,132 @@
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue};
-use axum::Json;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Json, http::StatusCode};
+use betterlite_server_management::ui_settings_routes::decode::{
+    PatchBodyError, decode_ui_settings_patch,
+};
 use betterlite_server_ops::fallback_management::Kind;
-use serde::Deserialize;
-use serde_with::{As, DefaultOnNull};
-use std::collections::BTreeSet;
+use betterlite_server_spend::cost_settings_routes::decode::{
+    LocPart::{Field, Index},
+    ValidationIssue as Issue,
+};
+use serde_json::from_value;
+use serde_with::{As, DefaultOnError};
+use std::collections::{BTreeMap, BTreeSet};
+pub mod configuration;
+pub mod fixtures;
 mod tests;
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+type List = As<Vec<DefaultOnError>>;
+const MODEL: &str = "model";
+const TARGETS: &str = "fallback_models";
+const CATEGORY: &str = "fallback_type";
+const LITERAL: &str = "Input should be 'general', 'context_window' or 'content_policy'";
+const STRING: &str = "Input should be a valid string";
+const OBJECT: &str = "Input should be a valid dictionary or object to extract fields from";
+#[derive(Debug, Default)]
 pub struct Create {
     pub model: String,
     pub fallback_models: Vec<String>,
-    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
     pub fallback_type: Kind,
 }
 #[derive(Debug, thiserror::Error)]
 pub enum Invalid {
     #[error("body exceeds 1048576 bytes")]
     TooLarge,
-    #[error("body: {0}")]
-    Body(#[from] serde_path_to_error::Error<serde_json::Error>),
-    #[error("invalid body")]
-    Trailing(#[from] serde_json::Error),
-    #[error("{0}: {2}")]
-    Field(&'static str, &'static str, &'static str),
+    #[error(transparent)]
+    Body(#[from] PatchBodyError),
+    #[error("invalid fallback request: {0:?}")]
+    Fields(Vec<Issue>),
     #[error("invalid fallback_type")]
     Query,
+}
+fn issue(name: &str, kind: &'static str, msg: &'static str) -> Issue {
+    let loc = vec![Field("body".to_owned()), Field(name.to_owned())];
+    Issue { kind, loc, msg }
 }
 pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
     if body.len() > 0x0010_0000 {
         return Err(Invalid::TooLarge);
     }
-    let mut json = serde_json::Deserializer::from_slice(body);
-    let request: Create = serde_path_to_error::deserialize(&mut json)?;
-    json.end()?;
-    let model = request.model.trim().to_owned();
-    if model.is_empty() {
-        let msg = "Value error, model must be a non-empty string";
-        return Err(Invalid::Field("model", "value_error", msg));
+    if body.trim_ascii() == b"null" {
+        return Err(Invalid::Body(PatchBodyError::Missing));
     }
-    let targets = &request.fallback_models;
-    if targets.is_empty() {
-        let msg = "List should have at least 1 item after validation, not 0";
-        return Err(Invalid::Field("fallback_models", "too_short", msg));
+    let mut fields = decode_ui_settings_patch(body)?;
+    let mut issues = Vec::new();
+    let mut data = Create::default();
+    let blank = "Value error, model must be a non-empty string";
+    match fields.remove(MODEL).map(from_value::<String>) {
+        None => issues.push(issue(MODEL, "missing", "Field required")),
+        Some(Ok(text)) if text.trim().is_empty() => issues.push(issue(MODEL, "value_error", blank)),
+        Some(Ok(text)) => text.trim().clone_into(&mut data.model),
+        Some(Err(_)) => issues.push(issue(MODEL, "string_type", STRING)),
+    }
+    let list = "Input should be a valid list";
+    match fields.remove(TARGETS).map(List::deserialize) {
+        None => issues.push(issue(TARGETS, "missing", "Field required")),
+        Some(Err(_)) => issues.push(issue(TARGETS, "list_type", list)),
+        Some(Ok(items)) => data.fallback_models = targets(items, &mut issues),
+    }
+    let category = fields.remove(CATEGORY).unwrap_or_default();
+    match from_value::<Option<Kind>>(category) {
+        Ok(kind) => data.fallback_type = kind.unwrap_or_default(),
+        Err(_) => issues.push(issue(CATEGORY, "literal_error", LITERAL)),
+    }
+    let extra = "Extra inputs are not permitted";
+    for key in fields.keys() {
+        issues.push(issue(key, "extra_forbidden", extra));
+    }
+    if !issues.is_empty() {
+        return Err(Invalid::Fields(issues));
+    }
+    Ok(data)
+}
+fn targets(items: Vec<Option<String>>, issues: &mut Vec<Issue>) -> Vec<String> {
+    let length = items.len();
+    let mut names = Vec::with_capacity(length);
+    for (index, item) in items.into_iter().enumerate() {
+        if let Some(name) = item {
+            names.push(name);
+        } else {
+            let mut problem = issue(TARGETS, "string_type", STRING);
+            problem.loc.push(Index(index));
+            issues.push(problem);
+        }
     }
     let mut seen = BTreeSet::new();
-    if targets.iter().any(|name| !seen.insert(name)) {
-        let msg = "Value error, fallback_models must not contain duplicates";
-        return Err(Invalid::Field("fallback_models", "value_error", msg));
+    if length == 0 {
+        let msg = "List should have at least 1 item after validation, not 0";
+        issues.push(issue(TARGETS, "too_short", msg));
     }
-    Ok(Create { model, ..request })
+    if length == names.len() && names.iter().any(|name| !seen.insert(name)) {
+        let msg = "Value error, fallback_models must not contain duplicates";
+        issues.push(issue(TARGETS, "value_error", msg));
+    }
+    names
 }
 impl IntoResponse for Invalid {
     fn into_response(self) -> Response {
-        let literal = "Input should be 'general', 'context_window' or 'content_policy'";
-        let (location, field, kind, msg) = match self {
-            Self::TooLarge => ("body", "body", "too_long", "body exceeds 1048576 bytes"),
-            Self::Body(error) => match error.path().to_string().as_str() {
-                "fallback_type" => ("body", "fallback_type", "literal_error", literal),
-                "model" => ("body", "model", "string_type", "Expected string"),
-                "fallback_models" => ("body", "fallback_models", "list_type", "Expected list"),
-                _ => ("body", "body", "json_invalid", "JSON decode error"),
-            },
-            Self::Trailing(_) => ("body", "body", "json_invalid", "JSON decode error"),
-            Self::Field(name, code, message) => ("body", name, code, message),
-            Self::Query => ("query", "fallback_type", "literal_error", literal),
+        let detail = match self {
+            Self::TooLarge => vec![issue("body", "too_long", "body exceeds 1048576 bytes")],
+            Self::Fields(issues) => issues,
+            Self::Query => {
+                let loc = vec![Field("query".to_owned()), Field(CATEGORY.to_owned())];
+                let kind = "literal_error";
+                let msg = LITERAL;
+                vec![Issue { kind, loc, msg }]
+            }
+            Self::Body(error) => {
+                let mut loc = vec![Field("body".to_owned())];
+                let (kind, msg) = match error {
+                    PatchBodyError::Missing => ("missing", "Field required"),
+                    PatchBodyError::NotAnObject => ("model_attributes_type", OBJECT),
+                    PatchBodyError::JsonInvalid { position } => {
+                        loc.push(Index(position));
+                        ("json_invalid", "JSON decode error")
+                    }
+                };
+                vec![Issue { kind, loc, msg }]
+            }
         };
-        let loc = vec![location.to_owned(), field.to_owned()];
-        let detail = vec![ValidationIssue { kind, loc, msg }];
-        let body = Json(ValidationBody { detail });
+        let body = Json(BTreeMap::from([("detail", detail)]));
         (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
     }
 }
