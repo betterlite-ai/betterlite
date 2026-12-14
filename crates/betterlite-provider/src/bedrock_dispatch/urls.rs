@@ -11,12 +11,14 @@ use betterlite_bedrock::invoke_primitives::url::{
 };
 use betterlite_bedrock::mantle_chat;
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
+use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_bedrock::openai_invoke::{
     Surface,
     urls::{UrlRequest, complete_url},
 };
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 
 #[rustfmt::skip]
 pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, optional_params: &Params, ) -> Result<String, OperationError> {
@@ -68,22 +70,28 @@ fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInpu
             });
     }
     let globals = mantle_globals(runtime, regions);
-    if call.target.is_some() {
-        return mantle_chat::url::complete_url(api_base, &call.model, options, &globals)
-            .map_err(rejected);
-    }
+    mantle_chat::url::complete_url(api_base, &call.model, options, &globals).map_err(rejected)
+}
+
+// Model capability lookup needs the same endpoint and region-free name as provider resolution.
+pub(super) fn mantle_endpoint(
+    call: &Completion,
+    runtime: &BedrockRuntime,
+    regions: RegionInputs<'_>,
+    aws_region_name: Option<&str>,
+) -> Result<MantleEndpoint, OperationError> {
+    let globals = mantle_globals(runtime, regions);
     let params = ChatEndpointParams {
         model: Some(&call.model),
-        api_base,
+        api_base: call.api_base.as_deref(),
         api_key: call.api_key.as_ref(),
-        aws_region_name: options
-            .get("aws_region_name")
-            .map(|raw| serde_json::from_str(raw.get()))
-            .transpose()
-            .map_err(rejected)?,
+        aws_region_name,
     };
-    let base = chat_endpoint_inputs(params, &globals, &call.price_map)
-        .map_err(rejected)?
-        .api_base;
-    Ok(format!("{}/chat/completions", base.trim_end_matches('/')))
+    let endpoint = chat_endpoint_inputs(params, &globals, &call.price_map).map_err(rejected)?;
+    let (_, base_model) = split_region_prefix(&call.model);
+    Ok(MantleEndpoint {
+        api_base: endpoint.api_base,
+        api_key: endpoint.api_key,
+        base_model: base_model.to_owned(),
+    })
 }

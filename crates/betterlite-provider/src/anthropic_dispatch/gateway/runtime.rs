@@ -20,11 +20,12 @@ use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
-use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
+use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -43,7 +44,6 @@ use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -116,8 +116,9 @@ impl fmt::Debug for AnthropicRuntime {
 
 impl AnthropicRuntime {
     #[rustfmt::skip]
-    pub(crate) async fn bedrock_payload(&self, inputs:&Inputs<'_>)->Result<Payload,OperationError>{
-        let resolution = context::resolution(self);
+    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
+        let mut resolution = context::resolution(self);
+        resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
         let catalogs = context::catalogs(self);
         let mut capabilities = context::capability_environment(self, &resolution, &mut keys);

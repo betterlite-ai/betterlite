@@ -317,6 +317,12 @@ async fn direct_mantle() {
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "openai.gpt-oss-20b".to_owned();
     inputs.api_base = "https://target.example/v1".to_owned();
+    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    let runtime = shared.bedrock.as_mut().unwrap();
+    runtime
+        .globals
+        .headers
+        .insert("x-mantle-default".to_owned(), "configured".to_owned());
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#)
             .unwrap(),
@@ -326,8 +332,10 @@ async fn direct_mantle() {
     let prepared = BedrockChat::Mantle
         .prepare(&operation, &inputs, &catalog())
         .unwrap();
-    let (target, _, direct) = signed_call(&inputs, prepared).await;
+    let (target, headers, direct) = signed_call(&inputs, prepared).await;
     assert_eq!(target, "https://target.example/v1/chat/completions");
+    assert_eq!(headers.get("x-mantle-default").unwrap(), "configured");
+    assert_eq!(direct.get("stream"), Some(&ParamValue::Bool(false)));
     assert!(!direct.contains_key("anthropic_version"));
     assert_eq!(direct.get("model"), Some(&ParamValue::Text(inputs.model)));
 }

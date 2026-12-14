@@ -78,7 +78,7 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
 
 #[rustfmt::skip]
 pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Completion, OperationError> {
-    // The direct Mantle route is OpenAI-like (max_completion_tokens becomes max_tokens); both configs inherit the GPT list, which carries no reasoning_effort.
+    // Direct Mantle maps max_completion_tokens to max_tokens and extends the GPT list with model capabilities.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let config = MantleChatConfig::new(None).openai;
     #[rustfmt::skip]
@@ -123,7 +123,7 @@ fn finish( call: &Completion, mut mapped: ParamMap, extra_body: Option<ParamMap>
         mapped.insert("extra_body".to_owned(), ParamValue::Mapping(extra));
     }
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
-    if call.tag == Tag::RuntimeChatCompletions {
+    if call.tag == Tag::RuntimeChatCompletions || call.target.is_none() {
         mapped.insert("stream".to_owned(), ParamValue::Bool(call.stream.0));
     }
     let mut result = call.clone();

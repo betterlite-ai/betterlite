@@ -677,3 +677,24 @@ async fn mantle_reasoning_effort() {
         Some(&ParamValue::Text("high".to_owned()))
     );
 }
+
+#[tokio::test]
+async fn mantle_regional_reasoning() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "us-west-2/openai.gpt-oss-20b".to_owned();
+    let fields = r#""reasoning_effort":"medium""#;
+    let prepared = with_params(&inputs, fields, BedrockChat::Mantle, true);
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(body.get("stream"), Some(&ParamValue::Bool(true)));
+    assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&ParamValue::Text("medium".to_owned()))
+    );
+
+    inputs.model = "us-west-2/unknown.model".to_owned();
+    inputs.global_drop_params = true;
+    let unsupported = with_params(&inputs, fields, BedrockChat::Mantle, false);
+    let (_, _, dropped) = signed_call(&inputs, unsupported).await;
+    assert!(!dropped.contains_key("reasoning_effort"));
+}

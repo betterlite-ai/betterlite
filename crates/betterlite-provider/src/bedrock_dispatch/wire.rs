@@ -85,11 +85,17 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         let signed = agentcore(inputs, settings, region_inputs).await?;
         (signed, None, false)
     } else {
-        match shared.bedrock_payload(inputs).await? {
+        let mantle = if inputs.call.target.is_none() {
+            Some(urls::mantle_endpoint(inputs.call, runtime, region_inputs, settings.region_name.as_deref())?)
+        } else {
+            None
+        };
+        let mantle_url = mantle.as_ref().map(|endpoint| format!("{}/chat/completions", endpoint.api_base.trim_end_matches('/')));
+        match shared.bedrock_payload(inputs, mantle).await? {
             Payload::Body(body) => {
                 let mode = body.json_mode;
                 let simulated = body.fake_stream;
-                let signed = sign(inputs, settings, region_inputs, body).boxed().await?;
+                let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
                 (signed, mode, simulated)
             }
             Payload::Signed(signed) => return Ok(signed),
@@ -104,12 +110,11 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
 }
 
 #[rustfmt::skip]
-async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: RegionInputs<'_>, payload: Body, ) -> Result<AwsSignedRequest, OperationError> {
+async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: RegionInputs<'_>, payload: Body, mantle_url: Option<&str>, ) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let runtime = inputs.runtime;
     let now = (runtime.sources.now)();
     let options = signing_options(call, settings)?;
-    let url = urls::destination(call, runtime, region_inputs, &options)?;
     let headers = &pairs(&payload.headers);
     let credentials = &runtime.credentials;
     let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
@@ -118,21 +123,22 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let configured_bearer = settings.bearer_token.as_ref();
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
+    if let Some(api_base) = mantle_url {
+        let mut globals = mantle_globals(runtime, region_inputs);
+        if configured_bearer.is_some() {
+            globals.aws_bearer_token = configured_bearer.cloned();
+        }
+        let request = mantle::SignRequest { headers, optional_params: &convert(options)?, request_data,
+            api_base, api_key, model, stream, fake_stream: Some(payload.fake_stream), globals: &globals, now };
+        return mantle::sign_request(request, resolve).await.map_err(mantle_failure);
+    }
+    let url = urls::destination(call, runtime, region_inputs, &options)?;
     if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
         let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
         let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
             api_key, configured_bearer, model, stream, fake_stream: Some(payload.fake_stream), region_inputs, now };
         let signer = AwsSigner { credentials: Identity(credentials, settings) };
         return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
-    }
-    if call.tag == Tag::Mantle && call.target.is_none() {
-        let mut globals = mantle_globals(runtime, region_inputs);
-        if configured_bearer.is_some() {
-            globals.aws_bearer_token = configured_bearer.cloned();
-        }
-        let request = mantle::SignRequest { headers, optional_params: &convert(options)?, request_data,
-            api_base: &url, api_key, model, stream, fake_stream: Some(payload.fake_stream), globals: &globals, now };
-        return mantle::sign_request(request, resolve).await.map_err(mantle_failure);
     }
     let platform = call.tag == Tag::ClaudePlatform;
     if platform && resolve_api_key(api_key, &runtime.platform.environment).is_some() {
