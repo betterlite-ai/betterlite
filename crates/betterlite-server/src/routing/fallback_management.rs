@@ -29,14 +29,14 @@ pub enum Invalid {
     Query,
 }
 pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
-    if body.len() > 1_048_576 {
+    if body.len() > 0x0010_0000 {
         return Err(Invalid::TooLarge);
     }
     let mut json = serde_json::Deserializer::from_slice(body);
-    let mut request: Create = serde_path_to_error::deserialize(&mut json)?;
+    let request: Create = serde_path_to_error::deserialize(&mut json)?;
     json.end()?;
-    request.model = request.model.trim().to_owned();
-    if request.model.is_empty() {
+    let model = request.model.trim().to_owned();
+    if model.is_empty() {
         let msg = "Value error, model must be a non-empty string";
         return Err(Invalid::Field("model", "value_error", msg));
     }
@@ -50,7 +50,7 @@ pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
         let msg = "Value error, fallback_models must not contain duplicates";
         return Err(Invalid::Field("fallback_models", "value_error", msg));
     }
-    Ok(request)
+    Ok(Create { model, ..request })
 }
 impl IntoResponse for Invalid {
     fn into_response(self) -> Response {

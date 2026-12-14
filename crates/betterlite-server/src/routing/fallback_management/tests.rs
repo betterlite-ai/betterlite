@@ -1,9 +1,8 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, path::PathBuf, pin::pin};
+use std::{fs, path::PathBuf, pin::pin, sync::Arc};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -73,7 +72,7 @@ async fn fallback_management_behaviors() {
     let environment = Environment::parse_from(["test"]);
     let url = environment.url.map(SecretString::from);
     let schema = pinned_schema::statements().await.unwrap();
-    let task = PostgresFixture::provision_with_statements(url.as_ref(), schema);
+    let mut task = PostgresFixture::provision_with_statements(url.as_ref(), schema);
     let fixture = task.resolve().await.unwrap();
     let database = fixture.options.url.expose_secret();
     let yaml = format!("  store_model_in_db: true\n  database_url: '{database}'\n");
@@ -118,7 +117,7 @@ async fn fallback_management_boundaries(#[case] input: &str, #[case] field: &str
     let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
     assert!(String::from_utf8(bytes.to_vec()).unwrap().contains(field));
     let mut body = CREATE.as_bytes().to_vec();
-    body.resize(1_048_576, b' ');
+    body.resize(0x0010_0000, b' ');
     let valid = parse(&body).unwrap();
     assert_eq!(valid.model, "p");
     assert_eq!(valid.fallback_type, Kind::General);
@@ -208,8 +207,9 @@ async fn isolation(kind: Kind) {
 fn replays_the_fallback_corpus(#[files("fuzz/corpus/fallback/*")] path: PathBuf) {
     let parsed = parse(&fs::read(&path).unwrap());
     if path.ends_with("fallback-management-valid.json") {
-        assert_eq!(parsed.unwrap().fallback_type, Kind::ContextWindow);
-    } else if path.ends_with("fallback-management-invalid.json") {
+        assert_eq!(parsed.as_ref().unwrap().fallback_type, Kind::ContextWindow);
+    }
+    if path.ends_with("fallback-management-invalid.json") {
         assert!(parsed.unwrap_err().to_string().contains("fallback_models"));
     }
 }

@@ -5,13 +5,13 @@ use crate::routing::fallback_management::{Invalid, parse};
 use crate::state::ServerState;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::http::{Method, StatusCode};
-use axum::response::Result as HttpResult;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router, body::Bytes};
-use betterlite_server_ops::fallback_management::{Kind, Reply, Repository, Service};
+use betterlite_server_ops::fallback_management::{Kind, Repository, Service};
 use serde::Deserialize;
 use std::sync::Arc;
-type Answer = HttpResult<Json<Reply>>;
+type Answer = Result<Response, Invalid>;
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {
     let cfg = &state.config;
     let store = if cfg.sections.model_patch.store_model_in_db {
@@ -34,9 +34,9 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
 }
 async fn create(State(service): State<Arc<Service>>, body: Bytes) -> Answer {
     let data = parse(&body)?;
-    let kind = data.fallback_type;
     let names = Some(data.fallback_models);
-    Ok(Json(service.change(&data.model, kind, names).await?))
+    let result = service.change(&data.model, data.fallback_type, names).await;
+    Ok(result.map(Json).into_response())
 }
 #[derive(Deserialize)]
 struct Filter {
@@ -55,5 +55,5 @@ async fn by_model(
     } else {
         service.get(&model, filter.fallback_type).await
     };
-    Ok(Json(result?))
+    Ok(result.map(Json).into_response())
 }
