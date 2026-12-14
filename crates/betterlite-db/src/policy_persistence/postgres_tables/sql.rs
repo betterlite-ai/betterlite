@@ -29,6 +29,36 @@ pub(super) enum WriteMode {
     Always,
 }
 
+pub(super) struct UpdateSpec<'a> {
+    table: &'a str,
+    projection: &'a str,
+    filter: &'a PolicyClause,
+    data: &'a PolicyClause,
+}
+
+impl<'a> UpdateSpec<'a> {
+    #[must_use]
+    pub(super) const fn new(
+        table: &'a str,
+        projection: &'a str,
+        filter: &'a PolicyClause,
+        data: &'a PolicyClause,
+    ) -> Self {
+        Self {
+            table,
+            projection,
+            filter,
+            data,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum UpdateScope {
+    Single,
+    Many,
+}
+
 impl<'db> TableStore<'db> {
     async fn session<B: TableBinding>(
         &self,
@@ -80,6 +110,34 @@ impl<'db> TableStore<'db> {
         let rows = self.rows(binding, sql, params, mode).await?;
         let mut decoded = decode_rows::<Stored>(&rows)?;
         Ok(decoded.pop())
+    }
+
+    pub(super) async fn update_rows<B: TableBinding>(
+        &self,
+        binding: B,
+        spec: &UpdateSpec<'_>,
+        scope: UpdateScope,
+    ) -> Result<Vec<Row>, PostgresTableError> {
+        let table = spec.table;
+        let projection = spec.projection;
+        let (where_sql, binds) = filter_clause(spec.filter, 1)?;
+        let (returning, mode) = match scope {
+            UpdateScope::Single => {
+                if where_sql.is_empty() {
+                    return Err(PostgresTableError::MissingFilter);
+                }
+                (format!("({projection})::text"), WriteMode::IfChanged)
+            }
+            UpdateScope::Many => (String::from("1"), WriteMode::Always),
+        };
+        let assignments = assignments_clause(spec.data)?;
+        let payload = serde_json::to_string(spec.data)
+            .map_err(|source| PostgresTableError::Json { source })?;
+        let sql = format!(
+            r#"UPDATE "{table}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{table}", $1::text::jsonb) AS r {where_sql} RETURNING {returning}"#
+        );
+        let params = update_params(&payload, &binds);
+        self.rows(binding, &sql, &params, mode).await
     }
 }
 
@@ -141,13 +199,14 @@ pub(super) fn assignments_clause(data: &PolicyClause) -> Result<String, Postgres
 }
 
 fn in_condition(
+    column: &str,
     quoted: &str,
     operators: &JsonObject,
     bound: usize,
     binds: &mut Vec<BindValue>,
 ) -> Result<String, PostgresTableError> {
     let invalid = || PostgresTableError::UnsupportedClause {
-        clause: quoted.to_owned(),
+        clause: column.to_owned(),
     };
     let mut entries = operators.iter();
     let Some((operator, value)) = entries.next() else {
@@ -194,7 +253,9 @@ pub(super) fn filter_clause(
                 format!("t.{quoted} = ${position}")
             }
             JsonValue::Null => format!("t.{quoted} IS NULL"),
-            JsonValue::Object(operators) => in_condition(&quoted, operators, bound, &mut binds)?,
+            JsonValue::Object(operators) => {
+                in_condition(column, &quoted, operators, bound, &mut binds)?
+            }
             JsonValue::Number(_) | JsonValue::Array(_) => {
                 return Err(PostgresTableError::UnsupportedClause {
                     clause: column.clone(),

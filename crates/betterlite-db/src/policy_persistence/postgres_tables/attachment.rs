@@ -9,8 +9,8 @@ use crate::policy_persistence::attachment_row::AttachmentRow;
 
 use super::error::PostgresTableError;
 use super::sql::{
-    TableStore, WriteMode, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
-    order_clause, select_sql, update_params,
+    TableStore, UpdateScope, UpdateSpec, WriteMode, bind_params, decode_rows, filter_clause,
+    insert_sql, order_clause, select_sql,
 };
 
 const PROJECTION: &str = r#"json_build_object(
@@ -95,22 +95,10 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<AttachmentRow, PostgresTableError> {
-        let (where_sql, binds) = filter_clause(&filter, 1)?;
-        if where_sql.is_empty() {
-            return Err(PostgresTableError::MissingFilter);
-        }
-        let assignments = assignments_clause(&data)?;
-        let payload =
-            serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
-        let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING ({PROJECTION})::text"#,
-            AttachmentBinding::TABLE,
-            AttachmentBinding::TABLE
-        );
-        let params = update_params(&payload, &binds);
+        let spec = UpdateSpec::new(AttachmentBinding::TABLE, PROJECTION, &filter, &data);
         let rows = self
             .store
-            .rows(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
+            .update_rows(AttachmentBinding, &spec, UpdateScope::Single)
             .await?;
         let mut decoded = decode_rows::<AttachmentRow>(&rows)?;
         decoded
@@ -123,21 +111,14 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<usize, PostgresTableError> {
-        let (where_sql, binds) = filter_clause(&filter, 1)?;
-        let assignments = assignments_clause(&data)?;
-        let payload =
-            serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
-        let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING 1"#,
-            AttachmentBinding::TABLE,
-            AttachmentBinding::TABLE
-        );
-        let params = update_params(&payload, &binds);
-        let rows = self
-            .store
-            .rows(AttachmentBinding, &sql, &params, WriteMode::Always)
-            .await?;
-        Ok(rows.len())
+        self.store
+            .update_rows(
+                AttachmentBinding,
+                &UpdateSpec::new(AttachmentBinding::TABLE, PROJECTION, &filter, &data),
+                UpdateScope::Many,
+            )
+            .await
+            .map(|rows| rows.len())
     }
 
     async fn delete(

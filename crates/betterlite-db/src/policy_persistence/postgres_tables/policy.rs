@@ -8,8 +8,8 @@ use crate::auxiliary_repository::repository::{TableBinding as _, TableError};
 
 use super::error::PostgresTableError;
 use super::sql::{
-    TableStore, WriteMode, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
-    order_clause, select_sql, update_params,
+    TableStore, UpdateScope, UpdateSpec, WriteMode, bind_params, decode_rows, filter_clause,
+    insert_sql, order_clause, select_sql,
 };
 
 const PROJECTION: &str = r#"json_build_object(
@@ -99,22 +99,10 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<PolicyRow, PostgresTableError> {
-        let (where_sql, binds) = filter_clause(&filter, 1)?;
-        if where_sql.is_empty() {
-            return Err(PostgresTableError::MissingFilter);
-        }
-        let assignments = assignments_clause(&data)?;
-        let payload =
-            serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
-        let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING ({PROJECTION})::text"#,
-            PolicyBinding::TABLE,
-            PolicyBinding::TABLE
-        );
-        let params = update_params(&payload, &binds);
+        let spec = UpdateSpec::new(PolicyBinding::TABLE, PROJECTION, &filter, &data);
         let rows = self
             .store
-            .rows(PolicyBinding, &sql, &params, WriteMode::IfChanged)
+            .update_rows(PolicyBinding, &spec, UpdateScope::Single)
             .await?;
         let mut decoded = decode_rows::<PolicyRow>(&rows)?;
         decoded
@@ -127,21 +115,14 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<usize, PostgresTableError> {
-        let (where_sql, binds) = filter_clause(&filter, 1)?;
-        let assignments = assignments_clause(&data)?;
-        let payload =
-            serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
-        let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING 1"#,
-            PolicyBinding::TABLE,
-            PolicyBinding::TABLE
-        );
-        let params = update_params(&payload, &binds);
-        let rows = self
-            .store
-            .rows(PolicyBinding, &sql, &params, WriteMode::Always)
-            .await?;
-        Ok(rows.len())
+        self.store
+            .update_rows(
+                PolicyBinding,
+                &UpdateSpec::new(PolicyBinding::TABLE, PROJECTION, &filter, &data),
+                UpdateScope::Many,
+            )
+            .await
+            .map(|rows| rows.len())
     }
 
     async fn delete(&self, filter: PolicyClause) -> Result<Option<PolicyRow>, PostgresTableError> {
