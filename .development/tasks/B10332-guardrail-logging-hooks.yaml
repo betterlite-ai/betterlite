@@ -130,7 +130,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The v3 limiter's async_logging_hook (B3046's post_call_settlement/logging_hook.rs): it reaches this loop once the limiter is itself a registered CallbackLogger, and B8399 registers it only as a proxy hook."
+  - "The v3 limiter's async_logging_hook (B3046's post_call_settlement/logging_hook.rs): it belongs on the limiter's success CallbackLogger (LimiterCallbacks.success, betterlite-server proxy_logging/adapters.rs), and this loop reaches it once a production LimiterCallbackFactory registers that logger."
   - "The per-vendor hook bodies: B9462, B9463, B10306 and B10307. Rubrik's event functions: B3977. Cisco's MCP inspection: B9450."
 pitfalls:
   - "LiteLLM gates the CustomGuardrail branch with `is not True`, so a None from should_run_guardrail skips the hook too."

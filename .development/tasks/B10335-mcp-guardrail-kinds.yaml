@@ -9,13 +9,15 @@ description: >-
   crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
-  Ports. B3815's classes read their lookups through traits in betterlite-guardrails (mcp_end_user_permission and
-  mcp_security); add `pub mcp: McpPorts` to ClassPorts (ports.rs) holding an Arc of each, and recording fakes in
-  test_ports.rs. The production impls go in crates/betterlite/src/lifespan/guardrail_classes/mcp_ports.rs (declared
-  from lifespan/guardrail_classes.rs, where ClassPorts is built): the end-user lookup forwards to B739's EndUserLookup
-  (betterlite-server auth/auth_end_users.rs) with route "/mcp", answering None without a database as
-  `_fetch_end_user_object` does (mcp_end_user_permission.py L142-L166); the access group expansion calls B10078's
-  `servers_from_access_groups` (betterlite-mcp access_group_servers.rs); the registered names are the server ids of
+  Ports. B3815's classes read EndUserPermissions and AccessGroupServers (mcp_end_user_permission/ports.rs) and
+  RegisteredServers (mcp_security/ports.rs); add `pub mcp: McpPorts` to ClassPorts (ports.rs) holding an Arc of each,
+  and recording fakes in test_ports.rs. The production impls go in
+  crates/betterlite/src/lifespan/guardrail_classes/mcp_ports.rs (declared from lifespan/guardrail_classes.rs, where
+  ClassPorts is built): end_user calls B739's `EndUserObjects::get_end_user_object` (betterlite-auth
+  auth_end_users/object.rs) over DatabaseEndUsers, the auth cache and the end-user registry the server's auth checks
+  use (state/end_user_identity.rs builds the same parts), the cached path LiteLLM's `_fetch_end_user_object` reuses
+  (mcp_end_user_permission.py L142-L166); servers calls B10078's `servers_from_access_groups` (betterlite-mcp
+  access_group_servers.rs) with requires_fresh_policy false; server_ids answers the server ids of
   B9997's `mcp_registry` from Started, config and database servers together, the keys of LiteLLM's get_registry union
   (mcp_server_manager.py L2377-L2381).
 
@@ -63,13 +65,13 @@ checks:
   commands:
     - id: mcp-kind-tests
       why: an MCP kind still answers NotBuilt, or its hook skips the lookup or the registry
-      run: grep -q 'McpSecurity' crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::mcp_kinds::/) | test(/^guardrail_dispatch::tests::/)'
+      run: grep -rq 'McpSecurity' crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::mcp_kinds::/) | test(/^guardrail_dispatch::tests::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "The two classes, their initializers and registry arms: B3815. The MCP registry in Shared: B9997. The booted-proxy MCP cases: B109."
 pitfalls:
-  - "LiteLLM's end-user lookup swallows a lookup failure with a warning and passes the request through; keep that boundary in the port, not in the hook."
+  - "The end-user port returns the lookup's error unchanged; B3815's class owns the warning and the pass-through, so the impl must not swallow it."
   - "LiteLLM compares the names cut from litellm_proxy URLs with registry keys, the server ids, unchanged; do not match on display names or change case."
 review_level: security
 budget:

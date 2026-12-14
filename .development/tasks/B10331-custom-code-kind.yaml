@@ -65,8 +65,9 @@ description: >-
   The oracle venv already installs RestrictedPython 8.5 for LiteLLM (tools/oracle/litellm/uv.lock). In a new
   tools/oracle/src/gateway/restricted_python.rs (`mod restricted_python;` in gateway.rs) write `restricted_python_dir(root:
   &Path) -> Result<PathBuf, OracleError>`: find the one `tools/oracle/litellm/.venv/lib/python*/site-packages/RestrictedPython`
-  folder, and make `target/oracle-restricted-python/` hold nothing but a `RestrictedPython` symlink to it, replacing a
-  stale link. A missing folder is an OracleError::Filesystem naming the path. In gateway.rs's `spec`, only on the
+  folder, and make `target/oracle-restricted-python/` hold nothing but a `RestrictedPython` symlink to it: leave a
+  correct link alone, otherwise create the link under a temporary name and rename it over the old one, so parallel
+  oracle runs never race. A missing folder is an OracleError::Filesystem naming the path. In gateway.rs's `spec`, only on the
   betterlite branch (not self-check, not the LiteLLM side), put that directory on PYTHONPATH: after a PYTHONPATH the
   case env already set (release_fixture sets one), joined with std::env::join_paths, or alone when there is none.
   Never put site-packages itself on the path, since the gateway would then import LiteLLM's whole venv. Tests in
