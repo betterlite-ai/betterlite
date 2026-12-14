@@ -29,7 +29,9 @@ description: >-
   builder.rs L60, lifecycle.rs L100 and L139); logging_service_events/wiring.rs (L58) clones the Arc. The per-call
   SuccessHandler (handler.rs L41) and the functions that take `Settings` by value keep it. Every literal of the two
   structs gets `Arc::new(<its Settings>)`: 21 files across betterlite-logging, betterlite-core, betterlite-python,
-  betterlite-sdk, betterlite-server-ops and betterlite-server, listed in the scope. The server passes one live source over the store and config.sections.logging_privacy from logging_start.rs, and
+  betterlite-sdk, betterlite-server-ops and betterlite-server, listed in the scope. The server passes one live source over the store and config.sections.logging_privacy from logging_start.rs,
+  `pub(crate) struct LivePrivacy { overrides: Arc<RuntimeOverrides>, startup: Settings }` declared there (B10328
+  reuses the type for the callback catalog), and
   callback_replay/build.rs uses the same one. state/request_intake.rs `Slot::run` (L78-L95) puts the stored flag into
   the per-request intake settings it hands over, parsed with the request_intake section's own flag convert.
 
@@ -47,15 +49,38 @@ description: >-
   wires.
 
 
+  Write ports. B8675 builds config_fields' state and settings_api's SettingsState in betterlite-server
+  app/admin/config.rs from Shared, but its task names no production value for config_fields' `ConfigFieldRuntime`
+  (betterlite-server-ops config_fields/ports.rs L39) or for the cost effects port `SettingsState.cost`
+  (betterlite-server-spend cost_settings_routes/port.rs L32), and none exists on main, so B8675 mounts with whatever
+  its worker writes there. This task writes the production ones over Shared.runtime_overrides in app/admin/config/
+  (the file B8675 put them in, or `override_ports.rs` declared from config.rs) and has config.rs pass them in place of
+  B8675's, so there is one wiring. ConfigFieldRuntime: `ui_litellm_field` answers RuntimeOverrides::get(field.name)
+  when stored, else the field's startup value from config.sections (budget_primitives' throttle,
+  prompt_cache_accounting's enable flag and TTL from B10323, openai_chat_content's flag, session_token_codec's
+  budget, and false for budget_rollover until B10325 reads that config key and fills the entry);
+  `set_ui_litellm_field` calls RuntimeOverrides::set(field.name, value), as setattr does (the six UI fields are all
+  among the 23 keys); `apply_ssrf_settings` stores each of the three URL keys the general_settings map holds through
+  B10289's URL setters and leaves a missing one alone, as _apply_ssrf_general_settings does (proxy_server.py
+  L4847-L4858). The cost port: `block_unpriced` answers current("block_requests_for_models_without_pricing", config
+  value) per call and `publish_setting` calls RuntimeOverrides::set(update.key, update.value) (the routes publish only
+  cost_discount_config and cost_margin_config); its other methods stay as B8675 wires them.
+
+
   Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
   `db_override_<key>_<mechanism>`, which the key's filter runs together; not one per route): a stored cost_discount_config and cost_margin_config
   change the next completion cost and the next pass-through media cost; a stored turn_off_message_logging redacts the
   next success payload, the next replayed callback and the next request intake metadata; a stored public_model_groups
   shows on the next /model_group/info, and `db_override_public_model_groups_make_public` shows a make_public call
   there. betterlite-logging logging_privacy tests named `privacy_source_` cover the fixed source and a source that
-  changes between two events.
+  changes between two events. app/admin/config tests named `override_ports_`: a UI field reads the stored value, else
+  its config value; a field update is seen by the next read and by the key's reader; apply_ssrf_settings with only
+  user_url_validation keeps the stored host list; a cost PATCH is seen by the next cost calculation; block_unpriced
+  follows a stored block flag.
 scope:
   paths:
+    - crates/betterlite-server/src/app/admin/config.rs
+    - crates/betterlite-server/src/app/admin/config/**
     - crates/betterlite-config/src/cost_adjustments.rs
     - crates/betterlite-config/src/sections/cost_adjustments.rs
     - crates/betterlite-config/src/sections/cost_adjustments/**
@@ -131,11 +156,16 @@ dod:
     proof: [privacy-source, cost-logging-group-readers]
   - text: /model_group/info answers the stored public_model_groups, and a make_public call writes the same store.
     proof: [cost-logging-group-readers]
+  - text: /config/field/update, apply_ssrf_settings and the cost settings PATCH write RuntimeOverrides through production ports that config.rs passes in place of B8675's, and /config/list and block_unpriced read it.
+    proof: [override-ports]
   - text: The cost, logging, intake and model management tests the change touches still pass.
     proof: [cost-logging-group-regression]
 checks:
   optional: []
   commands:
+    - id: override-ports
+      why: a runtime write lands in a second cell or nowhere, so the next read or request ignores it
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::.*override_ports_/)'
     - id: privacy-source
       why: a holder still keeps the startup flag, or the fixed source changes what config-only setups log
       run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_privacy::tests::privacy_source_/)'
@@ -150,7 +180,8 @@ deviations: []
 out_of_scope:
   - "datadog_params, newrelic_params, pointfive_params and aws_sqs_callback_params: LiteLLM builds each global logger in ProxyLogging.startup_event (proxy_server.py L1415) and caches it (litellm_logging.py L4618-L4625) before the first database sync (L1505), so a stored value never reaches it, not even after a restart; betterlite's catalog building them once from the config matches."
   - "datadog_llm_observability_params: only LiteLLM's per-request key or team callbacks build a new logger that sees it (litellm_logging.py L4634-L4637). betterlite builds no per-request callback logger yet, so nothing reads it; the code that builds them reads the store."
-  - "The cost settings PATCH routes and /config/field/update that write these keys at runtime: their ports (betterlite-server-spend cost_settings_routes/port.rs L43 publish_setting and block_unpriced, betterlite-server-ops config_fields/ports.rs L39 ConfigFieldRuntime) have no production impl; B8675 mounts the routes, and the impl writes RuntimeOverrides::set."
+  - "The rest of the cost effects port (database_connected, store_model_in_db, reload_config, save_config) and the signup and search LitellmSettingPublisher: B8675 and B10325."
+  - "The five loggers that hardcode turn_off_message_logging false: B10328."
   - "Logging readers only tests build today (pass-through handler sse.rs and buffered.rs settings, the PointFive, Zerobus and Datadog LLM Obs catalog arms, spend bodies, latency alerts, router diagnostics): each reads the PrivacySource when its production wiring is built."
 pitfalls:
   - "A stored cost map replaces the configured map for that key; merging the two would charge a discount the admin removed."

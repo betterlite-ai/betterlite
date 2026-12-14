@@ -59,7 +59,20 @@ description: >-
   the budget_reset section (only a JSON true counts, default false). B10291's budget_reset body
   (crates/betterlite/src/background_jobs/bodies.rs) sets betterlite-db's `RolloverPolicy { enabled }` in SweepPorts on
   each run from the store, else the section; B10299's job_inputs (lifespan/sync_wiring.rs) passes Started's
-  `Arc<RuntimeOverrides>` to it.
+  `Arc<RuntimeOverrides>` to it. B10324's ConfigFieldRuntime (betterlite-server app/admin/config/) answers
+  false as budget_rollover's startup value until this task; make that entry the section's value.
+
+
+  Settings publisher. B8675 builds settings_api's SettingsState in betterlite-server app/admin/config.rs, and its
+  signup and search states take `runtime: Arc<dyn LitellmSettingPublisher>` (betterlite-server-ops
+  settings_services/ports.rs L23, LiteLLM's setattr after a settings update). B8675's task names no production value
+  and none exists on main, so B8675 mounts with whatever its worker writes there. This task writes the production
+  publisher in the same app/admin/config/ file B10324 put its ports in and has config.rs pass it in place of B8675's:
+  default_internal_user_params, default_team_params and mcp_tool_search go through RuntimeOverrides::set (B10289), so
+  B10327's and this task's readers see an update on the next call. mcp_semantic_tool_filter and
+  websearch_interception_params are not among the 23 keys and LiteLLM reads neither as a module attribute (only from
+  the litellm_settings dict at reload, proxy_server.py L8331 and L8397), so publish leaves those two to the reload
+  that follows the save.
 
 
   Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
@@ -69,9 +82,12 @@ description: >-
   next hub and /public/model_hub/info (tests `db_override_hub_public_model_groups` and
   `db_override_hub_public_model_groups_links`, so they differ from B10324's /model_group/info tests); a stored mcp_tool_search reaches the next tool search; a stored
   budget_rollover carries spend in the next reset run. betterlite-config sections::budget_reset tests named
-  `budget_rollover_` load the config key.
+  `budget_rollover_` load the config key, and app/admin/config tests named `settings_publisher_` show a published
+  default_team_params and mcp_tool_search in RuntimeOverrides and budget_rollover's config value on /config/list.
 scope:
   paths:
+    - crates/betterlite-server/src/app/admin/config.rs
+    - crates/betterlite-server/src/app/admin/config/**
     - crates/betterlite-mcp/src/registry/servers.rs
     - crates/betterlite-mcp/src/registry/public_servers.rs
     - crates/betterlite-mcp/src/registry/lookup.rs
@@ -131,11 +147,16 @@ dod:
     proof: [late-override-readers]
   - text: The config file's budget_rollover is read, and a stored one changes the next reset run.
     proof: [rollover-config, late-override-readers]
+  - text: The signup and search settings updates publish through a production LitellmSettingPublisher over RuntimeOverrides that config.rs passes in place of B8675's.
+    proof: [settings-publisher]
   - text: The registry, hub, MCP, agent, config and job body tests the change touches still pass.
     proof: [late-override-regression]
 checks:
   optional: []
   commands:
+    - id: settings-publisher
+      why: a settings update is saved but never reaches the running proxy, or lands in a second cell
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::.*settings_publisher_/)'
     - id: rollover-config
       why: the budget_reset section still ignores litellm_settings.budget_rollover
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::budget_reset::tests::budget_rollover_/)'
@@ -149,7 +170,6 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The mounts, registries, holders and job bodies themselves: B9997, B8627, B8647, B077, B8626, B8728, B10291 and B10299."
-  - "The mcp_tool_search write route's LitellmSettingPublisher (betterlite-server-ops settings_services/ports.rs L23) has no production impl; B8675 mounts the route, and the impl writes RuntimeOverrides::set."
 pitfalls:
   - "public_mcp_servers also gates access by client IP (is_accessible_from_ip), so a copy that misses a stored change keeps a server reachable or unreachable from outside."
   - "budget_rollover counts only when it is exactly true (`is True`); a stored string \"true\" leaves rollover off."
