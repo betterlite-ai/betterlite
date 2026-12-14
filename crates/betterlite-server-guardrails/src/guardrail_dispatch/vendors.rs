@@ -34,7 +34,7 @@ use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 struct VigilPost(ProxiedClient);
 
-fn map_transport(error: HttpTransportError) -> TransportError {
+const fn map_transport(error: &HttpTransportError) -> TransportError {
     match error {
         HttpTransportError::Connect => TransportError::Connect,
         HttpTransportError::ConnectTimeout => TransportError::ConnectTimeout,
@@ -83,7 +83,11 @@ impl AsyncPostHandler for VigilPost {
         };
         Box::pin(async move {
             let request = request?;
-            let answer = self.0.send_buffered(request).await.map_err(map_transport)?;
+            let answer = self
+                .0
+                .send_buffered(request)
+                .await
+                .map_err(|error| map_transport(&error))?;
             let status = StatusCode::from_u16(answer.status)
                 .map_err(|_error| TransportError::RemoteProtocol)?;
             Ok(HttpResponse {
