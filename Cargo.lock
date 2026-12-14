@@ -4109,6 +4109,7 @@ dependencies = [
  "indexmap 2.14.2",
  "mutants",
  "rstest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "serde_with",
