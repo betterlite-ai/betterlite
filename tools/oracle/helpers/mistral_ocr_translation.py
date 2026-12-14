@@ -1,10 +1,11 @@
 import asyncio
-from typing import ClassVar, Final, Literal, Protocol, cast
+from typing import Final, Literal, Protocol, overload
 
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.base_llm.ocr.transformation import OCRResponse
 from litellm.llms.mistral.ocr.guardrail_translation import OCRHandler
+from litellm.types.utils import GenericGuardrailAPIInputs
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 
@@ -19,9 +20,9 @@ class Input(TypedDict):
     texts: list[str]
 
 
-class GuardInputs(TypedDict, total=False):
+class OCRFields(TypedDict, total=False):
     texts: list[str]
-    model: str
+    model: str | None
 
 
 class Handler(Protocol):
@@ -39,34 +40,60 @@ class Handler(Protocol):
     ) -> OCRResponse: ...
 
 
-class Fixture(
-    cast("type[CustomGuardrail]", CustomGuardrail)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L180-L210
-):
-    # ast-grep-ignore: no-long-names
-    records_own_guardrail_information: ClassVar[bool] = True
+class FixtureMeta(type): ...
+
+
+class Fixture(CustomGuardrail, metaclass=FixtureMeta):
     replacements: list[str]
 
     def __init__(self, replacements: list[str]) -> None:
         self.replacements = replacements
 
-    @override
-    async def apply_guardrail(  # pyright: ignore[reportIncompatibleMethodOverride]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L1312-L1318
+    # Both handler paths use LiteLLM's full input type. Only the OCR fields
+    # are read or replaced, and unrelated chat fields can contain Any.
+    @overload
+    async def apply_guardrail(
         self,
-        inputs: GuardInputs,
+        inputs: GenericGuardrailAPIInputs,
+        request_data: Fields,
+        input_type: Literal["request"],
+        logging_obj: Logging | None = None,
+    ) -> GenericGuardrailAPIInputs: ...
+
+    @overload
+    async def apply_guardrail(
+        self,
+        inputs: GenericGuardrailAPIInputs,
+        request_data: Fields,
+        input_type: Literal["response"],
+        logging_obj: Logging | None = None,
+    ) -> GenericGuardrailAPIInputs: ...
+
+    @override
+    async def apply_guardrail(
+        self,
+        inputs: GenericGuardrailAPIInputs,
         request_data: Fields,
         input_type: Literal["request", "response"],
         logging_obj: Logging | None = None,
-    ) -> GuardInputs:
+    ) -> OCRFields:
+        del logging_obj
+        fields: OCRFields = inputs
         observed: dict[str, JsonValue] = {}
-        texts = inputs.get("texts")
+        texts = fields.get("texts")
         if texts is not None:
             observed["texts"] = JSON.validate_python(texts)
-        model = inputs.get("model")
+        model = fields.get("model")
         if model is not None:
             observed["model"] = model
         seen: list[JsonValue] = [input_type, observed]
         request_data["seen"] = JSON.validate_python(seen)
-        return {"texts": self.replacements}
+        reply: GenericGuardrailAPIInputs = {"texts": self.replacements}
+        result: OCRFields = reply
+        return result
+
+
+Fixture.records_own_guardrail_information = True
 
 
 async def translate(call: Input, handler: Handler, guard: CustomGuardrail) -> list[JsonValue]:
