@@ -5,7 +5,7 @@ use betterlite_config::sections::local_ttl_cache::Settings;
 use betterlite_models::decisions::Json;
 use betterlite_router::io_token_limits::{Outcome, settle};
 use betterlite_router::io_token_reservations::counter::{
-    CountObservation, DualIoCounter, IoCounter,
+    CountObservation, DualIoCounter, IoCounter as _,
 };
 use betterlite_router::io_token_reservations::usage::{UsageTokens, resolve_reconcile_usage};
 use betterlite_server::routing::routing_value_store::local_store;
