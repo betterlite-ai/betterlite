@@ -1,7 +1,6 @@
 #![cfg(test)]
 use super::*;
 use crate::xai_mistral::contract::XaiMistralAuth;
-use betterlite_http_fixture::server::Serving;
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -852,4 +851,48 @@ fn mistral_never_takes_the_xai_login() {
         panic!("wrong provider")
     };
     assert_ne!(plan.auth, XaiMistralAuth::OAuth);
+}
+
+#[rstest]
+#[case::top_level(
+    br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoning_effort":"high","reasoning_summary":"auto"}"#
+)]
+#[case::extra_body(
+    br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"web_search_options":{},"reasoning_effort":"high","extra_body":{"reasoningSummary":"auto"}}"#
+)]
+#[tokio::test]
+async fn search_summary_recovers_the_original_effort(#[case] wire: &[u8]) {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            SEARCH_REPLY,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (client, mut deployment) = search_setup(server.address);
+    deployment
+        .additional_drop_params
+        .push(String::from("reasoning_effort"));
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(wire).unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let answer = XaiMistral
+        .execute(&client, &prepared, &deployment)
+        .await
+        .unwrap();
+    XaiMistral.decode(&prepared, answer).unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/responses "));
+    let fields: Object = serde_json::from_str(&sent.body).unwrap();
+    let reasoning = fields.get("reasoning").unwrap().as_object().unwrap();
+    assert_eq!(reasoning.len(), 2);
+    assert_eq!(reasoning.get("effort").unwrap(), "high");
+    assert_eq!(reasoning.get("summary").unwrap(), "auto");
 }

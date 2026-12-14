@@ -32,7 +32,7 @@ pub(super) fn kwargs(
     stream: bool,
     optional: &Body,
 ) -> Result<Vec<u8>, OperationError> {
-    let bridged = with_reasoning_summary(optional)?;
+    let bridged = with_reasoning_summary(optional, chat.request.reasoning_effort.as_deref())?;
     let mut args = IndexMap::from([
         ("model", Json::Text(model.to_owned())),
         ("custom_llm_provider", Json::Text("xai".to_owned())),
@@ -49,27 +49,25 @@ pub(super) fn kwargs(
 }
 
 // main.py moves reasoningSummary and reasoning_summary into reasoning_effort before the bridge reads the options
-fn with_reasoning_summary(optional: &Body) -> Result<Body, OperationError> {
+fn with_reasoning_summary(
+    optional: &Body,
+    original_effort: Option<&str>,
+) -> Result<Body, OperationError> {
     let params: Params = convert(optional)?;
     let (mut stripped, alias) = strip_reasoning_aliases(&params);
     let Some(summary) = alias else {
         return convert(stripped);
     };
-    let effort = stripped.remove("reasoning_effort");
-    let merged = match effort {
-        Some(JsonValue::Null) | None => {
-            let mut fields = IndexMap::new();
-            fields.insert(String::from("summary"), summary);
-            JsonValue::Object(fields)
-        }
-        Some(existing) => {
-            let mut fields = IndexMap::new();
-            fields.insert(String::from("effort"), existing);
-            fields.insert(String::from("summary"), summary);
-            JsonValue::Object(fields)
-        }
+    let effort = stripped
+        .remove("reasoning_effort")
+        .or_else(|| original_effort.map(|value| JsonValue::Text(value.to_owned())));
+    let mut fields = match effort {
+        Some(JsonValue::Object(fields)) => fields,
+        Some(JsonValue::Null) | None => IndexMap::new(),
+        Some(value) => IndexMap::from([(String::from("effort"), value)]),
     };
-    stripped.insert(String::from("reasoning_effort"), merged);
+    fields.insert(String::from("summary"), summary);
+    stripped.insert(String::from("reasoning_effort"), JsonValue::Object(fields));
     convert(stripped)
 }
 

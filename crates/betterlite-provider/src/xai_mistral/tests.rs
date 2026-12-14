@@ -258,7 +258,10 @@ use betterlite_config::{
 };
 use betterlite_core::api::response_chat_dispatch::input::input as bridge_input;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::speech::request::{SpeechOptions, SpeechRequest};
@@ -392,6 +395,15 @@ fn audio_clip() -> ProcessedAudioFile {
     }
 }
 
+fn transcription_server() -> Serving {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"text":"hello","language":"en"}"#,
+    );
+    serve(response, Duration::ZERO).unwrap()
+}
+
 fn transcription_deployment(model: &str, drop_params: bool) -> (Config, ChatDeployment) {
     let yaml = format!(
         "model_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'https://example.test/v1', api_key: audio-key}}"
@@ -463,15 +475,7 @@ async fn transcription_drops_an_unsupported_parameter(
     #[case] global_drop: bool,
     #[case] additional_drop: bool,
 ) {
-    let server = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            r#"{"text":"hello","language":"en"}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let server = transcription_server();
     let (config, mut deployment) = transcription_deployment("xai/grok-stt", global_drop);
     deployment.api_base = format!("http://{}/v1", server.address);
     if additional_drop {
@@ -521,15 +525,7 @@ async fn transcription_honours_a_request_level_drop_flag(
     #[case] global: bool,
     #[case] drop_flag: Option<bool>,
 ) {
-    let server = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            r#"{"text":"hello","language":"en"}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let server = transcription_server();
     let (config, mut deployment) = transcription_deployment("xai/grok-stt", global);
     deployment.api_base = format!("http://{}/v1", server.address);
     deployment.drop_policy.drop_params = drop_flag;
@@ -618,11 +614,16 @@ fn login_keeps_the_injected_ports() {
     assert_eq!(login.oauth.auth_file, PathBuf::from("login.json"));
 }
 
+const SEARCH_REPLY: &str = r#"{"id":"resp-fixed","object":"response","created_at":42,"status":"completed","model":"grok","output":[{"type":"message","id":"msg-fixed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"#;
+
 #[tokio::test]
 async fn executes_the_search_bridge() {
-    let wire = r#"{"id":"resp-fixed","object":"response","created_at":42,"status":"completed","model":"grok","output":[{"type":"message","id":"msg-fixed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"#;
     let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], wire),
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            SEARCH_REPLY,
+        ),
         Duration::ZERO,
     )
     .unwrap();
