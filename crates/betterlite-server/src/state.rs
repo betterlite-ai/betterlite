@@ -48,6 +48,7 @@ pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_context;
 pub mod key_rotation;
+pub mod logging_wiring;
 pub mod master_database_auth;
 pub mod model_grant_intersection;
 pub mod model_read_through;
