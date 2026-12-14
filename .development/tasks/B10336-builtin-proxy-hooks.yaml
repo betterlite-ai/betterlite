@@ -22,8 +22,8 @@ description: >-
 
   Objects, in proxy_logging/adapters/builtin.rs and builtin/. Each is built once, and its entry closure hands back
   that same Arc on every call, so a proxy hook and its logger share one state. `pub struct BuiltinHookInputs` (the
-  internal usage cache, the one `Arc<RouterHandle>`, the `Arc<AgentRegistry>`, whether a database is present, and the
-  values B10337, B10338 and B10340 build) and `pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks`:
+  internal usage cache, the one `Arc<RouterHandle>`, the `Arc<AgentRegistry>`, and the values B10337, B10338 and
+  B10340 build) and `pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks`:
 
   - cache_control_check (builtin/cache_control.rs): a ProxyCallback with class_name `_PROXY_CacheControlCheck` over
     B3705's `hooks::cache_control_permissions::CacheControlPermissions` (betterlite-server-ops), its Forbidden error
@@ -45,8 +45,9 @@ description: >-
   - max_budget_per_session_limiter and sensitive_data_routing from B10337, litellm_skills from B10338 and
     prompt_cache_prediction from B10340, each placed under its name as given, with B10337's and B10340's loggers.
 
-  - autorouter_baseline_cache (builtin/autorouter.rs), only when a database is present: a stand-in with class_name
-    `AutoRouterBaselineCache` and every override false. LiteLLM's hook is a deployment pre-call that returns at once
+  - autorouter_baseline_cache (builtin/autorouter.rs), always supplied: a stand-in with class_name
+    `AutoRouterBaselineCache` and every override false; register_builtin_hooks alone skips it without a database, so
+    the map and the skip never disagree. LiteLLM's hook is a deployment pre-call that returns at once
     unless the request carries `_autorouter_baseline_route` (autorouter_baseline_cache.py L119-L135), and no crate
     writes that key yet. B342 replaces the stand-in with the real hook; it cannot land first, since B342 waits on B8633
     and B8633 depends on this chain.
@@ -102,7 +103,7 @@ deviations: []
 out_of_scope:
   - "Calling install_builtin_hooks and register_builtin_loggers in application(): B8742. The session budget and sensitive routing objects: B10337. The skills hook: B10338. The prompt cache observer: B10340. The legacy limiter: B10339."
   - "The real autorouter_baseline_cache hook: B342 replaces the stand-in in builtin/autorouter.rs."
-  - "Filling HookExecution.sensitive_routing: the task that builds production HookParts; no open task does yet."
+  - "Filling HookExecution.sensitive_routing with it: the task that builds production HookParts; not owned yet, the architect assigns it."
 pitfalls:
   - "Build each object once; a closure that builds a new object per call splits the proxy hook from its logger."
   - "responses_id_security must not call B929's policy, since the routes already run it and a second pass encrypts an encrypted id."

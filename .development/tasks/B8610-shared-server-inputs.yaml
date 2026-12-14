@@ -98,7 +98,10 @@ description: >-
   Test builder. `StartupOutputs::in_memory()` in server/inputs.rs, gated `#[cfg(any(test, feature = "testing"))]` as
   the crate's other test helpers are, builds every field from in-memory values (no database, no Redis, empty
   registries, a fresh RouterHandle, a default ShutdownState over its own in-flight counter, PythonHooks with no config
-  path), so area tests and the dependents build a ServerState without the lifespan. shared_state::shared keeps its
+  path), so area tests and the dependents build a ServerState without the lifespan. Its ProxyLogging gets the default v3
+  limiter as B10298's start installs it (B10316's v3_limiter over that ProxyLogging's memory usage cache, B10318's
+  hook_ports over the fresh RouterHandle, then install_limiter), so B8742's init_callbacks finds parallel_request_limiter
+  in every test that starts the server. shared_state::shared keeps its
   three arguments for its 32 test callers and fills the lifespan fields from `StartupOutputs::in_memory()`, building
   budget with reservations off, since it has no database.
 
@@ -117,7 +120,8 @@ description: >-
   Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
   (Arc::ptr_eq) for db, auth_cache, router, proxy_logging, config_overlay, python_hooks, prometheus_registry and
   shutdown; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
-  Redis when given and memory only when not; budget is built once; spend_producer is the given slot and starts empty;
+  Redis when given and memory only when not; budget is built once; the in_memory ProxyLogging's parallel_limiter
+  answers the installed v3 limiter; spend_producer is the given slot and starts empty;
   application() over in_memory outputs answers the health and Not Found routes, and the registry
   its LoggingWiring holds (`success.registry`) lists the budget limiter's identity first and once in
   CallbackList::Callbacks; a failing budget build stops run_with_listener before it accepts. Tests in lifespan/handoff/tests.rs (names start with `handoff_outputs_`):

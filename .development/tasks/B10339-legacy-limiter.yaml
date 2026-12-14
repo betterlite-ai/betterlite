@@ -21,7 +21,17 @@ description: >-
   with its headers (parallel_request_limiter.py L246-L491); post_call_success runs legacy_completion_accounting's
   post_call_success_hook (L803-L855); the success logger runs log_success_event (L492-L696) and the failure logger runs
   log_failure_event (L697-L768). The legacy handler keeps no request stash, so it reads nothing from B10317's
-  RequestStashes.
+  RequestStashes. Inputs, as LiteLLM reads its kwargs: pre_call builds AdmissionRequest from the data's model and
+  metadata and writes the edited metadata back; post_call_success builds PostCallHook from the key's principal facts,
+  rpm_limit and tpm_limit and the response's additional headers; the success logger sets `reads_call_details` and
+  builds SuccessEvent in async_log_success_call from the payload metadata's user_api_key fields (SuccessMetadata), the
+  end user, B3891's model group, the call's response as CompletionResponse and the catalog, with no parent span; the
+  failure logger builds FailureEvent from the payload metadata's user_api_key, the request metadata's
+  global_max_parallel_requests and the payload's error string.
+
+
+  LegacyRateLimitHandler (betterlite-rate-limit rate_limiters/legacy_rate_limit_counters.rs L35-L43) has only
+  pub(crate) fields and no constructor, so add `pub fn new` there taking the six fields in their order.
 
 
   ProxyLogging (proxy_logging/state.rs and startup.rs): `install_legacy_limiter(&self, limiter: LegacyLimiter)` fills
@@ -42,6 +52,7 @@ scope:
     - crates/betterlite-server/src/proxy_logging/adapters/limiter.rs
     - crates/betterlite-server/src/proxy_logging/state.rs
     - crates/betterlite-server/src/proxy_logging/startup.rs
+    - crates/betterlite-rate-limit/src/rate_limiters/legacy_rate_limit_counters.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L33-L34

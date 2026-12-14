@@ -21,14 +21,15 @@ description: >-
     ProviderResolution over the router handle, the AgentRegistry and B10318's DeploymentSnapshot. As ProxyCallback
     (class_name `_PROXY_MaxBudgetPerSessionHandler`) its pre_call passes the key's agent_id to async_pre_call_hook and
     answers SessionBudgetError::Exceeded's ProxyRateLimitError as the 429 ProxyHookError with its headers, and the
-    other variants as a 500 naming the agent. As CallbackLogger its async_log_success_event builds the handler's
-    SuccessEvent from the LoggerEvent (litellm_params from the payload's request metadata, response_cost from the
-    payload) and calls the handler's async_log_success_event.
+    other variants as a 500 naming the agent. As CallbackLogger it sets `reads_call_details`, and its
+    async_log_success_call builds the handler's SuccessEvent from `call.call_details["litellm_params"]` (charging.rs
+    reads session_id and agent_id from its metadata) and the payload's response_cost, then calls the handler's
+    async_log_success_event.
 
   - `SensitiveRoutingCache` over the same usage cache.
 
-  - `SensitiveRoutingHook`: one object over SensitiveDataRoutingHandler with the TTL from LITELLM_SENSITIVE_ROUTING_TTL
-    through the environment lookup with LiteLLM's default (L45-L52). As ProxyCallback (class_name
+  - `SensitiveRoutingHook`: one object over SensitiveDataRoutingHandler (its fields are pub) with ttl_seconds from
+    betterlite-config's sensitive_data_routing section, where LITELLM_SENSITIVE_ROUTING_TTL already arrives (L45-L52). As ProxyCallback (class_name
     `_PROXY_SensitiveDataRoutingHandler`) its pre_call runs async_pre_call_hook and writes the rerouted model back into
     the data. It also implements betterlite-server-guardrails' SensitiveRouting (hook_execution/sensitive_route.rs) by
     calling set_session_routing, so a guardrail's sticky reroute and the next request's pre-call share one store.
