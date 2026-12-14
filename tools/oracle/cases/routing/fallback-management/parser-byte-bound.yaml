@@ -1,0 +1,17 @@
+kind: probe
+name: fallback-management-parser-byte-bound
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      fallback_management:
+        body: '{"model":"a","fallback_models":["new"]}'
+        size: 1048577
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/fallback_management/status
+      reference: 500
+      rust: 422
+      why: LiteLLM reaches the failed upsert. The Rust parser rejects the oversized body first.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/fallback_management_endpoints.py#L48
