@@ -3,7 +3,10 @@ deviations:
   - what: ProxyLoggingAlerts::add_alerting_logger accepts no custom alerting logger registration; every name it is asked to register returns an error, which B8590 logs as a non-blocking boot error and then continues booting.
     why: ProxyLogging exposes no registration surface for custom alerting logger callbacks, so ProxyLoggingAlerts can only report the unsupported registration and let config boot treat it as a non-blocking failure rather than pretend the logger was installed.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7163-L7174
-  - what: The alerting destination names passed through ProxyLoggingAlerts::update_alerting and the runtime sink are mapped to ProxyLogging's typed AlertDestination values (slack, email, ms_teams, sentry, webhook); any other name is dropped from the stored alerting list.
-    why: ProxyLogging stores alerting as a list of AlertDestination, so custom logger names cannot be represented there; they are handled only through the separate custom logger registration path.
+  - what: The alerting destination names passed through ProxyLoggingAlerts::update_alerting and the runtime sink are mapped to ProxyLogging's typed AlertDestination values (slack, email, ms_teams, sentry, webhook); supported names keep their order, and any other name is dropped from the stored alerting list while the update logs a named non-blocking error (the <name> alerting destination is not supported).
+    why: ProxyLogging stores alerting as a list of AlertDestination, so custom logger names cannot be represented there; they are handled only through the separate custom logger registration path. Reporting each dropped name on the alerting update path keeps a database row update from silently clearing destinations.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1305-L1307
+  - what: Alerting settings that fail to parse produce an error naming the setting without the setting's value or serde_json's value diagnostic; the typed parse cause stays attached as the error source.
+    why: A malformed alert_to_webhook_url can be a webhook URL carrying an access token, and formatting the parse diagnostic into logs would leak that secret.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L165-L169
 kept_bugs: []
