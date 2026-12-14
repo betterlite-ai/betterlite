@@ -49,8 +49,7 @@ class Fixture(CustomGuardrail, metaclass=FixtureMeta):
     def __init__(self, replacements: list[str]) -> None:
         self.replacements = replacements
 
-    # Both handler paths use LiteLLM's full input type. Only the OCR fields
-    # are read or replaced, and unrelated chat fields can contain Any.
+    # Keep LiteLLM's full guardrail contract while reading only the typed OCR fields.
     @overload
     async def apply_guardrail(
         self,
@@ -65,7 +64,7 @@ class Fixture(CustomGuardrail, metaclass=FixtureMeta):
         self,
         inputs: GenericGuardrailAPIInputs,
         request_data: Fields,
-        input_type: Literal["response"],
+        input_type: Literal["request", "response"],
         logging_obj: Logging | None = None,
     ) -> GenericGuardrailAPIInputs: ...
 
