@@ -15,10 +15,13 @@ pub(super) fn mapped_failure(
     if reply.status < 400 {
         return reply;
     }
-    // A decoding exception has no HTTP status for the Bedrock mapper to fall back to.
+    // A decoding exception becomes an APIConnectionError without a provider response.
     let (text, status_code) = match body_text(&reply.headers, &reply.body) {
         Ok(text) => (text, Some(reply.status)),
-        Err(error) => (error.to_string(), None),
+        Err(error) => {
+            reply.headers.clear();
+            (error.to_string(), None)
+        }
     };
     let raw = RawException {
         model: inner.completion.model.clone(),

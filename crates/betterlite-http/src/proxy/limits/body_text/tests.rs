@@ -108,6 +108,11 @@ fn text_utf16le_label_keeps_the_byte_order_mark() {
 #[case::partial("utf-32", &[0xff, 0xfe, 0], "\u{fffd}")]
 #[case::mark_only("utf-32", &[0xff, 0xfe, 0, 0], "")]
 #[case::invalid("utf-32-le", &[0, 0xd8, 0, 0, b'A', 0, 0, 0, 0, 0, 0x11, 0, 1], "\u{fffd}A\u{fffd}\u{fffd}")]
+#[case::dotted_little("UTF.32LE", &[0xe9, 0, 0, 0], "\u{e9}")]
+#[case::dotted_big("utf.32be", &[0, 0, 0, 0xe9], "\u{e9}")]
+#[case::dotted_generic("utf.32", b"abcd", "abcd")]
+#[case::non_ascii("\"utf\u{ad}32\"", b"h\xc3\xa9llo", "h\u{e9}llo")]
+#[case::non_ascii_explicit("\"utf\u{ad}32le\"", b"h\xc3\xa9llo", "h\u{e9}llo")]
 fn text_utf32(#[case] charset: &str, #[case] bytes: &[u8], #[case] expected: &str) {
     let content_type = format!("text/plain; charset={charset}");
     assert_eq!(text(Some(&content_type), bytes), expected);

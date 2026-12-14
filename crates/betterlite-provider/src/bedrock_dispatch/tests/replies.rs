@@ -239,24 +239,22 @@ async fn provider_status() {
 }
 
 // the mapping classifies from the provider's error text before it ever looks at the status
+#[rstest]
+#[case::runtime("chat_completions/test", &[])]
+#[case::converse_non_ascii("converse/test", &[("content-type", "text/plain; charset=\"utf\u{ad}32\"")])]
 #[tokio::test]
-async fn provider_status_classified_from_text() {
-    let serving = serve(
-        answer("400 Bad Request", &[], "ThrottlingException private-value"),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let mut inputs = deployment();
-    inputs.api_base = format!("http://{}", serving.address);
-    let adapter = BedrockChat::Runtime;
-    let prepared = prepare(&inputs, false);
-    let (_, runtime, _) = inputs.bedrock().unwrap();
-    let upstream = adapter
-        .execute(&runtime.remote.client, &prepared, &inputs)
-        .await
-        .unwrap();
-    serving.finish().unwrap();
-    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+async fn provider_status_classified_from_text(
+    #[case] model: &str,
+    #[case] headers: &[(&str, &str)],
+) {
+    let reply = answer(
+        "400 Bad Request",
+        headers,
+        "ThrottlingException private-value",
+    );
+    let OperationError::Provider { response } =
+        buffered_error(BedrockChat::Runtime, model, reply).await
+    else {
         panic!("lost upstream error")
     };
     assert_eq!(response.status, 429);
@@ -409,7 +407,11 @@ async fn unmarked_utf32_failure() {
     let body = wide_body("Service unavailable", u32::to_le_bytes);
     let reply = bytes_answer(
         "503 Service Unavailable",
-        &[("content-type", "text/plain; charset=utf-32")],
+        &[
+            ("content-type", "text/plain; charset=utf-32"),
+            ("x-request-id", "req-123"),
+            ("x-ratelimit-remaining-tokens", "7"),
+        ],
         &body,
     );
     let OperationError::Provider { response } =
@@ -418,6 +420,7 @@ async fn unmarked_utf32_failure() {
         panic!("lost decoding failure")
     };
     assert_eq!(response.status, 500);
+    assert!(response.headers.is_empty());
     let text = String::from_utf8(response.body).unwrap();
     assert!(text.contains(r#""type":"internal_server_error""#), "{text}");
     assert!(text.contains(r#""param":null"#), "{text}");
@@ -431,6 +434,8 @@ const THROTTLED: &str = "ThrottlingException quota d\u{e9}pass\u{e9}";
 #[case::utf32("utf-32", wide_body(&format!("\u{feff}{THROTTLED}"), u32::to_le_bytes))]
 #[case::mixed_little("utf-32_le", wide_body(THROTTLED, u32::to_le_bytes))]
 #[case::mixed_big("utf_32-be", wide_body(THROTTLED, u32::to_be_bytes))]
+#[case::dotted_little("utf.32le", wide_body(THROTTLED, u32::to_le_bytes))]
+#[case::dotted_big("utf.32be", wide_body(THROTTLED, u32::to_be_bytes))]
 #[tokio::test]
 async fn provider_error_decodes_the_declared_charset(#[case] charset: &str, #[case] body: Vec<u8>) {
     let content_type = format!("text/plain; charset={charset}");

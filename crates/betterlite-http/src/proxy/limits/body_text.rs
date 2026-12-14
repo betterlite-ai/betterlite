@@ -17,7 +17,8 @@ pub fn body_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError
     if body.is_empty() {
         return Ok(String::new());
     }
-    let label = charset_label(headers);
+    // HTTPX rejects non-ASCII charset names before the codec lookup normalizes separators.
+    let label = charset_label(headers).filter(|name| name.is_ascii());
     let codec: Vec<_> = label
         .as_deref()
         .unwrap_or_default()
@@ -32,8 +33,8 @@ pub fn body_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError
             }
             Some(utf32_bom(body).ok_or(DecodeError::MissingUtf32Bom)?)
         }
-        ["utf", "32", "le"] | ["utf", "32le"] => Some((body, Endian::Little)),
-        ["utf", "32", "be"] | ["utf", "32be"] => Some((body, Endian::Big)),
+        ["utf", "32", "le"] | ["utf", "32le"] | ["utf.32le"] => Some((body, Endian::Little)),
+        ["utf", "32", "be"] | ["utf", "32be"] | ["utf.32be"] => Some((body, Endian::Big)),
         _ => None,
     };
     if let Some((bytes, endian)) = wide {
