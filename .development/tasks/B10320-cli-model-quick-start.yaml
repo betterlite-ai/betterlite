@@ -1,0 +1,162 @@
+id: B10320
+title: The --model quick start serves chat through the CLI model and its per-request overrides
+description: >-
+  `litellm --model gpt-4o` starts a proxy with no config file: LiteLLM's initialize (proxy_server.py L9143-L9275)
+  stores the CLI model in the module global user_model (L9184), --api_base in user_api_base (L9251-L9253),
+  --temperature in user_temperature (L9258-L9260) and --request_timeout in user_request_timeout (L9261-L9263), each
+  only when truthy; --drop_params sets litellm.drop_params (L9266-L9268) and --max_budget sets litellm.max_budget
+  (L9272-L9274) after load_config, so the CLI wins over the config file. Every LLM request then goes through
+  base_process_llm_request (common_request_processing.py L2073-L2092): data["model"] becomes resolve_inference_model's
+  pick (general_settings completion_model, then user_model, then the endpoint and body model) and the temperature,
+  request_timeout and api_base overrides are written into the body when set. With no router, route_request calls
+  litellm directly with that model (route_llm_request.py L717-L718) instead of raising ProxyModelNotFoundError. B10294
+  stops startup on `--model` with "the --model quick start is not supported yet" because nothing reads these values.
+  This task carries them to the routes and removes that refusal.
+
+
+  WORKER_CONFIG. The CLI writes `"request_timeout": null` when the flag is absent (proxy_cli/diagnostics.rs
+  save_worker_config, as LiteLLM's proxy_cli does), and initialize's default of 600 only applies when the key is
+  missing. lifespan/config_source.rs's `CliValues.request_timeout` cannot tell the two apart, so
+  `CliModelConfig::from_values` (lifespan/initialize.rs) turns a null into 600. Keep absent and null apart in CliValues
+  (absent gives 600, null and 0 give no override), so a plain `litellm --model x` sets no request timeout.
+
+
+  Startup. initialize::run returns the CliModelConfig it built beside the loaded path, applies `--drop_params` by setting
+  every resolved drop_params flag in config.sections to true (drop_params, responses_parameters,
+  compatible_provider_settings, compatible_providers_m_z, hosted_chat_settings, transcription_call, deepinfra_settings),
+  and applies `--max_budget` to config.sections.auth_key_validation.max_budget, both after the config load. B10298's
+  start keeps `user_model: Option<String>` and `cli_overrides: CliOverrides` (betterlite-server-management
+  pre_call::rewrites, temperature, request_timeout and api_base from the CLI, max_tokens always None) in Started
+  (lifespan/started.rs). B8610's StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs) gain
+  the same two fields, and run_proxy (crates/betterlite/src/lifespan.rs) copies them across. Every Shared and
+  StartupOutputs literal in the files below gets the two fields. ProductionStartup's `install_cli_model`
+  (lifespan/production.rs) answers Ok, so `--model` no longer stops startup.
+
+
+  The routes. B8802's `pre_call_step` (app/inference/pre_call.rs) builds PreCallSettings with `overrides` and
+  `user_model` from Shared instead of unset. The other places that pass None or `CliOverrides::default()` where LiteLLM
+  passes the user_model and user_* globals take Shared's values: app/inference.rs (ProcessorSettings),
+  api/image_routes.rs, api/responses_read_routes/state.rs, routes/responses_input_tokens.rs, routes/audio.rs,
+  routes/model_management.rs, routes/anthropic_messages.rs (both builders), invitation_routes/state.rs,
+  virtual_key_auth/lifecycle.rs and virtual_key_auth/internal_job.rs (AdmissionFacts.cli_model). B8540's HealthStatusState
+  build in app/health.rs sets `user_model` from Shared, so /health answers the CLI model's branch
+  (health_status_routes/health.rs L128). The lower-crate calls that pass `user_model: None`
+  (model_listing/available.rs ceiling_list, model_info_v1/pipeline/listing.rs, file_credentials/team.rs) match
+  LiteLLM's own calls and stay.
+
+
+  No router. B9946's `pick_router_deployment` (routing/simple_shuffle.rs) answers not-found when there is no router.
+  When there is no router and Shared holds a user_model, it resolves one deployment from a row built in place,
+  `model_name` and `litellm_params.model` the request's model (already the CLI model after the pre-call rewrite) and
+  `litellm_params.api_base` the CLI api_base when set, through the same per-entry resolve function B9946 shares with
+  chat_setup, so credentials come from the environment as for a config entry without keys. With a router the pick is
+  unchanged: LiteLLM only reaches the user_model branch when llm_router is None.
+
+
+  Kept bugs, recorded in docs/deviations/B10320.yaml under kept_bugs with the pinned links: --max_tokens never reaches a
+  request, because initialize declares the global as user_user_max_tokens (L9168) and only writes dynamic_config
+  (L9256-L9257), so user_max_tokens stays None; --alias and --headers only fill dynamic_config (L9241, L9248-L9250,
+  L9264-L9265), which nothing reads. A setup that passes these flags today gets no truncation and no extra headers.
+
+
+  Tests. lifespan/tests/initialize_cases.rs: `null_request_timeout_sets_no_override` (null and 0 give None, a missing
+  key gives 600), `cli_drop_params_sets_every_section_flag` and `cli_max_budget_wins_over_the_config_file`.
+  lifespan/handoff_tests.rs: `handoff_cli_model_reaches_started` (Started carries the CLI model and overrides from a
+  WORKER_CONFIG object). production/tests.rs: `cli_model_install_is_accepted`. In betterlite-server,
+  routing/simple_shuffle/tests.rs tests named `cli_model_` (no router plus a CLI model resolves one deployment with the
+  CLI api_base; no router and no CLI model is still the not-found; a router ignores the CLI model) and
+  app/inference/pre_call/tests.rs tests named `cli_model_` (the body model becomes the CLI model, a CLI temperature and
+  request_timeout are written into the body, a completion_model in general_settings wins over the CLI model).
+scope:
+  paths:
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/initialize.rs
+    - crates/betterlite/src/lifespan/config_source.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/lifespan/tests/initialize_cases.rs
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/state/custom_auth/tests.rs
+    - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
+    - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/app/inference.rs
+    - crates/betterlite-server/src/app/inference/pre_call.rs
+    - crates/betterlite-server/src/app/inference/pre_call/**
+    - crates/betterlite-server/src/app/health.rs
+    - crates/betterlite-server/src/app/health/**
+    - crates/betterlite-server/src/api/image_routes.rs
+    - crates/betterlite-server/src/api/responses_read_routes/state.rs
+    - crates/betterlite-server/src/routes/responses_input_tokens.rs
+    - crates/betterlite-server/src/routes/audio.rs
+    - crates/betterlite-server/src/routes/model_management.rs
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/invitation_routes/state.rs
+    - crates/betterlite-server/src/virtual_key_auth/lifecycle.rs
+    - crates/betterlite-server/src/virtual_key_auth/internal_job.rs
+    - crates/betterlite-server/src/routing/simple_shuffle.rs
+    - crates/betterlite-server/src/routing/simple_shuffle/tests.rs
+    - docs/deviations/B10320.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9143-L9275
+    why: initialize, which sets user_model and the user_* globals only when truthy and applies drop_params and max_budget after load_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2073-L2092
+    why: base_process_llm_request, where the CLI model and overrides reach the request body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L717-L725
+    why: The user_model branch when llm_router is None, and the not-found when neither applies.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L729-L792
+    why: The CLI flags and their defaults; --request_timeout is None when absent.
+dod:
+  - text: A null or zero request_timeout in WORKER_CONFIG sets no override, a missing key gives 600, and --drop_params and --max_budget win over the config file.
+    proof: [initialize-cli]
+  - text: Started, StartupOutputs and Shared carry the CLI model and overrides, and the production install no longer refuses --model.
+    proof: [cli-handoff]
+  - text: The pre-call step rewrites the model and writes the CLI overrides, and with no router a CLI model resolves one deployment.
+    proof: [cli-routes]
+  - text: The routes and lifespan tests that build Shared, the pre-call settings and the admission facts still pass.
+    proof: [cli-regression]
+  - text: docs/deviations/B10320.yaml keeps the unread --max_tokens, --alias and --headers as kept_bugs with pinned links.
+    proof: [kept-bugs]
+checks:
+  optional: []
+  commands:
+    - id: initialize-cli
+      why: a null timeout still becomes 600, or a config file value beats the CLI flag
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::(null_request_timeout_sets_no_override|cli_drop_params_sets_every_section_flag|cli_max_budget_wins_over_the_config_file)/)'
+    - id: cli-handoff
+      why: the CLI values are dropped between initialize and the routes, or startup still refuses --model
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_model_reaches_started/) | test(/^lifespan::production::tests::cli_model_install_is_accepted/)'
+    - id: cli-routes
+      why: chat keeps the body model, ignores the CLI overrides, or answers not-found with a CLI model and no router
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::cli_model_/) | test(/^app::inference::pre_call::tests::cli_model_/)'
+    - id: cli-regression
+      why: a route or lifespan test that builds the changed values broke
+      run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
+    - id: kept-bugs
+      why: the unread CLI flags would look like an oversight instead of a kept LiteLLM bug
+      run: grep -q 'proxy_server.py#L9168' docs/deviations/B10320.yaml && grep -q 'kept_bugs' docs/deviations/B10320.yaml
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "--add_function_to_prompt: litellm.add_function_to_prompt has no reader on betterlite's proxy path, only in the SDK crates."
+  - "HTTP oracle cases: tools/oracle/src/gateway.rs always boots both proxies with --config, so a --model boot needs a harness change; the native tests above cover it."
+  - "Router picks with a config file: B9946. The pre-call ports and settings: B8802. Chat on the pre-call step: B8803."
+pitfalls:
+  - "LiteLLM applies temperature, request_timeout and api_base only when truthy; a CLI temperature of 0 sets nothing."
+  - "WORKER_CONFIG carries request_timeout null for a plain --model run; defaulting that to 600 overrides every request's timeout."
+  - "The user_model branch exists only without a router; with a config file and a CLI model, a model the router lacks is still ProxyModelNotFoundError."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
