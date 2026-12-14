@@ -7,11 +7,9 @@ use crate::auxiliary_repository::bindings::PolicyAttachmentTable as AttachmentBi
 use crate::auxiliary_repository::repository::{TableBinding as _, TableError};
 use crate::policy_persistence::attachment_row::AttachmentRow;
 
+use super::clauses::{bind_params, filter_clause, insert_sql, order_clause, select_sql};
 use super::error::PostgresTableError;
-use super::sql::{
-    TableStore, UpdateScope, UpdateSpec, WriteMode, bind_params, decode_rows, filter_clause,
-    insert_sql, order_clause, select_sql,
-};
+use super::sql::{TableStore, UpdateScope, UpdateSpec, WriteMode, decode_rows};
 
 const PROJECTION: &str = r#"json_build_object(
         'attachment_id', t."attachment_id",

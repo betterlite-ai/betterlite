@@ -1,4 +1,5 @@
 mod attachment;
+mod clauses;
 mod error;
 mod policy;
 mod sql;

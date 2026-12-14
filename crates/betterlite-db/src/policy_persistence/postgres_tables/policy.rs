@@ -6,11 +6,9 @@ use uuid::Uuid;
 use crate::auxiliary_repository::bindings::PolicyTable as PolicyBinding;
 use crate::auxiliary_repository::repository::{TableBinding as _, TableError};
 
+use super::clauses::{bind_params, filter_clause, insert_sql, order_clause, select_sql};
 use super::error::PostgresTableError;
-use super::sql::{
-    TableStore, UpdateScope, UpdateSpec, WriteMode, bind_params, decode_rows, filter_clause,
-    insert_sql, order_clause, select_sql,
-};
+use super::sql::{TableStore, UpdateScope, UpdateSpec, WriteMode, decode_rows};
 
 const PROJECTION: &str = r#"json_build_object(
         'policy_id', t."policy_id",

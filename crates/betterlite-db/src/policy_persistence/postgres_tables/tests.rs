@@ -514,7 +514,7 @@ async fn postgres_tables_report_connection_clause_and_manifest_errors() {
         Err(PostgresTableError::NoColumns)
     ));
     assert!(matches!(
-        super::sql::insert_sql("T", &PolicyClause::new(), "x"),
+        super::clauses::insert_sql("T", &PolicyClause::new(), "x"),
         Err(PostgresTableError::NoColumns)
     ));
     assert!(matches!(
