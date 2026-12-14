@@ -9,7 +9,6 @@ use betterlite_db::postgres_store::errors::{DbError, backend, is_unique_violatio
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::router_predicates::lists::config_deployments;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::db_row_decrypt::deployments::decrypt_model_rows;
@@ -113,7 +112,11 @@ impl TuningBaseline {
 
     async fn configured_deployments(&self) -> Vec<Deployment> {
         let snapshot = self.parts.overlay.lock().await.config.snapshot();
-        deployments_from_config(&snapshot)
+        let Some(JsonValue::Array(entries)) = snapshot.get("model_list") else {
+            return Vec::new();
+        };
+        let model_list: Vec<Json> = entries.iter().map(config_json).collect();
+        deployments_from_config(&model_list)
     }
 
     async fn database_deployments(&self) -> Option<Vec<Deployment>> {
@@ -140,23 +143,20 @@ impl TuningBaseline {
                 return None;
             }
         };
-        Some(entries.into_iter().map(deployment_from_entry).collect())
+        Some(
+            entries
+                .into_iter()
+                .map(|entry| Deployment::from_entry(&Json::Object(entry)))
+                .collect(),
+        )
     }
 }
 
-fn deployments_from_config(snapshot: &BTreeMap<String, JsonValue>) -> Vec<Deployment> {
-    let Some(JsonValue::Array(entries)) = snapshot.get("model_list") else {
-        return Vec::new();
-    };
-    let model_list: Vec<Json> = entries.iter().map(config_json).collect();
-    config_deployments(&model_list)
+fn deployments_from_config(model_list: &[Json]) -> Vec<Deployment> {
+    config_deployments(model_list)
         .into_iter()
-        .map(|row| deployment_from_entry(row.clone()))
+        .map(|row| Deployment::from_entry(&Json::Object(row.clone())))
         .collect()
-}
-
-fn deployment_from_entry(entry: JsonObject) -> Deployment {
-    Deployment::from_entry(&Json::Object(entry))
 }
 
 #[async_trait]
