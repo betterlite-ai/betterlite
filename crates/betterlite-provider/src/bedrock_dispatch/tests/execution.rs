@@ -261,19 +261,14 @@ async fn successful_dispatch() {
     );
 }
 
-#[tokio::test]
-async fn buffered_mantle_reply() {
-    let body = r#"{"id":"chatcmpl-m","created":1,"model":"upstream","choices":[
-        {"index":0,"message":{"role":"assistant","content":"hello","refusal":null},"finish_reason":"stop","logprobs":null},
-        {"index":1,"message":{"role":"assistant","content":"no","refusal":"declined","reasoning_content":"why","tool_calls":[]},"finish_reason":"max_tokens","other":null,"provider_specific_fields":{"native":"value"}}
-    ],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
+async fn mantle_response(body: &str, params: &str) -> ParamMap {
     let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}/v1", serving.address);
     inputs.api_key = Some(SecretString::from("trusted"));
     inputs.model = "openai.gpt-oss-20b".to_owned();
     let adapter = BedrockChat::Mantle;
-    let prepared = with_params(&inputs, r#""temperature":0.5"#, adapter, false);
+    let prepared = with_params(&inputs, params, adapter, false);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let upstream = adapter
         .execute(&runtime.remote.client, &prepared, &inputs)
@@ -285,13 +280,52 @@ async fn buffered_mantle_reply() {
     else {
         panic!("missing Mantle response")
     };
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn buffered_mantle_reply() {
+    let body = r#"{"id":"chatcmpl-m","created":1,"model":"upstream","choices":[
+        {"index":0,"message":{"role":"assistant","content":"hello","refusal":null},"finish_reason":"stop","logprobs":null},
+        {"index":1,"message":{"role":"assistant","content":"no","refusal":"declined","reasoning_content":"why","tool_calls":[]},"finish_reason":"max_tokens","other":null,"provider_specific_fields":{"native":"value"}}
+    ],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
     let expected = r#"{"id":"chatcmpl-m","object":"chat.completion","created":1,"model":"client","choices":[
         {"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"},
         {"index":1,"message":{"role":"assistant","content":"no","refusal":"declined","reasoning_content":"why"},"finish_reason":"length","provider_specific_fields":{"native":"value","native_finish_reason":"max_tokens"}}
     ],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
     assert_eq!(
-        serde_json::from_slice::<ParamMap>(&bytes).unwrap(),
+        mantle_response(body, r#""temperature":0.5"#).await,
         serde_json::from_str::<ParamMap>(expected).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn mantle_json_mode_null_tool_id() {
+    let body = r#"{"model":"upstream","choices":[{"index":0,"finish_reason":"stop","message":{
+        "role":"assistant","content":null,"reasoning_content":"why",
+        "tool_calls":[{"id":null,"type":"function","function":{"name":"answer","arguments":"{\"city\":\"Paris\"}"}}]
+    }}]}"#;
+    let reply = mantle_response(body, r#""json_mode":true"#).await;
+    let expected = r#"[{"index":0,"finish_reason":"stop","message":{
+        "role":"assistant","content":"{\"city\":\"Paris\"}","reasoning_content":"why"
+    }}]"#;
+    assert_eq!(
+        reply.get("choices"),
+        Some(&serde_json::from_str::<ParamValue>(expected).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn mantle_keeps_tool_calls_without_json_mode() {
+    let choices = r#"[{"index":0,"finish_reason":"tool_calls","message":{
+        "role":"assistant","content":null,
+        "tool_calls":[{"id":"call-1","type":"function","function":{"name":"answer","arguments":"{}"}}]
+    }}]"#;
+    let body = format!(r#"{{"model":"upstream","choices":{choices}}}"#);
+    let reply = mantle_response(&body, r#""json_mode":false"#).await;
+    assert_eq!(
+        reply.get("choices"),
+        Some(&serde_json::from_str::<ParamValue>(choices).unwrap())
     );
 }
 

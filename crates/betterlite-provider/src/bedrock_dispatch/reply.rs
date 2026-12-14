@@ -4,7 +4,6 @@ use super::{
     transform::Inputs,
 };
 use crate::{
-    aiohttp_openai_dispatch::AiohttpChatResponse,
     anthropic_dispatch::gateway::{logging, reply::AnthropicReply, runtime::AnthropicRuntime},
     operation::OperationError,
     prepared::body::convert,
@@ -28,9 +27,7 @@ use betterlite_bedrock::{
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
-use betterlite_models::{
-    call_helpers::headers::AdditionalHeaders, controls::json_value::JsonValue, decisions::Json,
-};
+use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
 use betterlite_openai::{
     chat::{choice_finish_reason, response::ChatResponse},
     chat_choices::decode_chat_choices,
@@ -39,6 +36,7 @@ use betterlite_openai::{
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::str;
 use std::time::UNIX_EPOCH;
 
@@ -125,9 +123,34 @@ fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext
     Ok(fields)
 }
 
-// Mantle uses ModelResponse choices, so only provider-supplied metadata accompanies JSON-mode content.
+#[derive(Deserialize)]
+struct MantleMetadata {
+    choices: Vec<ChoiceMetadata>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ChoiceMetadata {
+    message: MessageMetadata,
+    finish_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_specific_fields: Option<Fields>,
+    #[serde(flatten)]
+    extra: Fields,
+}
+
+// The compatible decoder has already converted JSON-mode tool calls, including ones with null IDs.
+#[derive(Deserialize, Serialize)]
+struct MessageMetadata {
+    #[serde(rename = "tool_calls", skip_serializing)]
+    _calls: Option<IgnoredAny>,
+    #[serde(rename = "content", skip_serializing)]
+    _content: Option<IgnoredAny>,
+    #[serde(flatten)]
+    extra: Fields,
+}
+
 fn mantle_reply(body: &[u8], mut response: ChatResponse) -> Result<Fields, OperationError> {
-    let mut raw: AiohttpChatResponse = serde_json::from_slice(body).map_err(malformed)?;
+    let mut raw: MantleMetadata = serde_json::from_slice(body).map_err(malformed)?;
     for (choice, mapped) in raw.choices.iter_mut().zip(response.choices.drain(..)) {
         let (reason, native) = choice_finish_reason(choice.finish_reason.as_deref());
         if let Some(original) = choice
@@ -138,17 +161,15 @@ fn mantle_reply(body: &[u8], mut response: ChatResponse) -> Result<Fields, Opera
             choice
                 .provider_specific_fields
                 .get_or_insert_default()
-                .insert("native_finish_reason".to_owned(), JsonValue::Text(original));
+                .insert("native_finish_reason".to_owned(), Json::Text(original));
         }
-        choice
-            .extra
-            .retain(|_, value| !matches!(value, JsonValue::Null));
-        let message = &mut choice.message;
-        message.content = mapped.message.content;
-        message.tool_calls = mapped.message.tool_calls.filter(|calls| !calls.is_empty());
-        message
-            .extra
-            .retain(|_, value| !matches!(value, JsonValue::Null));
+        choice.extra.retain(|_, value| !matches!(value, Json::Null));
+        let message = &mut choice.message.extra;
+        message.retain(|_, value| !matches!(value, Json::Null));
+        message.insert("content".to_owned(), convert(mapped.message.content)?);
+        if let Some(calls) = mapped.message.tool_calls.filter(|calls| !calls.is_empty()) {
+            message.insert("tool_calls".to_owned(), convert(calls)?);
+        }
     }
     let mut fields: Fields = convert(response)?;
     fields.insert("choices".to_owned(), convert(raw.choices)?);
