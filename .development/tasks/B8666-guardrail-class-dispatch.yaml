@@ -20,9 +20,9 @@ description: >-
   ProxyLogging (B8613), before the server state exists. So nothing in this module reads `ServerState` or `Shared`.
 
 
-  live.rs. `LiveGuardrail` is an enum with one variant per class: the builtin kinds of B3682's `CallbackSpec` (Bedrock,
-  Lakera, LakeraV2, Presidio, ToolPermission, ToolPolicy and the Compression marker) and one variant per `HookSpec` variant
-  of B8521. B8210, B3792 and B3815 add the decision_model, prompt_security and two MCP HookSpec variants later, each with its
+  live.rs. `LiveGuardrail` is an enum with one variant per class this task builds: the builtin kinds of B3682's
+  `CallbackSpec` (Presidio, ToolPermission, ToolPolicy and the Compression marker) and the `HookSpec` variants of B8521
+  named under "Vendor variants" below; the kinds under "Kinds built later" answer NotBuilt. B8210, B3792 and B3815 add the decision_model, prompt_security and two MCP HookSpec variants later, each with its
   arm here, and until then B8521 answers NotBuilt for those names, so this match has no arm for them. Each variant holds the class value that class's task builds from the spec's arguments (read each class
   module in crates/betterlite-guardrails for its constructor). `LiveGuardrail::build(callback: &GuardrailCallback, ports:
   &ClassPorts) -> Result<LiveGuardrail, DispatchError>` matches on the spec. `ClassPorts` carries what class
@@ -34,15 +34,14 @@ description: >-
   default (not overridden, or the inputs unchanged for apply_guardrail) when it does not. `overrides(&self) ->
   HookOverrides` (B8390's struct) is true exactly for the hooks the class's LiteLLM file defines on its own class, so
   B8392's dispatcher picks the unified path or the class hook the way LiteLLM's class dictionary check does.
-  The Bedrock variant forwards `pre_call`, `moderation`, `post_call_success` and `streaming_iterator` to B3726's
-  async_pre_call_hook, async_moderation_hook, async_post_call_success_hook and async_post_call_streaming_iterator_hook
-  (crates/betterlite-bedrock, module `guardrail_hooks`), and `apply_guardrail` to B3727's `apply_guardrail` on
-  BedrockGuardrail (crates/betterlite-guardrails, module `bedrock_incremental_guardrail`).
 
 
   semantic.rs. B3808 declares `SemanticRouterBuilder` in betterlite-guardrails because that crate may not depend on
-  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router (crates/betterlite-router/src/semantic_router.rs
-  and crates/betterlite-server/src/routing/semantic_router.rs): it builds one route index from the routes and the
+  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router in
+  crates/betterlite-router/src/semantic_router (its index and service; betterlite-server's routing/semantic_router.rs is the
+  model auto-router's flow and stays out of reach, since betterlite-server depends on this crate). Add betterlite-router
+  and betterlite-bedrock to betterlite-server-guardrails' [dependencies] for this and the Bedrock variant; neither
+  depends back on it. It builds one route index from the routes and the
   threshold B3808 hands over, and embeds the utterances and later the request text with the guardrail's
   `embedding_model` through an `EmbedderSlot`. The router embedder (B8631's `RouterEmbedder`, from
   `app::inference::router_embedder(state)`) needs the server state, which does not exist when the lifespan builds this
@@ -72,10 +71,10 @@ description: >-
   utilities. B8990 owns the constructor, apply and config-model logic; this task only builds and dispatches it.
 
 
-  Model Armor. `LiveGuardrail::build` constructs each Model Armor guardrail with B9440's `VertexArmorTokens::new(credentials, project_id, ...)`, the production implementation of B3733's `ArmorTokens`. B3732 to B3734 put the Model Armor code in crates/betterlite-guardrails/src/model_armor and B3735 puts the stream code in crates/betterlite-core/src/guardrails/model_armor, so the variant reaches both.
+  Vendor variants. B9461 (TypeSafe), B9462 (XecGuard) and B9463 (Presidio) each own their runtime; this task builds their variants. Pillar's runtime is B9460, not built yet: its arm answers `DispatchError::NotBuilt { kind: "pillar" }`, and unlike other build failures that error is not skipped but stops startup with the guardrail name, as B8521's NotBuilt does. B9460 later puts its variant in place and depends on this task. Resolve the TYPESAFE_* and PRESIDIO_*_API_BASE settings through B8500's secret lookup, the way it does for Vigil. The Conduct variant is built through B9451's `conduct::build`.
 
 
-  Vendor variants. B9461 (TypeSafe), B9462 (XecGuard) and B9463 (Presidio) each own their runtime; this task builds their variants. Pillar's runtime is B9460, not built yet: its arm answers `DispatchError::NotBuilt { kind: "pillar" }`, and unlike other build failures that error is not skipped but stops startup with the guardrail name, as B8521's NotBuilt does. B9460 later puts its variant in place and depends on this task. Resolve the TYPESAFE_* and PRESIDIO_*_API_BASE settings through B8500's secret lookup, the way it does for Vigil. For the Cisco AI Defense variant, `streaming_iterator` forwards to B9450's `cisco_stream_scan::scan_stream`. For AIM, Akto, the legacy Lakera guardrail and Lasso, the hook methods forward to the functions of B9451's `third_party_hooks_a`. The Conduct variant is built through B9451's `conduct::build`. That build always fails with LiteLLM's MISSING_PACKAGE_MESSAGE, because LiteLLM does not ship conduct-litellm-guard, and LiteLLM stops startup on that ImportError. So a Conduct build failure is returned to the caller and stops startup, and is not skipped like the other build failures.
+  Kinds built later. The Bedrock, Lakera and LakeraV2 builtin kinds, Model Armor and every other vendor HookSpec variant (AIM, Akto, Aporia, Cisco AI Defense, Lasso, the Azure, IBM, Purview, OpenAI moderation and the rest that B8521 declares) answer `DispatchError::NotBuilt { kind }` the way Pillar does, so a config that names one stops startup with the guardrail name. B10300 adds a vendor hook seam beside live.rs and puts the Bedrock and Lakera variants in place; B10301 moves B9440's `VertexArmorTokens` below this crate and builds Model Armor; B10302 and B10303 build the remaining vendors over the seam. Each depends on this task. live.rs gets no variant or method arm for these kinds, so it stays under the file length limit. That build always fails with LiteLLM's MISSING_PACKAGE_MESSAGE, because LiteLLM does not ship conduct-litellm-guard, and LiteLLM stops startup on that ImportError. So a Conduct build failure is returned to the caller and stops startup, and is not skipped like the other build failures.
 
 
   callback.rs. `LiveCallback` pairs a `GuardrailCallback` with its `Arc<LiveGuardrail>` and implements B8390's
@@ -115,6 +114,7 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-guardrails/Cargo.toml
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/**
     - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
@@ -139,7 +139,7 @@ references:
 dod:
   - text: The pipeline hook port forwards to the held classes with the answers its trait defines.
     proof: [dispatch-tests]
-  - text: LiveGuardrail::build matches every builtin spec kind and every HookSpec variant to its class, and a build failure skips that guardrail with a log line that holds no parameter.
+  - text: LiveGuardrail::build matches every builtin spec kind and every HookSpec variant to its class or, for Pillar and the kinds built later, to NotBuilt, which stops startup with the guardrail name; any other build failure skips that guardrail with a log line that holds no parameter.
     proof: [dispatch-tests]
   - text: Each LiveGuardrail method forwards to the class hook when the class defines it, answers the CustomGuardrail default otherwise, and overrides reports exactly the hooks the class defines.
     proof: [dispatch-tests]
@@ -169,6 +169,7 @@ out_of_scope:
   - "Building the one GuardrailClasses and installing its callbacks: B8613. The rest of ProxyLogging: B8399. The unified hook path: B3680."
   - "Setting the embedder slot from the router embedder, and the routes that use ComplianceGuardrails, ContentFilterRunner and the pipeline hooks: B8790."
   - "The tool policy adapters: B8665. The read-through: B10285. The suggestion model: B3253."
+  - "The Bedrock, Lakera, LakeraV2 and Model Armor variants, the remaining vendor variants and the vendor hook seam they share: B10300 to B10303. Pillar: B9460."
 pitfalls:
   - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the cache holds one live value per callback, not per id, and keeps their order."
   - "A guardrail rebuilt after a parameter change must not keep serving the old class value from the cache."
@@ -176,5 +177,5 @@ pitfalls:
   - "This module must not name ServerState, Shared or anything under app::, since crates/betterlite builds it before the server state exists and app is private to the crate."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0
