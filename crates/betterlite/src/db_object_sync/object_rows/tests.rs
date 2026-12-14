@@ -139,7 +139,7 @@ fn handler() -> InMemoryGuardrailHandler {
 
 fn build_harness(store: Arc<PostgresStore>) -> Harness {
     let slot = Arc::new(OnceLock::new());
-    assert_eq!(slot.set(Arc::clone(&store)).map_err(|_| ()), Ok(()));
+    assert!(slot.set(Arc::clone(&store)).err().is_none());
     let availability = Arc::new(Availability::default());
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
     let adapter = DatabaseGuardrailRows::new(Arc::clone(&slot), Arc::clone(&availability), publish);
