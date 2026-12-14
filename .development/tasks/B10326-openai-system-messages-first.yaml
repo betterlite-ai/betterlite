@@ -18,8 +18,9 @@ description: >-
   in betterlite-provider's tests. Azure: azure_dispatch.rs `chat_call` copies it into ChatCall (call.rs L108),
   compose.rs passes `call.openai_system_messages_first` to wire::chat (L95-L100) instead of the Composition's, and the
   Composition field goes, since only from_environment writes it. OpenAI: both chat body builders reorder the messages
-  when the deployment's flag is true, through betterlite-openai chat_content's existing reorder (the one ChatContent
-  applies for its own openai_system_messages_first field), made reachable rather than copied.
+  when the deployment's flag is true, through betterlite-prompts' existing
+  `message_fields::system_runs::system_messages_first`, the reorder betterlite-openai chat_content already applies for
+  openai and azure (betterlite-provider depends on betterlite-prompts already).
 
 
   Server. The per-call Deployment is built at server/chat_setup/provider_call.rs (L98) and
@@ -50,11 +51,32 @@ scope:
     - crates/betterlite-provider/src/azure_dispatch/wire.rs
     - crates/betterlite-provider/src/openai_dispatch.rs
     - crates/betterlite-provider/src/openai_dispatch/**
-    - crates/betterlite-provider/src/**/tests.rs
-    - crates/betterlite-provider/src/**/tests/**
-    - crates/betterlite-openai/src/chat_content.rs
-    - crates/betterlite-openai/src/chat_content/messages.rs
-    - crates/betterlite-openai/src/chat_content/tests.rs
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests/http_dispatch.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-provider/src/compatible_providers/tests/bindings.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/foundry_dispatch/tests/support.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/drop_params.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/http_dispatch.rs
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-provider/src/provider/subscription/tests.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/regional_calls.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-provider/src/studio_dispatch/tests.rs
+    - crates/betterlite-provider/src/transform_retry/tests.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
     - crates/betterlite-server/src/server.rs
     - crates/betterlite-server/src/server/chat_setup/provider_call.rs
     - crates/betterlite-server/src/server/chat_setup/provider_call/**
@@ -99,7 +121,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_openai_system_messages_first/)'
     - id: system-first-regression
       why: the new Deployment field or the Runtimes and StreamRoute field changed an unrelated call
-      run: grep -q 'openai_system_messages_first' crates/betterlite-provider/src/prepared/deployment.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::/) | test(/^openai_dispatch::/) | test(/^prepared::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat_content::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+      run: grep -q 'openai_system_messages_first' crates/betterlite-provider/src/prepared/deployment.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::/) | test(/^openai_dispatch::/) | test(/^prepared::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

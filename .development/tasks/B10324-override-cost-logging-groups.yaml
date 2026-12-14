@@ -47,8 +47,8 @@ description: >-
   wires.
 
 
-  Tests, named `db_override_<key>` beside each reader's tests (a key with several readers gets one test per reader,
-  `db_override_<key>_<reader>`, which the key's filter runs together): a stored cost_discount_config and cost_margin_config
+  Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
+  `db_override_<key>_<mechanism>`, which the key's filter runs together; not one per route): a stored cost_discount_config and cost_margin_config
   change the next completion cost and the next pass-through media cost; a stored turn_off_message_logging redacts the
   next success payload, the next replayed callback and the next request intake metadata; a stored public_model_groups
   shows on the next /model_group/info, and `db_override_public_model_groups_make_public` shows a make_public call

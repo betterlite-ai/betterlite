@@ -155,6 +155,7 @@ out_of_scope:
   - "HTTP oracle cases: tools/oracle/src/gateway.rs always boots both proxies with --config, so a --model boot needs a harness change; the native tests above cover it."
   - "Router picks with a config file: B9946. The pre-call ports and settings: B8802. Chat on the pre-call step: B8803."
 pitfalls:
+  - "lifespan/tests.rs is at its 1000-line cap, so the changed initialize::run return goes into the fakes and the new initialize_cases.rs tests without growing it."
   - "LiteLLM applies temperature, request_timeout and api_base only when truthy; a CLI temperature of 0 sets nothing."
   - "WORKER_CONFIG carries request_timeout null for a plain --model run; defaulting that to 600 overrides every request's timeout."
   - "The user_model branch exists only without a router; with a config file and a CLI model, a model the router lacks is still ProxyModelNotFoundError."

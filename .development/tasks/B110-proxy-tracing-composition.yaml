@@ -38,11 +38,15 @@ description: >-
   carries, and runs B8911's `trace_lifecycle::start(true, &factory, &loggers, &mut registry)`. A missing native store
   is the warned unavailable receiver below, so the step answers None and the routes answer 501. The TracingSession impl
   holds B8911's TraceSession and the same callbacks Arc, and its close takes the write lock and calls
-  `TraceSession::close`, so the automatic spend logger leaves the registry once. The success handler reads the
-  CallbackRegistry that B8610's application() moves into LoggingWiring, not Started's. If application() still builds a
-  fresh `CallbackRegistry::new`, make it take the registry StartupOutputs.callbacks holds instead (a fresh one swapped
-  in under the write lock) before B8742 fills it, so the spend logger reaches success events; at stop the close still
-  flushes the spend batch, and its removal finding nothing is unseen, since it runs after the last request. Started (lifespan/started.rs) keeps the
+  `TraceSession::close`, so the automatic spend logger leaves the registry once. The success handler reads
+  the CallbackRegistry that B8610's application() (server.rs, async) builds with `CallbackRegistry::new` and moves into
+  LoggingWiring, not Started's, and StartupOutputs does not carry Started's. Add `callbacks:
+  Arc<tokio::sync::RwLock<CallbackRegistry>>` to StartupOutputs (run_proxy copies Started's Arc), and in application()
+  replace that `CallbackRegistry::new` with the registry taken out of it (a fresh one swapped in under the write
+  lock), before B8742 fills it; only this step writes Started.callbacks before application() runs. The spend logger
+  then reaches success events. At stop the close still flushes the spend batch, and its removal finds nothing, unseen
+  since it runs after the last request. server/tests.rs gets `startup_callbacks_reach_the_success_handler`: a logger
+  registered on StartupOutputs.callbacks before application() sees a success event sent through state.logging.success. Started (lifespan/started.rs) keeps the
   receiver as `trace_receiver: Option<Arc<dyn TraceRuntime>>`; B8610's StartupOutputs (betterlite-server
   server/inputs.rs) and Shared (state/shared.rs) gain the same field, run_proxy (crates/betterlite/src/lifespan.rs)
   copies it, every Shared and StartupOutputs literal in the files below gets it, and TelemetryInputs takes the
@@ -215,11 +219,16 @@ dod:
     proof: [receiver-boot-tests]
   - text: The lifespan step at LiteLLM's tracing position starts B8911's receiver and spend logger over the one CallbackRegistry, Started, StartupOutputs and Shared carry the receiver, and the session close removes the spend logger once.
     proof: [tracing-step-tests, trace-receiver-handoff]
+  - text: A logger the tracing step registers on Started.callbacks receives the success events of the handler application() builds.
+    proof: [trace-registry-handover]
   - text: The lifespan and proxy CLI tests still pass with the reshaped start_tracing.
     proof: [tracing-lifespan-regression]
 checks:
   optional: []
   commands:
+    - id: trace-registry-handover
+      why: the spend logger sits in a registry no success event reaches
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::startup_callbacks_reach_the_success_handler/)'
     - id: tracing-boot-tests
       why: HTTP requests never reach the real callback graph or export an orphaned, duplicated or incorrectly timed span.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::telemetry::tests::tracing::/)'
