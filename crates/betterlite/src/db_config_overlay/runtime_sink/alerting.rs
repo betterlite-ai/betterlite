@@ -40,6 +40,20 @@ pub(super) struct AlertingInput<'value> {
     pub(super) alert_type_config: Option<&'value JsonValue>,
 }
 
+impl<'value> AlertingInput<'value> {
+    #[must_use]
+    pub(super) const fn empty() -> Self {
+        Self {
+            alerting: None,
+            alerting_threshold: None,
+            alert_types: None,
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+        }
+    }
+}
+
 pub(super) struct Converted {
     pub(super) update: ProxyLoggingUpdate,
     pub(super) unsupported: Vec<UnsupportedDestinationError>,

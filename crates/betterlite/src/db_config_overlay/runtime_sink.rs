@@ -47,50 +47,31 @@ impl LiveRuntimeSink {
     }
 
     fn apply_alerting(&self, values: Vec<JsonValue>) {
-        let result = parse_names(values).and_then(|names| {
-            let input = AlertingInput {
-                alerting: Some(names.as_slice()),
-                alerting_threshold: None,
-                alert_types: None,
-                alerting_args: None,
-                alert_to_webhook_url: None,
-                alert_type_config: None,
-            };
-            convert(&input).and_then(|converted| apply_converted(&self.logging, converted))
-        });
-        log_error(result);
+        match parse_names(values) {
+            Ok(names) => {
+                let mut input = AlertingInput::empty();
+                input.alerting = Some(names.as_slice());
+                self.apply_alerting_input(&input);
+            }
+            Err(error) => tracing::error!("{error}"),
+        }
     }
 
     fn apply_alerting_field(&self, field: AlertingField, value: &JsonValue) {
-        let input = match field {
-            AlertingField::Args => AlertingInput {
-                alerting: None,
-                alerting_threshold: Some(self.alerting_threshold()),
-                alert_types: None,
-                alerting_args: Some(value),
-                alert_to_webhook_url: None,
-                alert_type_config: None,
-            },
-            AlertingField::Types => AlertingInput {
-                alerting: None,
-                alerting_threshold: None,
-                alert_types: Some(value),
-                alerting_args: None,
-                alert_to_webhook_url: None,
-                alert_type_config: None,
-            },
-            AlertingField::Webhook => AlertingInput {
-                alerting: None,
-                alerting_threshold: None,
-                alert_types: None,
-                alerting_args: None,
-                alert_to_webhook_url: Some(value),
-                alert_type_config: None,
-            },
-        };
-        let result =
-            convert(&input).and_then(|converted| apply_converted(&self.logging, converted));
-        log_error(result);
+        let mut input = AlertingInput::empty();
+        match field {
+            AlertingField::Args => {
+                input.alerting_threshold = Some(self.alerting_threshold());
+                input.alerting_args = Some(value);
+            }
+            AlertingField::Types => input.alert_types = Some(value),
+            AlertingField::Webhook => input.alert_to_webhook_url = Some(value),
+        }
+        self.apply_alerting_input(&input);
+    }
+
+    fn apply_alerting_input(&self, input: &AlertingInput<'_>) {
+        log_error(convert(input).and_then(|converted| apply_converted(&self.logging, converted)));
     }
 }
 

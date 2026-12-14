@@ -78,13 +78,11 @@ impl RuntimeOverrides {
     }
 
     pub fn set_user_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
-        let parsed = parse_host_list("user_url_allowed_hosts", hosts)?;
-        let mut slot = self
-            .user_url_allowed_hosts
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(parsed);
-        Ok(())
+        Self::set_host_list(
+            "user_url_allowed_hosts",
+            hosts,
+            &self.user_url_allowed_hosts,
+        )
     }
 
     #[must_use]
@@ -113,17 +111,11 @@ impl RuntimeOverrides {
     }
 
     pub fn set_provider_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
-        let listed = parse_host_list("provider_url_allowed_hosts", hosts)?;
-        let parsed = listed
-            .iter()
-            .filter_map(|entry| AllowedDestination::parse(entry))
-            .collect();
-        let mut slot = self
-            .provider_url_allowed_hosts
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(parsed);
-        Ok(())
+        Self::set_host_list(
+            "provider_url_allowed_hosts",
+            hosts,
+            &self.provider_url_allowed_hosts,
+        )
     }
 
     #[must_use]
@@ -151,6 +143,40 @@ fn parse_host_list(field: &'static str, hosts: JsonValue) -> Result<Vec<String>,
         return Ok(Vec::new());
     }
     serde_json::from_value(hosts).map_err(|source| UrlHostListError { field, source })
+}
+
+trait HostList: Sized {
+    #[must_use]
+    fn convert_hosts(hosts: Vec<String>) -> Vec<Self>;
+}
+
+impl HostList for String {
+    fn convert_hosts(hosts: Vec<String>) -> Vec<Self> {
+        hosts
+    }
+}
+
+impl HostList for AllowedDestination {
+    fn convert_hosts(hosts: Vec<String>) -> Vec<Self> {
+        hosts
+            .iter()
+            .filter_map(|entry| Self::parse(entry))
+            .collect()
+    }
+}
+
+impl RuntimeOverrides {
+    fn set_host_list<T: HostList>(
+        field: &'static str,
+        hosts: JsonValue,
+        slot: &RwLock<Option<Vec<T>>>,
+    ) -> Result<(), UrlHostListError> {
+        let parsed = parse_host_list(field, hosts)?;
+        let converted = T::convert_hosts(parsed);
+        let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(converted);
+        Ok(())
+    }
 }
 
 mod tests;

@@ -288,22 +288,13 @@ fn service_calls(service: &RecordingService) -> Vec<LoggedFailure> {
         .clone()
 }
 
-fn row_reader(store: Arc<PostgresStore>) -> DatabaseConfigRows {
-    let clock: Arc<dyn WriteClock> = Arc::new(StepClock::new(Duration::from_millis(10)));
+fn row_reader(
+    store: Arc<PostgresStore>,
+    step: Duration,
+    failures: Arc<dyn FailureSink<Infallible>>,
+) -> DatabaseConfigRows {
+    let clock: Arc<dyn WriteClock> = Arc::new(StepClock::new(step));
     let pause: Arc<dyn RetryPause> = Arc::new(RecordingPause::default());
-    let failures: Arc<dyn FailureSink<Infallible>> = Arc::new(NoFailures);
-    DatabaseConfigRows {
-        store,
-        clock,
-        pause,
-        failures,
-    }
-}
-
-fn alert_reader(store: Arc<PostgresStore>, alerts: Arc<ProxyAlerts>) -> DatabaseConfigRows {
-    let clock: Arc<dyn WriteClock> = Arc::new(StepClock::new(Duration::from_millis(250)));
-    let pause: Arc<dyn RetryPause> = Arc::new(RecordingPause::default());
-    let failures: Arc<dyn FailureSink<Infallible>> = Arc::new(ProxyAlertsFailureSink { alerts });
     DatabaseConfigRows {
         store,
         clock,
@@ -672,7 +663,11 @@ async fn the_row_reader_answers_a_seeded_row_and_none_for_a_missing_one() {
         .await
         .unwrap();
     drop(session);
-    let reader = row_reader(Arc::clone(&case.store));
+    let reader = row_reader(
+        Arc::clone(&case.store),
+        Duration::from_millis(10),
+        Arc::new(NoFailures),
+    );
     assert_eq!(
         reader.config_param(SEEDED_NAME).await.unwrap(),
         Some(parse(SEEDED_VALUE))
@@ -688,7 +683,11 @@ async fn the_row_reader_answers_a_seeded_row_and_none_for_a_missing_one() {
 
 #[tokio::test]
 async fn the_row_reader_reports_no_database_connection() {
-    let reader = row_reader(Arc::new(PostgresStore { pool: None }));
+    let reader = row_reader(
+        Arc::new(PostgresStore { pool: None }),
+        Duration::from_millis(10),
+        Arc::new(NoFailures),
+    );
     let error = reader.config_param("general_settings").await.unwrap_err();
     assert!(matches!(error, DbError::NoDbConnected));
 }
@@ -702,7 +701,11 @@ async fn a_stored_decimal_alerting_threshold_is_applied_exactly() {
     let values: &[&(dyn ToSql + Sync)] = &[&name, &stored];
     session.execute(INSERT_CONFIG_SQL, values).await.unwrap();
     drop(session);
-    let reader = row_reader(Arc::clone(&case.store));
+    let reader = row_reader(
+        Arc::clone(&case.store),
+        Duration::from_millis(10),
+        Arc::new(NoFailures),
+    );
     let row = reader.config_param(name).await.unwrap().unwrap();
     let Some(args) = row.get("alerting_args") else {
         panic!("the stored alerting_args field is present");
@@ -729,7 +732,11 @@ async fn a_stored_decimal_alerting_threshold_is_applied_exactly() {
 async fn an_exhausted_pool_timeout_is_a_database_transport_failure() {
     let case = Case::with_pool(1, Some(Duration::from_millis(20))).await;
     let held = case.store.session().await.unwrap();
-    let reader = row_reader(Arc::clone(&case.store));
+    let reader = row_reader(
+        Arc::clone(&case.store),
+        Duration::from_millis(10),
+        Arc::new(NoFailures),
+    );
     let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
     assert!(is_native_transport_error(&error));
     assert!(matches!(
@@ -817,7 +824,13 @@ async fn a_failed_row_read_raises_the_configured_database_alert() {
     let slack = Arc::new(RecordingSlack::default());
     let service = Arc::new(RecordingService::default());
     let alerts = proxy_alerts(Arc::clone(&slack), Arc::clone(&service));
-    let reader = alert_reader(Arc::clone(&case.store), Arc::clone(&alerts));
+    let reader = row_reader(
+        Arc::clone(&case.store),
+        Duration::from_millis(250),
+        Arc::new(ProxyAlertsFailureSink {
+            alerts: Arc::clone(&alerts),
+        }),
+    );
     let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
     assert!(is_native_transport_error(&error));
     assert!(matches!(
