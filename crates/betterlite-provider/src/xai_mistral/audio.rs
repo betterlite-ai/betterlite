@@ -35,6 +35,7 @@ use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::iter;
 use url::Url;
 
 pub struct Audio<'call> {
@@ -221,7 +222,14 @@ impl<'call> Audio<'call> {
         );
         let url = transcription::complete_url(self.base);
         let mapped = transcription::transcription_request(model, file, options)?;
-        let fields: IndexMap<String, FormValue> = convert(mapped.form)?;
+        let mut fields: IndexMap<String, FormValue> = convert(mapped.form)?;
+        // The JSON map sorts by name, but Voxtral puts the model first and the provider extras last.
+        fields.sort_by_key(|name, _| {
+            iter::once("model")
+                .chain(transcription::OPENAI_PARAMS)
+                .position(|field| field == name.as_str())
+                .unwrap_or(usize::MAX)
+        });
         let body = form::multipart(
             fields,
             MultipartPart {
@@ -238,33 +246,6 @@ impl<'call> Audio<'call> {
         Ok((answer, reply.response))
     }
 
-    async fn transcribe_once(
-        &self,
-        mut options: Object,
-        file: &ProcessedAudioFile,
-        call_drop: Option<bool>,
-    ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
-        if let Some(model) = self.deployment.litellm_model.strip_prefix("xai/") {
-            policy::apply_transcription_policy(
-                &mut options,
-                model,
-                xai_stt::SUPPORTED_OPENAI_PARAMS,
-                self.deployment,
-                call_drop,
-            )?;
-            return self.grok(model, options, file).await;
-        }
-        let model = self.deployment.litellm_model.trim_start_matches("mistral/");
-        policy::apply_transcription_policy(
-            &mut options,
-            model,
-            &transcription::OPENAI_PARAMS,
-            self.deployment,
-            call_drop,
-        )?;
-        self.voxtral(model, &options, file).await
-    }
-
     pub async fn transcribe(
         &self,
         data: &JsonObject,
@@ -277,7 +258,22 @@ impl<'call> Audio<'call> {
         options.retain(|name, _| {
             policy::TRANSCRIPTION_PARAMS.contains(&name.as_str()) || !is_litellm_owned_kwarg(name)
         });
-        let (answer, response) = self.transcribe_once(options, file, call_drop).await?;
+        let deployment = self.deployment;
+        let mut validate =
+            |model, supported| policy::apply(&mut options, model, supported, deployment, call_drop);
+        let (answer, mut response) =
+            if let Some(model) = deployment.litellm_model.strip_prefix("xai/") {
+                validate(model, xai_stt::SUPPORTED_OPENAI_PARAMS)?;
+                self.grok(model, options, file).await?
+            } else {
+                let model = deployment.litellm_model.trim_start_matches("mistral/");
+                validate(model, &transcription::OPENAI_PARAMS)?;
+                self.voxtral(model, &options, file).await?
+            };
+        response
+            .extra
+            .entry("usage")
+            .or_insert_with(Default::default);
         let provider_headers = set_provider_response_headers(
             &AdditionalHeaders::new(),
             &flatten_headers(&answer.headers),

@@ -29,7 +29,7 @@ pub(super) fn strip_call_fields(options: &mut Object) {
 }
 
 // an unsupported non-default name is dropped under drop_params or refused the way UnsupportedParamsError is
-pub(super) fn apply_transcription_policy(
+pub(super) fn apply(
     options: &mut Object,
     model: &str,
     supported: &[&str],

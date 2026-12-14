@@ -80,8 +80,8 @@ fn payload(
         return Ok((deployment.endpoint_for("responses"), body));
     }
     let mut data = body::chat_body(chat, deployment, model)?;
-    if stream {
-        data.insert("stream".to_owned(), Json::Bool(true));
+    if stream || deployment.model.starts_with("xai/") {
+        data.insert("stream".to_owned(), Json::Bool(stream));
     }
     let body = serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?;
     let url = Url::parse(&complete_url(Some(&deployment.api_base)))

@@ -40,7 +40,7 @@ steps:
           - {name: language, text: en}
           - &file {name: file, filename: clip.mp3, content_type: audio/mpeg, text: audio-bytes}
     upstream: &words [{status: 200, headers: {content-type: application/json}, body: {text: hello, language: en}}]
-    compare: &form {headers: [content-type], upstream_headers: [authorization, content-type], ignore: []}
+    compare: &form {body: whole, headers: [content-type], upstream_headers: [authorization, content-type], ignore: []}
   - name: grok-transcription
     request:
       method: POST

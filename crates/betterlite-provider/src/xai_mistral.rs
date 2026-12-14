@@ -6,6 +6,7 @@ mod search;
 mod target;
 mod tests;
 
+use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -23,7 +24,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
@@ -38,7 +39,6 @@ use betterlite_openai::xai_tokens::XaiOauth;
 use betterlite_openai::xai_usage::XaiUsage;
 use betterlite_prompts::arguments::json::Object as Body;
 use http::Method;
-use serde::Serialize;
 use serde_json::Number;
 use std::str::FromStr as _;
 
@@ -72,69 +72,41 @@ fn unavailable() -> OperationError {
     }
 }
 
-// LiteLLM checks every embedding name against Mistral's encoding_format-only list before mapping
-fn validate_embedding_fields<T>(
-    request: &T,
-    model: &str,
-    deployment: &Deployment,
-) -> Result<(), OperationError>
-where
-    T: Serialize,
-{
-    let fields = request_fields(request, "embeddings")?;
-    let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
-    let mut unsupported = Vec::new();
-    for name in EMBEDDING_STANDARD_NAMES {
-        if policy
-            .additional_drop_params
-            .iter()
-            .any(|dropped| dropped.as_str() == *name)
-        {
-            continue;
-        }
-        if MistralEmbeddingConfig::SUPPORTED_PARAMS.contains(name) {
-            continue;
-        }
-        if fields
-            .get(*name)
-            .is_none_or(|value| matches!(value, JsonValue::Null))
-        {
-            continue;
-        }
-        unsupported.push((*name).to_owned());
-    }
-    if unsupported.is_empty() || policy.drop_params {
-        return Ok(());
-    }
-    Err(OperationError::Parameters {
-        source: ParameterError::Unsupported {
-            model: model.to_owned(),
-            names: unsupported,
-        },
-    })
-}
-
-// LiteLLM maps the embedding names, then the OpenAI transport builds the request the deployment sends
+// Mistral accepts only encoding_format, then uses OpenAI's embedding transport.
 fn prepare_embedding(
     input: &EmbeddingOperation,
     deployment: &Deployment,
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
+    let fields = request_fields(&input.request, "embeddings")?;
+    let (policy, _) = parameter_policy(&fields, deployment)?;
+    let dropped = |name: &str| policy.additional_drop_params.iter().any(|key| key == name);
+    let mut unsupported = Vec::new();
+    for &name in EMBEDDING_STANDARD_NAMES {
+        if !dropped(name)
+            && !MistralEmbeddingConfig::SUPPORTED_PARAMS.contains(&name)
+            && fields.contains_key(name)
+        {
+            unsupported.push(name.to_owned());
+        }
+    }
+    if !unsupported.is_empty() && !policy.drop_params {
+        return Err(OperationError::Parameters {
+            source: ParameterError::Unsupported {
+                model: model.to_owned(),
+                names: unsupported,
+            },
+        });
+    }
     let mut embedding = input.clone();
     model.clone_into(&mut embedding.model);
-    validate_embedding_fields(&input.request, model, deployment)?;
-    let mut fields = Object::new();
-    MistralEmbeddingConfig::map_openai_params(&convert(&input.request)?, &mut fields);
-    let (policy, _) = parameter_policy(&request_fields(&input.request, "embeddings")?, deployment)?;
-    embedding.request.encoding_format = if policy
-        .additional_drop_params
-        .iter()
-        .any(|name| name == "encoding_format")
-    {
+    let mut mapped = Object::new();
+    MistralEmbeddingConfig::map_openai_params(&convert(fields)?, &mut mapped);
+    embedding.request.encoding_format = if dropped("encoding_format") {
         None
     } else {
-        fields.remove("encoding_format").map(convert).transpose()?
+        mapped.remove("encoding_format").map(convert).transpose()?
     };
     embedding.request.user = None;
     embedding.request.dimensions = None;
@@ -232,26 +204,43 @@ impl Adapter for XaiMistral {
                 .map_err(|error| failed(error.to_string()))?;
             return Ok(OperationResult::XaiMistral(XaiMistralResult::Models(names)));
         }
+        let model = plan.chat.client_model.as_deref();
         let reply = if plan.xai {
             let answered =
                 response::transform_response(&response::ReplyInput { body: &answer.body })
                     .map_err(|error| failed(error.to_string()))
                     .inspect_err(|error| prepared_plan.post_failure(error))?;
-            let mut response = answered.response;
-            carry_xai_usage(&mut response.usage, &answered.usage)?;
-            response
+            let mut result = answered.response.for_client(model);
+            carry_xai_usage(&mut result.usage, &answered.usage)?;
+            result
         } else {
-            convert(
-                reply::decode_mistral_chat(&answer.body)
-                    .map_err(|error| failed(error.to_string()))?
-                    .value,
-            )?
+            let decoded = reply::decode_mistral_chat(&answer.body)
+                .map_err(|error| failed(error.to_string()))?;
+            convert::<_, ChatResponse>(decoded.value)?.for_client(model)
         };
-        let result = reply.for_client(plan.chat.client_model.as_deref());
-        Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-            result,
-        ))))
+        client_completion(reply, plan.search.is_some()).map(OperationResult::Chat)
     }
+}
+
+// Only the flexible chat projection can omit empty message metadata. The OpenAI projection owns service_tier.
+fn client_completion(reply: ChatResponse, search: bool) -> Result<ChatCompletion, OperationError> {
+    if reply.service_tier.is_some() {
+        return Ok(ChatCompletion::OpenAi(Box::new(reply)));
+    }
+    let mut client: AiohttpChatResponse = convert(&reply)?;
+    client.usage = reply.usage;
+    for (choice, original) in client.choices.iter_mut().zip(reply.choices) {
+        if original.message.provider_specific_fields.refusal.is_none() {
+            choice
+                .message
+                .extra
+                .shift_remove("provider_specific_fields");
+        }
+        if search && original.provider_specific_fields.is_empty() {
+            choice.provider_specific_fields = None;
+        }
+    }
+    Ok(ChatCompletion::AiohttpOpenAi(Box::new(client)))
 }
 
 // LiteLLM's Usage keeps the xAI cost fields and the tool details as extra keys on the client usage block

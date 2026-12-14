@@ -32,7 +32,8 @@ pub(super) fn kwargs(
     stream: bool,
     optional: &Body,
 ) -> Result<Vec<u8>, OperationError> {
-    let bridged = with_reasoning_summary(optional, chat.request.reasoning_effort.as_deref())?;
+    let mut bridged = with_reasoning_summary(optional, chat.request.reasoning_effort.as_deref())?;
+    bridged.insert("stream".to_owned(), convert(stream)?);
     let mut args = IndexMap::from([
         ("model", Json::Text(model.to_owned())),
         ("custom_llm_provider", Json::Text("xai".to_owned())),

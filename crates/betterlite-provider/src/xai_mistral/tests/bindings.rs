@@ -904,3 +904,62 @@ async fn search_summary_recovers_the_original_effort(#[case] wire: &[u8]) {
     assert_eq!(reasoning.get("effort").unwrap(), "high");
     assert_eq!(reasoning.get("summary").unwrap(), "auto");
 }
+
+fn xai_usage_reply(prepared: &PreparedRequest, usage: &str) -> AiohttpChatResponse {
+    let raw = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: format!(
+            r#"{{"id":"id","model":"grok","object":"chat.completion","created":42,"choices":[{{"index":0,"message":{{"role":"assistant","content":"hello"}},"finish_reason":"stop"}}],"usage":{usage}}}"#
+        )
+        .into_bytes(),
+    };
+    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(reply)) = XaiMistral
+        .decode(prepared, Upstream::Buffered(raw))
+        .unwrap()
+    else {
+        panic!("not a chat completion")
+    };
+    *reply
+}
+
+#[test]
+fn xai_usage_keeps_the_reported_cost_fields() {
+    let deployment = listed("xai/grok");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#,
+        )
+        .unwrap(),
+    }));
+    let prepared = XaiMistral
+        .prepare(&operation, &deployment, &catalog())
+        .unwrap();
+    let restated = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5,"cost_in_usd_ticks":100000,"server_side_tool_usage_details":{"web_search_calls":2}}"#,
+    );
+    // the ticks restate cost, so the provider's own cost number never reaches the client
+    assert_eq!(restated.usage.passthrough["cost"].to_string(), "0.00001");
+    assert_eq!(
+        restated.usage.passthrough["cost_in_usd_ticks"].to_string(),
+        "100000"
+    );
+    assert_eq!(
+        restated.usage.passthrough["server_side_tool_usage_details"].to_string(),
+        r#"{"web_search_calls":2}"#
+    );
+    let reported = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5}"#,
+    );
+    assert_eq!(reported.usage.passthrough["cost"].to_string(), "0.5");
+    assert!(!reported.usage.passthrough.contains_key("cost_in_usd_ticks"));
+    let bare = xai_usage_reply(
+        &prepared,
+        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}"#,
+    );
+    assert!(!bare.usage.passthrough.contains_key("cost"));
+}

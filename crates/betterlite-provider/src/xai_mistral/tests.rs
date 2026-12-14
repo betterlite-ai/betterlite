@@ -8,7 +8,6 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
 use bindings::finish_server;
 use http::HeaderMap;
@@ -71,13 +70,7 @@ fn prepares_all_chat_families(#[case] slug: &str) {
     assert_eq!(plan.chat.http.url.path(), "/v1/chat/completions");
     assert_eq!(plan.xai, slug == "xai");
     assert!(!plan.stream);
-    let upstream=Upstream::Buffered(UpstreamResponse{status:200,headers:HeaderMap::new(),body:br#"{"id":"id","model":"up","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#.to_vec()});
-    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) =
-        XaiMistral.decode(&prepared, upstream).unwrap()
-    else {
-        panic!("not a chat completion")
-    };
-    assert_eq!(reply.model, "alias");
+    assert_buffered_chat(&prepared, &body, slug);
     let streaming = OperationRequest::Stream(Box::new(chat));
     let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(stream)) = XaiMistral
         .prepare(&streaming, &deployment, &catalog())
@@ -88,6 +81,32 @@ fn prepares_all_chat_families(#[case] slug: &str) {
     assert!(stream.stream);
     let streamed: Object = serde_json::from_slice(&stream.chat.http.body).unwrap();
     assert_eq!(streamed.get("stream").unwrap(), true);
+}
+
+fn assert_buffered_chat(prepared: &PreparedRequest, body: &Object, slug: &str) {
+    let upstream = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"id","model":"up","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#.to_vec(),
+    });
+    let OperationResult::Chat(reply) = XaiMistral.decode(prepared, upstream).unwrap() else {
+        panic!("not a chat completion")
+    };
+    let wire: Object = convert(reply).unwrap();
+    assert_eq!(wire["model"], "alias");
+    let choice = wire["choices"].as_array().unwrap().first().unwrap();
+    assert!(
+        choice["provider_specific_fields"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(choice["message"].get("provider_specific_fields").is_none());
+    if slug == "xai" {
+        assert_eq!(body["stream"], false);
+    } else {
+        assert!(!body.contains_key("stream"));
+    }
 }
 
 fn embedding(model: &str, body: &'static [u8]) -> OperationRequest {
@@ -333,7 +352,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         let upload = audio_clip();
         let data = if model == "mistral/voxtral" {
             serde_json::from_str(
-                r#"{"model":"up","language":"en","temperature":0.4,"user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
+                r#"{"model":"up","language":"en","temperature":0.4,"diarize":true,"user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
             )
             .unwrap()
         } else {
@@ -347,6 +366,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             panic!("expected a transcription")
         };
         assert_eq!(answer.response.text.as_deref(), Some("hello"));
+        assert!(answer.response.extra.get("usage").unwrap().is_null());
     }
     let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer audio-key"));
@@ -358,17 +378,16 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     } else {
         assert!(sent.body.contains("clip bytes"));
         // exactly the mapped options, the deployment model and the upload; no proxy call field reaches a part
-        let mut names: Vec<&str> = sent
+        let names: Vec<&str> = sent
             .body
             .split("Content-Disposition: form-data; name=\"")
             .skip(1)
             .filter_map(|part| part.split('"').next())
             .collect();
-        names.sort_unstable();
         let expected: &[&str] = if model == "mistral/voxtral" {
-            &["file", "language", "model", "temperature"]
+            &["model", "language", "temperature", "diarize", "file"]
         } else {
-            &["file", "language", "model"]
+            &["model", "language", "file"]
         };
         assert_eq!(names.as_slice(), expected);
         if model == "mistral/voxtral" {
@@ -639,22 +658,31 @@ async fn executes_the_search_bridge() {
         .execute(&client, &prepared, &deployment)
         .await
         .unwrap();
-    let OperationResult::Chat(ChatCompletion::OpenAi(chat)) =
-        XaiMistral.decode(&prepared, answer).unwrap()
-    else {
-        panic!("expected a chat reply")
-    };
-    assert_eq!(chat.model, "alias");
-    assert_eq!(
-        chat.choices.first().unwrap().message.content.as_deref(),
-        Some("hello")
-    );
+    assert_search_response(XaiMistral.decode(&prepared, answer).unwrap());
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/responses "));
     assert!(sent.head.contains("Bearer secret"));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(fields.get("model").unwrap(), "grok");
     assert!(fields.contains_key("input"));
+    assert_eq!(fields["stream"], false);
+}
+
+fn assert_search_response(result: OperationResult) {
+    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(chat)) = result else {
+        panic!("expected a chat reply")
+    };
+    assert_eq!(chat.model.as_deref(), Some("alias"));
+    let choice = chat.choices.first().unwrap();
+    assert!(choice.provider_specific_fields.is_none());
+    assert!(
+        !choice
+            .message
+            .extra
+            .contains_key("provider_specific_fields")
+    );
+    assert_eq!(chat.usage.total_tokens, 3);
+    assert_eq!(choice.message.content.as_deref(), Some("hello"));
 }
 
 #[test]
@@ -940,61 +968,19 @@ fn invalid_response_records_original_exception() {
     );
 }
 
-fn xai_usage_reply(prepared: &PreparedRequest, usage: &str) -> ChatResponse {
-    let raw = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: format!(
-            r#"{{"id":"id","model":"grok","object":"chat.completion","created":42,"choices":[{{"index":0,"message":{{"role":"assistant","content":"hello"}},"finish_reason":"stop"}}],"usage":{usage}}}"#
-        )
-        .into_bytes(),
-    };
-    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = XaiMistral
-        .decode(prepared, Upstream::Buffered(raw))
-        .unwrap()
-    else {
-        panic!("not a chat completion")
-    };
-    *reply
-}
-
 #[test]
-fn xai_usage_keeps_the_reported_cost_fields() {
-    let deployment = listed("xai/grok");
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#,
-        )
-        .unwrap(),
-    }));
-    let prepared = XaiMistral
-        .prepare(&operation, &deployment, &catalog())
-        .unwrap();
-    let restated = xai_usage_reply(
-        &prepared,
-        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5,"cost_in_usd_ticks":100000,"server_side_tool_usage_details":{"web_search_calls":2}}"#,
-    );
-    // the ticks restate cost, so the provider's own cost number never reaches the client
-    assert_eq!(restated.usage.passthrough["cost"].to_string(), "0.00001");
+fn xai_preserves_refusals_and_service_tiers() {
+    let reply: ChatResponse = serde_json::from_str(
+        r#"{"id":"id","model":"up","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"declined"},"finish_reason":"stop"}]}"#,
+    ).unwrap();
+    let mut result = reply.for_client(None);
+    let response: Object = convert(client_completion(result.clone(), false).unwrap()).unwrap();
+    let choice = response["choices"].as_array().unwrap().first().unwrap();
     assert_eq!(
-        restated.usage.passthrough["cost_in_usd_ticks"].to_string(),
-        "100000"
+        choice["message"]["provider_specific_fields"]["refusal"],
+        "declined"
     );
-    assert_eq!(
-        restated.usage.passthrough["server_side_tool_usage_details"].to_string(),
-        r#"{"web_search_calls":2}"#
-    );
-    let reported = xai_usage_reply(
-        &prepared,
-        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":0.5}"#,
-    );
-    assert_eq!(reported.usage.passthrough["cost"].to_string(), "0.5");
-    assert!(!reported.usage.passthrough.contains_key("cost_in_usd_ticks"));
-    let bare = xai_usage_reply(
-        &prepared,
-        r#"{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}"#,
-    );
-    assert!(!bare.usage.passthrough.contains_key("cost"));
+    result.service_tier = Some("priority".to_owned());
+    let tiered: Object = convert(client_completion(result, false).unwrap()).unwrap();
+    assert_eq!(tiered["service_tier"], "priority");
 }
