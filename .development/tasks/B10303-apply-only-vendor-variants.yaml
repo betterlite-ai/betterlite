@@ -122,7 +122,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::apply_vendors::/)'
     - id: section-tests
       why: making the resolvers public changed how the config sections load
-      run: grep -q 'pub fn resolve_connection' crates/betterlite-config/src/sections/akto_mirroring.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::(akto_mirroring|deepkeep_firewall)::/)'
+      run: grep -q "pub fn resolve_connection" crates/betterlite-config/src/sections/akto_mirroring.rs && cargo nextest run --locked -p betterlite-config -p betterlite-guardrails --no-tests=fail -E 'test(/^sections::deepkeep_firewall::/) | test(/^akto::tests::config::/)'
     - id: qohash-tests
       why: moving the generic apply path changed QostodianNexus
       run: test -f crates/betterlite-guardrails/src/generic_guardrail_api/contract.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^qohash::/) | test(/^generic_guardrail_api::/)'

@@ -9,7 +9,8 @@ description: >-
   initializer arguments (`PillarArgs` in third_party_init_b), B8521 holds the spec variant, and B8666 dispatches the hooks
   over B10300's vendor hook seam. B10300 routes HookKind::Pillar to a NotBuilt stub `pillar::build(ports, args, base)` in
   crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar.rs; this task replaces that body, building this
-  value with the pooled client and `ports.environment`, and wraps it in a `VendorHook` in pillar/hook.rs (class_name
+  value with the pooled client and the section's Settings from `Raw::default().convert(&SharedEnvironment(...))` over
+  `ports.environment` (LiteLLM reads the PILLAR_* variables when the guardrail is built), and wraps it in a `VendorHook` in pillar/hook.rs (class_name
   "PillarGuardrail", pre_call, moderation and post_call_success forwarding to the three hooks), with build failures in
   B10300's empty `PillarBuildError` (pillar/error.rs). It registers nothing else and reads no process globals.
 

@@ -51,9 +51,8 @@ description: >-
   live.rs. Add `Vendor(Box<dyn VendorHook>)` to `LiveGuardrail` and one arm per method: overrides, pre_call,
   streaming_iterator (`(Self::Vendor(hook), StreamCall::Vendor(stream))`, with the mismatched pairs answering the
   existing "incompatible guardrail stream" failure), post_call_success (no response stays `Ok(None)` before the match,
-  as now) and the GuardrailContract apply_guardrail. To stay under 300 lines, move `ClassPorts` and its
-  construction-related imports out to a new ports.rs, and move `LiveGuardrail::semantic` into semantic.rs as an
-  `impl LiveGuardrail` block there. A second inherent `impl LiveGuardrail` in vendor_hook.rs adds the methods live.rs
+  as now) and the GuardrailContract apply_guardrail. To stay under 300 lines with those arms and the new fields, move
+  `ClassPorts` and its imports out to a new ports.rs. A second inherent `impl LiveGuardrail` in vendor_hook.rs adds the methods live.rs
   lacks: `moderation(&self, data, call_type)` (Vendor forwards, every other variant answers `Ok(())`, since none of
   B8666's classes overrides async_moderation_hook), `streaming_chunk(&self, response)` (Vendor forwards, others None)
   and `should_run_guardrail(&self, base, data, event)` (Vendor forwards, others call the base gate).
@@ -71,9 +70,9 @@ description: >-
 
   Routing. The gate will not run two tasks at once whose scopes share a file (gate/src/dispatch/overlap.rs), so
   B10301, B10302, B10303 and B9460 must each fill only files of their own. This task therefore routes every kind they
-  build to a stub in that task's home module, and the owning task replaces only the stub's body. vendors.rs drops the
-  `vendor_dispatch!` macro and matches HookKind directly: `HookKind::ModelArmor(args) => model_armor::build(self,
-  args, base)`; one arm per apply-only kind calling the same-named function in apply_vendors.rs (`akto`,
+  build to a stub in that task's home module, and the owning task replaces only the stub's body. vendors.rs keeps its
+  `vendor_dispatch!` macro: take the sixteen routed kinds out of its NotBuilt list and give each an arm in the macro's
+  match, `HookKind::ModelArmor(args) => model_armor::build(self, args, base)`; one arm per apply-only kind calling the same-named function in apply_vendors.rs (`akto`,
   `block_code_execution`, `crowdstrike_aidr`, `deepkeep`, `generic_guardrail_api`, `grayswan`, `hiddenlayer`,
   `promptguard`, `qostodian_nexus`, `qualifire`, `singulr`, `zscaler_ai_guard`, each taking its HookKind payload);
   `HookKind::Pillar(args) => pillar::build(self, args, base)`. In live.rs, `LiveGuardrail::plan`'s Bedrock, Lakera and
@@ -81,7 +80,7 @@ description: >-
   the args and `&callback.base`. Every stub has the signature `pub(super) fn <name><'ports>(_ports: &'ports ClassPorts,
   _args: &<Args>, _base: &GuardrailBase) -> Result<Build<'ports>, DispatchError>` and answers `Err(DispatchError::NotBuilt
   { kind: wire::X })` with the wire name vendors.rs or live.rs answers today, so startup stops with the same "guardrail
-  <wire name> has no runtime" text. The kinds no task holds yet keep a NotBuilt arm in vendors.rs, in groups with one blank line between them: Aim, Aporia, CatoNetworks,
+  <wire name> has no runtime" text. The kinds no task holds yet stay in the macro's NotBuilt list, in groups with one blank line between them: Aim, Aporia, CatoNetworks,
   Dynamoai, Enkryptai, Javelin; IbmGuardrails, Lasso, Noma, Pangea, GuardrailsAi, Repelloai; CiscoAiDefense,
   PanwPrismaAirs, MicrosoftPurview, AzurePromptShield, AzureTextModerations, Agent365, Straiker; Alice, Onyx,
   OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik; LitellmContentFilter, LlmAsAJudge, CustomCode. The tasks
@@ -115,20 +114,25 @@ description: >-
   AIDR's Dependencies takes a `Box<dyn GuardrailSpanSink + Send + Sync>`, so also add `impl<S: GuardrailSpanSink +
   ?Sized> GuardrailSpanSink for Arc<S>` beside the trait in betterlite-guardrails guardrail_records/record.rs, forwarding
   emit, and a vendor boxes an Arc clone of the port;
-  `aws: AwsCredentialChain` (betterlite_bedrock::credentials::chain), the chain chat setup already builds, for Bedrock's
-  CredentialSource;
+  `aws: AwsCredentialChain` (betterlite_bedrock::credentials::chain) for Bedrock's CredentialSource. The chat executor
+  and the server's own chain only exist once the server runs, after the lifespan builds ClassPorts, so build one here
+  the way shared_state::shared does: `AwsCredentialChain::from_environment(environment, &ports.client,
+  Arc::new(SecretLookup::environment_only()))`, a chain error stopping startup through the lifespan's error enum;
+  LiteLLM's BedrockGuardrail keeps its own credential cache per instance too;
   `vertex: VertexCredentials { clock: Arc<dyn CredentialClock>, executor: Arc<dyn CredentialExecutor> }` (a struct in
   ports.rs) for Model Armor's token source; the only production executor is betterlite-server's
   `VertexCredentialExecutor`, built by the private `credential_parts(config, chat, aws)` in
-  crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs, so make that function, the
-  `mod executor;` line and the `VertexCredentialExecutor` struct in vertex_embedding/executor.rs `pub` (a pub function
-  returning a pub(crate) type trips private_interfaces), and call it from the lifespan with the same config,
-  ChatExecutor and chain, coercing the executor to `Arc<dyn CredentialExecutor>` at the field;
-  `usage_cache: Arc<DualCache<LocalMemoryOps>>`, ProxyLogging's `internal_usage_cache()`, the cache LiteLLM's Bedrock
+  crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs. It reads nothing from the ChatExecutor but
+  `chat.client`, a ProxiedClient, so change its second parameter to `client: &ProxiedClient` (update its one caller,
+  vertex_mesh), make it, the `mod executor;` line and the `VertexCredentialExecutor` struct in vertex_embedding/executor.rs
+  `pub` (a pub function returning a pub(crate) type trips private_interfaces), and call it from the lifespan with the
+  config, the ports' client and the chain above, coercing the executor to `Arc<dyn CredentialExecutor>` at the field;
+  `usage_cache: Arc<DualCache<LocalMemoryOps>>`, `internal_usage_cache()` of the ProxyLogging B8613 builds just before
+  ClassPorts, the cache LiteLLM's Bedrock
   incremental scan uses (`_incremental_scan_cache` returns proxy_logging_obj.internal_usage_cache.dual_cache);
-  `catalog: Arc<ModelCatalog>` (betterlite_models::catalog) for Bedrock's ApiInvocation, and `routes:
-  Arc<RouteCatalog>` (betterlite_core::routes::catalog) for Bedrock's is_responses_api_route, the same values the
-  lifespan already holds for the router and the stream wrapper;
+  `catalog: Arc<ModelCatalog>` for Bedrock's ApiInvocation, from `BundledCatalog::default().get()` as chat_executor
+  loads it, and `routes: Arc<RouteCatalog>` for Bedrock's is_responses_api_route, from
+  `RouteCatalog::parse(betterlite_core::routes::catalog::CATALOG)` as guardrail_ports/tool_policy.rs parses it;
   `legacy_guardrails: legacy_guardrails::Settings` (config.sections.legacy_guardrails), whose prompt_injection item
   gives the legacy Lakera callback its enabled_roles;
   `add_function_to_prompt: bool`, litellm.add_function_to_prompt; the lifespan already holds it from the CLI flag
@@ -136,8 +140,10 @@ description: >-
   The MCP JWT signer needs no field: B8521's arm already built it through the JwtSignerSlot and HookKind::McpJwtSigner
   holds the `Arc<JwtSigner>`. betterlite-server-guardrails gains `betterlite-bedrock` and `betterlite-cache` in
   [dependencies] in name order; `cargo tree --offline -i betterlite-server-guardrails` must show neither reaching back
-  into it. B8666's tests.rs builds ClassPorts in its `ports()` helper: give it the new fields (local fakes or
-  defaults) and make it `pub(super)` so the vendor tasks' tests reuse it instead of copying it.
+  into it. B8666's tests.rs builds ClassPorts in its `ports()` helper and sits at 969 of 1000 lines, so move
+  that helper to a new test_ports.rs (`#[cfg(test)] pub(super) mod test_ports;` in guardrail_dispatch.rs), give it the
+  new fields (local fakes, an empty environment, NoSpans) and import it in tests.rs; the vendor tasks' tests reuse it
+  instead of copying it.
 
 
   Tests in vendor_hook/tests.rs, prefixed `seam_`: a fake VendorHook that records calls proves each LiveGuardrail and
@@ -161,7 +167,6 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/hook_errors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/live.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/semantic.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/pipeline.rs
@@ -169,6 +174,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/error.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds.rs
@@ -187,7 +193,7 @@ references:
     why: The CustomGuardrail methods and defaults the trait mirrors, should_run_guardrail among them.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_logger.py#L507-L525
     why: async_moderation_hook and async_post_call_streaming_hook, whose defaults the trait keeps.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1141-L1147
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1139-L1147
     why: The class dictionary walk the overrides value stands in for.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L3063-L3080
     why: _incremental_scan_cache, the proxy's internal usage cache the usage_cache port carries.
@@ -211,7 +217,7 @@ checks:
       why: the seam, a forward, a default or a NotBuilt route is missing or wrong
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::vendor_hook::/)'
     - id: dispatch-tests
-      why: moving ClassPorts, the semantic builder or the error conversions broke one of B8666's classes
+      why: moving ClassPorts, the test fixture or the error conversions broke one of B8666's classes
       run: test -f crates/betterlite-server-guardrails/src/guardrail_dispatch/hook_errors.rs && ! grep -q "pillar has no runtime" crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
     - id: ports-fields
       why: a port the moved kinds need is missing, or the lifespan does not fill it
@@ -228,7 +234,7 @@ pitfalls:
   - "A generic constructor bound `L: EnvironmentLookup` rejects `&*ports.environment` (dyn is unsized); pass `&SharedEnvironment(Arc::clone(&ports.environment))`."
   - "Each stub must answer with the wire constant its arm used before (wire::MODEL_ARMOR, \"bedrock\" and so on), or the startup error for an unbuilt kind changes its text."
   - "LiveCallback::moderation must write the converted data back even when the hook fails, as pre_call does, since a vendor may have masked messages before raising."
-  - "Keep the unowned groups in vendors.rs one blank line apart: the tasks that build them later edit only their own group."
+  - "Keep the unowned groups in the vendor_dispatch! list one blank line apart: the tasks that build them later edit only their own group."
 review_level: security
 budget:
   max_changed_lines: 1500
