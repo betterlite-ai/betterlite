@@ -24,8 +24,9 @@ description: >-
   - SdkSessions with a PythonHost started on the first open and kept for later opens, so a proxy that never runs a
     skill never starts Python.
 
-  - `pub fn skills_hook(state: &ServerState) -> Arc<dyn ProxyCallback>` building `SkillsProxyHook::new` over those three,
-    PromptHandler `()` and B3394's default HookSettings.
+  - `pub type SkillsHook` naming the concrete SkillsProxyHook over those three with PromptHandler `()`, and
+    `pub fn skills_hook(state: &ServerState) -> Arc<SkillsHook>` building it with B3394's default HookSettings; the
+    concrete type lets B9825 call post_call_success_deployment.
 
 
   Tests in proxy_logging/adapters/skills/tests.rs (names start with `skills_`): building the hook starts no Python; a
@@ -57,8 +58,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Placing the hook in the builtin map: B10336; calling skills_hook in application(): B8742."
-  - "The deployment hook loop that would call post_call_success_deployment: B5367 and B5368 built the loop, and it does not call the hook yet; the architect assigns that call."
+  - "Placing the hook in the builtin map: B10336; calling skills_hook in application(): B8742; calling post_call_success_deployment from the deployment loop: B9825."
 pitfalls:
   - "Start Python only on the first sandbox open; PythonHost::start at boot would load Python in every proxy."
 review_level: standard

@@ -1,0 +1,80 @@
+id: B10343
+title: One production UnifiedGuardrailHooks with its translation registry answers the hooks service's unified, clock and stream translation ports
+description: >-
+  B10341 installs ProxyLogging's hooks service, and its HookExecution and PipelineExecutor each take the unified
+  guardrail hooks: HookExecution through UnifiedHooks (betterlite-server-guardrails hook_execution/execute.rs L72-L76)
+  and the executor through PipelineUnifiedHooks (pipeline_executor/hooks.rs L132). B3680's UnifiedGuardrailHooks
+  (unified_guardrail/hooks.rs L91-L101) implements only the second, nothing builds one outside tests, and
+  build_registry (unified_guardrail/entries.rs L67) has no production caller, so no translation registry exists. HookParts
+  also takes a StreamTranslationSource (post_call_hooks/chunk.rs L37-L39) over that same registry, and HookExecution an
+  InvocationClock (unified_guardrail/apply_record.rs L18). This task builds all of them once. Paths without a crate are
+  under crates/betterlite-server/src/.
+
+
+  In proxy_logging/unified_hooks.rs and unified_hooks/:
+
+  - Stamps (stamps.rs). A StampSource (unified_chat/stamps.rs) whose BlockStamp draws its response and message ids from
+    uuid4 and created_at from the clock, as LiteLLM's block events do.
+
+  - Assembler (assembler.rs). An owned ChunkAssembler that builds B2227's StreamChunkAssembler per call over
+    betterlite-streaming's collected_assembly services (NoCosts, its counter and silent_hooks), since no logging object
+    reaches LiteLLM's collected builder either.
+
+  - Registry (registry.rs). build_registry over a RegistryConfig with those stamps and that assembler, ApiLimits'
+    defaults, a DualLocalCache, B8656's ProxyPostCallHook as the post-call hook, the default Bedrock skip flags, no
+    guardrail name and the config's passthrough guardrails section, built once.
+
+  - Hooks (hooks.rs). `pub fn unified_hooks(inputs: UnifiedInputs) -> Arc<ProductionUnifiedHooks>`, a type alias for
+    UnifiedGuardrailHooks over that registry, with MetadataGuardrailRecorder, the RouteCatalog parsed from
+    betterlite-core's pinned CATALOG (as state/auth_policy_support.rs parses it), the span sink B10300 puts in the held
+    classes' ClassPorts, the clock below and GuardrailSkipDefaults from the guardrail_message_skip config section.
+    Implement UnifiedHooks for it: the call's GuardrailHook picks pre_call, moderation or post_call_success; the
+    callback goes in as the GuardrailContract through B10309's ProxyCallback::apply_guardrail, its base from B10345's
+    GuardrailBases; the answer maps back to HookAnswer the way PipelineUnifiedHooks does.
+
+  - Stream translation (translation.rs). A StreamTranslationSource over the same registry: resolve_endpoint_translation
+    (betterlite-guardrails unified_dispatch/registry.rs L84) with the key's request_route and no first item, answering
+    Absent for none and Present with the translation's assembles_streamed_response otherwise, as LiteLLM's
+    _streaming_pipeline_translation does (proxy/utils.py L806-L808).
+
+  - Clock (clock.rs). An InvocationClock answering SystemTime::now.
+
+
+  Tests in proxy_logging/unified_hooks/tests.rs (names start with `unified_hooks_`) with B3693's content filter as the
+  guardrail, blocking the word "forbidden": a pre_call over a chat request with the word answers the block, and one
+  without it passes the data unchanged; a post_call over a chat response with the word answers the block; the stream
+  translation answers Present for /v1/chat/completions and Absent for an unknown route; two stamps differ.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/unified_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/unified_hooks/**
+    - crates/betterlite-server/src/proxy_logging.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L73-L102
+    why: The endpoint translation the unified hooks and the stream gate resolve.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L806-L808
+    why: The stream gate's translation.
+dod:
+  - text: One UnifiedGuardrailHooks over a production translation registry implements UnifiedHooks, and a content filter blocks at pre_call and post_call through it.
+    proof: [unified-hook-tests]
+  - text: The stream translation source reads the same registry and answers Absent for a route with no translation.
+    proof: [unified-hook-tests]
+checks:
+  optional: []
+  commands:
+    - id: unified-hook-tests
+      why: the unified hooks have no production value, the registry is built twice, or a pre-call block does not reach the caller
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::unified_hooks::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Assembling HookExecution and PipelineExecutor around these values and installing the hooks service: B10341."
+  - "The held guardrail lookup, bases and the other slot ports: B10345."
+pitfalls:
+  - "Build the registry once and share it between the hooks and the translation source; a second registry would split the DualLocalCache."
+  - "ProxyPostCallHook calls back into ProxyLogging; hold it through the Weak handle B8656 gives, or the hooks service keeps itself alive."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

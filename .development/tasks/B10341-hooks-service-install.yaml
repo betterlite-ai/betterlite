@@ -1,0 +1,80 @@
+id: B10341
+title: Startup installs ProxyLogging's hooks service, so the route hooks run the registered proxy callbacks and guardrails
+description: >-
+  ProxyLogging's route hooks (crates/betterlite-server/src/proxy_logging/state/route_hooks.rs: pre_call_hook,
+  during_call_hook, post_call_success_hook, post_call_failure_hook and the rest) forward to the hooks service in
+  `ProxyLogging.hooks` and answer the data unchanged while it is empty. Only tests fill it:
+  `install_hooks_service` (proxy_logging/state/callbacks.rs L59) has one caller, tests/testing.rs, and
+  ProxyLoggingParts.hook_parts is None in every production build. So no pre-call guardrail or proxy hook runs on any
+  route, even after B8742 registers the PROXY_HOOKS objects. hook_parts cannot be filled when ProxyLogging is built,
+  since the router, the held guardrail classes and B8891's ProxyAlerts come later; this task assembles HookParts once
+  startup has them and installs the service. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Assembly, in proxy_logging/hooks_service.rs and hooks_service/:
+
+  - HookExecution (betterlite-server-guardrails hook_execution/execute.rs L100-L111): unified and clock from B10343;
+    balancer a RouterGuardrailBalancer (hook_execution/balancer.rs) over B8610's `shared.guardrails.router_list` with
+    callbacks_by_id from the held guardrails by guardrail_id and a seeded StdRng; bases from B10345;
+    recorder MetadataGuardrailRecorder; metrics None (see out_of_scope); sensitive_routing what
+    `ProxyLogging::sensitive_routing()` answers (B10336); sink the span sink in the held classes' ClassPorts (B10300).
+
+  - PipelineExecution over a PipelineExecutor: lookup B10345's HeldGuardrails, unified B10343's hooks, own_hooks B8666's
+    GuardrailClasses (its pipeline.rs impl), pre_call_token a PreCallToken drawn once from uuid4, and record_applied a
+    fn that calls MetadataGuardrailRecorder's record, LiteLLM's add_guardrail_to_applied_guardrails_header.
+
+  - HookParts (proxy_logging/adapters.rs L97-L107): those two, service_logging None, deferral, deployments,
+    pipeline_callbacks and a2a_text from B10345, stream_translation from B10343, failure from B10344's failure_hook.
+
+  - `pub fn install_hooks(state: &Arc<ServerState>) -> Result<(), HooksServiceError>` builds HookParts and calls a new
+    `ProxyLogging::install_hook_parts(&self, parts: HookParts)` in proxy_logging/state.rs. That method assembles the
+    service with assemble_hooks over its own capability_cache and a RuntimeAlertHooks over its own SlackAlerting
+    runtime, exactly as ProxyLogging::new does for hook_parts, and hands it to install_hooks_service.
+
+
+  Startup. In app::callbacks::start (crates/betterlite-server/src/app/callbacks.rs), add one line right after B8742's
+  init_callbacks line: `crate::proxy_logging::hooks_service::install_hooks(state)?`, so the service exists before the
+  listener opens and after every PROXY_HOOKS object is registered. Change nothing else in that file.
+
+
+  Tests in proxy_logging/hooks_service/tests.rs (names start with `hooks_service_`) boot B8610's in-memory
+  application with one `litellm_content_filter` guardrail (B3693) in pre_call mode blocking the word "forbidden":
+  route_hooks::pre_call_hook answers the guardrail's block for a chat request with the word, and for one without it
+  answers the data with the guardrail in applied_guardrails; cache_control_check (B10336) answers 403 for a no-cache
+  request from a key without the permission; post_call_failure_hook runs B10344's failure hook once; and a
+  ProxyLogging built without install_hooks answers the request unchanged.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/hooks_service.rs
+    - crates/betterlite-server/src/proxy_logging/hooks_service/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/app/callbacks.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1194-L1232
+    why: ProxyLogging owns the hook execution every route calls.
+dod:
+  - text: Startup installs one hooks service built from production ports only, after init_callbacks and before the listener opens.
+    proof: [hooks-service-tests]
+  - text: route_hooks::pre_call_hook runs the registered proxy hooks and a pre_call guardrail, blocking or recording it as LiteLLM does.
+    proof: [hooks-service-tests]
+checks:
+  optional: []
+  commands:
+    - id: hooks-service-tests
+      why: startup leaves the hooks service empty, builds it from a test double, or a registered pre-call hook never runs
+      run: grep -q 'install_hooks' crates/betterlite-server/src/app/callbacks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::hooks_service::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The ports this assembly takes: B10343 (unified hooks, stream translation, clock), B10344 (failure hook), B10345 (held guardrail lookup, bases, deferral, deployments, pipeline callbacks, A2A text)."
+  - "HookExecution.metrics: no task builds B3878's PrometheusGuardrails over the prometheus logger's series yet; the architect assigns it."
+  - "HookParts.service_logging: no task gives PreCallServiceLogging a production impl over the service callbacks yet; the architect assigns it."
+  - "The HTTP guardrail cases on the chat routes: B8803 and B8804."
+pitfalls:
+  - "Install after init_callbacks; the hooks service reads the registered callbacks per request, but the balancer's callbacks_by_id is taken at install."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

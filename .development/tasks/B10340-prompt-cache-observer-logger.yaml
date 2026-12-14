@@ -64,7 +64,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Placing the hook in the builtin map and registering its logger: B10336, called from application() by B8742."
-  - "Recording the upstream request on the /v1/messages call's logging state: not owned yet; the architect assigns it. The HTTP cases: B9280."
+  - "Recording the upstream request on the /v1/messages call: the gateway messages call has no request LoggingState and runs no success logging yet (gateway/port.rs answered() builds a throwaway one for transform_response only); the architect assigns both. The HTTP cases: B9280."
 pitfalls:
   - "Leave the exchange None unless both the request and the response status are on the state; a partial exchange would store a wrong prefix."
 review_level: standard

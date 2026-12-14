@@ -157,7 +157,7 @@ deviations: []
 out_of_scope:
   - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
-  - "Calling init_callbacks: B8742's callback_loggers slot. The other eight PROXY_HOOKS objects: B10336, installed by B8742 in application(), since the skills hook needs ServerState."
+  - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
 pitfalls:
   - "A second AgentRegistry, ProxyLogging, prompt registry, PeriodicReloads, GatewayRequestAccumulator, CollectorRegistry, ShutdownState or CallbackRegistry built anywhere later splits state between startup and request handling."
   - "B3682's Redis change publisher captures its client when built; build the guardrail rows' publish closure after the usage Redis is chosen."
