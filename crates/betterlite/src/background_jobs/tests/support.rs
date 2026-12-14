@@ -815,7 +815,7 @@ impl Harness {
                 refresh: self.prometheus_refresh.clone(),
             },
             ptu_rollup: ports.ptu_rollup,
-            router: RouterHandle::default(),
+            router: Arc::new(RouterHandle::default()),
             slack_alerting: self.slack_alerting(),
             spend_capture_rate: ports.spend_capture_rate,
             spend_exports: ports.spend_exports,

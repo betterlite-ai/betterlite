@@ -1,0 +1,12 @@
+task: B10290
+deviations:
+  - what: The capture-rate alert window is decided from the lock manager answer alone. Only Some(false) suppresses the alert and None claims the window, while LiteLLM re-reads the lock key after a non-truthy acquire_lock result and alerts when that read fails or finds no key.
+    why: The SpendLockManager port exposes acquire_lock and release_lock but no separate lock key read, so the adapter cannot distinguish a held lock from an unreadable lock when acquire_lock answers false or None.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_capture_rate.py#L282-L300
+  - what: The monthly spend report next run is the first instant of the next month in UTC, computed from the injected Clock, while LiteLLM adds a cron job with day=1 to a scheduler configured with timezone=None, so the job fires at host-local midnight.
+    why: The adapter receives a Clock and no host timezone, and computing the next first-of-month delay in UTC keeps the schedule deterministic across machines.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11285-L11291
+  - what: The auto-router tuning limit is always one mutable tuned router. A signed LiteLLM license that grants the auto_router feature or wildcard lifts the limit in LiteLLM, but not through this port.
+    why: The TuningGate port has no license capability input, so the adapter passes Some(1), the open-source limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/litellm_license.py#L164-L173
+kept_bugs: []
