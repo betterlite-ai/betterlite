@@ -197,11 +197,16 @@ const fn stream_limits() -> StreamBufferLimits {
     }
 }
 
-async fn semantic_guard(params: &str) -> Arc<LiveGuardrail> {
-    let settings = ports();
+async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>> {
+    let mut settings = ports();
+    settings.secrets = Arc::new(VendorSecrets);
     let held = runtime(&settings);
-    install(&held, "routing", params).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    install(&held, id, params).await;
+    Arc::new(GuardrailClasses::new(held, settings).unwrap())
+}
+
+async fn semantic_guard(params: &str) -> Arc<LiveGuardrail> {
+    let classes = loaded_classes("routing", params).await;
     classes
         .embedder()
         .set(Arc::new(Embeddings::default()))
@@ -209,32 +214,13 @@ async fn semantic_guard(params: &str) -> Arc<LiveGuardrail> {
     classes.live("routing").await.unwrap()
 }
 
-async fn xecguard_classes() -> (Arc<GuardrailClasses<NoRows>>, Arc<LiveGuardrail>) {
-    let settings = ports();
-    let held = runtime(&settings);
-    install(&held, "xec", XEC).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
-    let live = classes.live("xec").await.unwrap();
+async fn vendor_classes(
+    id: &str,
+    params: &str,
+) -> (Arc<GuardrailClasses<NoRows>>, Arc<LiveGuardrail>) {
+    let classes = loaded_classes(id, params).await;
+    let live = classes.live(id).await.unwrap();
     (classes, live)
-}
-
-async fn vigil_classes() -> (Arc<GuardrailClasses<NoRows>>, Arc<LiveGuardrail>) {
-    let mut settings = ports();
-    settings.secrets = Arc::new(VendorSecrets);
-    let held = runtime(&settings);
-    install(&held, "vigil", VIGIL).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
-    let live = classes.live("vigil").await.unwrap();
-    (classes, live)
-}
-
-async fn typesafe_live() -> Arc<LiveGuardrail> {
-    let mut settings = ports();
-    settings.secrets = Arc::new(VendorSecrets);
-    let held = runtime(&settings);
-    install(&held, "compact", TYPESAFE).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
-    classes.by_name("guard-compact").await.unwrap()
 }
 
 #[test]
@@ -374,7 +360,7 @@ async fn classes_semantic_post_call_success() {
 
 #[tokio::test]
 async fn classes_xecguard_hooks() {
-    let (classes, live) = xecguard_classes().await;
+    let (classes, live) = vendor_classes("xec", XEC).await;
     assert!(matches!(live.as_ref(), LiveGuardrail::Xecguard(_)));
     assert_eq!(
         classes.callbacks().callbacks().await[0].class_name(),
@@ -399,7 +385,7 @@ async fn classes_xecguard_hooks() {
 
 #[tokio::test]
 async fn live_xecguard_defaults() {
-    let (_classes, live) = xecguard_classes().await;
+    let (_classes, live) = vendor_classes("xec", XEC).await;
     let mut data = BTreeMap::new();
     live.moderation(&mut data, "acompletion").await.unwrap();
     let error = ProxyHookError::Other("original".to_owned());
@@ -494,7 +480,7 @@ async fn live_policy_overrides_and_defaults() {
 
 #[tokio::test]
 async fn live_vigil_overrides_and_defaults() {
-    let (classes, live) = vigil_classes().await;
+    let (classes, live) = vendor_classes("vigil", VIGIL).await;
     assert!(matches!(live.as_ref(), LiveGuardrail::VigilGuard(_)));
     assert_eq!(
         classes.callbacks().callbacks().await[0].class_name(),
@@ -520,7 +506,7 @@ async fn live_vigil_overrides_and_defaults() {
 
 #[tokio::test]
 async fn live_vigil_defaults() {
-    let (_classes, live) = vigil_classes().await;
+    let (_classes, live) = vendor_classes("vigil", VIGIL).await;
     let mut data = BTreeMap::new();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
@@ -545,7 +531,7 @@ async fn live_vigil_defaults() {
 
 #[tokio::test]
 async fn classes_typesafe_overrides_and_defaults() {
-    let live = typesafe_live().await;
+    let (_classes, live) = vendor_classes("compact", TYPESAFE).await;
     assert!(matches!(live.as_ref(), LiveGuardrail::Typesafe(_)));
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();

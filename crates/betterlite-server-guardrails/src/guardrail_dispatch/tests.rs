@@ -843,13 +843,16 @@ struct VendorSecrets;
 
 impl SecretLookup for VendorSecrets {
     fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        match name {
-            "TYPESAFE_API_KEY" | "VIGIL_GUARD_API_KEY" => Some(SecretString::from("from-lookup")),
-            "TYPESAFE_API_BASE" | "VIGIL_GUARD_URL" => {
-                Some(SecretString::from("https://lookup.test/"))
-            }
-            _ => None,
-        }
+        let entries = [
+            ("TYPESAFE_API_KEY", "from-lookup"),
+            ("VIGIL_GUARD_API_KEY", "from-lookup"),
+            ("TYPESAFE_API_BASE", "https://lookup.test/"),
+            ("VIGIL_GUARD_URL", "https://lookup.test/"),
+        ];
+        entries
+            .iter()
+            .find(|entry| entry.0 == name)
+            .map(|entry| SecretString::from(entry.1))
     }
 }
 

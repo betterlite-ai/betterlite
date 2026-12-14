@@ -137,10 +137,10 @@ impl ProxyCallback for LiveCallback {
         data: &mut JsonMap,
         call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let mut fields = read_fields(data)?;
         let name = call_type_name(call_type).unwrap_or_default();
         let outcome = self.live.pre_call(&mut fields.0, &name).await;
-        *data = convert(&fields)?;
+        write_fields(&fields, data)?;
         match outcome.map_err(|failure| proxy_error(&failure))? {
             PreCallOutcome::Unchanged => Ok(PreCallReturn::Unchanged),
             PreCallOutcome::Data(replacement) => Ok(PreCallReturn::Data(convert(&replacement)?)),
@@ -155,10 +155,10 @@ impl ProxyCallback for LiveCallback {
         call_type: CallType,
     ) -> Result<(), ProxyHookError> {
         let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
-        let name = call_type_name(call_type).unwrap_or_default();
-        let outcome = self.live.moderation(&mut fields.0, &name).await;
+        let call = call_type_name(call_type).unwrap_or_default();
+        let verdict = self.live.moderation(&mut fields.0, &call).await;
         *data = convert(&fields)?;
-        outcome.map_err(|failure| proxy_error(&failure))
+        verdict.map_err(|failure| proxy_error(&failure))
     }
     async fn post_call_success(
         &self,
@@ -166,14 +166,14 @@ impl ProxyCallback for LiveCallback {
         _key: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let mut fields = read_fields(data)?;
         let envelope = JsonMap::from_iter([("response".to_owned(), response)]);
         let mut body: OpaqueParams = convert(&JsonValue::Object(envelope))?;
         let outcome = self
             .live
             .post_call_success(&mut fields.0, body.0.get_mut("response"))
             .await;
-        *data = convert(&fields)?;
+        write_fields(&fields, data)?;
         outcome
             .map_err(|failure| proxy_error(&failure))?
             .as_ref()
@@ -187,12 +187,12 @@ impl ProxyCallback for LiveCallback {
         _user_api_key_dict: &UserAPIKeyAuth,
         traceback: Option<&str>,
     ) -> Result<FailureReply, ProxyHookError> {
-        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let mut fields = read_fields(data)?;
         let outcome = self
             .live
             .post_call_failure(&mut fields.0, original, traceback)
             .await;
-        *data = convert(&fields)?;
+        write_fields(&fields, data)?;
         match outcome.map_err(|failure| proxy_error(&failure))? {
             Some(exception) => Ok(FailureReply::Replace(exception)),
             None => Ok(FailureReply::Original),
@@ -205,7 +205,7 @@ impl ProxyCallback for LiveCallback {
         response: &JsonValue,
         _context: &HeadersContext<'_>,
     ) -> Result<BTreeMap<String, String>, ProxyHookError> {
-        let fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
+        let fields = read_fields(data)?;
         let body: GuardrailValue = convert(response)?;
         self.live
             .response_headers(&fields.0, &body)
@@ -218,6 +218,15 @@ fn convert<T: Serialize, U: DeserializeOwned>(value: &T) -> Result<U, ProxyHookE
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| invalid(&error))
+}
+
+fn read_fields(data: &JsonMap) -> Result<OpaqueParams, ProxyHookError> {
+    convert(&JsonValue::Object(data.clone()))
+}
+
+fn write_fields(fields: &OpaqueParams, data: &mut JsonMap) -> Result<(), ProxyHookError> {
+    *data = convert(fields)?;
+    Ok(())
 }
 
 fn invalid(error: &serde_json::Error) -> ProxyHookError {

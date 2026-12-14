@@ -23,7 +23,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError as HttpTransportError;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, Method, StatusCode};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
 use super::error::DispatchError;
@@ -191,24 +191,22 @@ impl ClassPorts {
         Enkryptai => ENKRYPTAI,
     }
 
-    fn secret_text(&self, key: &str) -> Option<String> {
-        self.secrets
-            .get_secret_str(key)
+    fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
+        if present {
+            return None;
+        }
+        self.secrets.get_secret_str(key)
+    }
+
+    fn fallback_text(&self, present: bool, key: &str) -> Option<String> {
+        self.fallback_secret(present, key)
             .map(|value| value.expose_secret().to_owned())
     }
 
     fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, DispatchError> {
         let defaults = Settings {
-            api_base: args
-                .api_base
-                .is_none()
-                .then(|| self.secret_text(URL_VARIABLE))
-                .flatten(),
-            api_key: args
-                .api_key
-                .is_none()
-                .then(|| self.secrets.get_secret_str(API_KEY_VARIABLE))
-                .flatten(),
+            api_base: self.fallback_text(args.api_base.is_some(), URL_VARIABLE),
+            api_key: self.fallback_secret(args.api_key.is_some(), API_KEY_VARIABLE),
         };
         let guard = VigilGuard::new(VigilGuardParams {
             args,
@@ -225,18 +223,9 @@ impl ClassPorts {
         args: &TypeSafeArgs,
         base: GuardrailBase,
     ) -> Result<LiveGuardrail, DispatchError> {
-        let defaults = TypeSafeDefaults {
-            api_base: args
-                .api_base
-                .is_none()
-                .then(|| self.secret_text("TYPESAFE_API_BASE"))
-                .flatten(),
-            api_key: args
-                .api_key
-                .is_none()
-                .then(|| self.secrets.get_secret_str("TYPESAFE_API_KEY"))
-                .flatten(),
-        };
+        let api_base = self.fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE");
+        let api_key = self.fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY");
+        let defaults = TypeSafeDefaults { api_base, api_key };
         let guard = TypeSafeGuard::new(args, defaults, base, self.client.client.clone())?;
         Ok(LiveGuardrail::Typesafe(Box::new(guard)))
     }
@@ -247,16 +236,14 @@ impl ClassPorts {
         base: GuardrailBase,
     ) -> Result<LiveGuardrail, DispatchError> {
         let defaults = PresidioDefaults {
-            analyzer_api_base: args
-                .presidio_analyzer_api_base
-                .is_none()
-                .then(|| self.secret_text("PRESIDIO_ANALYZER_API_BASE"))
-                .flatten(),
-            anonymizer_api_base: args
-                .presidio_anonymizer_api_base
-                .is_none()
-                .then(|| self.secret_text("PRESIDIO_ANONYMIZER_API_BASE"))
-                .flatten(),
+            analyzer_api_base: self.fallback_text(
+                args.presidio_analyzer_api_base.is_some(),
+                "PRESIDIO_ANALYZER_API_BASE",
+            ),
+            anonymizer_api_base: self.fallback_text(
+                args.presidio_anonymizer_api_base.is_some(),
+                "PRESIDIO_ANONYMIZER_API_BASE",
+            ),
         };
         let settings = self.presidio;
         let client = self.client.client.clone();

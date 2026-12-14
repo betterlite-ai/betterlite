@@ -211,16 +211,7 @@ impl LiveGuardrail {
         _data: &mut Object,
         _call_type: &str,
     ) -> Result<(), GuardrailFailure> {
-        match self {
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(()),
-        }
+        Ok(())
     }
 
     #[must_use]
@@ -230,16 +221,7 @@ impl LiveGuardrail {
         _original_exception: &ProxyHookError,
         _traceback: Option<&str>,
     ) -> Result<Option<HttpException>, GuardrailFailure> {
-        match self {
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(None),
-        }
+        Ok(None)
     }
 
     #[must_use]
@@ -248,16 +230,7 @@ impl LiveGuardrail {
         _data: &Object,
         _response: &GuardrailValue,
     ) -> Result<BTreeMap<String, String>, GuardrailFailure> {
-        match self {
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(BTreeMap::new()),
-        }
+        Ok(BTreeMap::new())
     }
 }
 
