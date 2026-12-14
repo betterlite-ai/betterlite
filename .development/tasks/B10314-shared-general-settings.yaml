@@ -32,8 +32,8 @@ description: >-
   cost_settings_routes::port::ConfigOverlayPort) and `setting_publisher: Arc<dyn LitellmSettingPublisher>`
   (betterlite-server-ops settings_services::ports), built once from B10329's `LiveCostSettings` and
   `LiveSettingPublisher` over the same runtime_overrides Arc. LiveCostInputs takes the live_config Arc, the same
-  OwnedConfigDatabase Arc as `store` (None without a database), `shared.config_overlay`, `shared.environment`, the
-  config's auth_common_checks block flag and the loaded ProxyConfigState's store_model_in_db_enabled(). B8675 passes
+  OwnedConfigDatabase Arc as `store` (None without a database), `shared.config_overlay`, `shared.environment` and the
+  config's auth_common_checks block flag. B8675 passes
   them as SettingsState.cost and as the signup and search states' runtime, so no stand-in is written there.
 
 
