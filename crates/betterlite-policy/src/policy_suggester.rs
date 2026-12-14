@@ -13,6 +13,8 @@ pub const NO_MATCH_EXPLANATION: &str = "No templates could be matched to your re
 pub enum SuggesterError {
     #[error("invalid policy template: {0}")]
     Template(#[from] serde_json::Error),
+    #[error("a template must be an object")]
+    Record,
     #[error("the suggestion must be an object")]
     Object,
     #[error("selected_templates must be an array")]
@@ -73,6 +75,9 @@ const INTRO: &str = concat!(
 pub fn build_system_prompt(templates: &[TemplateRecord]) -> Result<String, SuggesterError> {
     let mut entries = Vec::with_capacity(templates.len());
     for template in templates {
+        if !template.is_object() {
+            return Err(SuggesterError::Record);
+        }
         let Entry {
             id,
             title,
@@ -96,16 +101,18 @@ pub fn build_system_prompt(templates: &[TemplateRecord]) -> Result<String, Sugge
 #[must_use]
 pub fn build_user_prompt(attack_examples: &[String], description: &str) -> String {
     let mut parts = Vec::new();
-    let examples = attack_examples
-        .iter()
-        .filter(|example| !example.trim().is_empty());
+    let blank = |text: &str| {
+        text.chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}'))
+    };
+    let examples = attack_examples.iter().filter(|example| !blank(example));
     for (number, example) in (1_usize..).zip(examples) {
         if parts.is_empty() {
             parts.push(String::from("Example attack prompts I want to block:"));
         }
         parts.push(format!("  {number}. {example}"));
     }
-    if !description.trim().is_empty() {
+    if !blank(description) {
         parts.push(format!(
             "\nDescription of what I want to block: {description}"
         ));

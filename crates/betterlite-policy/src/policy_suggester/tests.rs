@@ -34,6 +34,7 @@ fn system_orders_and_quotes_examples_verbatim() {
 }
 
 #[rstest]
+#[case::sequence(json!(["a","b","c"]))]
 #[case::missing_id(json!({"title":"b","description":"c"}))]
 #[case::missing_title(json!({"id":"a","description":"c"}))]
 #[case::missing_description(json!({"id":"a","title":"b"}))]
@@ -56,6 +57,10 @@ fn user_numbers_nonblank_examples_and_keeps_spaces() {
         "\nDescription of what I want to block:  d"
     );
     assert_eq!(build_user_prompt(&[String::new()], " \n"), "");
+    assert_eq!(
+        build_user_prompt(&["\u{1c}\u{1d}".to_owned()], "\u{1e}\u{1f}"),
+        ""
+    );
 }
 
 #[test]
