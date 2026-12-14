@@ -83,6 +83,15 @@ description: >-
   `register_jobs(job_inputs(...))`, then the trace session.
 
 
+  Parallel limiter. Once startup_event has attached the usage Redis and load_non_llm has built the AgentRegistry (the
+  handler is built in startup_event's _init_litellm_callbacks, utils.py L1244-L1250), and only when B8399's
+  proxy_hook_selection picks v3: B10316's `v3_limiter` over `proxy_logging.internal_usage_cache()`, the
+  rate_limiter_settings section and B10318's `hook_ports` (the router handle, the store, the auth tag cache, that
+  AgentRegistry), with B10319's batch limiter set inside; then B10317's
+  `proxy_logging.install_limiter(LimiterHookSet::assemble(&V3LimiterCallbacks::new(...), hook, Arc::new(RequestStashes::default())))`.
+  The legacy pick installs nothing until its own task lands.
+
+
   Stop adds, each once: drain what the spend producer slot holds at B8374's DrainSpendProducer position (L1625) with the
   producer's timeout, nothing when empty; flush the one gateway accumulator at FlushGatewayRequests (L1132); fire the
   CacheWriteTracker and await wait_idle before the response cache disconnects; keep the trace session close after the
@@ -92,6 +101,7 @@ description: >-
   Tests in lifespan/handoff_tests.rs (declared from lifespan.rs; names start with `handoff_`) drive start and stop with
   recording fakes and assert: the factory exists before the first Redis build; the secret lookup before env_overlay;
   the handle before the cache and the router after it; startup_event between the Redis selection and the buffer check;
+  install_limiter once, after startup_event and load_non_llm;
   the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
   input; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
