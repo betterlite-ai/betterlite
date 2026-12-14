@@ -646,14 +646,18 @@ fn login_keeps_the_injected_ports() {
 
 const SEARCH_REPLY: &str = r#"{"id":"resp-fixed","object":"response","created_at":42,"status":"completed","model":"grok","output":[{"type":"message","id":"msg-fixed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}"#;
 
+#[rstest]
+#[case::untiered(None)]
+#[case::tiered(Some("default"))]
 #[tokio::test]
-async fn executes_the_search_bridge() {
+async fn executes_the_search_bridge(#[case] tier: Option<&str>) {
+    let mut fixture: Object = serde_json::from_str(SEARCH_REPLY).unwrap();
+    if let Some(value) = tier {
+        fixture.insert("service_tier".to_owned(), convert(value).unwrap());
+    }
+    let wire = serde_json::to_string(&fixture).unwrap();
     let server = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            SEARCH_REPLY,
-        ),
+        reply("200 OK", &[("content-type", "application/json")], &wire),
         Duration::ZERO,
     )
     .unwrap();
@@ -669,8 +673,8 @@ async fn executes_the_search_bridge() {
         .execute(&client, &prepared, &deployment)
         .await
         .unwrap();
-    assert_search_response(XaiMistral.decode(&prepared, answer).unwrap());
     let sent = finish_server(server).await;
+    assert_search_response(XaiMistral.decode(&prepared, answer).unwrap(), tier);
     assert!(sent.line.starts_with("POST /v1/responses "));
     assert!(sent.head.contains("Bearer secret"));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
@@ -679,21 +683,19 @@ async fn executes_the_search_bridge() {
     assert_eq!(fields["stream"], false);
 }
 
-fn assert_search_response(result: OperationResult) {
-    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(chat)) = result else {
+fn assert_search_response(result: OperationResult, tier: Option<&str>) {
+    let OperationResult::Chat(reply) = result else {
         panic!("expected a chat reply")
     };
-    assert_eq!(chat.model.as_deref(), Some("alias"));
-    let choice = chat.choices.first().unwrap();
-    assert!(choice.provider_specific_fields.is_none());
-    assert!(
-        !choice
-            .message
-            .extra
-            .contains_key("provider_specific_fields")
-    );
-    assert_eq!(chat.usage.total_tokens, 3);
-    assert_eq!(choice.message.content.as_deref(), Some("hello"));
+    let chat: Object = convert(reply).unwrap();
+    assert_eq!(chat["model"], "alias");
+    let actual: Option<String> = convert(chat.get("service_tier")).unwrap();
+    assert_eq!(actual.as_deref(), tier);
+    let choice = chat["choices"].as_array().unwrap().first().unwrap();
+    assert!(choice.get("provider_specific_fields").is_none());
+    assert!(choice["message"].get("provider_specific_fields").is_none());
+    assert_eq!(chat["usage"]["total_tokens"], 3_u64);
+    assert_eq!(choice["message"]["content"], "hello");
 }
 
 #[test]

@@ -14,7 +14,7 @@ steps:
       path: /v1/chat/completions
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "web_search_options": {}}
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "service_tier": "default", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
     compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
   - name: grok-v1-responses-200
     request:
