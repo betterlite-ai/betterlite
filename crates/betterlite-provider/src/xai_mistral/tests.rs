@@ -689,6 +689,7 @@ fn assert_search_response(result: OperationResult, tier: Option<&str>) {
     };
     let chat: Object = convert(reply).unwrap();
     assert_eq!(chat["model"], "alias");
+    assert_eq!(chat.contains_key("service_tier"), tier.is_some());
     let actual: Option<String> = convert(chat.get("service_tier")).unwrap();
     assert_eq!(actual.as_deref(), tier);
     let choice = chat["choices"].as_array().unwrap().first().unwrap();

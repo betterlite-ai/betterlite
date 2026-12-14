@@ -222,12 +222,9 @@ impl Adapter for XaiMistral {
     }
 }
 
-// Only the flexible chat projection can omit empty message metadata. The OpenAI projection owns service_tier.
 fn client_completion(reply: ChatResponse, search: bool) -> Result<ChatCompletion, OperationError> {
-    if reply.service_tier.is_some() {
-        return Ok(ChatCompletion::OpenAi(Box::new(reply)));
-    }
     let mut client: AiohttpChatResponse = convert(&reply)?;
+    client.service_tier = reply.service_tier;
     client.usage = reply.usage;
     for (choice, original) in client.choices.iter_mut().zip(reply.choices) {
         if original.message.provider_specific_fields.refusal.is_none() {

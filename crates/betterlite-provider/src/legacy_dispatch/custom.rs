@@ -265,6 +265,7 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
                     extra: IndexMap::new(),
                 }],
                 system_fingerprint: None,
+                service_tier: None,
                 // LiteLLM leaves the zero usage it starts with; nothing is counted for this path
                 usage: ChatUsage::default(),
             };
