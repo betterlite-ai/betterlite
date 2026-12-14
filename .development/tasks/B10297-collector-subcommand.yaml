@@ -13,7 +13,7 @@ description: >-
   same `LifespanInputs` as the proxy through proxy_cli::launch::lifespan (make the builder `pub(crate)`), loads
   B1709's `CollectorBootstrap` and calls `run_collector` with a `LifespanCollector` and the handler `CliParts` carries
   (a new `collector_handler: Option<Arc<dyn SpendEventHandler>>` field in proxy_cli/deps.rs; None answers the same
-  RunError::Unavailable the serve path gives without startup steps). main.rs is untouched here: B8613 points it at
+  RunError::Unavailable the serve path gives without startup steps). main.rs is untouched here: B8610 points it at
   run_cli.
 
 
@@ -61,7 +61,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Switching main.rs to run_cli with the production startup and shutdown steps: B8613."
+  - "Switching main.rs to run_cli with the production startup and shutdown steps: B8610."
   - "Moving LifespanCollector from startup::run and shutdown::run to start and stop: B10298."
   - "A production SpendEventHandler for the collector: no task builds one yet (B8613's notes)."
 pitfalls:

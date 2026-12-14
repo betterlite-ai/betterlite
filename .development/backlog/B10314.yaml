@@ -1,0 +1,13 @@
+id: B10314
+milestone: M8 platform
+title: The health area serves B003's three health routes over ShutdownState, and router() loses its shutdown flag
+status: todo
+depends_on: [B10310, B10313, B10082, B4448]
+file: tasks/B10314-health-area-move.yaml
+covers: []
+parent: B8610
+split_from: B8610
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

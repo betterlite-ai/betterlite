@@ -1,0 +1,105 @@
+id: B10315
+title: Shared carries the one ProxySettingsStore over the overlay's live config, the audit sink and the live field runtime
+description: >-
+  This is a part of B8610, after its hand-off. B8612's `ProxySettingsStore { state: ConfigFieldState, overlay: Arc<dyn
+  ConfigOverlayPort> }` (crates/betterlite-server/src/shared_ports/settings.rs) is what the config, pass-through and
+  settings routes write general_settings and litellm_settings through (LiteLLM's one proxy_config with get_config and
+  save_config). B8610 left it out of Shared because three of its inputs were not reachable there: betterlite-server-ops'
+  `ConfigFieldState` needs the live `Arc<tokio::sync::Mutex<ProxyConfigState>>`, an `Option<ConfigFieldDatabase { rows:
+  Arc<dyn ConfigFieldRows>, store: Arc<dyn ConfigStateDatabase> }>`, a `ConfigFieldRuntime`, the plugin registry and
+  the `Arc<AuditEventSink>`, and that sink is built today by state/audit_sink.rs after ServerState, from ServerState.
+  This task adds `general_settings: Arc<ProxySettingsStore>` to Shared, built once, so B8641, B8650, B8675, B8694,
+  B8728, B8802 and B097 read `shared.general_settings`.
+
+
+  Live config. Started.proxy_config is read-only and frozen at load; the overlay keeps the live ProxyConfigState inside
+  `OverlayState` (crates/betterlite/src/db_config_overlay/state.rs, a bare `config: ProxyConfigState`) and changes it on
+  every database reload. Make that field an `Arc<tokio::sync::Mutex<ProxyConfigState>>`, carry the same Arc through
+  Started and StartupOutputs as `live_config`, and give it to ConfigFieldState, so /config/list and
+  /config/field/update see what the last reload applied and a save is what the next reload starts from. The overlay
+  takes its own lock first and the config lock second; keep that order everywhere.
+
+
+  Database. `rows`: implement betterlite-server-ops' ConfigFieldRows over `TableConfigParamStore`
+  (config_param_cache/store.rs) in config_fields/rows.rs (the skeleton declares `pub mod rows;` in config_fields.rs), and
+  make B10289's `DatabaseConfigRows` (db_config_overlay/runtime_sink.rs) call it, so the one LiteLLM_Config row read
+  exists once. `store`: betterlite-server-mcp's `DatabaseConfigState<'db>` borrows its store, cipher and invalidator, so
+  it cannot sit in an Arc; give it an owned form (Arc<PostgresStore>, the overlay's `DbCipher`, and the invalidator over
+  B10299's one ConfigParamCache) with one implementation of ConfigStateDatabase, not a second. Carry the cipher and the
+  config param cache through Started and StartupOutputs if B10298 keeps them private. Without a database `database` is
+  None, as LiteLLM's prisma_client None path answers.
+
+
+  Runtime: B10312's `LiveFieldRuntime::new(Started.runtime_overrides, the loaded litellm_settings)`; carry
+  runtime_overrides through StartupOutputs for it. Plugins: `shared.plugins`.
+
+
+  Audit sink. Move audit_sink::Parts::build (crates/betterlite-server/src/state/audit_sink.rs) to take the config,
+  `shared.db` and the server's tracker instead of the ServerState, build the Parts once while Shared is built, keep them
+  in Shared as `pub(crate) audit: Arc<audit_sink::Parts>`, and let audit_sink's slot read that Arc instead of building
+  at install. ConfigFieldState gets `Arc::clone(&parts.sink)`, so the config audit rows and the key-event audit share
+  one sink and one spawner. The repository uses `shared.db` instead of opening a writer pool through cli_writer_store.
+
+
+  Overlay port: `shared.config_overlay`.
+
+
+  Tests in state/shared/general_settings/tests.rs (the skeleton declares the module; names start with
+  `general_settings_`): with in-memory outputs, the store's config Arc is Arc::ptr_eq with StartupOutputs.live_config,
+  its audit sink is the one the audit_sink slot holds, and a /config/field/update through it changes what a read of
+  the overlay's live state answers; without a database the store answers the database-unavailable error LiteLLM
+  answers. In crates/betterlite db_config_overlay tests (names start with `live_config_`): a reload that changes a
+  general_settings value is visible through the Arc Started carries. No oracle case: B8675 mounts the config routes
+  with their cases.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - crates/betterlite-server/src/state/audit_sink/**
+    - crates/betterlite-server-ops/src/config_fields/rows.rs
+    - crates/betterlite-server-ops/src/config_fields/rows/**
+    - crates/betterlite-server-mcp/src/proxy_config_state/database.rs
+    - crates/betterlite-server-mcp/src/proxy_config_state/database/**
+    - crates/betterlite/src/db_config_overlay/state.rs
+    - crates/betterlite/src/db_config_overlay/runtime_sink.rs
+    - crates/betterlite/src/db_config_overlay/tests.rs
+    - crates/betterlite/src/db_config_overlay/tests/**
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18699-L18725
+    why: The UI field persist and reset over proxy_config.get_config and save_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
+    why: The one proxy_config global the store stands for.
+dod:
+  - text: Shared carries one ProxySettingsStore over the overlay's live ProxyConfigState, the owned config database, B10312's runtime, the plugin registry and the one audit sink.
+    proof: [general-settings-tests]
+  - text: A database reload changes the config the store reads, and the config row read and the audit sink each exist once.
+    proof: [live-config-tests, general-settings-tests]
+checks:
+  optional: []
+  commands:
+    - id: general-settings-tests
+      why: the store reads a frozen copy of the config, builds its own audit sink, or misses the database-unavailable answer
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::general_settings::/)'
+    - id: live-config-tests
+      why: the overlay still keeps a private ProxyConfigState that Started never hands out
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::.*live_config_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Mounting the config and settings routes over the store: B8675 and the area parts."
+  - "LiveFieldRuntime itself: B10312. The overlay's reload logic: B8379 and B10289."
+pitfalls:
+  - "A ProxyConfigState cloned from Started.proxy_config would answer /config/list from the file as loaded and lose every database reload."
+  - "Two audit sinks would split the config audit rows from the key-event rows and spawn on two trackers."
+  - "The overlay's lock and the config lock must always be taken in the same order, or a reload and a config save deadlock."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

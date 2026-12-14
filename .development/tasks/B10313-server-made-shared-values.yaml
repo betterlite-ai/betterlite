@@ -1,0 +1,97 @@
+id: B10313
+title: Shared carries the values the server makes, and run builds Shared once
+description: >-
+  This is a part of B8610. Shared (crates/betterlite-server/src/state/shared.rs) on main holds bundled_catalog, client,
+  aws_credentials and environment, and application() builds it inside through shared_state::shared_from_process. Five
+  values B8610's dependents read are made by the server itself today, on the boot path main already runs, so they can
+  move into Shared now and the parts that need only them start before the lifespan hand-off: B9966 reads `shared.http`,
+  B9840 swaps the one stream assembler, and B8540 reads the ShutdownState.
+
+
+  New Shared fields, each built once:
+
+  `http: ProxiedClient`, a clone of the chat executor's client, the same value as the existing `client` field (39 files
+  read `client`; the parts after B8610 read `http`, and both stay). Its task tracker is the client's own, the one run
+  already drains at shutdown with OUTBOUND_DRAIN_TIMEOUT.
+
+  `stream_assembler: Arc<dyn StreamAssembler>` (betterlite-logging logging_success::ports): run_with_listener builds
+  `Arc::new(ChatStreamAssembler)` once, the value it passes to start_logging today, and hands the same Arc to
+  start_logging and to Shared. B9840 later swaps the literal on that one line.
+
+  `prometheus_registry: Arc<CollectorRegistry>`, `in_flight: Arc<InFlightRequests>` and `shutdown: Arc<ShutdownState>`:
+  routes.rs `guarded()` builds a `CollectorRegistry::default()` and an `InFlightRequests::new(registry)` for the
+  admission stack today. Build them in shared_state instead, with `ShutdownState::new(in_flight as the
+  InFlightCounter, config.sections.health_readiness.graceful_shutdown_timeout)` over the same in-flight value (B4448's
+  GracefulShutdownManager, one per worker), and make guarded() take them from Shared, so the admission layer, the
+  in-flight layer and ShutdownState count the same requests and /metrics can render the one registry. B8610 later
+  replaces these three with the lifespan's.
+
+
+  Construction. shared_state::shared keeps its three arguments, since 32 test files call it, and builds the new fields
+  with in-process values (the client it was given, `Arc::new(ChatStreamAssembler)`, a default registry, and the
+  in-flight and ShutdownState over it with the default graceful timeout). shared_from_process takes the config and the
+  assembler run built and fills the same fields from them. run_with_listener calls shared_from_process once and passes
+  the `Arc<Shared>` to application(), which no longer builds Shared itself; serve_component in server/component.rs does
+  the same. run keeps its accept-loop flag and stops accepting on the signal only, as today; when the signal fires it
+  also calls `start_shutdown` on `shared.shutdown`, so a ShutdownState reader sees the shutdown from SIGTERM on. The
+  three B003 health handlers keep reading the accept-loop flag until B10314 moves them.
+
+
+  Update the three test callers of application() (server/tests/request_stack.rs, server/tests/request_root_paths.rs,
+  server/chat_setup/tests.rs) to pass a Shared from shared_state::shared.
+
+
+  Tests in state/shared/tests.rs (declare `mod tests;` in shared.rs; names start with `shared_`): shared_from_process
+  puts the assembler it was given into Shared (Arc::ptr_eq) and `http` is the chat client; the admission and in-flight
+  layers built by guarded() register their metrics in `shared.prometheus_registry`; a request held open through the
+  guarded router counts in `shared.shutdown.wait_for_drain`; and in server/tests.rs (names start with
+  `shared_values_`) the shutdown signal path sets `shared.shutdown.is_shutting_down()` while the accept loop still
+  stops only on the signal. No oracle case: nothing a client sees changes.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/component.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/server/tests/request_stack.rs
+    - crates/betterlite-server/src/server/tests/request_root_paths.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/routes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/shutdown/graceful_shutdown_manager.py#L40-L80
+    why: GracefulShutdownManager, the one shutdown state the health routes and the drain read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
+    why: The module globals Shared replaces.
+dod:
+  - text: Shared carries http as the chat client, the one stream assembler run hands to start_logging, and one registry, in-flight counter and ShutdownState that the admission and in-flight layers share.
+    proof: [shared-tests]
+  - text: run builds Shared once and passes it to application(), and the shutdown signal also starts ShutdownState while the accept loop stops only on the signal.
+    proof: [shared-values-tests, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: shared-tests
+      why: Shared lacks a value, holds a second stream assembler, or guarded() still builds its own registry and in-flight counter
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_/)'
+    - id: shared-values-tests
+      why: the signal leaves ShutdownState untouched, or the accept loop stops on ShutdownState
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::shared_values_/)'
+    - id: server-regression
+      why: building Shared in run broke the existing server and route tests
+      run: grep -q 'pub stream_assembler' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Every value the lifespan makes, the server inputs and the hand-off: B8610. Moving B003's health handlers and the HealthSlot: B10314."
+  - "Renaming the existing client field to http in its readers: a later cleanup."
+pitfalls:
+  - "The accept loop must keep stopping on the signal only. B4448's /health/drain also calls start_shutdown, and a loop that stopped on ShutdownState would refuse new connections after a preStop drain."
+  - "ShutdownState counts in-flight requests through the InFlightCounter it was given; a second InFlightRequests in guarded() leaves wait_for_drain at zero and the drain returns at once."
+  - "The http field is the chat client's clone because run drains that client on shutdown; a second ProxiedClient would leave its requests undrained."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

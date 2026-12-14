@@ -24,7 +24,7 @@ description: >-
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
   later code clones the Arc. B8613 adds `guardrail_classes`; every other field is made here.
 
-  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime, the spend report jobs and B8610's server tasks);
+  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
   filled once right after it opens); `database: Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same
@@ -143,7 +143,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "GuardrailClasses and the main.rs switch: B8613. The Shared fields: B8610."
+  - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot."
 pitfalls:

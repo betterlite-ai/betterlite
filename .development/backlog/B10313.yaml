@@ -1,0 +1,13 @@
+id: B10313
+milestone: M8 platform
+title: Shared carries the values the server makes, and run builds Shared once
+status: todo
+depends_on: [B1100, B10082, B10175, B10185, B4448, B022, B10097, B3875, B250, B252, B4471]
+file: tasks/B10313-server-made-shared-values.yaml
+covers: []
+parent: B8610
+split_from: B8610
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
