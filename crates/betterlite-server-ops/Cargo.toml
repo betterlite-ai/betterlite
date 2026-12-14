@@ -34,6 +34,7 @@ betterlite-ocr = { path = "../betterlite-ocr" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-policy = { path = "../betterlite-policy" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-provider = { path = "../betterlite-provider" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-rate-limit = { path = "../betterlite-rate-limit" }
 betterlite-redact = { path = "../betterlite-redact" }
@@ -85,6 +86,7 @@ uuid.workspace = true
 base64 = "0.23.1"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
+betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
