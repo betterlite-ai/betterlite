@@ -179,7 +179,10 @@ async fn owned_rows_read_active_rows_once_the_slot_is_filled() {
         .await
         .expect_err("the slot is still empty");
     assert!(matches!(error, RowsError::Database(DbError::NoDbConnected)));
-    slot.set(Arc::new(case.store.clone())).unwrap();
+    assert_eq!(
+        slot.set(Arc::new(case.store.clone())).map_err(|_| ()),
+        Ok(())
+    );
     let mut expected = row("g-1", "pii-guard");
     expected.litellm_params = Some(serde_json::to_string(BEDROCK_PARAMS).unwrap());
     expected.guardrail_info = Some(serde_json::to_string("{}").unwrap());
@@ -198,7 +201,10 @@ async fn owned_rows_write_read_update_and_delete_once_the_slot_is_filled() {
         Arc::clone(&availability),
         recording_publisher(&journal),
     );
-    slot.set(Arc::new(case.store.clone())).unwrap();
+    assert_eq!(
+        slot.set(Arc::new(case.store.clone())).map_err(|_| ()),
+        Ok(())
+    );
     let created = rows.create(new_row()).await.unwrap();
     let empty_json = serde_json::to_string("{}").unwrap();
     assert_eq!(created.guardrail_id, "g-1");
