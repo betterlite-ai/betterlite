@@ -12,7 +12,7 @@ use super::catalog::{
 use super::sdk::SdkSuggestModel;
 use super::{
     PolicySuggestModel, SUGGEST_TEMPERATURE, SuggestModelError, SuggestModelReply,
-    SuggestModelRequest, decode_suggest_request, routes,
+    SuggestModelRequest, decode_suggest_request, production_routes, routes,
 };
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -533,4 +533,41 @@ async fn sdk_model_no_tools_then_provider_failure() {
         .unwrap_err();
     assert!(!failure.message.is_empty());
     assert!(!failure.message.contains("fixture-key"));
+}
+
+#[tokio::test]
+async fn production_settings_and_model() {
+    let settings = BTreeMap::from([(
+        String::from("LITELLM_LOCAL_POLICY_TEMPLATES"),
+        String::from(" YeS "),
+    )]);
+    let app = production_routes(client(), settings).unwrap();
+    assert_eq!(
+        catalog(app.clone()).await,
+        serde_json::to_vec(&local_templates().unwrap()).unwrap()
+    );
+    let request = Request::post("/policy/templates/suggest")
+        .body(Body::from(r#"{"model":"openai/gpt-5-search-api"}"#))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(response).await["error"]["param"], "model");
+}
+
+#[test]
+fn decode_accepts_only_named_fields() {
+    decode_suggest_request(br#"[["x"], "text", "model"]"#).unwrap_err();
+    let request = decode_suggest_request(
+        br#"{"attack_examples":["x"],"description":"text","model":"model"}"#,
+    )
+    .unwrap();
+    assert_eq!(request.attack_examples, ["x"]);
+    assert_eq!(request.description, "text");
+    assert_eq!(request.model.as_deref(), Some("model"));
+}
+
+#[test]
+fn settings_excludes_on_even_though_flag_accepts_it() {
+    assert!(!PolicyCatalogSettings::from_env(|_| Some(String::from(" On "))).local_only);
+    assert!(PolicyCatalogSettings::from_env(|_| Some(String::from(" YeS "))).local_only);
 }

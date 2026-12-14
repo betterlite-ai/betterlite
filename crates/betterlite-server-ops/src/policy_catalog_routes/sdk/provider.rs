@@ -33,7 +33,10 @@ fn failure(error: OperationError) -> ChatFailure {
 
 #[async_trait]
 impl ChatCall for ProviderChat {
-    fn prepare(&self, _request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
+    fn prepare(&self, request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
+        if request.stream {
+            return Err(ChatFailure::Mismatched);
+        }
         Ok(ControlOptions::default())
     }
 
