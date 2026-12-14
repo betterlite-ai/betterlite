@@ -172,24 +172,36 @@ pub struct Running {
 }
 
 impl Running {
-    // LiteLLM's shutdown order: deregister this worker, drain owned work, then close the pool
-    pub async fn shutdown(self) {
-        if let Some(heartbeat) = self.heartbeat
+    pub async fn stop_heartbeat(&mut self) {
+        if let Some(heartbeat) = self.heartbeat.take()
             && let Err(error) = heartbeat.stop().await
             && error.is_panic()
         {
             tracing::error!("the proxy worker heartbeat task stopped with an error: {error}");
         }
-        if let Some(refresh) = &self.refresh
+    }
+
+    pub async fn stop_refresh(&mut self) {
+        if let Some(refresh) = self.refresh.take()
             && let Err(error) = refresh.stop().await
         {
             tracing::error!("the database credential refresh task stopped with an error: {error}");
         }
-        if let Some(startup) = self.startup {
+    }
+
+    pub async fn close(&mut self) {
+        if let Some(startup) = self.startup.take() {
             startup.shutdown().await;
         }
-        if let Some(pool) = &self.pool {
+        if let Some(pool) = self.pool.take() {
             pool.close();
         }
+    }
+
+    // LiteLLM's shutdown order: deregister this worker, drain owned work, then close the pool
+    pub async fn shutdown(mut self) {
+        self.stop_heartbeat().await;
+        self.stop_refresh().await;
+        self.close().await;
     }
 }

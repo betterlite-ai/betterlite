@@ -6,6 +6,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout as time_limit;
 
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
+use crate::postgres_store::session::PostgresStore;
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
 
@@ -41,6 +42,13 @@ pub struct NativePool {
 }
 
 impl NativePool {
+    #[must_use]
+    pub fn store(&self) -> PostgresStore {
+        PostgresStore {
+            pool: Some(self.pool.clone()),
+        }
+    }
+
     pub async fn session(&self) -> Result<Client, NativePoolError> {
         self.pool
             .get()
