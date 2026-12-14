@@ -682,10 +682,24 @@ async fn mantle_reasoning_effort() {
 async fn mantle_regional_reasoning() {
     let mut inputs = deployment();
     inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.api_base.clear();
+    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    let runtime = shared.bedrock.as_mut().unwrap();
+    runtime
+        .settings
+        .deployments
+        .first_mut()
+        .unwrap()
+        .region_name = None;
     inputs.model = "us-west-2/openai.gpt-oss-20b".to_owned();
     let fields = r#""reasoning_effort":"medium""#;
     let prepared = with_params(&inputs, fields, BedrockChat::Mantle, true);
-    let (_, _, body) = signed_call(&inputs, prepared).await;
+    let (url, _, body) = signed_call(&inputs, prepared).await;
+    assert!(url.starts_with("https://bedrock-mantle.us-west-2.api.aws/"));
+    assert_eq!(
+        body.get("model"),
+        Some(&ParamValue::Text("openai.gpt-oss-20b".to_owned()))
+    );
     assert_eq!(body.get("stream"), Some(&ParamValue::Bool(true)));
     assert_eq!(
         body.get("reasoning_effort"),
@@ -697,4 +711,27 @@ async fn mantle_regional_reasoning() {
     let unsupported = with_params(&inputs, fields, BedrockChat::Mantle, false);
     let (_, _, dropped) = signed_call(&inputs, unsupported).await;
     assert!(!dropped.contains_key("reasoning_effort"));
+}
+
+#[tokio::test]
+async fn mantle_complete_endpoint() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "openai.gpt-oss-20b".to_owned();
+    inputs.api_base = "https://target.example/v1/chat/completions/".to_owned();
+    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
+    let (url, _, _) = signed_call(&inputs, prepared).await;
+    assert_eq!(url, "https://target.example/v1/chat/completions");
+}
+
+#[tokio::test]
+async fn mantle_drops_buffered_stream() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "openai.gpt-oss-20b".to_owned();
+    let fields = r#""stream":false,"additional_drop_params":["stream"],"max_tokens":5"#;
+    let prepared = with_params(&inputs, fields, BedrockChat::Mantle, false);
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    assert!(!body.contains_key("stream"));
+    assert!(body.contains_key("max_tokens"));
 }

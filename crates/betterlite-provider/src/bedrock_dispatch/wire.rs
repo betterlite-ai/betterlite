@@ -35,6 +35,7 @@ use betterlite_bedrock::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat_choices::endpoint::complete_url;
 use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
 use indexmap::IndexMap;
@@ -90,7 +91,7 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         } else {
             None
         };
-        let mantle_url = mantle.as_ref().map(|endpoint| format!("{}/chat/completions", endpoint.api_base.trim_end_matches('/')));
+        let mantle_url = mantle.as_ref().map(|endpoint| complete_url(Some(&endpoint.api_base)));
         match shared.bedrock_payload(inputs, mantle).await? {
             Payload::Body(body) => {
                 let mode = body.json_mode;

@@ -39,6 +39,10 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         .transpose()?
         .flatten()
         .unwrap_or_default();
+    // Mantle treats the buffered stream flag as an ordinary droppable option.
+    if provider == BedrockChat::Mantle {
+        optional.insert("stream".to_owned(), ParamValue::Bool(stream));
+    }
     filter(&mut optional, &plan, stream);
     Ok(Call {
         plan,

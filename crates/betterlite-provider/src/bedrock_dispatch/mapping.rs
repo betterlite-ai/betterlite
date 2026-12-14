@@ -123,7 +123,7 @@ fn finish( call: &Completion, mut mapped: ParamMap, extra_body: Option<ParamMap>
         mapped.insert("extra_body".to_owned(), ParamValue::Mapping(extra));
     }
     drop_nested_paths(&mut mapped, &policy.additional_drop_params)?;
-    if call.tag == Tag::RuntimeChatCompletions || call.target.is_none() {
+    if call.tag == Tag::RuntimeChatCompletions {
         mapped.insert("stream".to_owned(), ParamValue::Bool(call.stream.0));
     }
     let mut result = call.clone();
