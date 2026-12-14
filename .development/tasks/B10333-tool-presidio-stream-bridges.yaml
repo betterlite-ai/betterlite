@@ -16,9 +16,9 @@ description: >-
   Services, from what production already uses. betterlite-core's collected chat assembly
   (openai_streaming_assembly/collected.rs) calls the same builder with `NoCosts`
   (betterlite_streaming::collected_assembly::silent) and `CollectedCounter::bundled()` (collected_assembly/counter.rs);
-  use both here too. The only cost stream_chunk_builder adds without a logging object is `_hidden_params.response_cost`
-  (main.py L8953-L8958) on a re-streamed chunk, and neither LiteLLM hook passes a logging object (tool_permission.py
-  L918, presidio.py L1432 and L1624). The redactor is built the way `silent_hooks()` builds it. For ids, make
+  use both here too. Without a logging object LiteLLM's builder prices the assembled response with completion_cost and
+  keeps that price only in its `_hidden_params.response_cost` (main.py L8920-L8958); neither hook passes a logging object (tool_permission.py
+  L918, presidio.py L1432 and L1624), and the hooks turn the response back into a chunk whose hidden price no body, header or log reads, so NoCosts changes nothing a caller sees. The redactor is built the way `silent_hooks()` builds it. For ids, make
   crates/betterlite-bedrock/src/invoke_events/ids.rs's `IdFunction` and its `next` field pub (and `pub mod ids;` in
   invoke_events.rs): it already implements betterlite_anthropic's state::IdSource, and server-guardrails does not
   depend on betterlite-bedrock, so the binary crate builds it. Add `pub stream_parts: Arc<StreamParts>` to ClassPorts
@@ -73,7 +73,7 @@ scope:
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L1423-L1530
     why: Presidio's streaming iterator hook, its assembly calls and the Anthropic SSE masking path.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8953-L8968
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8920-L8968
     why: Without a logging object stream_chunk_builder only stamps a hidden response cost, the reason NoCosts loses nothing a client sees.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
     why: The wrapper that calls each override with the item stream.
@@ -89,7 +89,7 @@ checks:
   commands:
     - id: bridge-tests
       why: a stream bridge still fails closed or converts items wrongly
-      run: grep -q 'StreamCall::Presidio' crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::tests::/)'
+      run: grep -rq 'StreamCall::Presidio' crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::tests::/)'
     - id: assembly-tests
       why: a StreamAssembly method is missing or calls the wrong helper
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::assembly::/)'

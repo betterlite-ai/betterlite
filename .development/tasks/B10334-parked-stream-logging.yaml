@@ -14,24 +14,27 @@ description: >-
 
 
   Parked state (crates/betterlite-logging/src/logging_state/parked_stream.rs, `pub mod parked_stream;` in
-  logging_state.rs). `ParkedStream { on_complete: Option<Arc<dyn StreamCompletion>>, args: Option<ParkedArgs> }` is
-  a new LoggingState field, empty in LoggingState::new. `ParkedArgs` is `Assembled { response: Json, cache_hit:
-  Option<bool> }` or `Job(StreamLoggingJob)`, the two shapes LiteLLM's closures accept, and `pub trait StreamCompletion:
-  Send + Sync { fn complete(&self, args: ParkedArgs) -> StreamWork; }`. `LoggingState::park_assembled(&mut self,
-  response, cache_hit) -> bool` stores the args and answers true when a completion is armed, and answers false with
-  nothing stored otherwise, so a stream producer schedules its own success dispatch exactly as CSW's else branch does.
+  logging_state.rs). `ParkedStream { on_complete: Option<Arc<dyn StreamCompletion>>, assembled:
+  Option<ParkedAssembled> }` is a new LoggingState field, empty in LoggingState::new, with `ParkedAssembled { response:
+  Json, cache_hit: Option<bool> }`. `ParkedArgs` is `Assembled(ParkedAssembled)` or `Job(StreamLoggingJob)`, the two
+  shapes LiteLLM's closures accept, and `pub trait StreamCompletion: Send + Sync { fn complete(&self, args:
+  ParkedArgs) -> StreamWork; }`. LoggingState never holds a Job: its future is Send but not Sync, and LoggingState is
+  borrowed across awaits. `LoggingState::park_assembled(&mut self, response, cache_hit) -> bool` stores the args and
+  answers true when a completion is armed, and answers false with nothing stored otherwise, so a stream producer
+  schedules its own success dispatch exactly as CSW's else branch does.
 
 
   The server side, in crates/betterlite-server/src/proxy_logging/deferred_stream.rs (`mod deferred_stream;` in
-  proxy_logging.rs). `RequestParking` holds the request's `Arc<Mutex<LoggingState>>` and the ResponseCostService the
-  passthrough InterruptedUsage prices with (passthrough_runtime/streams.rs), and implements ParkedStreamLogging:
+  proxy_logging.rs). `RequestParking` holds the request's `Arc<Mutex<LoggingState>>`, its own `Mutex<Option<
+  StreamLoggingJob>>` for a parked Job, and an `Arc<dyn ResponseCostService>` whose production value is B068Costs
+  (passthrough_runtime/cost.rs) over the proxy's one CostService. It implements ParkedStreamLogging:
   record_served_texts calls betterlite-logging's payload::response::record_served_output_texts; parked_assembled
-  answers the Assembled response; take_deferred takes the completion and the args together and answers
-  `StreamLoggingJob { kind: Success, work: completion.complete(args) }` only when both were set; clear_deferred empties
-  both; schedule_deferred spawns the job's work, LiteLLM's create_task; record_assembled_for_failure calls
-  logging_failure::partial_usage::record_assembled_response_for_failure with that cost service. It also implements
-  DeferredStreamLogging, whose park stores `ParkedArgs::Job`. A poisoned lock is recovered with into_inner, as
-  InterruptedUsage does.
+  answers the assembled response; take_deferred takes the completion and the parked args (the assembled pair or the
+  Job) together and answers `StreamLoggingJob { kind: Success, work: completion.complete(args) }` only when both were
+  set; clear_deferred empties all three; schedule_deferred spawns the job's work, LiteLLM's create_task;
+  record_assembled_for_failure calls logging_failure::partial_usage::record_assembled_response_for_failure with that
+  cost service. It also implements DeferredStreamLogging, whose park stores the Job. A poisoned lock is recovered with
+  into_inner, as InterruptedUsage (passthrough_runtime/streams.rs) does.
 
 
   Arming. `pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>)` takes the stream's producer (`ChatWrapper`,
