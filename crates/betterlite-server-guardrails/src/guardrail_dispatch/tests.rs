@@ -295,14 +295,22 @@ impl GuardrailRows for NoRows {
     }
 }
 
-impl SecretLookup for NoRows {
+struct TestSecrets {
+    presidio: bool,
+    vendor: bool,
+}
+
+impl SecretLookup for TestSecrets {
     fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        match name {
-            "PRESIDIO_ANALYZER_API_BASE" | "PRESIDIO_ANONYMIZER_API_BASE" => {
-                Some(SecretString::from("https://example.test"))
+        let value = match name {
+            "PRESIDIO_ANALYZER_API_BASE" | "PRESIDIO_ANONYMIZER_API_BASE" if self.presidio => {
+                "https://example.test"
             }
-            _ => None,
-        }
+            "TYPESAFE_API_KEY" | "VIGIL_GUARD_API_KEY" if self.vendor => "from-lookup",
+            "TYPESAFE_API_BASE" | "VIGIL_GUARD_URL" if self.vendor => "https://lookup.test/",
+            _ => return None,
+        };
+        Some(SecretString::from(value))
     }
 }
 
@@ -311,7 +319,10 @@ fn ports() -> ClassPorts {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     ClassPorts {
         client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
-        secrets: Arc::new(NoRows),
+        secrets: Arc::new(TestSecrets {
+            presidio: true,
+            vendor: false,
+        }),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         embedder: EmbedderSlot::new(),
@@ -839,27 +850,13 @@ async fn pipeline_registered() {
     assert!(refusal.to_string().contains("delete"));
 }
 
-struct VendorSecrets;
-
-impl SecretLookup for VendorSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let entries = [
-            ("TYPESAFE_API_KEY", "from-lookup"),
-            ("VIGIL_GUARD_API_KEY", "from-lookup"),
-            ("TYPESAFE_API_BASE", "https://lookup.test/"),
-            ("VIGIL_GUARD_URL", "https://lookup.test/"),
-        ];
-        entries
-            .iter()
-            .find(|entry| entry.0 == name)
-            .map(|entry| SecretString::from(entry.1))
-    }
-}
-
 #[tokio::test]
 async fn classes_typesafe_marker() {
     let mut settings = ports();
-    settings.secrets = Arc::new(VendorSecrets);
+    settings.secrets = Arc::new(TestSecrets {
+        presidio: false,
+        vendor: true,
+    });
     let held = runtime(&settings);
     install(
         &held,
@@ -926,7 +923,10 @@ async fn classes_skip_missing_key() {
 
 async fn live_vigil_credentials_check(id: &str, url: &str, key: &str) {
     let mut settings = ports();
-    settings.secrets = Arc::new(VendorSecrets);
+    settings.secrets = Arc::new(TestSecrets {
+        presidio: false,
+        vendor: true,
+    });
     let held = runtime(&settings);
     install(
         &held,

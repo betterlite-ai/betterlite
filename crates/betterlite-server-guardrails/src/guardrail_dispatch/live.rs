@@ -17,6 +17,9 @@ use betterlite_guardrails::semantic_guard_hook::{SemanticGuardrail, load_routes}
 use betterlite_guardrails::tool_permission::ToolPermissionGuardrail;
 use betterlite_guardrails::tool_permission_requests::pre_call_hook;
 use betterlite_guardrails::tool_permission_responses::streaming::streaming_iterator_hook;
+use betterlite_guardrails::tool_permission_responses::success_hook::{
+    ResponseFormat, post_call_success_hook,
+};
 use betterlite_guardrails::tool_policy::ToolPolicyGuardrail;
 use betterlite_guardrails::typesafe_runtime::TypeSafeGuard;
 use betterlite_guardrails::vigil_runtime::VigilGuard;
@@ -25,7 +28,7 @@ use betterlite_http::proxy::ProxiedClient;
 use futures_util::future::BoxFuture;
 
 use super::error::DispatchError;
-use super::responses::{post_permission, presidio_response};
+use super::responses::presidio_response;
 use super::semantic::{EmbedderSlot, GuardRouter, RouterSemanticBuilder, SemanticError};
 use super::stream::{StreamCall, tool_failure};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -183,7 +186,15 @@ impl LiveGuardrail {
             return Ok(None);
         };
         match self {
-            Self::ToolPermission(guard) => post_permission(guard, data, &mut *body)?,
+            Self::ToolPermission(guard) => {
+                let chat = matches!(&*body, GuardrailValue::Object(fields) if fields.contains_key("choices"));
+                let format = if chat {
+                    ResponseFormat::OpenAi
+                } else {
+                    ResponseFormat::Anthropic
+                };
+                post_call_success_hook(guard, data, format, &BTreeSet::new(), &mut *body)?;
+            }
             Self::Presidio(guard) => presidio_response(guard, data, &mut *body).await?,
             Self::SemanticGuard(guard) => {
                 return Ok(Some(

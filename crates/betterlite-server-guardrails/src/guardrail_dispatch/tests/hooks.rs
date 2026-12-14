@@ -33,7 +33,7 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, ToolStream};
 use super::{
-    Embeddings, NoAssembly, NoRows, PERMISSION, POLICY, VendorSecrets, compression_live, install,
+    Embeddings, NoAssembly, NoRows, PERMISSION, POLICY, TestSecrets, compression_live, install,
     ports, runtime,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -199,7 +199,10 @@ const fn stream_limits() -> StreamBufferLimits {
 
 async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>> {
     let mut settings = ports();
-    settings.secrets = Arc::new(VendorSecrets);
+    settings.secrets = Arc::new(TestSecrets {
+        presidio: false,
+        vendor: true,
+    });
     let held = runtime(&settings);
     install(&held, id, params).await;
     Arc::new(GuardrailClasses::new(held, settings).unwrap())
