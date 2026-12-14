@@ -1,10 +1,13 @@
 #![cfg(test)]
 
+use super::callback::LiveCallback;
 use super::classes::GuardrailClasses;
 use super::live::{ClassPorts, LiveGuardrail};
 use super::stream::{PresidioStream, StreamCall};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
+use crate::guardrails::callback_caps::traits::ProxyCallback as _;
 use crate::guardrails::callback_caps::traits::{GuardrailEvent, HookOverrides};
+use crate::guardrails::pipeline_executor::hooks::PipelineGuardrail as _;
 use crate::guardrails::pipeline_executor::hooks::{
     OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
 };
@@ -19,9 +22,12 @@ use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_db::tool_records::records::ToolInputPolicy;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::callback::{
     CallbackScoping, CallbackSpec, GuardrailCallback,
@@ -44,7 +50,7 @@ use betterlite_guardrails::presidio_streams::{StreamEvent, assembly::StreamAssem
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -788,4 +794,176 @@ async fn pipeline_registered() {
         .await
         .unwrap_err();
     assert!(refusal.to_string().contains("delete"));
+}
+
+struct VendorSecrets;
+
+impl SecretLookup for VendorSecrets {
+    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
+        match name {
+            "TYPESAFE_API_KEY" | "VIGIL_GUARD_API_KEY" => Some(SecretString::from("from-lookup")),
+            "TYPESAFE_API_BASE" | "VIGIL_GUARD_URL" => {
+                Some(SecretString::from("https://lookup.test/"))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn classes_typesafe_marker() {
+    let mut settings = ports();
+    settings.secrets = Arc::new(VendorSecrets);
+    let held = runtime(&settings);
+    install(
+        &held,
+        "compact",
+        r#"{"guardrail":"typesafe","mode":"pre_call"}"#,
+    )
+    .await;
+    assert!(
+        held.handler()
+            .read()
+            .await
+            .all_callbacks()
+            .next()
+            .unwrap()
+            .is_compression()
+    );
+    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let guard = classes.by_name("guard-compact").await.unwrap();
+    assert!(matches!(guard.as_ref(), LiveGuardrail::Typesafe(_)));
+    assert!(guard.overrides().apply_guardrail);
+    assert!(!guard.overrides().request.pre_call);
+    assert_eq!(
+        classes.callbacks().callbacks().await[0].class_name(),
+        "TypeSafeGuardrail"
+    );
+    let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"texts":["reply"]}"#).unwrap();
+    let result = guard
+        .apply_guardrail(
+            inputs.clone(),
+            &mut BTreeMap::new(),
+            GuardrailInputType::Response,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, inputs);
+}
+
+#[tokio::test]
+async fn classes_skip_missing_key() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(
+        &held,
+        "missing",
+        r#"{"guardrail":"typesafe","mode":"pre_call"}"#,
+    )
+    .await;
+    install(
+        &held,
+        "configured",
+        r#"{"guardrail":"typesafe","mode":"pre_call","api_key":"explicit-key"}"#,
+    )
+    .await;
+    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let listed = classes.callbacks().callbacks().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].guardrail().unwrap().guardrail_name(),
+        Some("guard-configured")
+    );
+    assert!(classes.live("missing").await.is_none());
+}
+
+#[tokio::test]
+async fn live_vigil_credentials() {
+    let mut settings = ports();
+    settings.secrets = Arc::new(VendorSecrets);
+    let held = runtime(&settings);
+    install(
+        &held,
+        "fallback",
+        r#"{"guardrail":"vigil_guard","mode":"pre_call"}"#,
+    )
+    .await;
+    let configured = concat!(
+        r#"{"guardrail":"vigil_guard","mode":"post_call","#,
+        r#""api_base":"https://explicit.test","api_key":"explicit-key"}"#
+    );
+    install(&held, "explicit", configured).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    for (id, url, key) in [
+        ("fallback", "https://lookup.test", "from-lookup"),
+        ("explicit", "https://explicit.test", "explicit-key"),
+    ] {
+        let live = classes.live(id).await.unwrap();
+        let LiveGuardrail::VigilGuard(guard) = live.as_ref() else {
+            panic!("expected Vigil");
+        };
+        assert_eq!(guard.settings.api_base, url);
+        assert_eq!(guard.settings.api_key.expose_secret(), key);
+        assert!(live.overrides().apply_guardrail);
+        let inputs = GuardrailApiInputs::default();
+        let answer = live
+            .apply_guardrail(
+                inputs.clone(),
+                &mut BTreeMap::new(),
+                GuardrailInputType::Request,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer, inputs);
+    }
+}
+
+#[test]
+fn callback_native_switches() {
+    let mut settings = GuardrailSettings::default();
+    settings.switches.use_native_during_call_hook = true;
+    settings.switches.use_native_lifecycle_hooks = true;
+    settings.switches.records_own_information = true;
+    let callback = LiveCallback {
+        live: Arc::new(LiveGuardrail::Compression),
+        base: Arc::new(GuardrailBase::new(settings, false).unwrap()),
+        scoping: CallbackScoping::default(),
+        token: PreCallToken("test".to_owned()),
+    };
+    assert!(!callback.is_base_logger());
+    assert!(!callback.enforces_request_content());
+    assert!(callback.use_native_lifecycle_hooks());
+    assert!(callback.hook_surface().apply.use_native_lifecycle_hooks);
+    assert!(callback.records_own_information());
+    let guard = callback.guardrail().unwrap();
+    assert!(guard.use_native_during_call_hook());
+    assert!(!guard.event_hook_is_set());
+    assert!(guard.moderation_check().is_none());
+    assert!(!guard.run_in_parallel());
+    assert!(!guard.scan_raw_request());
+}
+
+#[tokio::test]
+async fn classes_changed_info() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "tools", PERMISSION).await;
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
+    let source = classes.callbacks();
+    let first = source.callbacks().await;
+    assert!(!first[0].is_base_logger());
+    assert!(first[0].enforces_request_content());
+    assert!(!first[0].use_native_lifecycle_hooks());
+    let mut updated = row("tools", PERMISSION);
+    updated.guardrail_info = Some(serde_json::from_str(r#"{"description":"changed"}"#).unwrap());
+    held.handler()
+        .write()
+        .await
+        .update_in_memory_guardrail("tools", updated, GuardrailDefinitionLocation::Db)
+        .unwrap();
+    let second = source.callbacks().await;
+    assert!(!Arc::ptr_eq(&first[0], &second[0]));
+    assert!(Arc::ptr_eq(&second[0], &source.callbacks().await[0]));
 }

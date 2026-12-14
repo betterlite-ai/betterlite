@@ -8,15 +8,17 @@ use betterlite_guardrails::guardrail_initializers::presidio::initialize_presidio
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::guardrail_registry::changed::params_changed;
 use betterlite_guardrails::guardrail_registry::handler::InMemoryGuardrailHandler;
+use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_guardrails::third_party_init_b::typesafe::initialize_typesafe;
 use futures_util::future::BoxFuture;
 use tokio::sync::{OnceCell, RwLock};
 use uuid::Uuid;
 
 use super::callback::LiveCallback;
 use super::error::DispatchError;
-use super::live::{ClassPorts, LiveGuardrail};
+use super::live::{Build, ClassPorts, LiveGuardrail};
 use super::semantic::EmbedderSlot;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 
@@ -201,7 +203,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             let entry = Entry::reconcile(old.remove(&id), row, callback);
             listed.push((
                 id.clone(),
-                self.prepare(callback, Arc::clone(&entry.primary)),
+                self.prepare(callback, &entry.row, Arc::clone(&entry.primary)),
             ));
             siblings.extend(
                 entry
@@ -212,22 +214,35 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             cache.insert(id, entry);
         }
         for ((id, slot), callback) in siblings.into_iter().zip(callbacks) {
-            listed.push((id, self.prepare(callback, slot)));
+            if let Some(entry) = cache.get(&id) {
+                listed.push((id, self.prepare(callback, &entry.row, slot)));
+            }
         }
         listed
     }
 
-    fn prepare<'ports>(&'ports self, callback: &GuardrailCallback, slot: Slot) -> Pending<'ports> {
+    fn prepare<'ports>(
+        &'ports self,
+        callback: &GuardrailCallback,
+        row: &Guardrail,
+        slot: Slot,
+    ) -> Pending<'ports> {
         if let Some(ready) = slot.get() {
             return Pending::Ready(Arc::clone(ready));
         }
-        let name = callback
-            .base
-            .settings
-            .guardrail_name
-            .clone()
-            .unwrap_or_default();
-        let build = LiveGuardrail::build(callback, &self.ports);
+        let name = row.guardrail_name.clone();
+        // B3682 replaces TypeSafe's HookSpec with a compression marker. Its ordinary
+        // pre-call path still needs the same compactor, built from the resolved row.
+        let build: Build<'ports> = if matches!(
+            callback.spec,
+            CallbackSpec::Compression(CompressionKind::Typesafe)
+        ) {
+            let args = initialize_typesafe(&row.litellm_params, Some(&name));
+            let settings = callback.base.clone();
+            Box::pin(async move { self.ports.typesafe(&args?, settings) })
+        } else {
+            LiveGuardrail::build(callback, &self.ports)
+        };
         let base = Arc::new(callback.base.clone());
         let scoping = callback.scoping;
         let token = self.token.clone();

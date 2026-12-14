@@ -184,7 +184,7 @@ impl ClassPorts {
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
     }
 
-    fn typesafe(
+    pub(super) fn typesafe(
         &self,
         args: &TypeSafeArgs,
         base: GuardrailBase,

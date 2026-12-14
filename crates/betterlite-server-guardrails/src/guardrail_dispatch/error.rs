@@ -1,6 +1,7 @@
 use betterlite_guardrails::presidio_runtime::error::PresidioRuntimeError;
 use betterlite_guardrails::semantic_guard_hook::error::SemanticGuardSetupError;
 use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
+use betterlite_guardrails::third_party_init_b::error::ThirdPartyInitBError;
 use betterlite_guardrails::tool_permission::error::ToolPermissionError;
 use betterlite_guardrails::typesafe_runtime::error::TypeSafeRuntimeError;
 use betterlite_guardrails::vigil_runtime::error::VigilRuntimeError;
@@ -34,6 +35,8 @@ pub enum DispatchError {
     Router(#[from] SemanticError),
     #[error(transparent)]
     Conduct(#[from] ThirdPartyHookError),
+    #[error("invalid TypeSafe parameters")]
+    TypeSafeParams(#[from] ThirdPartyInitBError),
     #[error("invalid TypeSafe configuration")]
     TypeSafe(#[from] TypeSafeRuntimeError),
     #[error("invalid XecGuard configuration")]
