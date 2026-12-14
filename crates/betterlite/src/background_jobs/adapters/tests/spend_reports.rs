@@ -6,9 +6,8 @@ use betterlite_server::alerting::spend_report_jobs::{
     MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, SpendJobSettings, SpendJobTarget,
     USER_SPEND_ALERTS_JOB_ID, WEEKLY_SPEND_REPORT_JOB_ID,
 };
-use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tokio::time::{Instant, advance, timeout};
+use tokio::time::{Instant, advance};
 use tokio_util::task::TaskTracker;
 
 use super::super::spend_reports::{SpendReports, SpendReportsParts};
@@ -24,23 +23,17 @@ enum ReportCall {
 
 struct RecordingTarget {
     calls: Mutex<Vec<ReportCall>>,
-    called: Notify,
 }
 
 impl RecordingTarget {
     fn new() -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
-            called: Notify::new(),
         }
     }
 
     fn calls(&self) -> Vec<ReportCall> {
         lock(&self.calls).clone()
-    }
-
-    async fn called(&self) {
-        self.called.notified().await;
     }
 }
 
@@ -48,17 +41,14 @@ impl RecordingTarget {
 impl SpendJobTarget for RecordingTarget {
     async fn weekly_spend_report(&self, time_range: &str) {
         lock(&self.calls).push(ReportCall::Weekly(time_range.to_owned()));
-        self.called.notify_one();
     }
 
     async fn monthly_spend_report(&self) {
         lock(&self.calls).push(ReportCall::Monthly);
-        self.called.notify_one();
     }
 
     async fn user_spend_alerts(&self, has_database: bool) {
         lock(&self.calls).push(ReportCall::User(has_database));
-        self.called.notify_one();
     }
 }
 
@@ -131,12 +121,14 @@ async fn weekly_job_runs_on_the_task_tracker() {
         WEEKLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::EveryDays(7),
         601_200,
-        Some(0),
+        Some(1),
     );
     SpendReportSpawner::spawn(&reports, weekly);
-    timeout(Duration::from_secs(10), fixture.target.called())
-        .await
-        .unwrap();
+    settle().await;
+    assert!(fixture.target.calls().is_empty());
+    assert!(fixture.lock_port.calls().is_empty());
+    advance(Duration::from_secs(1)).await;
+    settle().await;
     assert_eq!(
         fixture.target.calls(),
         vec![ReportCall::Weekly(String::from("7d"))]
@@ -156,12 +148,12 @@ async fn a_denied_lock_skips_the_report() {
         WEEKLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::EveryDays(7),
         601_200,
-        Some(0),
+        Some(1),
     );
     SpendReportSpawner::spawn(&reports, weekly);
-    timeout(Duration::from_secs(10), fixture.lock_port.acquired())
-        .await
-        .unwrap();
+    settle().await;
+    assert!(fixture.lock_port.calls().is_empty());
+    advance(Duration::from_secs(1)).await;
     settle().await;
     assert!(fixture.target.calls().is_empty());
     assert_eq!(fixture.lock_port.calls().len(), 1);

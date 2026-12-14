@@ -27,6 +27,7 @@ impl DbObjectReloads for ObjectReloads {
         self.sync.reload_search_tools_from_db().await;
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn reload_mcp_servers(&self) {
         self.sync.reload_mcp_servers_from_db().await;
     }

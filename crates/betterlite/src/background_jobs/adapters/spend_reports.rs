@@ -83,6 +83,7 @@ async fn run_spend_job(parts: SpendReportsParts, job: SpendJobSettings) {
             return;
         }
         delay = next_delay(&parts, job);
+        tokio::task::yield_now().await;
     }
 }
 

@@ -13,7 +13,6 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::Notify;
 
 use crate::background_jobs::ports::SpendLockManager;
 use crate::cleanup_schedule::changes::CleanupScheduleState;
@@ -104,7 +103,6 @@ pub(crate) struct LockCall {
 pub(crate) struct RecordingSpendLock {
     answer: Option<bool>,
     calls: Mutex<Vec<LockCall>>,
-    called: Notify,
 }
 
 impl RecordingSpendLock {
@@ -112,16 +110,11 @@ impl RecordingSpendLock {
         Self {
             answer,
             calls: Mutex::new(Vec::new()),
-            called: Notify::new(),
         }
     }
 
     pub(crate) fn calls(&self) -> Vec<LockCall> {
         lock(&self.calls).clone()
-    }
-
-    pub(crate) async fn acquired(&self) {
-        self.called.notified().await;
     }
 }
 
@@ -138,7 +131,6 @@ impl SpendLockManager for RecordingSpendLock {
             ttl,
             allow_reentrant,
         });
-        self.called.notify_one();
         self.answer
     }
 
