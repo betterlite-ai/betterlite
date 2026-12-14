@@ -477,6 +477,14 @@ fn sdk_model_parameter_lookup() {
         model.supported_params("anthropic/test", Some("anthropic")),
         None
     );
+    assert_eq!(
+        model.supported_params("aleph_alpha/luminous", Some("aleph_alpha")),
+        None
+    );
+    assert_eq!(
+        model.supported_params("anyscale/test", Some("anyscale")),
+        None
+    );
     let reasoning = model.supported_params("openai/o3", Some("openai")).unwrap();
     assert!(reasoning.iter().any(|name| name == "tools"));
     assert!(!reasoning.iter().any(|name| name == "top_p"));
@@ -562,15 +570,22 @@ async fn sdk_model_no_tools_then_provider_failure() {
 
 #[tokio::test]
 async fn production_settings_and_model() {
+    let (file, _guard) = logs();
+    let http = client();
+    // A closed client makes any attempted GitHub fetch fail locally and log the fallback.
+    http.tracker.close();
     let settings = BTreeMap::from([(
         String::from("LITELLM_LOCAL_POLICY_TEMPLATES"),
         String::from(" YeS "),
     )]);
-    let app = production_routes(client(), settings).unwrap();
-    assert_eq!(
-        catalog(app.clone()).await,
-        serde_json::to_vec(&local_templates().unwrap()).unwrap()
-    );
+    let app = production_routes(http.clone(), settings).unwrap();
+    let local = serde_json::to_vec(&local_templates().unwrap()).unwrap();
+    let failure = "Failed to fetch policy templates from GitHub";
+    assert_eq!(catalog(app.clone()).await, local);
+    assert!(!fs::read_to_string(file.path()).unwrap().contains(failure));
+    let remote = production_routes(http, BTreeMap::new()).unwrap();
+    assert_eq!(catalog(remote).await, local);
+    assert!(fs::read_to_string(file.path()).unwrap().contains(failure));
     let request = Request::post("/policy/templates/suggest")
         .body(Body::from(r#"{"model":"openai/gpt-5-search-api"}"#))
         .unwrap();

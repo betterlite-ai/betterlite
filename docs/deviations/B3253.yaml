@@ -12,6 +12,9 @@ deviations:
   - what: Provider failures return the shared internal server error with status 500.
     why: The suggestion model port carries error text without provider-specific HTTP status information.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L110
+  - what: For providers such as aleph_alpha and anyscale, LiteLLM rejects suggestions with a 400 validation_error on model because their parameter lists omit tools. Betterlite proceeds to completion, where tools may be dropped or the provider called.
+    why: B175 supplies parameter lists only for OpenAI. Other providers return Absent or have no recognized provider id, so the suggester treats tool support as unknown and skips the 400 check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L65-L75
   - what: Non-object items in the selection are discarded along with unmatched ids.
     why: An invalid item should not cause the valid suggestions to be lost when LiteLLM calls get on it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L104
