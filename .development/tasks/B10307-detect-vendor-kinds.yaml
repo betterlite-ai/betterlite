@@ -82,7 +82,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The logging hook seam: B10306. Its caller in the logging pipeline: no task yet."
+  - "The logging hook seam: B10306. Its caller in the logging pipeline: B10332."
   - "IBM's, Noma's and Repello's iterators see a live stream only once B10309 lands."
   - "The AIM to Javelin group: B10308."
 pitfalls:

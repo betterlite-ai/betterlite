@@ -28,7 +28,7 @@ description: >-
   })` (the key and request data from the IteratorCall), and streams the output channel back; a guardrail failure
   becomes the StreamHookError the wrapper turns into an error frame. Put the pump in a new callback/stream_bridge.rs
   declared from callback.rs, so guardrail_dispatch.rs stays out of this task's scope. ToolPermission and Presidio
-  streams need a production StreamCostCalculator and StreamAssembly that do not exist yet; until
+  streams need stream services and a StreamAssembly that B10333 supplies; until
   they do, their iterator_hook fails closed: it yields one StreamHookError naming the guardrail, so a stream never
   skips a configured scan or rewrite without a trace.
 
@@ -99,8 +99,8 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Calling the wrapper from the SSE generator: B8632. The booted-proxy stream cases: B8633 and B8993."
-  - "Tool permission and Presidio stream bridges: they need a production StreamCostCalculator and StreamAssembly, and no task builds those yet."
-  - "ParkedStreamLogging over the logging object: the wrapper takes it as an Option, no production impl exists, and no task owns one yet."
+  - "Tool permission and Presidio stream bridges, with the services and the StreamAssembly they need: B10333."
+  - "ParkedStreamLogging over the request's logging object: B10334."
 pitfalls:
   - "StreamingCallback is a trait object, so it cannot be generic over the translation type; hold the concrete registry HookParts' stream_translation source gives instead of adding generics to env.rs."
   - "The pump task must end when the client drops the stream; spawn it on the client tracker or drive it inside the returned stream, never detached."

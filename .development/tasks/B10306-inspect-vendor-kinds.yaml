@@ -24,7 +24,7 @@ description: >-
   `LiveGuardrail::logging_hook` beside B10300's moderation and streaming_chunk (Vendor forwards, every other variant
   answers `Ok(())`). The default does not run CustomGuardrail's apply-path scan (guardrail_deployment/logging_hook.rs):
   that scan covers every apply_guardrail class, B8666's included, so it belongs to whatever calls the hook. No code
-  calls logging hooks from the logging pipeline yet, so these methods have no production caller when this task lands;
+  calls logging hooks from the logging pipeline until B10332 adds that caller, so when this task lands they have none;
   test them directly.
 
 
@@ -98,8 +98,8 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Calling held guardrails' logging hooks from the logging pipeline, with CustomGuardrail's default apply-path scan for every logging_only guardrail (XecGuard, Presidio, Guardrails AI and Purview among them): no task yet."
-  - "Cisco's MCP tool-call hooks (cisco_mcp_tool_hook): VendorHook carries no MCP hook; the architect assigns them with B3815's MCP kinds."
+  - "Calling held guardrails' logging hooks from the logging pipeline, with CustomGuardrail's default apply-path scan for every logging_only guardrail: B10332."
+  - "Cisco's MCP tool-call hooks (cisco_mcp_tool_hook): B10332 reaches them through a VendorHook callback logger."
   - "Wiring Cisco's, PANW's and Purview's iterators into ProxyLogging's stream wrapper: B10309."
   - "The Azure kinds and Agent 365: B10305. The IBM to Repello group: B10307."
 pitfalls:

@@ -8,7 +8,7 @@ description: >-
   through judge_acompletion (llm_judge.py L112-L140). The router exists only once the server state does, after the
   lifespan builds ClassPorts, so this task adds one slot for it, the way B8666's EmbedderSlot waits for the embedder,
   and builds the two kinds on top. B8790 fills the slot at server start. CustomCode stays in the NotBuilt list: it
-  needs a ModuleHost that runs the sandboxed source in betterlite-pyhost, and no task builds one yet. A path
+  needs a ModuleHost that runs the sandboxed source in betterlite-pyhost: B10330 builds it and B10331 wires it in. A path
   without a crate is relative to crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 

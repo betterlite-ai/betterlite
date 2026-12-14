@@ -238,7 +238,7 @@ out_of_scope:
   - "Building Model Armor and moving VertexArmorTokens: B10301. Bedrock, Lakera and LakeraV2: B10302. The twelve apply-only vendors routed to apply_vendors: B10303. Pillar: B9460."
   - "The kinds in the five unowned groups: B10304 (content filter and judge, with the router completion slot), B10305 (Alice to Rubrik, plus the two Azure kinds and Agent 365), B10306 (Cisco, PANW, Purview and Straiker), B10307 (IBM to Repello) and B10308 (AIM to Javelin). Each adds the ports its kinds need beyond this task's. CustomCode stays NotBuilt until a ModuleHost over betterlite-pyhost has a task."
   - "Running streaming iterator hooks from the proxy: B10309 builds the production CallbackSet and the stream bridge. This task only gives LiveGuardrail the vendor arm and VendorStream."
-  - "async_logging_hook: B10306 adds it to VendorHook with Purview's body and B10307 gives Guardrails AI its body; calling it from the logging pipeline has no task yet."
+  - "async_logging_hook: B10306 adds it to VendorHook with Purview's body and B10307 gives Guardrails AI its body; B10332 calls it from the logging pipeline."
 pitfalls:
   - "GuardrailContract::apply_guardrail returns impl Future, so ContractHook must box the call (Box::pin(self.guard.apply_guardrail(...))) rather than make GuardrailContract a supertrait."
   - "A generic constructor bound `L: EnvironmentLookup` rejects `&*ports.environment` (dyn is unsized); pass `&SharedEnvironment(Arc::clone(&ports.environment))`."

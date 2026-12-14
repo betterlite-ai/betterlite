@@ -127,7 +127,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Content filter, judge and the completion slot: B10304. Cisco, PANW, Purview and Straiker: B10306. The IBM to Repello group: B10307. The AIM to Javelin group: B10308."
-  - "Rubrik's event logging as a success callback for a guardrail-built logger: the logging pipeline has no caller for held guardrails yet; the architect assigns it with the logging_only dispatcher."
+  - "Rubrik's event logging as a success and failure callback for a held Rubrik guardrail: B10332."
   - "The mcp_end_user_permission and mcp_security kinds: B3815."
 pitfalls:
   - "Ovalix takes a built reqwest::Client while Onyx, OpenAI moderation and Noma v2 take a builder; give each the shape its constructor asks for."

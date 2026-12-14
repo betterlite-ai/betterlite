@@ -8,7 +8,7 @@ description: >-
   B3803 the custom code guardrail and B3809 the judge; B8521 registers the wire names, B8666 runs a held guardrail
   through its class (over B10300's vendor hook seam: B3792 routes Prompt Security there, B10307 builds Noma, Pangea and
   Repello, B10305 Noma v2, Onyx and Ovalix, and B10304 the judge, whose router completion B8790 sets at start; the
-  custom code variant has no task yet), B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config guardrails, B004
+  custom code variant comes from B10330 and B10331), B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config guardrails, B004
   serves the chat route and B9850 lets a case skip one captured request body. It writes no code and registers no
   route, guardrail kind or class. A case that fails because a class answers differently from
   LiteLLM goes back to that class's task as a finding and is never fixed here.
