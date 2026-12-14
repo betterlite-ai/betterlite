@@ -4,6 +4,7 @@ use super::{
     transform::Inputs,
 };
 use crate::{
+    aiohttp_openai_dispatch::AiohttpChatResponse,
     anthropic_dispatch::gateway::{logging, reply::AnthropicReply, runtime::AnthropicRuntime},
     operation::OperationError,
     prepared::body::convert,
@@ -27,9 +28,11 @@ use betterlite_bedrock::{
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
-use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
+use betterlite_models::{
+    call_helpers::headers::AdditionalHeaders, controls::json_value::JsonValue, decisions::Json,
+};
 use betterlite_openai::{
-    chat::response::ChatResponse,
+    chat::{choice_finish_reason, response::ChatResponse},
     chat_choices::decode_chat_choices,
     compatible_wire::{self, LogInput, ReplyOptions},
 };
@@ -91,11 +94,15 @@ pub(super) fn fake_stream(input:&Inputs<'_>,shared:&AnthropicRuntime,data:&[u8],
 fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext<'_, '_>,json_mode:Option<bool>)->Result<Fields,OperationError>{
     let LogContext{state,env}=log;
     let clock=input.runtime.sources.clock;
-    let options=ReplyOptions{json_mode:json_mode.unwrap_or(false),provider:Some("bedrock"),base_model:None,identifier:clock.next_id,clock:clock.now};
+    let provider=input.call.target.as_ref().map(|_| "bedrock");
+    let options=ReplyOptions{json_mode:json_mode.unwrap_or(false),provider,base_model:None,identifier:clock.next_id,clock:clock.now};
     let args=LogInput{messages:convert(&input.chat.request.messages)?,data:RawBody::Object(data)};
     // The imported OpenAI route uses compatible_wire; only runtime chat completions run B620's reasoning splitter.
     let (response, thoughts) = if input.call.target.is_none() || input.call.tag == Tag::OpenAi {
         let reply = compatible_wire::transform_response(&raw.body, &options, state, env, args).map_err(malformed)?;
+        if input.call.target.is_none() {
+            return mantle_reply(&raw.body, reply.response);
+        }
         if !input.call.stream.0 {
             return convert(reply.response.for_client(None));
         }
@@ -115,6 +122,36 @@ fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext
             }
         }
     }
+    Ok(fields)
+}
+
+// Mantle uses ModelResponse choices, so only provider-supplied metadata accompanies JSON-mode content.
+fn mantle_reply(body: &[u8], mut response: ChatResponse) -> Result<Fields, OperationError> {
+    let mut raw: AiohttpChatResponse = serde_json::from_slice(body).map_err(malformed)?;
+    for (choice, mapped) in raw.choices.iter_mut().zip(response.choices.drain(..)) {
+        let (reason, native) = choice_finish_reason(choice.finish_reason.as_deref());
+        if let Some(original) = choice
+            .finish_reason
+            .replace(reason)
+            .filter(|_| !native.is_empty())
+        {
+            choice
+                .provider_specific_fields
+                .get_or_insert_default()
+                .insert("native_finish_reason".to_owned(), JsonValue::Text(original));
+        }
+        choice
+            .extra
+            .retain(|_, value| !matches!(value, JsonValue::Null));
+        let message = &mut choice.message;
+        message.content = mapped.message.content;
+        message.tool_calls = mapped.message.tool_calls.filter(|calls| !calls.is_empty());
+        message
+            .extra
+            .retain(|_, value| !matches!(value, JsonValue::Null));
+    }
+    let mut fields: Fields = convert(response)?;
+    fields.insert("choices".to_owned(), convert(raw.choices)?);
     Ok(fields)
 }
 

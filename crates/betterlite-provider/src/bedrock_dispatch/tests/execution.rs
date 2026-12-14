@@ -6,6 +6,7 @@ use super::super::{
     wire,
 };
 use super::catalog;
+use super::requests::with_params;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
@@ -257,6 +258,40 @@ async fn successful_dispatch() {
     assert_eq!(
         chat.get("model"),
         Some(&ParamValue::Text("client".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn buffered_mantle_reply() {
+    let body = r#"{"id":"chatcmpl-m","created":1,"model":"upstream","choices":[
+        {"index":0,"message":{"role":"assistant","content":"hello","refusal":null},"finish_reason":"stop","logprobs":null},
+        {"index":1,"message":{"role":"assistant","content":"no","refusal":"declined","reasoning_content":"why","tool_calls":[]},"finish_reason":"max_tokens","other":null,"provider_specific_fields":{"native":"value"}}
+    ],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
+    let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}/v1", serving.address);
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "openai.gpt-oss-20b".to_owned();
+    let adapter = BedrockChat::Mantle;
+    let prepared = with_params(&inputs, r#""temperature":0.5"#, adapter, false);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    serving.finish().unwrap();
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing Mantle response")
+    };
+    let expected = r#"{"id":"chatcmpl-m","object":"chat.completion","created":1,"model":"client","choices":[
+        {"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"},
+        {"index":1,"message":{"role":"assistant","content":"no","refusal":"declined","reasoning_content":"why"},"finish_reason":"length","provider_specific_fields":{"native":"value","native_finish_reason":"max_tokens"}}
+    ],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
+    assert_eq!(
+        serde_json::from_slice::<ParamMap>(&bytes).unwrap(),
+        serde_json::from_str::<ParamMap>(expected).unwrap()
     );
 }
 
