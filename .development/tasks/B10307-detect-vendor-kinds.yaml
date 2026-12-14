@@ -6,8 +6,8 @@ description: >-
   hooks besides apply_guardrail: IBM, Noma and Repello run on pre_call, post_call_success and the streaming iterator
   (IBM and Noma on moderation too), Lasso on pre_call, moderation and post_call_success, Pangea on pre_call and
   post_call_success, and Guardrails AI on pre_call, post_call_success and async_logging_hook. This task builds the
-  six over B10300's VendorHook seam. Paths are under crates/betterlite-server-guardrails/src/guardrail_dispatch/
-  unless they say otherwise.
+  six over B10300's VendorHook seam. Module paths
+  without a crate start at crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
   Where. detect_vendors.rs holds `pub mod error;`, one `mod` per file in detect_vendors/ (ibm.rs, lasso.rs, noma.rs,
@@ -83,7 +83,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The logging hook seam: B10306. Its caller in the logging pipeline: no task yet."
-  - "Running the streaming iterators from the proxy: B10309."
+  - "IBM's, Noma's and Repello's iterators see a live stream only once B10309 lands."
   - "The AIM to Javelin group: B10308."
 pitfalls:
   - "Noma's TaskTracker must be the client's, never a fresh one: an untracked tracker lets shutdown drop a scan mid-flight."

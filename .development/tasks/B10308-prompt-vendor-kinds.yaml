@@ -5,8 +5,8 @@ description: >-
   chain builds. Each class is ported in betterlite-guardrails, and each defines hooks besides apply_guardrail: AIM,
   Cato and DynamoAI run on pre_call, moderation, post_call_success and the streaming iterator, Aporia on moderation
   and post_call_success, Javelin on pre_call only, and EnkryptAI on all four plus apply_guardrail. The Rust EnkryptAI
-  port has apply_guardrail and its transport but none of the four hooks, so this task ports those too. Paths are
-  under crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
+  port has apply_guardrail and its transport but none of the four hooks, so this task ports those too. Short paths
+  start at crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
   Where. prompt_vendors.rs holds `pub mod error;`, one `mod` per file in prompt_vendors/ (aim.rs, aporia.rs, cato.rs,
@@ -95,7 +95,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Running the streaming iterators from the proxy: B10309."
+  - "Running the four iterators here on real streams: B10309."
   - "The legacy aporia callback built from callbacks: [aporia]: B107."
   - "CustomCode, the one kind left in the NotBuilt list after this task: no task yet."
 pitfalls:

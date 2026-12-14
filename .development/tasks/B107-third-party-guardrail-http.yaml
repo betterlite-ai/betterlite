@@ -35,7 +35,7 @@ description: >-
   and HookOverrides with pre_call and moderation true and the rest false. LiteLLM's class is a
   CustomGuardrail without its own apply_guardrail, so implement B8390's GuardrailCallback as well as
   ProxyCallback and let B8392 call the class hooks directly. pre_call and moderation forward to
-  LegacyLakeraVendor's VendorHook methods. They pick LakeraGate::Legacy or Checked the way LiteLLM does; map
+  LegacyLakeraVendor's VendorHook methods with the caller's key, as B10300's hooks take it. They pick LakeraGate::Legacy or Checked the way LiteLLM does; map
   a failure through guardrail_dispatch::hook_errors::proxy_error (status and detail kept, a plain
   failure a 500), so this module writes neither again.
 

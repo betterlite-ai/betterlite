@@ -38,6 +38,11 @@ description: >-
   guardrail_hooks/ for both), so the trait has neither and LiveCallback keeps ProxyCallback's defaults for them.
   `VendorStream<'call> { key: &'call UserApiKey, data: &'call mut Object, input: Receiver<StreamItem>, output: Sender<StreamItem> }` goes into
   stream.rs beside ToolStream, with a third `StreamCall::Vendor(VendorStream<'call>)` variant.
+  The key arguments carry the caller LiteLLM hands every hook as user_api_key_dict: AIM, Cato, Noma, Pangea,
+  Purview, Cisco and Agent 365 read its key_alias, user_email or user_id. The hook methods take betterlite_auth's
+  `UserAPIKeyAuth`, the type ProxyCallback's hooks receive, so LiveCallback passes its own argument on unchanged.
+  VendorStream holds B6370's `UserApiKey` map (betterlite_core streaming_rewrite traits) instead, because that is the
+  form the stream wrapper's IteratorCall carries when B10309 builds a VendorStream.
 
 
   Two shared pieces go into vendor_hook.rs so the vendor tasks never copy them. `ContractHook<G> { guard: G,
@@ -51,17 +56,20 @@ description: >-
   live.rs. Add `Vendor(Box<dyn VendorHook>)` to `LiveGuardrail` and one arm per method: overrides, pre_call,
   streaming_iterator (`(Self::Vendor(hook), StreamCall::Vendor(stream))`, with the mismatched pairs answering the
   existing "incompatible guardrail stream" failure), post_call_success (no response stays `Ok(None)` before the match,
-  as now) and the GuardrailContract apply_guardrail. To stay under 300 lines with those arms and the new fields, move
+  as now) and the GuardrailContract apply_guardrail. LiveGuardrail's pre_call and post_call_success gain the key
+  argument their VendorHook methods take; only the Vendor arm reads it, and B8666's call sites in callback.rs and
+  tests.rs pass the caller's key or None. To stay under 300 lines with those arms and the new fields, move
   `ClassPorts` and its imports out to a new ports.rs. A second inherent `impl LiveGuardrail` in vendor_hook.rs adds the methods live.rs
-  lacks: `moderation(&self, data, call_type)` (Vendor forwards, every other variant answers `Ok(())`, since none of
-  B8666's classes overrides async_moderation_hook), `streaming_chunk(&self, response)` (Vendor forwards, others None)
-  and `should_run_guardrail(&self, base, data, event)` (Vendor forwards, others call the base gate).
+  lacks: `moderation(&self, key, data, call_type)` (Vendor forwards, every other variant answers `Ok(())`, since none
+  of B8666's classes overrides async_moderation_hook), `streaming_chunk(&self, key, response)` (Vendor forwards,
+  others None) and `should_run_guardrail(&self, base, data, event)` (Vendor forwards, others call the base gate).
 
 
   callback.rs. `class_name` gets `LiveGuardrail::Vendor(hook) => hook.class_name()`. LiveCallback implements
   ProxyCallback::moderation (convert the JsonMap through OpaqueParams exactly as pre_call does, call
-  `live.moderation` with `call_type_name(call_type)`, write the data back, map the failure through `proxy_error`) and
-  ProxyCallback::streaming_chunk (a returned string becomes `JsonValue::String`). GuardrailCallback::should_run_guardrail
+  `live.moderation` with the caller's key and `call_type_name(call_type)`, write the data back, map the failure through
+  `proxy_error`) and ProxyCallback::streaming_chunk (the caller's key and the response go to `live.streaming_chunk`,
+  and a returned string becomes `JsonValue::String`). GuardrailCallback::should_run_guardrail
   calls `live.should_run_guardrail(&self.base, ...)` instead of the base gate directly, keeping its error mapping. The
   file is at 255 lines, so move `convert`, `invalid`, `proxy_error`, `route_error` and `modified_error` to a new
   hook_errors.rs and import them; the moved bodies do not change, and `convert` and `proxy_error` become `pub` so a
@@ -82,10 +90,11 @@ description: >-
   { kind: wire::X })` with the wire name vendors.rs or live.rs answers today, so startup stops with the same "guardrail
   <wire name> has no runtime" text. The kinds no task holds yet stay in the macro's NotBuilt list, in groups with one blank line between them: Aim, Aporia, CatoNetworks,
   Dynamoai, Enkryptai, Javelin; IbmGuardrails, Lasso, Noma, Pangea, GuardrailsAi, Repelloai; CiscoAiDefense,
-  PanwPrismaAirs, MicrosoftPurview, AzurePromptShield, AzureTextModerations, Agent365, Straiker; Alice, Onyx,
-  OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik; LitellmContentFilter, LlmAsAJudge, CustomCode. B10304 to
-  B10308 build those in one chain, and B8210, B3792 and B3815 add HookKind variants; all of them edit vendors.rs and so
-  run one after another.
+  PanwPrismaAirs, MicrosoftPurview, Straiker; Alice, Onyx, OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik,
+  AzurePromptShield, AzureTextModerations, Agent365; LitellmContentFilter, LlmAsAJudge, CustomCode. B10308 builds
+  the first group, B10307 the second, B10306 the third, B10305 the fourth and B10304 the last, in a chain that starts
+  with B10304. B8210, B3792 and B3815 add HookKind variants too; all of them edit vendors.rs, so they run one after
+  another.
 
 
   Each later task owns one error enum (typed-errors), and DispatchError in error.rs is shared, so this task adds the

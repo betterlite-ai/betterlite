@@ -8,8 +8,8 @@ description: >-
   through judge_acompletion (llm_judge.py L112-L140). The router exists only once the server state does, after the
   lifespan builds ClassPorts, so this task adds one slot for it, the way B8666's EmbedderSlot waits for the embedder,
   and builds the two kinds on top. B8790 fills the slot at server start. CustomCode stays in the NotBuilt list: it
-  needs a ModuleHost that runs the sandboxed source in betterlite-pyhost, and no task builds one yet. All paths below
-  are under crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
+  needs a ModuleHost that runs the sandboxed source in betterlite-pyhost, and no task builds one yet. A path
+  without a crate is relative to crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
   The slot. router_kinds/completion.rs declares `pub trait GuardCompletion: Send + Sync` with boxed futures, shaped
@@ -106,7 +106,7 @@ out_of_scope:
   - "Filling the slot at server start with a GuardCompletion over the router: B8790."
   - "CustomCode: it needs a ModuleHost over betterlite-pyhost that runs the sandboxed source, and the architect has not given that host a task yet."
   - "Booted-proxy cases: B9465 for the judge, B105 and the unified-lifecycle mounts (B8640, B8774, B8804) for the content filter."
-  - "Running the streaming iterator from the proxy: B10309."
+  - "The proxy's call into the content filter's streaming iterator: B10309."
 pitfalls:
   - "JudgeCompletion has an associated Error type, so the slot holds the object-safe GuardCompletion and the adapter fixes `type Error = GuardCompletionError`; never box `dyn JudgeCompletion` with an open Error."
   - "The content filter decides its router at build time as LiteLLM does at init, so read the slot inside the build, never when the module loads or the lifespan runs."

@@ -28,8 +28,9 @@ description: >-
   })` (the key and request data from the IteratorCall), and streams the output channel back; a guardrail failure
   becomes the StreamHookError the wrapper turns into an error frame. Put the pump in a new callback/stream_bridge.rs
   declared from callback.rs, so guardrail_dispatch.rs stays out of this task's scope. ToolPermission and Presidio
-  streams need a production StreamCostCalculator and StreamAssembly that do not exist yet; their iterator_hook keeps
-  the default pass-through and logs at warn once per stream that the iterator did not run.
+  streams need a production StreamCostCalculator and StreamAssembly that do not exist yet; until
+  they do, their iterator_hook fails closed: it yields one StreamHookError naming the guardrail, so a stream never
+  skips a configured scan or rewrite without a trace.
 
 
   ProxyLogging (crates/betterlite-server/src/proxy_logging/stream_guardrails.rs and stream_guardrails/, declared in
@@ -52,8 +53,8 @@ description: >-
 
 
   Tests. In callback/stream_bridge/tests.rs, prefixed `bridge_`: a fake vendor's streaming_iterator rewrites and
-  blocks a stream through LiveCallback::iterator_hook, the key and request data reach the vendor, a non-vendor
-  guardrail passes through, and apply_guardrail and mask_response_content forward. In stream_guardrails/tests.rs,
+  blocks a stream through LiveCallback::iterator_hook, the key and request data reach the vendor, a Presidio
+  or ToolPermission guardrail fails the stream closed, and apply_guardrail and mask_response_content forward. In stream_guardrails/tests.rs,
   prefixed `stream_guardrails_`: iterator_overrides lists exactly the callbacks the capability walk marks, with their
   kinds; an Override callback and an ApplyGuardrail callback each block a stream through ProxyStreamWrapper with fake
   pipelines; the PipelineSource answers B8391's functions for a request with a post_call pipeline. B8633 runs B6260's

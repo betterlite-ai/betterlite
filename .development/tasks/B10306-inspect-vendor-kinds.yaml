@@ -6,8 +6,8 @@ description: >-
   betterlite-guardrails: Cisco, PANW and Purview override pre_call, post_call_success and the streaming iterator
   (Cisco adds moderation, PANW adds apply_guardrail and should_run_guardrail), Straiker overrides apply_guardrail
   over its own webhook delivery, and Purview also audits through async_logging_hook. This task builds the four over
-  B10300's VendorHook seam and adds the logging hook to that seam. Paths are under
-  crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
+  B10300's VendorHook seam and adds the logging hook to that seam. A bare file name
+  below lives in crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
   Where. inspect_vendors.rs holds `pub mod error;`, `mod cisco;`, `mod panw;`, `mod purview;`, `mod straiker;` and
@@ -100,7 +100,7 @@ deviations: []
 out_of_scope:
   - "Calling held guardrails' logging hooks from the logging pipeline, with CustomGuardrail's default apply-path scan for every logging_only guardrail (XecGuard, Presidio, Guardrails AI and Purview among them): no task yet."
   - "Cisco's MCP tool-call hooks (cisco_mcp_tool_hook): VendorHook carries no MCP hook; the architect assigns them with B3815's MCP kinds."
-  - "Running the streaming iterators from the proxy: B10309."
+  - "Wiring Cisco's, PANW's and Purview's iterators into ProxyLogging's stream wrapper: B10309."
   - "The Azure kinds and Agent 365: B10305. The IBM to Repello group: B10307."
 pitfalls:
   - "Purview blocks only on a trusted user id; resolve it from the key's user_id and end_user_id as LiteLLM's resolve_user_id_for_blocking does, never from request metadata alone."
