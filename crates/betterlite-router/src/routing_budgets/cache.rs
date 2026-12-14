@@ -32,8 +32,8 @@ where
                     missing.push(key.clone());
                 }
             }
-            drop(memory);
-        }
+            drop(memory)
+        };
         if let (Some(redis), [_, ..]) = (&self.redis, missing.as_slice()) {
             match redis.read_spends(&missing).await {
                 SpendRead::Values(shared) => values.extend(shared),
