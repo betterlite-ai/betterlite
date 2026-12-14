@@ -1,0 +1,90 @@
+id: B10294
+title: Production StartupSteps and ShutdownSteps, with step traits that pass the values they build
+description: >-
+  B8374 merged the lifespan order behind two ports in crates/betterlite/src/lifespan/ports.rs, `StartupSteps` and
+  `ShutdownSteps`, but every startup method answers a bool or nothing, so what a step builds (the database, the Redis
+  clients, the scheduler, the model info job, the trace session) is dropped, and `Started` (lifespan/startup.rs) keeps
+  only flags. No production impl of either port exists, so the proxy CLI's lifespan returns RunError::Unavailable. This
+  task reshapes both traits so built values flow, and writes the production impls over the functions B10292, B10293
+  and the merged startup checks provide.
+
+
+  Reshape. A startup method that builds something returns it: `database_setup` answers `Option<OpenDatabase>`
+  (B10292), `select_usage_redis` and `build_buffer_redis` answer `Option<Arc<RedisCache>>`, `model_info_refresh`
+  answers the `ModelInfoRefresh` B8372's `register_model_info_refresh` returns, `jwt_auth` answers the `JwtHandler`,
+  and `StartupStep::BackgroundJobs` becomes `register_jobs(inputs: BackgroundJobInputs) -> RegisteredJobs`, so the
+  caller builds the inputs. A step that needs the database takes `&DatabaseHandle` instead of running on a flag, so
+  Migrations no longer runs without one. Shutdown steps take the value they act on: the scheduler, the model info job,
+  the `Running` database (its three stop methods from B10292), the `ShutdownState`, the gateway accumulator and the
+  `CacheWriteTracker`. startup.rs keeps the values in `Started` (private fields for what only stop uses), shutdown.rs
+  hands them to the steps in B8374's order, and the order and error handling B8374's lifespan tests pin stay the same.
+  Update the recording fakes in lifespan/tests.rs (which must stay at or under its 1000 lines) and in
+  proxy_cli/tests/doubles.rs to the new signatures.
+
+
+  Production impls in crates/betterlite/src/lifespan/production.rs and lifespan/production/** (the skeleton declares the
+  module): `ProductionStartup` and `ProductionShutdown`, each built from the Config and the environment only, so
+  B8613's main.rs can build them before start. Startup: coordination settings from
+  `CoordinationRedisSettings::from_config`, max_budget from config.sections.auth_key_validation, the database,
+  migrations, password and agent grant migrations and both Redis clients from B10292, `init_jwt_auth` with B10293's
+  agent lookup, ProxyBudget, WarmSpend, DefaultTeamBudgets and the health loop over B10293's stores,
+  `attach_router_to_detectors` for PromptInjection, UiSettings over `DatabaseUiSettingsRepository`, and `apply_verbose_levels` through a
+  `tracing_subscriber::reload::Handle` the impl is given. AdaptiveRouterFlusher does nothing, since
+  betterlite-server's adaptive persistence slot already starts the flusher on first use. Shutdown: `pause_scheduled_jobs` and
+  `stop_in_flight_jobs` with `ShutdownTimeouts::from_env`, ShutdownState's start_shutdown and wait_for_drain,
+  DeploymentSync's stop_config_sync and stop_auth_invalidation, `flush_gateway_requests`,
+  `drain_post_call_redis_batches`, the tracker's token then `wait_idle` before `Cache::disconnect`,
+  `shutdown_recorder` when a billing recorder registry exists, and `flush_langfuse_tracing`. CloseJwtHandler and
+  CloseWriterClient do nothing: betterlite's JwtHandler holds no client and SpendUpdateClient has no connection to
+  close. RoiScheduledSync and start_tracing answer nothing until B8677 and B110 build them.
+
+
+  Tests in production/tests.rs drive both impls over a nextest Postgres server and no Redis: a database step returns a
+  handle whose store reads a row, migrations are skipped without a database, the usage Redis is None without Redis
+  config, register_jobs returns the scheduler shutdown later pauses, and the stop steps close the pool once.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/error.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1647
+    why: proxy_startup_event, the startup and shutdown steps these impls run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1172
+    why: proxy_shutdown_event.
+dod:
+  - text: The step traits return what each step builds and shutdown steps take the value they stop, with B8374's order and error handling unchanged.
+    proof: [lifespan-steps]
+  - text: ProductionStartup and ProductionShutdown run every step over real services.
+    proof: [production-steps]
+checks:
+  optional: []
+  commands:
+    - id: production-steps
+      why: a step drops what it built, runs without a database, or a stop step runs twice
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::/)'
+    - id: lifespan-steps
+      why: the reshape changed B8374's order or the proxy CLI's lifespan tests
+      run: grep -q 'fn register_jobs' crates/betterlite/src/lifespan/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The value-returning functions and stores: B10292 and B10293. Building BackgroundJobInputs: B10299."
+  - "Splitting run_proxy into start and stop and the shared values in Started: B10298."
+  - "The ROI scheduled sync registration: B8677. The trace receiver factory: B110."
+pitfalls:
+  - "lifespan/tests.rs is at the 1000-line cap; new tests go in production/tests.rs and changed fakes must not grow it."
+  - "NativeDatabase starts the worker heartbeat; BackgroundJobInputs.heartbeat must deregister that one at DeregisterHeartbeat, not a second ProxyWorkerHeartbeat."
+  - "The CacheWriteTracker must drain before Cache::disconnect, or cache writes already started are cut off (B4304)."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

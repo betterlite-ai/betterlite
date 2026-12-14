@@ -1,0 +1,13 @@
+id: B10289
+milestone: M8 platform
+title: Config overlay runtime sink, the runtime override store and the config row reader
+status: todo
+depends_on: [B8379, B8399, B8381]
+file: tasks/B10289-overlay-runtime-sink.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
