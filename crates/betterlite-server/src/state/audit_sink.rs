@@ -180,7 +180,7 @@ impl Slot {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {
         if let Some(runtime) = &state.token_limits {
-            runtime.start(tasks);
+            runtime.start(tasks, Arc::downgrade(state));
         }
         *state
             .audit_sink

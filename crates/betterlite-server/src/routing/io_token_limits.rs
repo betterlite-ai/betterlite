@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::types::Config;
@@ -61,7 +61,7 @@ impl Runtime {
         })
     }
 
-    pub(crate) fn start(&self, tasks: &TaskTracker) {
+    pub(crate) fn start(&self, tasks: &TaskTracker, owner: Weak<ServerState>) {
         let counters = Arc::clone(&self.counters);
         let refunds = self.refunds.clone();
         let server = tasks.clone();
@@ -69,6 +69,10 @@ impl Runtime {
         // The server closes its tracker after draining connections and waits for this final flush.
         tasks.spawn(async move {
             while !server.is_closed() {
+                // Startup can fail after installation, before the server enters its normal drain.
+                if owner.upgrade().is_none() {
+                    break;
+                }
                 sleep(Duration::from_millis(50)).await;
             }
             refunds.close();
