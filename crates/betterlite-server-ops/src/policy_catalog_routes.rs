@@ -37,7 +37,6 @@ use betterlite_server_management::management_effects::wrapper::{
 use http::StatusCode;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -259,7 +258,10 @@ async fn select<Model: PolicySuggestModel>(
 ) -> Answer {
     let reply = client.select_templates(request).await?;
     let Some(arguments) = reply.tool_arguments else {
-        return Ok(json!({"selected_templates":[],"explanation":NO_MATCH_EXPLANATION}));
+        return Ok(TemplateRecord::from_iter([
+            ("selected_templates", TemplateRecord::Array(Vec::new())),
+            ("explanation", TemplateRecord::from(NO_MATCH_EXPLANATION)),
+        ]));
     };
     let result = serde_json::from_str(&arguments)?;
     Ok(filter_selection(result, templates)?)

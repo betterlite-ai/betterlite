@@ -2,7 +2,10 @@
 use super::{build_system_prompt, build_user_prompt, filter_selection, suggest_tool};
 use crate::template_catalog::TemplateRecord;
 use rstest::rstest;
-use serde_json::json;
+
+fn fixture(input: &str) -> TemplateRecord {
+    serde_json::from_str(input).unwrap()
+}
 
 #[test]
 fn tool_schema_and_key_order() {
@@ -15,9 +18,11 @@ fn tool_schema_and_key_order() {
 #[test]
 fn system_orders_and_quotes_examples_verbatim() {
     let templates = [
-        json!({"id":"alpha","title":"A","description":"one","example_sentences":["a\"b","c"]}),
-        json!({"id":"beta","title":"B","description":"two","example_sentences":[]}),
-        json!({"id":"gamma","title":"C","description":"three"}),
+        fixture(
+            r#"{"id":"alpha","title":"A","description":"one","example_sentences":["a\"b","c"]}"#,
+        ),
+        fixture(r#"{"id":"beta","title":"B","description":"two","example_sentences":[]}"#),
+        fixture(r#"{"id":"gamma","title":"C","description":"three"}"#),
     ];
     assert_eq!(
         build_system_prompt(&templates).unwrap(),
@@ -34,13 +39,13 @@ fn system_orders_and_quotes_examples_verbatim() {
 }
 
 #[rstest]
-#[case::sequence(json!(["a","b","c"]))]
-#[case::missing_id(json!({"title":"b","description":"c"}))]
-#[case::missing_title(json!({"id":"a","description":"c"}))]
-#[case::missing_description(json!({"id":"a","title":"b"}))]
-#[case::number_id(json!({"id":1,"title":"b","description":"c"}))]
-#[case::null_title(json!({"id":"a","title":null,"description":"c"}))]
-#[case::list_description(json!({"id":"a","title":"b","description":[]}))]
+#[case::sequence(fixture(r#"["a","b","c"]"#))]
+#[case::missing_id(fixture(r#"{"title":"b","description":"c"}"#))]
+#[case::missing_title(fixture(r#"{"id":"a","description":"c"}"#))]
+#[case::missing_description(fixture(r#"{"id":"a","title":"b"}"#))]
+#[case::number_id(fixture(r#"{"id":1,"title":"b","description":"c"}"#))]
+#[case::null_title(fixture(r#"{"id":"a","title":null,"description":"c"}"#))]
+#[case::list_description(fixture(r#"{"id":"a","title":"b","description":[]}"#))]
 fn system_requires_text_fields(#[case] record: TemplateRecord) {
     build_system_prompt(&[record]).unwrap_err();
 }
@@ -65,13 +70,15 @@ fn user_numbers_nonblank_examples_and_keeps_spaces() {
 
 #[test]
 fn filter_keeps_known_ids_and_extra_fields_in_order() {
-    let result = json!({"extra":true,"selected_templates":[null,{},{"template_id":"no"},{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"});
-    let filtered = filter_selection(result, &[json!({"id":"yes"})]).unwrap();
+    let result = fixture(
+        r#"{"extra":true,"selected_templates":[null,{},{"template_id":"no"},{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"}"#,
+    );
+    let filtered = filter_selection(result, &[fixture(r#"{"id":"yes"}"#)]).unwrap();
     assert_eq!(
         filtered.to_string(),
         r#"{"extra":true,"selected_templates":[{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"}"#
     );
-    let absent = filter_selection(json!({"explanation":"why"}), &[]).unwrap();
+    let absent = filter_selection(fixture(r#"{"explanation":"why"}"#), &[]).unwrap();
     assert_eq!(
         absent.to_string(),
         r#"{"explanation":"why","selected_templates":[]}"#
@@ -80,6 +87,6 @@ fn filter_keeps_known_ids_and_extra_fields_in_order() {
 
 #[test]
 fn filter_rejects_bad_shapes() {
-    filter_selection(json!([]), &[]).unwrap_err();
-    filter_selection(json!({"selected_templates":null}), &[]).unwrap_err();
+    filter_selection(fixture("[]"), &[]).unwrap_err();
+    filter_selection(fixture(r#"{"selected_templates":null}"#), &[]).unwrap_err();
 }

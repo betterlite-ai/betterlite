@@ -25,7 +25,7 @@ use betterlite_sdk::completion_request::ports::{
     PromptRequest, TimeoutRequest,
 };
 use chrono::Utc;
-use serde_json::{json, value::RawValue};
+use serde_json::value::RawValue;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -142,8 +142,7 @@ async fn sdk_direct_prompts() {
 #[tokio::test]
 async fn sdk_rejects_streaming() {
     let client = model();
-    let request: ChatRequest =
-        serde_json::from_value(json!({"stream":true,"messages":[]})).unwrap();
+    let request: ChatRequest = serde_json::from_str(r#"{"stream":true,"messages":[]}"#).unwrap();
     assert!(matches!(
         client.chat.prepare(&request),
         Err(ChatFailure::Mismatched)

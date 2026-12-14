@@ -11,6 +11,7 @@ use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -39,7 +40,8 @@ use betterlite_sdk::completion_call::{
     target_async::AsyncCompletionTarget,
 };
 use betterlite_sdk::completion_request::{args::CompletionSettings, ports::CompletionPorts};
-use serde_json::{Number, json};
+use serde::Deserialize as _;
+use serde_json::Number;
 use thiserror::Error;
 
 use self::ports::Runtime;
@@ -224,18 +226,34 @@ impl SdkSuggestModel {
 
 fn arguments(request: &SuggestModelRequest) -> Result<RequestMap, serde_json::Error> {
     let temperature = request.temperature.to_string().parse::<Number>()?;
-    serde_json::from_value(json!({
-        "model":request.model,
-        "messages":[
-            {"role":"system","content":request.system_prompt},
-            {"role":"user","content":request.user_prompt}
-        ],
-        "tools":[request.tool],
-        "tool_choice":{"type":"function","function":{"name":SUGGEST_TOOL_NAME}},
-        "temperature":temperature,
-        "drop_params":true,
-        "stream":false
-    }))
+    let message = |role: &str, content: &str| {
+        Json::Object(RequestMap::from([
+            (String::from("role"), Json::Text(role.to_owned())),
+            (String::from("content"), Json::Text(content.to_owned())),
+        ]))
+    };
+    let messages = vec![
+        message("system", &request.system_prompt),
+        message("user", &request.user_prompt),
+    ];
+    let tool = Json::deserialize(&request.tool)?;
+    let function = RequestMap::from([(
+        String::from("name"),
+        Json::Text(SUGGEST_TOOL_NAME.to_owned()),
+    )]);
+    let choice = RequestMap::from([
+        (String::from("type"), Json::Text(String::from("function"))),
+        (String::from("function"), Json::Object(function)),
+    ]);
+    Ok(RequestMap::from([
+        (String::from("model"), Json::Text(request.model.clone())),
+        (String::from("messages"), Json::List(messages)),
+        (String::from("tools"), Json::List(vec![tool])),
+        (String::from("tool_choice"), Json::Object(choice)),
+        (String::from("temperature"), Json::Number(temperature)),
+        (String::from("drop_params"), Json::Bool(true)),
+        (String::from("stream"), Json::Bool(false)),
+    ]))
 }
 
 fn first_tool(answer: CallOutcome) -> Result<SuggestModelReply, CompletionError> {

@@ -27,7 +27,6 @@ use betterlite_policy::published_fixture::published_fixture;
 use betterlite_policy::template_catalog::{TemplateCatalogError, TemplateRecord, local_templates};
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
-use serde_json::json;
 use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -38,6 +37,10 @@ use tracing::{
     subscriber::{DefaultGuard, set_default},
 };
 use tracing_subscriber::fmt;
+
+fn fixture(input: &str) -> TemplateRecord {
+    serde_json::from_str(input).unwrap()
+}
 
 fn logs() -> (NamedTempFile, DefaultGuard) {
     let file = NamedTempFile::new().unwrap();
@@ -359,7 +362,7 @@ async fn suggest_unknown_model_filters_against_local() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         read_json(response).await,
-        json!({"selected_templates":[{"template_id":"topic-filtering"}],"extra":true})
+        fixture(r#"{"selected_templates":[{"template_id":"topic-filtering"}],"extra":true}"#)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -379,7 +382,9 @@ async fn suggest_no_tool_call(#[case] body: &'static str) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         read_json(response).await,
-        json!({"selected_templates":[],"explanation":"No templates could be matched to your requirements."})
+        fixture(
+            r#"{"selected_templates":[],"explanation":"No templates could be matched to your requirements."}"#
+        )
     );
 }
 
@@ -397,7 +402,9 @@ async fn suggest_unsupported_tools_is_unlogged() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         read_json(response).await,
-        json!({"error":{"type":"validation_error","code":"400","param":"model","message":"AI policy suggestion requires tool calling; model 'gpt-4o-mini' does not support it"}})
+        fixture(
+            r#"{"error":{"type":"validation_error","code":"400","param":"model","message":"AI policy suggestion requires tool calling; model 'gpt-4o-mini' does not support it"}}"#
+        )
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(
@@ -482,24 +489,26 @@ async fn sdk_model_forces_one_tool_and_reads_first_call() {
         assert_eq!(body["temperature"].to_string(), "0.2");
         assert_eq!(
             body["messages"],
-            json!([{"role":"system","content":"system text"},{"role":"user","content":"user text"}])
+            fixture(
+                r#"[{"role":"system","content":"system text"},{"role":"user","content":"user text"}]"#
+            )
         );
-        assert_eq!(body["tools"], json!([suggest_tool()]));
+        assert_eq!(body["tools"], TemplateRecord::from([suggest_tool()]));
         assert_eq!(
             body["tool_choice"],
-            json!({"type":"function","function":{"name":"select_policy_templates"}})
+            fixture(r#"{"type":"function","function":{"name":"select_policy_templates"}}"#)
         );
         assert_ne!(body["stream"], true);
         assert!(body.get("drop_params").is_none());
-        Json(
-            json!({"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-suggest-upstream","choices":[
+        Json(fixture(
+            r#"{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-suggest-upstream","choices":[
                 {"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
                     {"id":"first","type":"function","function":{"name":"select_policy_templates","arguments":"{}"}},
                     {"id":"second","type":"function","function":{"name":"select_policy_templates","arguments":"bad"}}
                 ]}},
                 {"index":1,"finish_reason":"stop","message":{"role":"assistant","content":"ignore"}}
-            ]}),
-        )
+            ]}"#,
+        ))
     };
     let app = Router::new().route("/chat/completions", post(handler));
     let (url, mut server) = start(app).await;
@@ -513,8 +522,10 @@ async fn sdk_model_forces_one_tool_and_reads_first_call() {
 
 #[tokio::test]
 async fn sdk_model_no_tools_then_provider_failure() {
-    let response = json!({"id":"chatcmpl-1","object":"chat.completion","created":10,"model":"gpt-suggest-upstream",
-        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]});
+    let response = fixture(
+        r#"{"id":"chatcmpl-1","object":"chat.completion","created":10,"model":"gpt-suggest-upstream",
+        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#,
+    );
     let upstream = Router::new().route(
         "/chat/completions",
         post(move || async move { Json(response) }),

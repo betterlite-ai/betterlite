@@ -1,7 +1,6 @@
 use crate::template_catalog::TemplateRecord;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use serde_json::json;
 use thiserror::Error;
 
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
@@ -21,38 +20,46 @@ pub enum SuggesterError {
     Array,
 }
 
+fn required_object(properties: [(&str, TemplateRecord); 2]) -> TemplateRecord {
+    let required = TemplateRecord::from(properties.each_ref().map(|(name, _)| *name));
+    TemplateRecord::from_iter([
+        ("type", TemplateRecord::from("object")),
+        ("properties", TemplateRecord::from_iter(properties)),
+        ("required", required),
+    ])
+}
+
 #[must_use]
 pub fn suggest_tool() -> TemplateRecord {
-    let selection = json!({
-        "type":"object",
-        "properties":{
-            "template_id":{"type":"string","description":"The ID of the selected template"},
-            "reason":{"type":"string","description":"Brief reason why this template matches"}
-        },
-        "required":["template_id","reason"]
-    });
-    json!({
-        "type":"function",
-        "function":{
-            "name": SUGGEST_TOOL_NAME,
-            "description":"Select one or more policy templates that best match the user's security requirements",
-            "parameters":{
-                "type":"object",
-                "properties":{
-                    "selected_templates":{
-                        "type":"array",
-                        "items":selection,
-                        "description":"List of templates that match the user's requirements"
-                    },
-                    "explanation":{
-                        "type":"string",
-                        "description":"Overall explanation of why these templates were suggested"
-                    }
-                },
-                "required":["selected_templates","explanation"]
-            }
-        }
-    })
+    let string = |description: &str| {
+        TemplateRecord::from_iter([("type", "string"), ("description", description)])
+    };
+    let selection = required_object([
+        ("template_id", string("The ID of the selected template")),
+        ("reason", string("Brief reason why this template matches")),
+    ]);
+    let list_description = "List of templates that match the user's requirements";
+    let selected = TemplateRecord::from_iter([
+        ("type", TemplateRecord::from("array")),
+        ("items", selection),
+        ("description", TemplateRecord::from(list_description)),
+    ]);
+    let explanation = string("Overall explanation of why these templates were suggested");
+    let parameters = required_object([
+        ("selected_templates", selected),
+        ("explanation", explanation),
+    ]);
+    let description =
+        "Select one or more policy templates that best match the user's security requirements";
+    let function = TemplateRecord::from_iter([
+        ("name", TemplateRecord::from(SUGGEST_TOOL_NAME)),
+        ("description", TemplateRecord::from(description)),
+        ("parameters", parameters),
+    ]);
+    TemplateRecord::from_iter([
+        ("type", TemplateRecord::from("function")),
+        ("function", function),
+    ])
 }
 
 #[derive(Deserialize)]
