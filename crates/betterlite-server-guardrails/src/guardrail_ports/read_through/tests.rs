@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::{Future, ready};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -96,38 +97,49 @@ struct FakeRows {
 }
 
 impl GuardrailRows for FakeRows {
-    async fn create(&self, _row: NewGuardrailRow) -> Result<GuardrailRow, RowsError> {
-        Err(RowsError::MissingRow)
+    fn create(
+        &self,
+        _row: NewGuardrailRow,
+    ) -> impl Future<Output = Result<GuardrailRow, RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
 
-    async fn delete(&self, _guardrail_id: &str) -> Result<(), RowsError> {
-        Err(RowsError::MissingRow)
+    fn delete(&self, _guardrail_id: &str) -> impl Future<Output = Result<(), RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
 
-    async fn update(
+    fn update(
         &self,
         _guardrail_id: &str,
         _row: GuardrailUpdate,
-    ) -> Result<Option<GuardrailRow>, RowsError> {
-        Err(RowsError::MissingRow)
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
 
-    async fn find_active(&self) -> Result<Vec<GuardrailRow>, RowsError> {
+    fn find_active(&self) -> impl Future<Output = Result<Vec<GuardrailRow>, RowsError>> + Send {
         self.active_reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self.active.clone())
+        ready(Ok(self.active.clone()))
     }
 
-    async fn find_by_id(&self, _guardrail_id: &str) -> Result<Option<GuardrailRow>, RowsError> {
-        Err(RowsError::MissingRow)
+    fn find_by_id(
+        &self,
+        _guardrail_id: &str,
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
 
-    async fn find_by_name(&self, guardrail_name: &str) -> Result<Option<GuardrailRow>, RowsError> {
+    fn find_by_name(
+        &self,
+        guardrail_name: &str,
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
         self.queries.lock().unwrap().push(guardrail_name.to_owned());
-        self.by_name
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("scripted find_by_name")
+        ready(
+            self.by_name
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted find_by_name"),
+        )
     }
 }
 
