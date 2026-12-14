@@ -1,0 +1,10 @@
+{
+  "max_fallbacks": 2,
+  "default_fallbacks": ["b", "os.environ/ROUTER_TIMEOUT"],
+  "enable_tag_filtering": false,
+  "tag_filtering_match_any": true,
+  "retry_after": 0,
+  "num_retries": 9,
+  "timeout": "17.5",
+  "default_litellm_params": {"timeout": null, "stream_timeout": "17.5"}
+}

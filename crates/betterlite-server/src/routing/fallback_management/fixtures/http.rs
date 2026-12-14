@@ -7,7 +7,7 @@ use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use clap::Parser;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc, sync::atomic::AtomicBool};
 use tower::ServiceExt as _;
 const CONFIG: &str = include_str!("gateway.yaml");
@@ -44,10 +44,13 @@ pub(crate) async fn send(
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-pub(crate) async fn provision() -> PostgresFixture {
+pub(crate) async fn provision() -> (PostgresFixture, String) {
     let environment = Environment::parse_from(["test"]);
     let url = environment.url.map(SecretString::from);
     let schema = pinned_schema::statements().await.unwrap();
     let mut task = PostgresFixture::provision_with_statements(url.as_ref(), schema);
-    task.resolve().await.unwrap()
+    let fixture = task.resolve().await.unwrap();
+    let database = fixture.options.url.expose_secret();
+    let yaml = format!("  store_model_in_db: true\n  database_url: '{database}'\n");
+    (fixture, yaml)
 }

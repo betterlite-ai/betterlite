@@ -32,23 +32,59 @@ impl Repository for Rows {
 
 pub struct Fixture {
     pub config: Config,
+    pub environment: BTreeMap<String, String>,
     pub rows: Arc<Rows>,
 }
 impl Fixture {
-    pub fn load(yaml: &str, data: Option<JsonData>) -> Result<Self, LoadError> {
-        let lookup = BTreeMap::<String, String>::new();
-        let config = ConfigLoader { lookup }.load(yaml)?;
+    pub fn load(
+        yaml: &str,
+        data: Option<JsonData>,
+        lookup: BTreeMap<String, String>,
+    ) -> Result<Self, LoadError> {
+        let loader = ConfigLoader { lookup };
+        let config = loader.load(yaml)?;
         let rows = Arc::new(Rows {
             row: watch::Sender::new(data),
             fail: AtomicBool::new(false),
         });
-        Ok(Self { config, rows })
+        Ok(Self {
+            config,
+            environment: loader.lookup,
+            rows,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seeded() -> Self {
+        let environment = BTreeMap::from([
+            ("ROUTER_TIMEOUT".to_owned(), "17.5".to_owned()),
+            ("FILTER_TAGS".to_owned(), "false".to_owned()),
+            ("EMPTY_TIMEOUT".to_owned(), String::new()),
+        ]);
+        let data = serde_json::from_str(include_str!("row.json")).unwrap();
+        Self::load(include_str!("settings.yaml"), Some(data), environment).unwrap()
     }
 
     #[must_use]
     pub fn service(&self, models: Option<BTreeSet<String>>) -> Service {
-        let settings = settings_store(&self.config);
+        let settings = settings_store(&self.config, &self.environment);
         let store: Arc<dyn Repository> = Arc::<Rows>::clone(&self.rows);
         Service::new(&self.config, settings, Some(store), models)
+    }
+}
+
+#[cfg(test)]
+impl Rows {
+    pub(crate) fn settings(&self) -> JsonData {
+        let mut stored = self.row.borrow().clone().unwrap();
+        if let JsonData::Object(fields) = &mut stored {
+            let categories = [
+                "fallbacks",
+                "context_window_fallbacks",
+                "content_policy_fallbacks",
+            ];
+            fields.retain(|name, _| !categories.contains(&name.as_str()));
+        }
+        stored
     }
 }

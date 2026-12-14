@@ -11,7 +11,6 @@ use betterlite_server_ops::fallback_management::error::FallbackError as Failure;
 use betterlite_server_ops::fallback_management::{Kind, Service};
 use futures_util::FutureExt as _;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
 use super::{Invalid, parse};
 use crate::error_handlers::request::ValidationIssue;
@@ -23,18 +22,15 @@ async fn fallback_management_behaviors() {
     let bad = app("router_settings: {context_window_fallbacks: [{p: [{model: b}]}]}");
     let path_window = "/fallback/p?fallback_type=context_window";
     assert_eq!(send(&bad, "GET", path_window, "").await.0, 500);
-    let fixture = provision().await;
-    let database = fixture.options.url.expose_secret();
-    let yaml = format!("  store_model_in_db: true\n  database_url: '{database}'\n");
+    let (fixture, yaml) = provision().await;
     let first = app(&yaml);
     let path = "/fallback/p";
     let created = send(&first, "POST", "/fallback", CREATE).await;
     assert_eq!(created.0, 200);
     assert!(created.1.contains("created successfully"));
     let restarted = app(&yaml);
-    let read = send(&restarted, "GET", path, "").await;
     let expected = r#"{"model":"p","fallback_type":"general","fallback_models":["b"]}"#;
-    assert_eq!(read.1, expected);
+    assert_eq!(send(&restarted, "GET", path, "").await.1, expected);
     let replaced = send(&restarted, "POST", "/fallback", CREATE).await;
     assert!(replaced.1.contains("updated successfully"));
     let deleted = send(&restarted, "DELETE", path, "").await;
@@ -88,20 +84,21 @@ async fn fallback_management_errors(
     assert!(detail.contains(message), "{detail}");
 }
 async fn isolation(kind: Kind) {
-    let raw =
-        r#"{"max_fallbacks":7,"num_retries":9,"fallbacks":[{"a":["b"]},{"a":["c"]},{"*":["d"]}]}"#;
-    let yaml = include_str!("fixtures/settings.yaml");
-    let fixture = Fixture::load(yaml, Some(serde_json::from_str(raw).unwrap())).unwrap();
+    let fixture = Fixture::seeded();
     let rows = &fixture.rows;
-    let models = ["a", "b", "c"].map(String::from);
-    let service = fixture.service(Some(BTreeSet::from(models)));
+    let service = fixture.service(Some(BTreeSet::from(["a", "b", "c"].map(String::from))));
     check_edits(&service, rows, kind).await;
+    let restart = Fixture::load("", rows.row.borrow().clone(), BTreeMap::new()).unwrap();
+    let loaded = restart.service(Some(BTreeSet::new()));
+    loaded.change("a", kind, None).await.unwrap();
+    assert_eq!(restart.rows.settings(), rows.settings());
     let absent = fixture.service(None).get("a", kind).await;
     assert!(matches!(absent, Err(Failure::NoRouter)));
     drop(rows.row.send_replace(Some(JsonData::Null)));
     let unavailable = fixture.service(Some(BTreeSet::new()));
     let restored = unavailable.get("a", Kind::General).await.unwrap();
-    assert_eq!(restored.fallback_models.unwrap(), ["b"]);
+    let defaults = ["b", "os.environ/ROUTER_TIMEOUT"];
+    assert_eq!(restored.fallback_models.unwrap(), defaults);
 }
 async fn check_edits(service: &Service, rows: &Rows, kind: Kind) {
     let general = Kind::General;
@@ -111,21 +108,14 @@ async fn check_edits(service: &Service, rows: &Rows, kind: Kind) {
     let both = Some(vec!["c".to_owned(), "b".to_owned()]);
     change(kind, Some(vec!["c".to_owned()])).await.unwrap();
     change(general, both).await.unwrap();
-    check_stored(rows);
+    let raw = include_str!("fixtures/stored.json");
+    let expected = serde_json::from_str::<JsonData>(raw).unwrap();
+    assert_eq!(rows.settings(), expected);
     interrupted_delete(service, rows).await;
     change(general, None).await.unwrap();
-    check_stored(rows);
+    assert_eq!(rows.settings(), expected);
     assert_eq!(get(general).await.unwrap().fallback_models.unwrap(), ["d"]);
     assert_eq!(get(kind).await.unwrap().fallback_models.unwrap(), ["c"]);
-}
-fn check_stored(rows: &Rows) {
-    let stored = serde_json::to_string(&*rows.row.borrow()).unwrap();
-    assert!(stored.contains(r#""max_fallbacks":2"#));
-    assert!(stored.contains(r#""default_fallbacks":["b"]"#));
-    assert!(stored.contains(r#""enable_tag_filtering":false"#));
-    assert!(stored.contains(r#""tag_filtering_match_any":true"#));
-    assert!(stored.contains(r#""retry_after":0"#));
-    assert!(stored.contains(r#""num_retries":9"#));
 }
 async fn interrupted_delete(service: &Service, rows: &Rows) {
     let delete = || service.change("a", Kind::General, None);

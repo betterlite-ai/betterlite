@@ -19,7 +19,8 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
         None
     };
     let names = cfg.model_list.iter().map(|item| item.model_name.clone());
-    let service = Service::new(cfg, settings_store(cfg), store, Some(names.collect()));
+    let settings = settings_store(cfg, &state.shared.environment);
+    let service = Service::new(cfg, settings, store, Some(names.collect()));
     let layers = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
             StatusCode::REQUEST_TIMEOUT
