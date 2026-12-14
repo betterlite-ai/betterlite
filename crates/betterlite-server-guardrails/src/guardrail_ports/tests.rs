@@ -36,8 +36,8 @@ fn tool_policy_tracks_refresh() {
             .insert("search".to_owned(), ToolOutputPolicy::Trusted);
         state
             .input_policies
-            .insert("write".to_owned(), ToolInputPolicy::Trusted);
-    }
+            .insert("write".to_owned(), ToolInputPolicy::Trusted)
+    };
     assert!(policies.is_initialized());
     assert_eq!(policies.output_policy("search"), "trusted");
     assert_eq!(policies.output_policy("write"), "untrusted");
@@ -166,8 +166,8 @@ async fn tool_policy_factory_observes_team_refresh() {
         state.initialized = true;
         state
             .blocked_tools_by_permission
-            .insert("writers".to_owned(), vec!["publish".to_owned()]);
-    }
+            .insert("writers".to_owned(), vec!["publish".to_owned()])
+    };
     let failure = policy
         .apply_guardrail(inputs, &mut data, request, None)
         .await
