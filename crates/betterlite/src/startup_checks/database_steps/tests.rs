@@ -13,7 +13,6 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::refresh::{CredentialRefresh, RefreshFuture};
@@ -24,6 +23,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::{JoinSet, yield_now};
+use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::{
@@ -41,6 +41,14 @@ const CONFIG_TABLE: &str = r#"CREATE TABLE "LiteLLM_Config" (
     param_value JSONB,
     CONSTRAINT "LiteLLM_Config_pkey" PRIMARY KEY (param_name)
 );"#;
+const INSERT_USER: &str =
+    r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password") VALUES ($1, $2)"#;
+const SELECT_USER_PASSWORD: &str =
+    r#"SELECT "password" FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
+const INSERT_PERMISSION: &str =
+    r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, agents) VALUES ($1, $2)"#;
+const SELECT_PERMISSION_AGENTS: &str =
+    r#"SELECT agents FROM "LiteLLM_ObjectPermissionTable" WHERE object_permission_id = $1"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -167,54 +175,17 @@ async fn config_database(general_settings: &str) -> ConfigDatabase {
     ConfigDatabase::open(statements).await
 }
 
-async fn insert_password_user(store: &PostgresStore, user_id: &str, password: &str) {
-    let user = user_id.to_owned();
-    let secret = password.to_owned();
+async fn execute_sql(store: &PostgresStore, sql: &str, params: &[&(dyn ToSql + Sync)]) {
     let session = store.session().await.unwrap();
-    session
-        .execute(
-            r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password") VALUES ($1, $2)"#,
-            &[&user, &secret],
-        )
-        .await
-        .unwrap();
+    session.execute(sql, params).await.unwrap();
 }
 
-async fn insert_passwordless_user(store: &PostgresStore, user_id: &str) {
-    let user = user_id.to_owned();
+async fn query_value<T>(store: &PostgresStore, sql: &str, id: &str) -> T
+where
+    T: for<'row> FromSql<'row>,
+{
     let session = store.session().await.unwrap();
-    session
-        .execute(
-            r#"INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ($1)"#,
-            &[&user],
-        )
-        .await
-        .unwrap();
-}
-
-async fn stored_password(store: &PostgresStore, user_id: &str) -> String {
-    let user = user_id.to_owned();
-    let session = store.session().await.unwrap();
-    let row = session
-        .query_one(
-            r#"SELECT "password" FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
-            &[&user],
-        )
-        .await
-        .unwrap();
-    row.try_get(0).unwrap()
-}
-
-async fn seed_agent_permission(store: &PostgresStore, id: &str, agents: &[String]) {
-    let permission_id = id.to_owned();
-    let session = store.session().await.unwrap();
-    session
-        .execute(
-            r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, agents) VALUES ($1, $2)"#,
-            &[&permission_id, &agents],
-        )
-        .await
-        .unwrap();
+    session.query_one(sql, &[&id]).await.unwrap().get(0)
 }
 
 async fn install_skip_update_trigger(store: &PostgresStore) {
@@ -240,48 +211,21 @@ $$ LANGUAGE plpgsql",
         .unwrap();
 }
 
-async fn permission_agents(store: &PostgresStore, id: &str) -> Vec<String> {
-    let permission_id = id.to_owned();
-    let session = store.session().await.unwrap();
-    let row = session
-        .query_one(
-            r#"SELECT agents FROM "LiteLLM_ObjectPermissionTable" WHERE object_permission_id = $1"#,
-            &[&permission_id],
-        )
-        .await
-        .unwrap();
-    row.try_get(0).unwrap()
-}
-
-async fn usage_redis_without_environment(
-    database: Option<&DatabaseHandle>,
-    config: &Config,
-    factory: &Arc<LiveClientFactory>,
-) -> Option<Arc<RedisCache>> {
-    let environment = BTreeMap::new();
-    select_usage_redis(database, config, &environment, Arc::clone(factory))
-        .await
-        .unwrap()
-}
-
-async fn buffer_without_environment(
-    config: &Config,
-    usage: Option<&Arc<RedisCache>>,
-    factory: &Arc<LiveClientFactory>,
-) -> Option<Arc<RedisCache>> {
-    let environment = BTreeMap::new();
-    build_buffer_redis(config, usage, &environment, Arc::clone(factory))
-        .await
-        .unwrap()
-}
-
 async fn assert_persisted_redis_none(
     general_settings: &str,
     config: &Config,
     factory: &Arc<LiveClientFactory>,
 ) {
     let database = config_database(general_settings).await;
-    let selected = usage_redis_without_environment(Some(&database.handle), config, factory).await;
+    let environment = BTreeMap::new();
+    let selected = select_usage_redis(
+        Some(&database.handle),
+        config,
+        &environment,
+        Arc::clone(factory),
+    )
+    .await
+    .unwrap();
     assert!(selected.is_none());
     database.close().await;
 }
@@ -410,11 +354,18 @@ async fn shutdown_calls_the_stop_steps_once() {
 async fn migrate_passwords_rewrites_plain_password() {
     let (fixture, opened) = open_fixture(None).await;
     let user = String::from("alice");
-    insert_password_user(&opened.handle.store, &user, "hunter2").await;
-    insert_passwordless_user(&opened.handle.store, "no-password").await;
+    let plain: Option<&str> = Some("hunter2");
+    execute_sql(&opened.handle.store, INSERT_USER, &[&user, &plain]).await;
+    let absent: Option<&str> = None;
+    execute_sql(
+        &opened.handle.store,
+        INSERT_USER,
+        &[&"no-password", &absent],
+    )
+    .await;
     let report = migrate_passwords(&opened.handle).await.unwrap();
     assert_eq!(report, "Migrated 1 plaintext passwords to scrypt");
-    let stored = stored_password(&opened.handle.store, &user).await;
+    let stored: String = query_value(&opened.handle.store, SELECT_USER_PASSWORD, &user).await;
     assert!(stored.starts_with("scrypt:"));
     assert_ne!(stored, "hunter2");
     let second = migrate_passwords(&opened.handle).await.unwrap();
@@ -428,8 +379,18 @@ async fn migrate_agent_grants_reports_rewritten_and_missed() {
     let first_id = String::from("p1");
     let second_id = String::from("p2");
     let legacy_agents = vec![ALPHA_LEGACY.to_owned()];
-    seed_agent_permission(&opened.handle.store, &first_id, &legacy_agents).await;
-    seed_agent_permission(&opened.handle.store, &second_id, &legacy_agents).await;
+    execute_sql(
+        &opened.handle.store,
+        INSERT_PERMISSION,
+        &[&first_id, &legacy_agents],
+    )
+    .await;
+    execute_sql(
+        &opened.handle.store,
+        INSERT_PERMISSION,
+        &[&second_id, &legacy_agents],
+    )
+    .await;
     install_skip_update_trigger(&opened.handle.store).await;
     let registry = AgentRegistry::default();
     let entry: Json = serde_json::from_str(ALPHA_ENTRY).unwrap();
@@ -445,9 +406,11 @@ async fn migrate_agent_grants_reports_rewritten_and_missed() {
             missed: 1,
         }
     );
-    let first_agents = permission_agents(&opened.handle.store, &first_id).await;
+    let first_agents: Vec<String> =
+        query_value(&opened.handle.store, SELECT_PERMISSION_AGENTS, &first_id).await;
     assert_eq!(first_agents, vec![ALPHA_STABLE.to_owned()]);
-    let second_agents = permission_agents(&opened.handle.store, &second_id).await;
+    let second_agents: Vec<String> =
+        query_value(&opened.handle.store, SELECT_PERMISSION_AGENTS, &second_id).await;
     assert_eq!(second_agents, vec![ALPHA_LEGACY.to_owned()]);
     close_opened(opened, fixture).await;
 }
@@ -521,33 +484,43 @@ async fn run_migrations_returns_the_runner_outcome() {
 #[tokio::test]
 async fn redis_functions_return_none_without_configuration() {
     let factory = Arc::new(LiveClientFactory::new(None));
+    let environment = BTreeMap::new();
     let empty_config = load_config(
         "general_settings:\n  use_redis_transaction_buffer: false\n",
         &[],
     );
     assert!(
-        usage_redis_without_environment(None, &empty_config, &factory)
+        select_usage_redis(None, &empty_config, &environment, Arc::clone(&factory))
             .await
+            .unwrap()
             .is_none()
     );
     assert!(
-        buffer_without_environment(&empty_config, None, &factory)
+        build_buffer_redis(&empty_config, None, &environment, Arc::clone(&factory))
             .await
+            .unwrap()
             .is_none()
     );
     let default_config = load_config("", &[]);
     assert!(
-        buffer_without_environment(&default_config, None, &factory)
+        build_buffer_redis(&default_config, None, &environment, Arc::clone(&factory))
             .await
+            .unwrap()
             .is_none()
     );
     assert_persisted_redis_none(r#"{"master_key": "sk-x"}"#, &default_config, &factory).await;
     assert_persisted_redis_none(r#"{"coordination_redis": {}}"#, &default_config, &factory).await;
     let rowless = ConfigDatabase::open(vec![CONFIG_TABLE.to_owned()]).await;
     assert!(
-        usage_redis_without_environment(Some(&rowless.handle), &default_config, &factory)
-            .await
-            .is_none()
+        select_usage_redis(
+            Some(&rowless.handle),
+            &default_config,
+            &environment,
+            Arc::clone(&factory),
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     rowless.close().await;
 }
