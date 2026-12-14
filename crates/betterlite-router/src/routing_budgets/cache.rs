@@ -37,9 +37,7 @@ where
         if let (Some(redis), [_, ..]) = (&self.redis, shared_keys.as_slice()) {
             match redis.read_spends(&shared_keys).await {
                 SpendRead::Values(shared) => values.extend(shared),
-                SpendRead::Failed => {
-                    tracing::warn!("shared budget spend unavailable, using local values");
-                }
+                SpendRead::Failed => return SpendRead::Failed,
             }
         }
         SpendRead::Values(values)

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -13,6 +13,12 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_provider::identity::spend_proxy::ProxySelection;
 use chrono::DateTime;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
@@ -37,6 +43,28 @@ use crate::static_eligibility::request::RequestFacts;
 const PROVIDER: &str = "provider_spend:openai:1d";
 const DEPLOYMENT: &str = "deployment_spend:a:1d";
 const TAG: &str = "tag_spend:paid:1d";
+
+#[derive(Default)]
+struct Sources {
+    catalog: ModelCatalog,
+    names: BTreeSet<String>,
+    custom: BTreeSet<String>,
+    environment: BTreeMap<String, String>,
+}
+
+impl Sources {
+    fn resolution(&self) -> ResolutionContext<'_> {
+        ResolutionContext {
+            catalog: &self.catalog,
+            known_model_names: &self.names,
+            custom_providers: &self.custom,
+            environment: &self.environment,
+            registry: JSONProviderRegistry::load(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        }
+    }
+}
 
 struct Read(SpendRead);
 
@@ -127,10 +155,12 @@ async fn routing_budgets_behaviors(
         registry: &registry,
         record: &|name, used, cap| recorded.lock().unwrap().push((name.to_owned(), used, cap)),
     };
+    let sources = Sources::default();
     let policy = Filter {
         windows: &windows(Some(limit)),
         cache: &read,
-        catalog: &ModelCatalog::default(),
+        resolution: sources.resolution(),
+        selection: ProxySelection::default(),
         observer: Some(observer),
     };
     let mut pool = candidates();
@@ -189,11 +219,12 @@ impl SpendRedis for Pending {
 
 #[tokio::test]
 async fn routing_budgets_boundaries() {
-    let catalog = ModelCatalog::default();
+    let sources = Sources::default();
     let mut policy = Filter {
         windows: &windows(None),
         cache: &Pending,
-        catalog: &catalog,
+        resolution: sources.resolution(),
+        selection: ProxySelection::default(),
         observer: None,
     };
     let empty = CandidateSet::default();
@@ -248,10 +279,12 @@ async fn budget_precedes_affinity() {
         Some(Decimal::ONE),
     )])));
     let database = TimeZoneDatabase::none();
+    let sources = Sources::default();
     let mut policy = Filter {
         windows: &BudgetWindows::default(),
         cache: &read,
-        catalog: &ModelCatalog::default(),
+        resolution: sources.resolution(),
+        selection: ProxySelection::default(),
         observer: None,
     };
     let pinned = policy
@@ -266,4 +299,42 @@ async fn budget_precedes_affinity() {
         .await
         .unwrap();
     assert_eq!(ids(&result.deployments), ["b"]);
+}
+
+#[rstest]
+#[case::proxy(
+    "openai/gpt-4o",
+    "use_litellm_proxy",
+    Json::Bool(true),
+    "litellm_proxy"
+)]
+#[case::oauth("other", "custom_llm_provider", text("chatgpt"), "chatgpt")]
+#[case::custom("vendor/chat", "use_litellm_proxy", Json::Bool(false), "vendor")]
+#[case::endpoint("other", "api_base", text("https://api.groq.com/openai/v1"), "groq")]
+#[case::before_inference("*", "api_base", text("https://api.groq.com/openai/v1"), "groq")]
+fn routing_budgets_identity(
+    #[case] model: &str,
+    #[case] key: &str,
+    #[case] value: Json,
+    #[case] expected: &str,
+) {
+    let mut sources = Sources::default();
+    sources.custom.insert("vendor".to_owned());
+    let policy = Filter {
+        windows: &windows(Some(Decimal::ONE)),
+        cache: &Pending,
+        resolution: sources.resolution(),
+        selection: ProxySelection::default(),
+        observer: None,
+    };
+    let mut deployments = pool(&["a"]);
+    let params = &mut deployments.first_mut().unwrap().litellm_params;
+    params.insert("model".to_owned(), text(model));
+    params.insert(
+        "api_base".to_owned(),
+        text("https://api.groq.com/openai/v1"),
+    );
+    params.insert(key.to_owned(), value);
+    let plan = policy.plan(&CandidateSet { deployments }, &[]);
+    assert_eq!(plan.deployment_providers, [Some(expected.to_owned())]);
 }

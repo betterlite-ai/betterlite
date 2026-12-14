@@ -1,12 +1,21 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
 use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_core::candidates::CandidateSet;
 use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
-use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis as _};
+use betterlite_router::routing_budget_state::spend_redis::{
+    SpendRead, SpendRedis as _, set_local_spend,
+};
+use betterlite_router::routing_budgets::BudgetError;
+use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::task::yield_now;
 use tokio::time::timeout;
@@ -26,7 +35,8 @@ async fn routing_budgets_shutdown() {
     config.sections.routing_budgets.enabled = true;
     let state = state_for(&config);
     Slot::install(&state, &tasks).await;
-    let runtime = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
     yield_now().await;
     assert!(!runtime.flushes.is_closed());
     assert!(runtime.increments.cache.redis.is_none());
@@ -46,7 +56,8 @@ async fn routing_budgets_spend() {
     let state = state_for(&config);
     let tasks = TaskTracker::new();
     Slot::install(&state, &tasks).await;
-    let runtime = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
     runtime.cancel_sync_task();
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
@@ -77,4 +88,95 @@ async fn routing_budgets_spend() {
         policy.cache.read_spends(&keys).await,
         expected(Decimal::ONE)
     );
+}
+
+fn candidate() -> CandidateSet {
+    let params = IndexMap::from([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
+    let row = DeploymentSpec::new(
+        "gpt".to_owned(),
+        params,
+        IndexMap::new(),
+        IndexMap::new(),
+        || "a".to_owned(),
+    )
+    .unwrap();
+    CandidateSet {
+        deployments: vec![row],
+    }
+}
+
+#[tokio::test]
+async fn routing_budgets_failed_batch() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
+    }
+    .load("router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}")
+    .unwrap();
+    let state = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    runtime.cancel_sync_task();
+    let cache = runtime.increments.cache.as_ref();
+    set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
+    let policy = filter(&state, None).unwrap();
+    let mut tags = vec!["stale".to_owned()];
+    assert!(matches!(
+        policy.filter(candidate(), &tags).await,
+        Err(BudgetError::Exceeded)
+    ));
+    tags.push("missing".to_owned());
+    assert!(matches!(
+        policy.filter(candidate(), &tags).await,
+        Err(BudgetError::Exceeded)
+    ));
+    drop(fixture);
+    assert_eq!(
+        policy.filter(candidate(), &tags).await.unwrap(),
+        candidate()
+    );
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[rstest]
+#[case::environment("true", false, "litellm_proxy")]
+#[case::global("false", true, "litellm_proxy")]
+#[case::direct("false", false, "openai")]
+#[tokio::test]
+async fn routing_budgets_provider(
+    #[case] environment: &str,
+    #[case] global: bool,
+    #[case] provider: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("USE_LITELLM_PROXY".to_owned(), environment.to_owned())]),
+    }
+    .load(&format!("litellm_settings: {{use_litellm_proxy: {global}}}\nrouter_settings:\n  provider_budget_config:\n    {provider}: {{budget_limit: 1, time_period: 1mo}}"))
+    .unwrap();
+    let mut state = state_for(&config);
+    let server = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    let providers = runtime.windows.provider.as_ref().unwrap();
+    let budget = providers.get(provider).unwrap();
+    assert_eq!(
+        budget.period.as_ref().unwrap().seconds,
+        Duration::from_hours(696)
+    );
+    let key = format!("provider_spend:{provider}:1mo");
+    set_local_spend(runtime.increments.cache.as_ref(), &key, Decimal::ONE).unwrap();
+    let policy = filter(&state, None).unwrap();
+    assert!(policy.resolution.registry.exists("helicone"));
+    assert!(matches!(
+        policy.filter(candidate(), &[]).await,
+        Err(BudgetError::Exceeded)
+    ));
+    tasks.close();
+    tasks.wait().await;
 }

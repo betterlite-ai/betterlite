@@ -1,16 +1,16 @@
 mod cache;
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackPhase;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_provider::identity::spend_proxy::{
+    DeploymentIdentity, ProxySelection, deployment_provider, use_litellm_proxy_by_default,
+};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -44,7 +44,8 @@ pub struct Observation<'call> {
 pub struct Filter<'call> {
     pub windows: &'call BudgetWindows,
     pub cache: &'call dyn SpendRedis,
-    pub catalog: &'call ModelCatalog,
+    pub resolution: ResolutionContext<'call>,
+    pub selection: ProxySelection,
     pub observer: Option<Observation<'call>>,
 }
 
@@ -132,21 +133,16 @@ impl Filter<'_> {
     }
 
     fn plan(&self, pool: &CandidateSet, tags: &[String]) -> CacheKeys {
-        let resolution = ResolutionContext {
-            catalog: self.catalog,
-            known_model_names: &BTreeSet::new(),
-            custom_providers: &BTreeSet::new(),
-            environment: &BTreeMap::new(),
-            registry: JSONProviderRegistry::load(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        };
         let providers: Vec<_> = pool
             .deployments
             .iter()
             .map(|spec| {
                 self.windows.provider.as_ref()?;
-                provider(spec, &resolution)
+                let provider = self.provider(spec);
+                if provider.is_none() {
+                    tracing::warn!("provider could not be resolved for budget filtering");
+                }
+                provider
             })
             .collect();
         let deployments: Vec<_> = pool
@@ -159,6 +155,26 @@ impl Filter<'_> {
             })
             .collect();
         self.windows.cache_keys(&deployments, tags)
+    }
+
+    fn provider(&self, spec: &DeploymentSpec) -> Option<String> {
+        let identity = DeploymentIdentity::from_litellm_params(&spec.litellm_params);
+        // The spend helper has no endpoint input. An explicit endpoint precedes bare model inference.
+        if let Some(Json::Text(base)) = spec.litellm_params.get("api_base")
+            && !use_litellm_proxy_by_default(self.selection, identity.use_litellm_proxy)
+            && authenticating_provider(Some(identity.model), identity.custom_llm_provider).is_none()
+        {
+            let request = ResolutionRequest {
+                model: identity.model,
+                custom_llm_provider: identity.custom_llm_provider,
+                api_base: Some(base),
+                api_key: None,
+            };
+            return resolve(&request, &self.resolution)
+                .ok()
+                .map(|resolved| resolved.provider.slug().to_owned());
+        }
+        deployment_provider(&identity, self.selection, &self.resolution)
     }
 
     fn provider_allowed(
@@ -195,26 +211,4 @@ fn within(spend: Option<Decimal>, limit: Decimal) -> bool {
         return true;
     }
     spend.unwrap_or_default() < limit
-}
-
-fn provider(spec: &DeploymentSpec, context: &ResolutionContext<'_>) -> Option<String> {
-    let field = |key: &str| {
-        let Some(Json::Text(value)) = spec.litellm_params.get(key) else {
-            return None;
-        };
-        Some(value.as_str())
-    };
-    let request = ResolutionRequest {
-        model: field("model").unwrap_or_default(),
-        custom_llm_provider: field("custom_llm_provider"),
-        api_base: field("api_base"),
-        api_key: None,
-    };
-    match resolve(&request, context) {
-        Ok(resolved) => Some(resolved.provider.slug().to_owned()),
-        Err(_error) => {
-            tracing::warn!("provider could not be resolved for budget filtering");
-            None
-        }
-    }
 }
