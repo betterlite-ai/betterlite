@@ -41,8 +41,11 @@ description: >-
 
 
   semantic.rs. B3808 declares `SemanticRouterBuilder` in betterlite-guardrails because that crate may not depend on
-  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router (crates/betterlite-router/src/semantic_router.rs
-  and crates/betterlite-server/src/routing/semantic_router.rs): it builds one route index from the routes and the
+  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router in
+  crates/betterlite-router/src/semantic_router (its index and service; betterlite-server's routing/semantic_router.rs is the
+  model auto-router's flow and stays out of reach, since betterlite-server depends on this crate). Add betterlite-router
+  and betterlite-bedrock to betterlite-server-guardrails' [dependencies] for this and the Bedrock variant; neither
+  depends back on it. It builds one route index from the routes and the
   threshold B3808 hands over, and embeds the utterances and later the request text with the guardrail's
   `embedding_model` through an `EmbedderSlot`. The router embedder (B8631's `RouterEmbedder`, from
   `app::inference::router_embedder(state)`) needs the server state, which does not exist when the lifespan builds this
@@ -115,6 +118,7 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-guardrails/Cargo.toml
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/**
     - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
