@@ -11,16 +11,19 @@ description: >-
   crates/betterlite-server/src/.
 
 
-  In proxy_logging/v3_limiter/batch.rs: `BatchRateLimiter` implements betterlite-rate-limit's CallTypeRateLimiter. It skips when
-  _should_skip_batch_input_file_processing says so, counts the input file through BatchInputAccounting, builds the
-  descriptors through BatchLimitDescriptors, and checks and increments through BatchLimitCounters, raising the 429 the
-  counters answer. Its ports, in proxy_logging/v3_limiter/batch/ports.rs: BatchLimiterSource and BatchCounterLimiter over the v3
-  RateLimitPreCallHook (the `parallel_request_limiter=self` argument), BatchWindowCache over the usage dual cache,
-  BatchEnqueuedSource over B10316's batch token store, BatchCounterStash over the request's RequestStashSlot the
-  hook receives, the file source and model access over the managed-file and file-content reads the batch routes
-  already use (api/file_content_route), and CredentialSource over the router's deployments as
-  api/batch_list_route/credentials.rs does. v3_limiter (proxy_logging/v3_limiter.rs) builds it once after the hook and
-  calls set_batch_limiter, so the limiter and its batch limiter share one clock and one cache.
+  In proxy_logging/v3_limiter/batch.rs: `BatchRateLimiter` implements betterlite-rate-limit's CallTypeRateLimiter by
+  running B1047's `BatchPrecall::run` (betterlite-core api/batch_precall.rs). That run already joins the four stages
+  through BatchPrecallStages: B1044's skip decision, B1046's file accounting and B1045's reservation or counter
+  charge. This task writes the production ports, in proxy_logging/v3_limiter/batch/ports.rs, each as its doc in
+  batch_precall/ports.rs and batch_limit_counters/ports.rs describes: BatchPrecallStages over BatchLimitDescriptors,
+  BatchInputAccounting and BatchLimitCounters, whose own ports are BatchLimiterSource and BatchCounterLimiter over the
+  v3 RateLimitPreCallHook (the `parallel_request_limiter=self` argument), BatchWindowCache over the usage dual cache,
+  BatchCounterStash over the request's RequestStashSlot the hook receives, BatchFileSource and BatchModelAccess over
+  the managed-file and file-content reads the file routes use (api/file_content_route; neither port has a
+  production impl yet), and CredentialSource over the router's deployments as api/batch_list_route/credentials.rs
+  does; then BatchPrecallStash over the same slot, BatchTokenApplier over the v3 TokenAdjustments, and the refund,
+  memory and remote ports over the stores their docs name. v3_limiter (proxy_logging/v3_limiter.rs) builds it once
+  after the hook and calls set_batch_limiter, so the limiter and its batch limiter share one clock and one cache.
 
 
   Tests in proxy_logging/v3_limiter/batch/tests.rs (names start with `batch_limiter_`) over a v3 limiter on fake caches and a fake file source:
@@ -50,7 +53,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The batch descriptors, counters and input accounting: B1044, B1045 and B1046. The v3 limiter and its caches: B10316. The batch routes and their HTTP cases: B1047 and B072."
+  - "The batch descriptors, counters, input accounting and precall composition: B1044, B1045, B1046 and B1047. The v3 limiter and its caches: B10316. The batch HTTP cases: B072."
 pitfalls:
   - "Build the batch limiter over the same RateLimitPreCallHook and usage cache, never a second limiter; LiteLLM passes self."
   - "The batch counters write the request's stash; take the slot the hook is given, never one from B10317's map."

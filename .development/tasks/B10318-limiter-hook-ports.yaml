@@ -22,8 +22,11 @@ description: >-
     DbTagRateLimitResolver does, with database false when no store is configured.
   - translation, responses and input_tokens: owned wrappers over B3041's TranslationContext, CachedResponsesInput
     and Counter.
-  - native and router: ProviderResolution and DeploymentSnapshot over the handle, the same projections auth
-    builds from a live router; betterlite-auth's NoNativeProvider and NoRouter answer when no router is installed.
+  - native and router: new ProviderResolution and DeploymentSnapshot impls over the handle (betterlite-auth
+    rejection_provider.rs; only the no-router stand-ins NoNativeProvider and NoRouter exist), answering as those do
+    when no router is installed. `DeploymentSnapshot::model_list` returns `&[Json]` borrowed from self, and an
+    impl that loads the router per call cannot give that: change it to an owned `Arc<[Json]>` and update its one caller
+    (rejection_provider.rs L99) and its four impls.
   - model_groups: B5660's RouterModelGroupResolver over the router's alias map.
 
 
@@ -36,6 +39,11 @@ scope:
     - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/**
+    - crates/betterlite-auth/src/rejection_provider.rs
+    - crates/betterlite-auth/src/rejection_provider/tests.rs
+    - crates/betterlite-auth/src/provider_resolution.rs
+    - crates/betterlite-auth/src/provider_resolution/tests.rs
+    - crates/betterlite-rate-limit/src/rate_limiters/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L680-L750
@@ -50,7 +58,7 @@ checks:
   commands:
     - id: hook-port-tests
       why: a port reads a router captured at startup, or answers an error where LiteLLM skips the check
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::hook_ports::/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::hook_ports::/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^rejection_provider::/) | test(/^provider_resolution::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

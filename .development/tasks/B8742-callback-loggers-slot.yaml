@@ -67,7 +67,7 @@ description: >-
   without a team key reaches the catalog (with LITELLM_OTEL_V2 on and no runtime injected, UnavailableAdapter naming
   newrelic, before B8746 fills the arm and after); generic_api with missing headers
   gives Ok(None); langsmith gives UnavailableAdapter naming langsmith; an unknown name gives UnavailableAdapter;
-  websearch_interception and code_interpreter_interception give Ok(None). `callback_loggers_fill_the_success_registry` builds a registry with this slot's resolver, runs register_callback_loggers over a config whose callbacks list prometheus, and asserts the registry lists prometheus in the Callbacks list and answers a failure_counter. A
+  websearch_interception and code_interpreter_interception give Ok(None). `callback_loggers_fill_the_success_registry` builds a registry with this slot's resolver, runs register_callback_loggers over a config whose callbacks list prometheus, and asserts the registry lists prometheus in the Callbacks list and answers a failure_counter; it then calls register_limiter_loggers on B10317's testing ProxyLogging with a limiter installed and asserts the limiter's two loggers come after prometheus. A
   hooks.rs test: a config with dynamic_rate_limiter in callbacks makes configured() fail naming it, and a config
   without hook names gives an empty list.
 scope:
