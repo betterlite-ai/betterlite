@@ -132,7 +132,7 @@ impl<R: GuardrailRows> GuardrailRegistry<R> {
         guardrail_name: &str,
     ) -> Option<Arc<GuardrailCallback>> {
         handler
-            .callback_arcs()
+            .stored_callback_arcs()
             .find(|callback| {
                 callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name)
             })

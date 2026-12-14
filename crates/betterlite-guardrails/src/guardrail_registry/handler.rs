@@ -170,11 +170,11 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn all_callbacks(&self) -> impl Iterator<Item = &GuardrailCallback> {
-        self.callback_arcs()
-            .map(|stored_callback| Arc::as_ref(stored_callback))
+        self.stored_callback_arcs()
+            .map(Arc::<GuardrailCallback>::as_ref)
     }
 
-    pub(crate) fn callback_arcs(&self) -> impl Iterator<Item = &Arc<GuardrailCallback>> {
+    pub(crate) fn stored_callback_arcs(&self) -> impl Iterator<Item = &Arc<GuardrailCallback>> {
         let primaries = self
             .callbacks
             .values()
