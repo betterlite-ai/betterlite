@@ -19,7 +19,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 8}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+    compare: &grok_chat {body: whole, headers: [content-type], upstream_headers: [authorization, content-type], ignore: []}
   - name: grok-chat-completions-200
     request:
       method: POST
@@ -27,7 +27,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 8}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+    compare: *grok_chat
   - name: grok-engines-grok-chat-completions-200
     request:
       method: POST
@@ -35,7 +35,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 8}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+    compare: *grok_chat
   - name: grok-openai-deployments-grok-chat-completions-200
     request:
       method: POST
@@ -43,7 +43,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 8}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+    compare: *grok_chat
   - name: large-v1-chat-completions-200
     request:
       method: POST
