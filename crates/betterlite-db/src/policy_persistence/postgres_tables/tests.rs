@@ -17,7 +17,7 @@ use deadpool_postgres::{GenericClient as _, Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use crate::auxiliary_repository::repository::TableError;
+use crate::auxiliary_repository::repository::{PrismaClient, TableError};
 use crate::database_replica::availability::Availability;
 use crate::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use crate::policy_persistence::attachment_row::AttachmentTableSource as _;
@@ -65,7 +65,7 @@ impl Case {
     }
 
     fn tables(&self) -> PostgresPolicyTables<'_> {
-        let client = crate::auxiliary_repository::repository::PrismaClient {
+        let client = PrismaClient {
             writer: &self.store,
             reader: &self.store,
             availability: &self.availability,

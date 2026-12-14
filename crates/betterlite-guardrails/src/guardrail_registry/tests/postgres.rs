@@ -180,10 +180,10 @@ async fn owned_rows_read_active_rows_once_the_slot_is_filled() {
         .expect_err("the slot is still empty");
     assert!(matches!(error, RowsError::Database(DbError::NoDbConnected)));
     slot.set(Arc::new(case.store.clone())).unwrap();
-    assert_eq!(
-        rows.find_active().await.unwrap(),
-        vec![row("g-1", "pii-guard")]
-    );
+    let mut expected = row("g-1", "pii-guard");
+    expected.litellm_params = Some(serde_json::to_string(BEDROCK_PARAMS).unwrap());
+    expected.guardrail_info = Some(serde_json::to_string("{}").unwrap());
+    assert_eq!(rows.find_active().await.unwrap(), vec![expected]);
     case.close().await;
 }
 
@@ -200,10 +200,11 @@ async fn owned_rows_write_read_update_and_delete_once_the_slot_is_filled() {
     );
     slot.set(Arc::new(case.store.clone())).unwrap();
     let created = rows.create(new_row()).await.unwrap();
+    let empty_json = serde_json::to_string("{}").unwrap();
     assert_eq!(created.guardrail_id, "g-1");
     assert_eq!(created.guardrail_name, "pii-guard");
-    assert_eq!(created.litellm_params, Some("{}".to_owned()));
-    assert_eq!(created.guardrail_info, Some("{}".to_owned()));
+    assert_eq!(created.litellm_params.as_deref(), Some(empty_json.as_str()));
+    assert_eq!(created.guardrail_info.as_deref(), Some(empty_json.as_str()));
     assert_eq!(created.status, "active");
     assert_eq!(created.created_at, Timestamp::Naive(now().naive_utc()));
     assert_eq!(created.updated_at, Timestamp::Naive(now().naive_utc()));
@@ -225,8 +226,12 @@ async fn owned_rows_write_read_update_and_delete_once_the_slot_is_filled() {
         updated_at: now(),
     };
     let updated = rows.update("g-1", update).await.unwrap().unwrap();
+    let encoded_params = serde_json::to_string(BEDROCK_PARAMS).unwrap();
     assert_eq!(updated.guardrail_name, "updated-guard");
-    assert_eq!(updated.litellm_params, Some(BEDROCK_PARAMS.to_owned()));
+    assert_eq!(
+        updated.litellm_params.as_deref(),
+        Some(encoded_params.as_str())
+    );
     assert!(
         rows.update("missing", update_row())
             .await
