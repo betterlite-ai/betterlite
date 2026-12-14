@@ -76,7 +76,7 @@ pub(super) fn build_wiring(
     })?;
     let started = Instant::now();
     let clock: BreakerClock = Arc::new(move || started.elapsed());
-    let wiring = RedisCacheWiring {
+    Ok(RedisCacheWiring {
         factory,
         store: Arc::new(RedisClientStore::new()),
         hooks: Arc::new(hooks),
@@ -87,17 +87,19 @@ pub(super) fn build_wiring(
             .sections
             .redis_cache_primitives
             .default_redis_major_version,
-    };
-    Ok(wiring)
+    })
 }
 
-pub(super) fn usage_attach(target: &NoRedisTarget) -> UsageAttach<'_> {
+pub(super) const fn usage_attach<'call>(
+    usage: &'call dyn UsageCacheTarget,
+    config: &'call dyn ConfigCacheTarget,
+) -> UsageAttach<'call> {
     UsageAttach {
         caches: UsageCaches {
-            spend_counter: target,
-            cli_sso: target,
-            config: target,
-            auth: target,
+            spend_counter: usage,
+            cli_sso: usage,
+            config,
+            auth: usage,
         },
         default_redis_ttl: None,
     }

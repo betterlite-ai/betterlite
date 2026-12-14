@@ -23,7 +23,7 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, yield_now};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::{
@@ -100,7 +100,7 @@ impl ConfigDatabase {
         } = self;
         drop(handle);
         pool.close();
-        tokio::task::yield_now().await;
+        yield_now().await;
         fixture.close_async().await.unwrap();
     }
 }
@@ -149,7 +149,7 @@ async fn close_opened(opened: OpenDatabase, fixture: PostgresFixture) {
     let OpenDatabase { running, handle } = opened;
     running.shutdown().await;
     drop(handle);
-    tokio::task::yield_now().await;
+    yield_now().await;
     fixture.close_async().await.unwrap();
 }
 
@@ -221,14 +221,14 @@ async fn install_skip_update_trigger(store: &PostgresStore) {
     let session = store.session().await.unwrap();
     session
         .batch_execute(
-            r#"CREATE OR REPLACE FUNCTION skip_p2_update() RETURNS trigger AS $$
+            r"CREATE OR REPLACE FUNCTION skip_p2_update() RETURNS trigger AS $$
 BEGIN
     IF OLD.object_permission_id = 'p2' THEN
         RETURN NULL;
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql"#,
+$$ LANGUAGE plpgsql",
         )
         .await
         .unwrap();
@@ -381,7 +381,7 @@ async fn running_stops_heartbeat_refresh_pool_once() {
     let closed = handle.store.session().await;
     assert!(matches!(closed, Err(DbError::Pool { .. })));
     drop(handle);
-    tokio::task::yield_now().await;
+    yield_now().await;
     fixture.close_async().await.unwrap();
 }
 

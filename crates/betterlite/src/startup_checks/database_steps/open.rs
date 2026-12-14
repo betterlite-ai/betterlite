@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_server_ops::database_startup::native::{NativeDatabase, NativePool, Running};
+use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 
 use super::DatabaseStepError;
@@ -24,13 +24,13 @@ pub(super) async fn start(
         .map_err(|source| DatabaseStepError::Start {
             source: Box::new(source),
         })?;
-    let store = running.pool.as_ref().map(NativePool::store);
-    let Some(store) = store else {
+    let shared = running.pool.as_ref().map(Arc::clone);
+    let Some(pool) = shared else {
         running.close().await;
         return Err(DatabaseStepError::NoPool);
     };
     let handle = DatabaseHandle {
-        store: Arc::new(store),
+        store: Arc::new(pool.store()),
         availability,
     };
     Ok((running, handle))

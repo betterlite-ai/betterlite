@@ -124,13 +124,12 @@ pub async fn run_migrations(
         tracing::warn!("{line}");
         Ok(())
     };
-    let outcome = migrate_if_requested(&request, move || Ok(linked), log, |failure| Err(failure))
+    migrate_if_requested(&request, move || Ok(linked), log, Err)
         .await
         .map_err(|failure| DatabaseStepError::StoredValues {
             message: failure.message.into_boxed_str(),
             source: Box::new(failure.cause),
-        })?;
-    Ok(outcome)
+        })
 }
 
 pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, DatabaseStepError> {
@@ -138,12 +137,11 @@ pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, Databa
         store: Arc::clone(&handle.store),
     };
     let hasher = PasswordHasher::new(OsSalts, PASSWORD_HASH_WORKERS);
-    let result = migrate_passwords_to_scrypt(&store, &hasher)
+    migrate_passwords_to_scrypt(&store, &hasher)
         .await
         .map_err(|source| DatabaseStepError::Passwords {
             source: Box::new(source),
-        })?;
-    Ok(result)
+        })
 }
 
 pub async fn migrate_agent_grants(
@@ -182,8 +180,8 @@ pub async fn select_usage_redis(
         env: environment,
     };
     let target = redis::NoRedisTarget;
-    let attach = redis::usage_attach(&target);
-    let cache = init_from_db(
+    let attach = redis::usage_attach(&target, &target);
+    init_from_db(
         Some(&block),
         &coordination.litellm_settings,
         &context,
@@ -193,8 +191,7 @@ pub async fn select_usage_redis(
     .await
     .map_err(|source| DatabaseStepError::Redis {
         source: Box::new(source),
-    })?;
-    Ok(cache)
+    })
 }
 
 pub async fn build_buffer_redis(
@@ -205,7 +202,7 @@ pub async fn build_buffer_redis(
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
     let coordination = settings::coordination_settings(config)?;
     let wiring = redis::build_wiring(config, factory)?;
-    let cache = buffer_redis(
+    buffer_redis(
         &coordination.general_settings,
         usage_redis,
         &wiring,
@@ -214,6 +211,5 @@ pub async fn build_buffer_redis(
     .await
     .map_err(|source| DatabaseStepError::Redis {
         source: Box::new(source),
-    })?;
-    Ok(cache)
+    })
 }

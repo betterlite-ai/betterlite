@@ -32,11 +32,12 @@ pub(super) fn coordination_settings(
 }
 
 fn json_object(fields: &ConfigObject) -> JsonValue {
-    let entries = fields
-        .iter()
-        .map(|(key, value)| (key.clone(), json_value(value)))
-        .collect();
-    JsonValue::Object(entries)
+    JsonValue::Object(
+        fields
+            .iter()
+            .map(|(key, value)| (key.clone(), json_value(value)))
+            .collect(),
+    )
 }
 
 fn json_value(value: &ConfigValue) -> JsonValue {
@@ -58,22 +59,24 @@ pub(super) fn database_cipher(config: &Config) -> DbCipher {
     }
 }
 
-pub(super) fn migration_request<'keys>(
+pub(super) const fn migration_request<'keys>(
     config: &'keys Config,
     cipher: &'keys DbCipher,
 ) -> Option<MigrationRequest<'keys>> {
-    let previous = config
+    let Some(previous_key) = config
         .sections
         .database_reencryption
         .migrate_from_master_key
-        .as_ref();
-    let master = config.general_settings.master_key.as_ref();
-    if previous.is_none() || master.is_none() {
+        .as_ref()
+    else {
         return None;
-    }
+    };
+    let Some(master_key) = config.general_settings.master_key.as_ref() else {
+        return None;
+    };
     Some(MigrationRequest {
-        previous_master_key: previous,
-        master_key: master,
+        previous_master_key: Some(previous_key),
+        master_key: Some(master_key),
         salt_key_is_set: config.sections.database_reencryption.salt_key_is_set,
         cipher,
         max_depth: config.sections.database_reencryption.max_recurse_depth,
