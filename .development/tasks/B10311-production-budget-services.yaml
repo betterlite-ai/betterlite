@@ -11,8 +11,8 @@ description: >-
   Entry point. crates/betterlite-server/src/budget_services/production.rs (the skeleton declares `pub mod production;`
   in budget_services.rs) exports `ProductionBudget` with public fields `db: Option<Arc<PostgresStore>>`, `auth_cache:
   Arc<AuthCache<DualCache<LocalMemoryOps>>>` (the auth cache the lifespan makes, which is B3003's source spend cache),
-  `catalog: Arc<ModelCatalog>` (Shared's bundled_catalog) and `tasks: TaskTracker` (the server's tracker), and
-  `pub fn build(config: &Config, inputs: ProductionBudget) -> Result<Budget, BudgetServicesError>`, where `Budget` holds
+  `catalog: Arc<ModelCatalog>` (Shared's bundled_catalog), `tasks: TaskTracker` (the server's tracker) and
+  `reservations_enabled: bool`, and `pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError>`, where `Budget` holds
   `spend_counter_cache: Arc<DualCache<LocalMemoryOps>>` and `services: Arc<BudgetServices>`. B8610 puts both in Shared,
   so the auth slots, B1225's admission slot and the edge's release layer share one limiter and one counter cache.
 
@@ -23,7 +23,7 @@ description: >-
   (proxy_server.py L2614), memory only: nothing in open-source LiteLLM attaches a Redis client to it, so its
   redis_cache stays None and every `spend_counter_cache.redis_cache is not None` branch is the memory path. The TTL is 60 seconds (UserAPIKeyCacheTTLEnum, L1888-L1889).
 
-  LimiterParts: `durations` is betterlite-server-management's `OwnedDurations` over `TimeZoneDatabase::from_env()`, the
+  LimiterParts: `durations` is betterlite-server-management's `key_info::spend::OwnedDurations` over jiff's `TimeZoneDatabase::from_env()`, the
   parser key_info's production reseed uses (duration_in_seconds); `catalog` is a new `CatalogBedrock` in this module
   implementing betterlite-auth's `BedrockCatalog` the way model_max_budget_limiter.py's `_bedrock_candidates`
   (L184-L197) does: `base_model` is betterlite-context's `get_bedrock_base_model`, and `prices_as_bedrock` is true only
@@ -42,14 +42,14 @@ description: >-
   Sync>, tasks: TaskTracker) -> SpendCounterReseed<SqlSpendCounterRows>`, and make key_info call it, keeping what its
   tests assert. Without a database settlement is None.
 
-  reservations_enabled is `!config.sections.budget_admission_handoff.disable_budget_reservation`
+  B8610 sets reservations_enabled to `!config.sections.budget_admission_handoff.disable_budget_reservation`
   (general_settings.disable_budget_reservation, false by default). With reservations enabled and no database,
   BudgetServices::new answers its typed error and build returns it; B8610 stops run with it before it binds.
 
 
   Tests in budget_services/production/tests.rs (names start with `production_budget_`): without a database and with
   disable_budget_reservation true, build succeeds and spend_counters() is None; without a database and reservations on,
-  build fails with the typed error; with a database (testcontainers Postgres as the other budget_services tests use)
+  build fails with the typed error; with a database (betterlite-postgres-fixture's PostgresFixture on the nextest Postgres server, as roi_spend/tests.rs uses it)
   build succeeds and spend_counters() is Some; CatalogBedrock answers true and the vendor split for a catalog entry
   priced as bedrock and false for "azure/gpt-4.1"; the counter cache has no Redis client. The existing key_info tests
   keep passing after the reseed move. No oracle case: the limiter's behavior reaches a client through B8660 and B8680,

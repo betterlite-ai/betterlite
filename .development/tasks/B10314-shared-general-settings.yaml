@@ -1,4 +1,4 @@
-id: B10315
+id: B10314
 title: Shared carries the one ProxySettingsStore over the overlay's live config, the audit sink and the live field runtime
 description: >-
   This is a part of B8610, after its hand-off. B8612's `ProxySettingsStore { state: ConfigFieldState, overlay: Arc<dyn
@@ -14,7 +14,10 @@ description: >-
 
   Live config. Started.proxy_config is read-only and frozen at load; the overlay keeps the live ProxyConfigState inside
   `OverlayState` (crates/betterlite/src/db_config_overlay/state.rs, a bare `config: ProxyConfigState`) and changes it on
-  every database reload. Make that field an `Arc<tokio::sync::Mutex<ProxyConfigState>>`, carry the same Arc through
+  every database reload. Make that field an `Arc<tokio::sync::Mutex<ProxyConfigState>>` and move its readers to the
+  lock: db_config_overlay's general.rs, reload.rs, rows.rs, pass_through.rs and port.rs, db_object_sync.rs,
+  deployment_sync/database.rs, the test supports that build an OverlayState (db_config_overlay, db_object_sync,
+  deployment_sync and model_read_through), and the one place B10298's lifespan builds it. Carry the same Arc through
   Started and StartupOutputs as `live_config`, and give it to ConfigFieldState, so /config/list and
   /config/field/update see what the last reload applied and a save is what the next reload starts from. The overlay
   takes its own lock first and the config lock second; keep that order everywhere.
@@ -64,12 +67,13 @@ scope:
     - crates/betterlite-server-ops/src/config_fields/rows/**
     - crates/betterlite-server-mcp/src/proxy_config_state/database.rs
     - crates/betterlite-server-mcp/src/proxy_config_state/database/**
-    - crates/betterlite/src/db_config_overlay/state.rs
-    - crates/betterlite/src/db_config_overlay/runtime_sink.rs
-    - crates/betterlite/src/db_config_overlay/tests.rs
-    - crates/betterlite/src/db_config_overlay/tests/**
-    - crates/betterlite/src/lifespan/started.rs
-    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/db_config_overlay/**
+    - crates/betterlite/src/db_object_sync.rs
+    - crates/betterlite/src/db_object_sync/tests/support.rs
+    - crates/betterlite/src/deployment_sync/database.rs
+    - crates/betterlite/src/deployment_sync/tests/support.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - crates/betterlite/src/lifespan/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18699-L18725

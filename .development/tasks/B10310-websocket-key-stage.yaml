@@ -26,8 +26,12 @@ description: >-
   /responses, /vertex_ai/live, /deepgram/v1/listen, /deepgram/listen, or a path under /openai/ or /openai_passthrough/),
   it resolves the key from the three WebSocket sources in that order. No key, or an `authorization` value without the
   "Bearer " prefix, answers 403 with an empty body. Otherwise it sets `authorization: Bearer <key>` on the request and
-  runs auth_route_patterns::stage on it; a failure that stage answers becomes the same empty 403, and a pass reaches
-  the handler with the UserAPIKeyAuth extension as an HTTP request does. Every other request goes to
+  authenticates it through the same calls auth_route_patterns::stage makes (virtual_key_authenticate when the request
+  carries the ServerState, auth::authenticate otherwise), passing a failure response (the `fn(&StageFailure) ->
+  Response` those calls take) that answers 403 with an empty body. A pass reaches the handler with the UserAPIKeyAuth
+  extension as an HTTP request does, and a 401 or 403 the handler itself returns after auth passed reaches the client
+  unchanged, since only the failure function maps to 403. Share the dispatch between the two stages rather than
+  copying it. Every other request goes to
   auth_route_patterns::stage unchanged.
 
 
@@ -46,7 +50,7 @@ description: >-
   /v1/realtime that returns the UserAPIKeyAuth it finds: an upgrade GET with the master key in the subprotocol reaches
   it with the key; the same with `api-key` reaches it; an upgrade with no key, or with `authorization: Basic x`,
   answers 403 with an empty body; a wrong key answers 403; a plain GET without the upgrade headers and without a key
-  answers 401 as today; an upgrade GET on /key/info with the key only in the subprotocol answers 401; a router passed
+  answers 401 as today; a handler that returns 401 itself after a valid upgrade key answers 401, not 403; an upgrade GET on /key/info with the key only in the subprotocol answers 401; a router passed
   through with_key_auth and merged next to an unkeyed router answers 401 without a key on its keyed admitted path and
   200 on the unkeyed one. No oracle case: no WebSocket route is mounted yet, and the realtime and pass-through mounts
   add the WebSocket cases.
@@ -55,6 +59,7 @@ scope:
     - crates/betterlite-server/src/routes.rs
     - crates/betterlite-server/src/routes/key_auth.rs
     - crates/betterlite-server/src/routes/key_auth/**
+    - crates/betterlite-server/src/auth/auth_route_patterns.rs
     - crates/betterlite-server-passthrough/src/passthrough_openai_routes/helpers.rs
   lint_tables: false
 references:
@@ -79,7 +84,7 @@ checks:
   optional: []
   commands:
     - id: key-auth-tests
-      why: an upgrade skips the key check, the subprotocol key is ignored, a failure answers 401 instead of an empty 403, or with_key_auth differs from router()
+      why: an upgrade skips the key check, the subprotocol key is ignored, a failure answers 401 instead of an empty 403, a handler's own 401 turns into 403, or with_key_auth differs from router()
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_auth::/)'
     - id: routes-regression
       why: moving router()'s layers into with_key_auth changed what an existing route answers
@@ -87,7 +92,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Shared, the server inputs, the health area and the hand-off from the lifespan: B10313, B10314 and B8610."
+  - "Shared, the server inputs, the health area and the hand-off from the lifespan: B10313 and B8610."
   - "The WebSocket routes themselves and their cases: the realtime route task, B8640 and B3629. They read the UserAPIKeyAuth this stage puts in the extensions, as openai_route does."
 pitfalls:
   - "A pass that skipped auth_route_patterns::stage for upgrades would hand openai_route a request without UserAPIKeyAuth, and on /deepgram/ and /openai/ the HTTP GET handler shares the path, so the stage must authenticate, not skip."
