@@ -26,6 +26,11 @@ use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot;
 
+async fn shutdown(tasks: &TaskTracker) {
+    tasks.close();
+    timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn routing_budgets_shutdown() {
     let mut config = empty_config();
@@ -41,8 +46,7 @@ async fn routing_budgets_shutdown() {
     yield_now().await;
     assert!(!runtime.flushes.is_closed());
     assert!(runtime.increments.cache.redis.is_none());
-    tasks.close();
-    timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
+    shutdown(&tasks).await;
     assert!(runtime.flushes.is_closed());
 }
 
@@ -90,8 +94,7 @@ async fn routing_budgets_spend() {
         policy.cache.read_spends(&keys).await,
         expected(Decimal::ONE)
     );
-    tasks.close();
-    tasks.wait().await;
+    shutdown(&tasks).await;
     assert_eq!(redis.read_spends(&keys).await, expected(Decimal::ONE));
     runtime.increments.cache.memory.lock().unwrap().delete(&key);
     assert_eq!(
@@ -142,8 +145,7 @@ async fn routing_budgets_failed_batch() {
         policy.filter(candidate(), &tags).await.unwrap(),
         candidate()
     );
-    tasks.close();
-    tasks.wait().await;
+    shutdown(&tasks).await;
 }
 
 #[rstest]
@@ -182,6 +184,5 @@ async fn routing_budgets_provider(
         policy.filter(candidate(), &[]).await,
         Err(BudgetError::Exceeded)
     ));
-    tasks.close();
-    tasks.wait().await;
+    shutdown(&tasks).await;
 }
