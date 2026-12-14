@@ -125,13 +125,18 @@ impl<R: GuardrailRows> GuardrailRegistry<R> {
             .map_err(|source| wrapped(GET_ONE_CONTEXT, source))
     }
 
-    // ast-grep-ignore: no-long-names, no-one-line-functions - LiteLLM's lookup name, the scan sits in the handler
+    // ast-grep-ignore: no-long-names - LiteLLM's lookup name
     pub fn get_initialized_guardrail_callback(
         &self,
         handler: &InMemoryGuardrailHandler,
         guardrail_name: &str,
     ) -> Option<Arc<GuardrailCallback>> {
-        handler.callback_by_name(guardrail_name)
+        handler
+            .callback_arcs()
+            .find(|callback| {
+                callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name)
+            })
+            .map(Arc::clone)
     }
 }
 

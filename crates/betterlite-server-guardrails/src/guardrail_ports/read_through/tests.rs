@@ -331,7 +331,9 @@ async fn read_through_load_row_synchronizes_and_finds_the_callback() {
         held.get_source("g-1"),
         Some(GuardrailDefinitionLocation::Db)
     );
-    let initialized = held.callback_by_name("pii-guard");
+    let initialized = runtime
+        .registry()
+        .get_initialized_guardrail_callback(&held, "pii-guard");
     drop(held);
     assert!(initialized.is_some());
 }
@@ -372,7 +374,9 @@ async fn read_through_load_row_answers_false_without_an_initialized_callback() {
     let unidentified = row("", "pii-guard", BEDROCK_PARAMS, "active");
     assert!(!runtime_sync(&runtime).load_row(unidentified).await);
     let held = runtime.handler().read().await;
-    let callback = held.callback_by_name("pii-guard");
+    let callback = runtime
+        .registry()
+        .get_initialized_guardrail_callback(&held, "pii-guard");
     drop(held);
     assert!(callback.is_none());
 }
@@ -386,7 +390,10 @@ async fn read_through_lookup_returns_the_initialized_callback_arc() {
     let callback = lookup.initialized("pii-guard").await.unwrap();
     let stored_callback = {
         let held = runtime.handler().read().await;
-        held.callback_by_name("pii-guard").unwrap()
+        runtime
+            .registry()
+            .get_initialized_guardrail_callback(&held, "pii-guard")
+            .unwrap()
     };
     assert!(Arc::ptr_eq(&callback, &stored_callback));
     assert_eq!(

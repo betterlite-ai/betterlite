@@ -170,19 +170,20 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn all_callbacks(&self) -> impl Iterator<Item = &GuardrailCallback> {
-        let primaries = self.callbacks.values().filter_map(|cb| cb.primary.as_ref());
-        let siblings = self.callbacks.values().flat_map(|cb| cb.siblings.iter());
-        primaries.chain(siblings).map(Arc::as_ref)
+        self.callback_arcs()
+            .map(|stored_callback| Arc::as_ref(stored_callback))
     }
 
-    #[must_use]
-    pub fn callback_by_name(&self, guardrail_name: &str) -> Option<Arc<GuardrailCallback>> {
-        let primaries = self.callbacks.values().filter_map(|cb| cb.primary.as_ref());
-        let siblings = self.callbacks.values().flat_map(|cb| cb.siblings.iter());
-        let named = |callback: &&Arc<GuardrailCallback>| {
-            callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name)
-        };
-        primaries.chain(siblings).find(named).map(Arc::clone)
+    pub(crate) fn callback_arcs(&self) -> impl Iterator<Item = &Arc<GuardrailCallback>> {
+        let primaries = self
+            .callbacks
+            .values()
+            .filter_map(|slots| slots.primary.as_ref());
+        let siblings = self
+            .callbacks
+            .values()
+            .flat_map(|slots| slots.siblings.iter());
+        primaries.chain(siblings)
     }
 
     fn build_callbacks(

@@ -189,7 +189,7 @@ fn handler_init_rejects_an_unknown_kind_without_storing_it() {
 }
 
 #[test]
-fn handler_callback_by_name_returns_the_stored_arc() {
+fn handler_callback_arcs_returns_the_stored_arcs() {
     let mut handler = handler();
     handler
         .initialize_guardrail(
@@ -197,14 +197,18 @@ fn handler_callback_by_name_returns_the_stored_arc() {
             GuardrailDefinitionLocation::Config,
         )
         .unwrap();
-    let first = handler.callback_by_name("pii-guard").unwrap();
-    let second = handler.callback_by_name("pii-guard").unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
+    let first = handler.callback_arcs().next().unwrap();
+    let second = handler.callback_arcs().next().unwrap();
+    assert!(Arc::ptr_eq(first, second));
     assert!(matches!(
         &first.spec,
         CallbackSpec::Presidio(args) if args.role == PresidioRole::Scan && !args.apply_to_output
     ));
-    assert!(handler.callback_by_name("other").is_none());
+    assert!(
+        handler
+            .callback_arcs()
+            .all(|callback| callback.base.settings.guardrail_name.as_deref() == Some("pii-guard"))
+    );
 }
 
 #[test]

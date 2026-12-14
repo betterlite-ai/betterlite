@@ -261,18 +261,16 @@ async fn a_guardrail_missing_from_the_database_returns_none() {
 #[tokio::test]
 async fn an_owned_guardrail_callback_outlives_the_lookup() {
     let present = Arc::new(AtomicBool::new(true));
-    let lookups = Arc::new(AtomicUsize::new(0));
-    let calls = Arc::new(AtomicUsize::new(0));
     let found = {
         let registry = FakeGuardrailRegistry {
             callback: Arc::new(callback("pii")),
             present: Arc::clone(&present),
-            lookups: Arc::clone(&lookups),
+            lookups: Arc::new(AtomicUsize::new(0)),
         };
         let read_through = RegistryReadThrough::new(GuardrailLoadResync {
-            present: Arc::clone(&present),
+            present,
             found: true,
-            calls: Arc::clone(&calls),
+            calls: Arc::new(AtomicUsize::new(0)),
         });
         get_guardrail_with_read_through(&registry, &read_through, "pii").await
     };
