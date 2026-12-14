@@ -50,8 +50,10 @@ impl<'db> TableStore<'db> {
         params: &[&(dyn ToSql + Sync)],
         mode: WriteMode,
     ) -> Result<Vec<Row>, PostgresTableError> {
-        let write = !matches!(mode, WriteMode::Read);
-        let client = self.session(binding, write).await?;
+        let client = match mode {
+            WriteMode::Read => self.session(binding, false).await?,
+            WriteMode::IfChanged | WriteMode::Always => self.session(binding, true).await?,
+        };
         let rows = client
             .query(sql, params)
             .await
