@@ -58,6 +58,21 @@ description: >-
   axum server: validation refuses a private address with the policy on and lets it through with the policy off,
   redirects are not followed while validating, and a timeout maps to TimedOut. B9465 and B8668 hold the booted-proxy
   cases.
+
+
+  The oracle's booted gateway. B10330's deviation row asks the user's Python for RestrictedPython, and the betterlite
+  gateway the oracle boots embeds a Python that has none, so every booted-proxy custom code case would fail on import.
+  The oracle venv already installs RestrictedPython 8.5 for LiteLLM (tools/oracle/litellm/uv.lock). In a new
+  tools/oracle/src/gateway/restricted_python.rs (`mod restricted_python;` in gateway.rs) write `restricted_python_dir(root:
+  &Path) -> Result<PathBuf, OracleError>`: find the one `tools/oracle/litellm/.venv/lib/python*/site-packages/RestrictedPython`
+  folder, and make `target/oracle-restricted-python/` hold nothing but a `RestrictedPython` symlink to it, replacing a
+  stale link. A missing folder is an OracleError::Filesystem naming the path. In gateway.rs's `spec`, only on the
+  betterlite branch (not self-check, not the LiteLLM side), put that directory on PYTHONPATH: after a PYTHONPATH the
+  case env already set (release_fixture sets one), joined with std::env::join_paths, or alone when there is none.
+  Never put site-packages itself on the path, since the gateway would then import LiteLLM's whole venv. Tests in
+  gateway/restricted_python/tests.rs (`restricted_python_` prefix) over a temporary root: the directory holds exactly
+  the one link to the venv folder, a second call replaces a stale link, a missing venv folder names the path, and spec
+  keeps a case's PYTHONPATH first and leaves the LiteLLM side's env alone.
 scope:
   paths:
     - crates/betterlite-guardrails/src/primitives/http.rs
@@ -79,6 +94,9 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrails/custom_code_test.rs
     - crates/betterlite-server-guardrails/src/guardrails/custom_code_test/python_sandbox.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - tools/oracle/src/gateway.rs
+    - tools/oracle/src/gateway/restricted_python.rs
+    - tools/oracle/src/gateway/restricted_python/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/__init__.py#L30-L56
@@ -94,6 +112,8 @@ dod:
     proof: [code-kind-tests]
   - text: The HTTP primitives reach the network through UserUrlTransport with LiteLLM's validation rules and failure texts.
     proof: [transport-tests]
+  - text: The betterlite gateway the oracle boots imports RestrictedPython from the oracle venv through a PYTHONPATH entry that holds only that package.
+    proof: [oracle-python-path-tests]
 checks:
   optional: []
   commands:
@@ -106,6 +126,9 @@ checks:
     - id: transport-tests
       why: the production OutboundHttp is missing or skips the user URL policy
       run: cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^primitives::http::user_url_transport::/)'
+    - id: oracle-python-path-tests
+      why: the booted gateway cannot import RestrictedPython, or gets the whole oracle venv on its path
+      run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^gateway::restricted_python::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
