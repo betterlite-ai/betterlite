@@ -13,7 +13,7 @@ from typing_extensions import override
 from probes.io_token_reservations import counter_value, seed
 from probes.protocol import Operation, Strict
 
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 
 
 class Event(Strict):
