@@ -68,11 +68,8 @@ impl Runtime {
         counters.start();
         // The server closes its tracker after draining connections and waits for this final flush.
         tasks.spawn(async move {
-            while !server.is_closed() {
-                // Startup can fail after installation, before the server enters its normal drain.
-                if owner.upgrade().is_none() {
-                    break;
-                }
+            // Startup can fail after installation, before the server enters its normal drain.
+            while !server.is_closed() && owner.upgrade().is_some() {
                 sleep(Duration::from_millis(50)).await;
             }
             refunds.close();
@@ -82,29 +79,27 @@ impl Runtime {
     }
 }
 
-impl ServerState {
-    #[must_use]
-    pub fn token_attempt(&self, counter: Arc<Counter>) -> Option<Attempt> {
-        let runtime = self.token_limits.as_ref()?;
-        let pool = Arc::clone(&runtime.pool);
-        let io = Arc::clone(&runtime.io);
-        let reservations = IoTokenReservations {
-            counter: io,
-            estimator: Arc::new(TokenizerInputCounter { counter, pool }),
-            catalog: Arc::clone(&self.shared.bundled_catalog),
-            clock: Arc::new(SystemTime::now),
-        };
-        let stores = ModelRateLimitStores {
-            local: Arc::clone(&runtime.local),
-            remote: runtime.io.remote.clone(),
-        };
-        Attempt::bind(Arc::new(reservations), runtime.refunds.clone(), |hook| {
-            build(
-                &self.config.sections.model_rate_limits,
-                stores,
-                Some(hook),
-                Arc::new(SystemTime::now),
-            )
-        })
-    }
+#[must_use]
+pub fn token_attempt(state: &ServerState, counter: Arc<Counter>) -> Option<Attempt> {
+    let runtime = state.token_limits.as_ref()?;
+    let pool = Arc::clone(&runtime.pool);
+    let io = Arc::clone(&runtime.io);
+    let reservations = IoTokenReservations {
+        counter: io,
+        estimator: Arc::new(TokenizerInputCounter { counter, pool }),
+        catalog: Arc::clone(&state.shared.bundled_catalog),
+        clock: Arc::new(SystemTime::now),
+    };
+    let stores = ModelRateLimitStores {
+        local: Arc::clone(&runtime.local),
+        remote: runtime.io.remote.clone(),
+    };
+    Attempt::bind(Arc::new(reservations), runtime.refunds.clone(), |hook| {
+        build(
+            &state.config.sections.model_rate_limits,
+            stores,
+            Some(hook),
+            Arc::new(SystemTime::now),
+        )
+    })
 }
