@@ -7,7 +7,7 @@ from litellm.router_strategy.budget_limiter import RouterBudgetLimiting
 from pydantic import JsonValue
 from typing_extensions import override
 
-from probes.deployment_affinity import Deployment, deployment_dict
+from probes.deployment_affinity import Deployment
 from probes.prompt_affinity import Check
 from probes.protocol import Operation, Strict
 from probes.routing_budget_state import budget, make_store
@@ -15,12 +15,16 @@ from probes.routing_budget_state import budget, make_store
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 
 
+class BudgetDeployment(Deployment):
+    use_litellm_proxy: bool = False
+
+
 class Output(Strict):
     selected: list[str] | None
 
 
 class RoutingBudgets(Operation):
-    deployments: list[Deployment]
+    deployments: list[BudgetDeployment]
     limit: int
     spends: dict[str, int] | None
     tags: list[str]
@@ -37,7 +41,7 @@ class RoutingBudgets(Operation):
         cache = DualCache(redis_cache=store)
         limiter = RouterBudgetLimiting(cache, None)
         config = budget(str(self.limit), "1d")
-        limiter.provider_budget_config = {"openai": config}
+        limiter.provider_budget_config = {"openai": config, "litellm_proxy": config}
         limiter.deployment_budget_config = {"a": config}
         limiter.tag_budget_config = {"paid": config}
         if self.remove:
@@ -47,7 +51,17 @@ class RoutingBudgets(Operation):
             return await self.select(limiter)
 
     async def select(self, limiter: Check) -> Output:
-        pool = [deployment_dict(entry, "gpt") for entry in self.deployments]
+        pool: list[dict[str, JsonValue]] = [
+            {
+                "model_name": "gpt",
+                "litellm_params": {
+                    "model": entry.model,
+                    "use_litellm_proxy": entry.use_litellm_proxy,
+                },
+                "model_info": {"id": entry.id},
+            }
+            for entry in self.deployments
+        ]
         tags: list[JsonValue] = [*self.tags]
         kwargs: dict[str, JsonValue] = {"metadata": {"tags": tags}}
         try:
