@@ -29,7 +29,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
 use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
 use betterlite_openai::{
-    chat::{choice_finish_reason, response::ChatResponse},
+    chat::{FunctionCall, choice_finish_reason, response::ChatResponse},
     chat_choices::decode_chat_choices,
     compatible_wire::{self, LogInput, ReplyOptions},
 };
@@ -141,10 +141,12 @@ struct ChoiceMetadata {
 // The compatible decoder has already converted JSON-mode tool calls, including ones with null IDs.
 #[derive(Deserialize, Serialize)]
 struct MessageMetadata {
-    #[serde(rename = "tool_calls", skip_serializing)]
-    _calls: Option<IgnoredAny>,
-    #[serde(rename = "content", skip_serializing)]
-    _content: Option<IgnoredAny>,
+    #[serde(rename = "tool_calls", default, skip_serializing)]
+    _calls: IgnoredAny,
+    #[serde(rename = "content", default, skip_serializing)]
+    _content: IgnoredAny,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_call: Option<FunctionCall>,
     #[serde(flatten)]
     extra: Fields,
 }
