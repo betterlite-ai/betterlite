@@ -7,7 +7,7 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 pub fn settings_store(config: &Config, env: &dyn EnvironmentLookup) -> SettingsStore {
     let mut settings = SettingsStore::from(Section::RouterSettings);
     if let Some(value) = config.document.values.get("router_settings")
-        && let Json::Object(map) = setting(value, env, false)
+        && let Json::Object(map) = setting(value, env, true)
     {
         settings.load_yaml(map.into_iter().collect());
     }
@@ -27,10 +27,16 @@ fn setting(value: &Value, env: &dyn EnvironmentLookup, in_mapping: bool) -> Json
             };
             text_to_bool(&raw).map_or(Json::String(raw), Json::Bool)
         }
-        Value::List(items) => items.iter().map(|item| setting(item, env, false)).collect(),
+        Value::List(items) => items
+            .iter()
+            .map(|item| {
+                let resolve = in_mapping && matches!(item, Value::Object(_));
+                setting(item, env, resolve)
+            })
+            .collect(),
         Value::Object(map) => map
             .iter()
-            .map(|(key, item)| (key.clone(), setting(item, env, true)))
+            .map(|(key, item)| (key.clone(), setting(item, env, in_mapping)))
             .collect(),
     }
 }

@@ -8,3 +8,10 @@ router_settings:
   default_litellm_params:
     timeout: os.environ/EMPTY_TIMEOUT
     stream_timeout: os.environ/ROUTER_TIMEOUT
+  routing_groups:
+    - group_name: group
+      models: [a, b]
+      routing_strategy: simple-shuffle
+      routing_strategy_args:
+        direct: [{k: os.environ/ROUTER_TIMEOUT}]
+        matrix: [[{k: os.environ/ROUTER_TIMEOUT}]]
