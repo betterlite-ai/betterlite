@@ -40,11 +40,11 @@ impl GuardrailContract for LiveGuardrail {
 impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
     fn pre_call<'entry>(
         &'entry self,
-        request: OwnPreCall<'entry>,
+        call: OwnPreCall<'entry>,
     ) -> HookFuture<'entry, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            match self.by_name(request.guardrail_name).await {
-                Some(live) => live.pre_call(request.data, request.call_type).await,
+            match self.by_name(call.guardrail_name).await {
+                Some(live) => live.pre_call(call.data, call.call_type).await,
                 None => Ok(PreCallOutcome::Unchanged),
             }
         })

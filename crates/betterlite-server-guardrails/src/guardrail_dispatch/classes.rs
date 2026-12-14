@@ -27,6 +27,8 @@ use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGua
 type Slot = Arc<OnceCell<Arc<LiveCallback>>>;
 type Cache = BTreeMap<String, Entry>;
 
+struct LiveSource<R: GuardrailRows>(Arc<GuardrailClasses<R>>);
+
 struct Entry {
     row: Guardrail,
     primary: Slot,
@@ -49,7 +51,7 @@ impl Entry {
         if matches!(callback.spec, CallbackSpec::Presidio(_)) {
             match initialize_presidio(&row.litellm_params, Some(&row.guardrail_name)) {
                 Ok(roles) => {
-                    siblings.extend(roles.iter().skip(1).map(|_role| Arc::new(OnceCell::new())))
+                    siblings.extend(roles.iter().skip(1).map(|_role| Arc::new(OnceCell::new())));
                 }
                 Err(error) => tracing::error!(%error,"cannot recover Presidio roles"),
             }
@@ -94,7 +96,6 @@ pub struct GuardrailClasses<R: GuardrailRows> {
 }
 
 impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
-    #[must_use]
     pub fn new(
         runtime: Arc<GuardrailRuntime<R>>,
         ports: ClassPorts,
@@ -131,7 +132,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::callbacks for add_guardrail_callbacks
     pub fn callbacks(self: &Arc<Self>) -> Arc<dyn ProxyCallbackSource> {
-        Arc::<Self>::clone(self)
+        Arc::new(LiveSource(Arc::clone(self)))
     }
 
     #[must_use]
@@ -253,19 +254,13 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             LiveGuardrail::build(callback, &self.ports)
         };
         let base = Arc::new(callback.base.clone());
-        let scoping = callback.scoping;
         let token = self.token.clone();
         Pending::New {
             slot,
             name,
             build: Box::pin(async move {
                 let live = Arc::new(build.await?);
-                Ok(Arc::new(LiveCallback {
-                    live,
-                    base,
-                    scoping,
-                    token,
-                }))
+                Ok(Arc::new(LiveCallback { live, base, token }))
             }),
         }
     }
@@ -282,8 +277,8 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     }
 }
 
-impl<R: GuardrailRows + 'static> ProxyCallbackSource for GuardrailClasses<R> {
+impl<R: GuardrailRows + 'static> ProxyCallbackSource for LiveSource<R> {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
-        Box::pin(self.resolved_callbacks())
+        Box::pin(self.0.resolved_callbacks())
     }
 }

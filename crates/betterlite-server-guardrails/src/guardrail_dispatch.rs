@@ -3,6 +3,7 @@ pub mod classes;
 pub mod error;
 pub mod live;
 mod pipeline;
+mod responses;
 pub mod semantic;
 pub mod stream;
 mod tests;

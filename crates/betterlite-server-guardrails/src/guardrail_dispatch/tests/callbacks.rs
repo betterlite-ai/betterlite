@@ -7,7 +7,6 @@ use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::callback::LiveCallback;
@@ -27,7 +26,6 @@ fn callback_native_switches() {
     let callback = LiveCallback {
         live: Arc::new(LiveGuardrail::Compression),
         base: Arc::new(GuardrailBase::new(settings, false).unwrap()),
-        scoping: CallbackScoping::default(),
         token: PreCallToken("test".to_owned()),
     };
     assert_eq!(callback.class_name(), "Compression");
@@ -50,7 +48,6 @@ async fn callback_default_hooks() {
     let callback = LiveCallback {
         live: Arc::new(LiveGuardrail::Compression),
         base: Arc::new(GuardrailBase::new(settings, false).unwrap()),
-        scoping: CallbackScoping::default(),
         token: PreCallToken("defaults".to_owned()),
     };
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();

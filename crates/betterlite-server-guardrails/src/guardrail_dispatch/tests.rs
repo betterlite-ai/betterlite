@@ -50,14 +50,13 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use tokio::sync::mpsc;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
-use std::future::{Future, pending};
+use std::future::{Future, pending, ready};
 use std::sync::{Arc, Mutex};
 
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder::SemanticRouterBuilder as _;
@@ -85,12 +84,12 @@ impl GuardEmbedder for Embeddings {
             let mut vectors = Vec::new();
             for text in texts {
                 vectors.push(match text.as_str() {
-                    "orthogonal" => vec![0.0, 1.0],
+                    "orthogonal" => vec![0.0_f64, 1.0_f64],
                     "missing" => return Ok(Vec::new()),
-                    "bad" => vec![0.0, 0.0],
+                    "bad" => vec![0.0_f64, 0.0_f64],
                     "error" => return Err(EmbedError::Other("private details".to_owned())),
                     "stall" => return pending().await,
-                    _ => vec![1.0, 0.0],
+                    _ => vec![1.0_f64, 0.0_f64],
                 });
             }
             Ok(vectors)
@@ -132,7 +131,7 @@ async fn semantic_late_embedder() {
         scorer.score("hit").await.unwrap(),
         [RouteChoice {
             name: Some("blocked".to_owned()),
-            similarity_score: Some(1.0),
+            similarity_score: Some(1.0_f64),
         }]
     );
     assert_eq!(
@@ -159,7 +158,7 @@ async fn semantic_route_mean() {
         boundary.score("hit").await.unwrap(),
         [RouteChoice {
             name: Some("blocked".to_owned()),
-            similarity_score: Some(0.5),
+            similarity_score: Some(0.5_f64),
         }]
     );
     let above = builder.build(vec![route(&texts, 0.51)], 0.1).await.unwrap();
@@ -175,7 +174,7 @@ async fn semantic_route_mean() {
         window.score("hit").await.unwrap(),
         [RouteChoice {
             name: Some("blocked".to_owned()),
-            similarity_score: Some(1.0),
+            similarity_score: Some(1.0_f64),
         }]
     );
 }
@@ -235,7 +234,7 @@ async fn semantic_winner_score() {
         router.score("orthogonal").await.unwrap(),
         [RouteChoice {
             name: Some("other".to_owned()),
-            similarity_score: Some(1.0),
+            similarity_score: Some(1.0_f64),
         }]
     );
 }
@@ -263,27 +262,36 @@ async fn semantic_empty_utterances() {
 struct NoRows;
 
 impl GuardrailRows for NoRows {
-    async fn create(&self, _row: NewGuardrailRow) -> Result<GuardrailRow, RowsError> {
-        Err(RowsError::MissingRow)
+    fn create(
+        &self,
+        _row: NewGuardrailRow,
+    ) -> impl Future<Output = Result<GuardrailRow, RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
-    async fn delete(&self, _id: &str) -> Result<(), RowsError> {
-        Err(RowsError::MissingRow)
+    fn delete(&self, _id: &str) -> impl Future<Output = Result<(), RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
-    async fn update(
+    fn update(
         &self,
         _id: &str,
         _row: GuardrailUpdate,
-    ) -> Result<Option<GuardrailRow>, RowsError> {
-        Err(RowsError::MissingRow)
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
+        ready(Err(RowsError::MissingRow))
     }
-    async fn find_active(&self) -> Result<Vec<GuardrailRow>, RowsError> {
-        Ok(Vec::new())
+    fn find_active(&self) -> impl Future<Output = Result<Vec<GuardrailRow>, RowsError>> + Send {
+        ready(Ok(Vec::new()))
     }
-    async fn find_by_name(&self, _name: &str) -> Result<Option<GuardrailRow>, RowsError> {
-        Ok(None)
+    fn find_by_id(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
+        ready(Ok(None))
     }
-    async fn find_by_id(&self, _id: &str) -> Result<Option<GuardrailRow>, RowsError> {
-        Ok(None)
+    fn find_by_name(
+        &self,
+        _name: &str,
+    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
+        ready(Ok(None))
     }
 }
 
@@ -518,22 +526,16 @@ async fn live_compression_defaults() {
 async fn live_default_hooks() {
     let live = compression_live(&ports()).await;
     let mut data = BTreeMap::new();
-    live.moderation(&mut data, "acompletion").await.unwrap();
+    live.moderation(&mut data, "acompletion").unwrap();
     assert!(data.is_empty());
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, None)
-            .await
             .unwrap()
             .is_none()
     );
     let response = serde_json::from_str(r#"{"ok":true}"#).unwrap();
-    assert!(
-        live.response_headers(&data, &response)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(live.response_headers(&data, &response).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -730,7 +732,7 @@ async fn callback_live_permission() {
 struct NoAssembly;
 
 impl StreamAssembly for NoAssembly {
-    type Error = Infallible;
+    type Error = std::io::Error;
 
     fn is_anthropic_sse_stream(&self, _chunk: &[u8]) -> bool {
         false
@@ -740,19 +742,21 @@ impl StreamAssembly for NoAssembly {
         _chunks: &[Box<RawValue>],
         _messages: Option<&RawValue>,
     ) -> impl Future<Output = Result<Option<ChatModelResponse>, Self::Error>> + Send {
-        async move { panic!("unexpected chat stream assembly") }
+        ready(Err(std::io::Error::other(
+            "unexpected chat stream assembly",
+        )))
     }
     fn convert_to_streaming(
         &self,
         _response: &ChatModelResponse,
     ) -> Result<Box<RawValue>, Self::Error> {
-        panic!("unexpected stream conversion")
+        Err(std::io::Error::other("unexpected stream conversion"))
     }
     fn assemble_anthropic_sse_stream(
         &self,
         _chunks: &[Vec<u8>],
     ) -> impl Future<Output = Option<ChatModelResponse>> + Send {
-        async move { panic!("unexpected SSE assembly") }
+        ready(None)
     }
     fn model_response_text(&self, _response: &ChatModelResponse) -> String {
         panic!("unexpected text extraction")
@@ -761,7 +765,7 @@ impl StreamAssembly for NoAssembly {
         &self,
         _response: &ChatModelResponse,
     ) -> Result<Vec<Vec<u8>>, Self::Error> {
-        panic!("unexpected SSE conversion")
+        Err(std::io::Error::other("unexpected SSE conversion"))
     }
 }
 
@@ -838,7 +842,7 @@ async fn pipeline_registered() {
 struct VendorSecrets;
 
 impl SecretLookup for VendorSecrets {
-    fn get_secret_str(&self, key: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
         let entries = [
             ("TYPESAFE_API_KEY", "from-lookup"),
             ("VIGIL_GUARD_API_KEY", "from-lookup"),
@@ -847,7 +851,7 @@ impl SecretLookup for VendorSecrets {
         ];
         entries
             .iter()
-            .find(|entry| entry.0 == key)
+            .find(|entry| entry.0 == name)
             .map(|entry| SecretString::from(entry.1))
     }
 }

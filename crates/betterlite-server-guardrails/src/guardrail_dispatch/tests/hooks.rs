@@ -347,9 +347,9 @@ async fn classes_semantic_post_call_success() {
     let hit =
         serde_json::from_str::<GuardrailValue>(r#"{"choices":[{"message":{"content":"hit"}}]}"#)
             .unwrap();
-    let mut response = Some(hit);
+    let mut blocked = Some(hit);
     let refused = live
-        .post_call_success(&mut data, response.as_mut())
+        .post_call_success(&mut data, blocked.as_mut())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -387,17 +387,15 @@ async fn classes_xecguard_hooks() {
 async fn live_xecguard_defaults() {
     let (_classes, live) = vendor_classes("xec", XEC).await;
     let mut data = BTreeMap::new();
-    live.moderation(&mut data, "acompletion").await.unwrap();
+    live.moderation(&mut data, "acompletion").unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, None)
-            .await
             .unwrap()
             .is_none()
     );
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .await
             .unwrap()
             .is_empty()
     );
@@ -462,17 +460,15 @@ async fn live_policy_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").await.unwrap();
+    live.moderation(&mut data, "acompletion").unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, Some("trace"))
-            .await
             .unwrap()
             .is_none()
     );
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .await
             .unwrap()
             .is_empty()
     );
@@ -501,7 +497,7 @@ async fn live_vigil_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").await.unwrap();
+    live.moderation(&mut data, "acompletion").unwrap();
 }
 
 #[tokio::test]
@@ -511,13 +507,11 @@ async fn live_vigil_defaults() {
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, None)
-            .await
             .unwrap()
             .is_none()
     );
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .await
             .unwrap()
             .is_empty()
     );
@@ -548,17 +542,15 @@ async fn classes_typesafe_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").await.unwrap();
+    live.moderation(&mut data, "acompletion").unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, None)
-            .await
             .unwrap()
             .is_none()
     );
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .await
             .unwrap()
             .is_empty()
     );

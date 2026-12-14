@@ -9,26 +9,25 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
-use betterlite_guardrails::presidio_response::wire::ResponseBody;
 use betterlite_guardrails::presidio_runtime::PresidioGuard;
+use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
 use betterlite_guardrails::semantic_guard_hook::error::SemanticGuardSetupError;
 use betterlite_guardrails::semantic_guard_hook::init::{SemanticGuardArgs, SemanticGuardInitError};
 use betterlite_guardrails::semantic_guard_hook::{SemanticGuardrail, load_routes};
 use betterlite_guardrails::tool_permission::ToolPermissionGuardrail;
 use betterlite_guardrails::tool_permission_requests::pre_call_hook;
-use betterlite_guardrails::tool_permission_responses::success_hook::{
-    ResponseFormat, post_call_success_hook,
-};
+use betterlite_guardrails::tool_permission_responses::streaming::streaming_iterator_hook;
 use betterlite_guardrails::tool_policy::ToolPolicyGuardrail;
 use betterlite_guardrails::typesafe_runtime::TypeSafeGuard;
 use betterlite_guardrails::vigil_runtime::VigilGuard;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 use betterlite_http::proxy::ProxiedClient;
 use futures_util::future::BoxFuture;
-use serde_json::value::to_raw_value;
 
 use super::error::DispatchError;
+use super::responses::{post_permission, presidio_response};
 use super::semantic::{EmbedderSlot, GuardRouter, RouterSemanticBuilder, SemanticError};
+use super::stream::{StreamCall, tool_failure};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 
@@ -152,7 +151,6 @@ impl LiveGuardrail {
         hooks
     }
 
-    #[must_use]
     pub async fn pre_call(
         &self,
         data: &mut Object,
@@ -165,7 +163,7 @@ impl LiveGuardrail {
                 guard
                     .0
                     .async_pre_call_hook(data, call_type, &guard.1)
-                    .await?
+                    .await?;
             }
             Self::ToolPolicy(_)
             | Self::Compression
@@ -176,7 +174,6 @@ impl LiveGuardrail {
         Ok(PreCallOutcome::Unchanged)
     }
 
-    #[must_use]
     pub async fn post_call_success(
         &self,
         data: &mut Object,
@@ -205,9 +202,45 @@ impl LiveGuardrail {
         Ok(Some(body.clone()))
     }
 
-    #[must_use]
+    pub async fn streaming_iterator<'call, A>(
+        &self,
+        stream: StreamCall<'call, A>,
+    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure>
+    where
+        A: StreamAssembly,
+    {
+        match (self, stream) {
+            (Self::ToolPermission(guard), StreamCall::ToolPermission(tool)) => {
+                streaming_iterator_hook(guard, tool.limits, tool.services, tool.input, tool.output)
+                    .await
+                    .map_err(tool_failure)?;
+            }
+            (Self::Presidio(guard), StreamCall::Presidio(mut pii)) => {
+                guard
+                    .streaming_iterator(pii.data, pii.assembly, &mut pii.input, &pii.output)
+                    .await?;
+            }
+            (Self::ToolPermission(_), StreamCall::Presidio(_))
+            | (Self::Presidio(_), StreamCall::ToolPermission(_)) => {
+                return Err(GuardrailFailure::Other(
+                    "incompatible guardrail stream".to_owned(),
+                ));
+            }
+            (
+                Self::ToolPolicy(_)
+                | Self::Compression
+                | Self::SemanticGuard(_)
+                | Self::Typesafe(_)
+                | Self::Xecguard(_)
+                | Self::VigilGuard(_),
+                original,
+            ) => return Ok(Some(original)),
+        }
+        Ok(None)
+    }
+
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
-    pub async fn moderation(
+    pub const fn moderation(
         &self,
         _data: &mut Object,
         _call_type: &str,
@@ -215,9 +248,8 @@ impl LiveGuardrail {
         Ok(())
     }
 
-    #[must_use]
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
-    pub async fn post_call_failure(
+    pub const fn post_call_failure(
         &self,
         _data: &mut Object,
         _original_exception: &ProxyHookError,
@@ -226,47 +258,12 @@ impl LiveGuardrail {
         Ok(None)
     }
 
-    #[must_use]
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
-    pub async fn response_headers(
+    pub const fn response_headers(
         &self,
         _data: &Object,
         _response: &GuardrailValue,
     ) -> Result<BTreeMap<String, String>, GuardrailFailure> {
         Ok(BTreeMap::new())
-    }
-}
-
-fn post_permission(
-    guard: &ToolPermissionGuardrail,
-    data: &mut Object,
-    body: &mut GuardrailValue,
-) -> Result<(), GuardrailFailure> {
-    let chat = matches!(body, GuardrailValue::Object(fields) if fields.contains_key("choices"));
-    let format = if chat {
-        ResponseFormat::OpenAi
-    } else {
-        ResponseFormat::Anthropic
-    };
-    post_call_success_hook(guard, data, format, &BTreeSet::new(), body)
-}
-
-async fn presidio_response(
-    guard: &PresidioGuard,
-    data: &mut Object,
-    body: &mut GuardrailValue,
-) -> Result<(), GuardrailFailure> {
-    let mut parsed =
-        ResponseBody::from_raw(to_raw_value(body).map_err(|error| invalid_response(&error))?)?;
-    guard.post_call_success(data, &mut parsed).await?;
-    *body =
-        serde_json::from_str(parsed.into_raw()?.get()).map_err(|error| invalid_response(&error))?;
-    Ok(())
-}
-
-fn invalid_response(error: &serde_json::Error) -> GuardrailFailure {
-    GuardrailFailure::Http {
-        status: 500,
-        detail: error.to_string(),
     }
 }

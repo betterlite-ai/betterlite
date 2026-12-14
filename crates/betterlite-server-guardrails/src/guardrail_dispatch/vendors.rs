@@ -70,9 +70,9 @@ impl AsyncPostHandler for VigilPost {
         timeout: RequestTimeout,
     ) -> BoxFuture<'call, Result<HttpResponse, TransportError>> {
         let request = match (Url::parse(url), serde_json::to_vec(json)) {
-            (Ok(url), Ok(body)) => Ok(OutboundRequest {
+            (Ok(parsed_url), Ok(body)) => Ok(OutboundRequest {
                 method: Method::POST,
-                url,
+                url: parsed_url,
                 query: Vec::new(),
                 headers: headers.clone(),
                 body: RequestBody::Json(body),
@@ -81,10 +81,10 @@ impl AsyncPostHandler for VigilPost {
             (Err(_), _) | (_, Err(_)) => Err(TransportError::Other),
         };
         Box::pin(async move {
-            let request = request?;
+            let outbound = request?;
             let answer = self
                 .0
-                .send_buffered(request)
+                .send_buffered(outbound)
                 .await
                 .map_err(|error| map_transport(&error))?;
             let status = StatusCode::from_u16(answer.status)

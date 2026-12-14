@@ -12,7 +12,6 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::{PreCallMarkers as _, PreCallToken};
-use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -32,7 +31,6 @@ use crate::guardrails::pipeline_execution::result::mapped_failure;
 pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
     pub(super) base: Arc<GuardrailBase>,
-    pub(super) scoping: CallbackScoping,
     pub(super) token: PreCallToken,
 }
 
@@ -156,7 +154,7 @@ impl ProxyCallback for LiveCallback {
     ) -> Result<(), ProxyHookError> {
         let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
         let call = call_type_name(call_type).unwrap_or_default();
-        let verdict = self.live.moderation(&mut fields.0, &call).await;
+        let verdict = self.live.moderation(&mut fields.0, &call);
         *data = convert(&fields)?;
         verdict.map_err(|failure| proxy_error(&failure))
     }
@@ -190,13 +188,13 @@ impl ProxyCallback for LiveCallback {
         let mut fields = read_fields(data)?;
         let outcome = self
             .live
-            .post_call_failure(&mut fields.0, original, traceback)
-            .await;
+            .post_call_failure(&mut fields.0, original, traceback);
         write_fields(&fields, data)?;
-        match outcome.map_err(|failure| proxy_error(&failure))? {
-            Some(exception) => Ok(FailureReply::Replace(exception)),
-            None => Ok(FailureReply::Original),
-        }
+        outcome
+            .map_err(|failure| proxy_error(&failure))?
+            .map_or(Ok(FailureReply::Original), |exception| {
+                Ok(FailureReply::Replace(exception))
+            })
     }
     async fn response_headers(
         &self,
@@ -209,7 +207,6 @@ impl ProxyCallback for LiveCallback {
         let body: GuardrailValue = convert(response)?;
         self.live
             .response_headers(&fields.0, &body)
-            .await
             .map_err(|failure| proxy_error(&failure))
     }
 }
