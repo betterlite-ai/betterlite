@@ -154,6 +154,7 @@ dod:
   - text: OCR helper seeds select the new typed operation and configuration is accepted by the real loader.
     proof: [mistral-ocr-seeds, xai-mistral-settings]
 checks:
+  mutants_tests: 'test(/^xai_mistral::/) | test(/^mistral_ocr_guardrail::/) | test(/^mistral_embedding::/) | binary(xai_mistral_settings) | test(/^dispatch::/) | test(/^operation::/) | test(/^api::responses_routes::/) | test(/^api::audio_routes::/) | test(/^routes::completions::/) | test(/^proxy::stream::/) | test(/^text_completion_request::/) | test(/^xai_responses::/) | test(/^xai_tokens::/) | test(/^legacy_dispatch::/) | test(/^aiohttp_openai_dispatch::/)'
   optional: [mutants]
   commands:
     - id: xai-mistral-tests
