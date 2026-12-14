@@ -34,15 +34,11 @@ where
 }
 
 // ast-grep-ignore: no-long-names
-pub async fn get_guardrail_with_read_through<L, R>(
+pub async fn get_guardrail_with_read_through<L: GuardrailLookup, R: Resync>(
     lookup: &L,
     read_through: &RegistryReadThrough<R>,
     guardrail_name: &str,
-) -> Option<Arc<GuardrailCallback>>
-where
-    L: GuardrailLookup,
-    R: Resync,
-{
+) -> Option<Arc<GuardrailCallback>> {
     if let Some(callback) = lookup.initialized(guardrail_name).await {
         return Some(callback);
     }
