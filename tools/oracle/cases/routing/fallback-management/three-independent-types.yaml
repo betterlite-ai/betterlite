@@ -11,7 +11,17 @@ config: |
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
 database: {}
 env: {STORE_MODEL_IN_DB: "True", LITELLM_CONFIG_PARAM_CACHE_TTL_SECONDS: "0"}
-upstream: []
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
 scenario:
   steps:
     - http:

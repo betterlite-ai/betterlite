@@ -12,7 +12,14 @@ config: |
   router_settings:
     fallbacks: [{a: [c]}]
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
 scenario:
   steps:
     - http:

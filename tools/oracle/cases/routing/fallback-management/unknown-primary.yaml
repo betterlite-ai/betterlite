@@ -6,7 +6,8 @@ config: |
     - model_name: a
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}, body: {}}
 scenario:
   steps:
     - http:

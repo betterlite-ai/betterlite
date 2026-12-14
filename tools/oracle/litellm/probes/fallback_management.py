@@ -2,7 +2,7 @@ import asyncio
 import sys
 from collections.abc import Mapping
 from types import ModuleType
-from typing import Final, NamedTuple
+from typing import Final, final
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -13,6 +13,8 @@ from typing_extensions import override
 
 from probes.protocol import Operation, Strict
 
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
+
 PROXY: Final = "litellm.proxy.proxy_server"
 
 
@@ -21,33 +23,26 @@ class Result(Strict):
     live: list[str]
 
 
-class Table:
-    @staticmethod
-    async def upsert(*, where: Mapping[str, str], data: Mapping[str, Mapping[str, str]]) -> None:
-        raise OSError("writer unavailable", where["param_name"], data["update"]["param_value"])
-
-
-class Database(NamedTuple):
-    litellm_config: Table
-
-
-class Client(NamedTuple):
-    db: Database
-
-
+@final
 class Proxy(ModuleType):
     store_model_in_db = True
-    prisma_client = Client(Database(Table()))
 
     def __init__(self) -> None:
         super().__init__(PROXY)
         self.proxy_config = self
+        self.prisma_client = self
+        self.db = self
+        self.litellm_config = self
         self.llm_router = self
         self.model_names = ("a", "old", "new")
         self.fallbacks = [{"a": ["old"]}]
 
     async def get_config(self) -> dict[str, dict[str, list[dict[str, list[str]]]]]:
         return {"router_settings": {"fallbacks": self.fallbacks.copy()}}
+
+    @staticmethod
+    async def upsert(*, where: Mapping[str, str], data: Mapping[str, Mapping[str, str]]) -> None:
+        raise OSError("writer unavailable", where["param_name"], data["update"]["param_value"])
 
 
 class FallbackManagement(Operation):
@@ -58,11 +53,10 @@ class FallbackManagement(Operation):
     def run(self) -> Result:
         request = FallbackCreateRequest.model_validate_json(self.body.encode().ljust(self.size))
         with patch.dict(sys.modules, {PROXY: Proxy()}):
+            status = 200
             try:
-                asyncio.run(create_fallback(request))
+                _ = asyncio.run(create_fallback(request))
             except HTTPException as error:
                 status = error.status_code
-            else:
-                status = 200
             current = asyncio.run(get_fallback("a"))
             return Result(status=status, live=current.fallback_models)
