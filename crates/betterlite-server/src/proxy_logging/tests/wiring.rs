@@ -635,7 +635,7 @@ impl ProxyCallback for GuardProbe {
         hooks
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "guard"
     }
 

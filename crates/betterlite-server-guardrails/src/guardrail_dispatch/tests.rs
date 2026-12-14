@@ -57,6 +57,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use std::future::{Future, pending, ready};
+use std::io::Error as IoError;
 use std::sync::{Arc, Mutex};
 
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder::SemanticRouterBuilder as _;
@@ -743,7 +744,7 @@ async fn callback_live_permission() {
 struct NoAssembly;
 
 impl StreamAssembly for NoAssembly {
-    type Error = std::io::Error;
+    type Error = IoError;
 
     fn is_anthropic_sse_stream(&self, _chunk: &[u8]) -> bool {
         false
@@ -753,15 +754,13 @@ impl StreamAssembly for NoAssembly {
         _chunks: &[Box<RawValue>],
         _messages: Option<&RawValue>,
     ) -> impl Future<Output = Result<Option<ChatModelResponse>, Self::Error>> + Send {
-        ready(Err(std::io::Error::other(
-            "unexpected chat stream assembly",
-        )))
+        ready(Err(IoError::other("unexpected chat stream assembly")))
     }
     fn convert_to_streaming(
         &self,
         _response: &ChatModelResponse,
     ) -> Result<Box<RawValue>, Self::Error> {
-        Err(std::io::Error::other("unexpected stream conversion"))
+        Err(IoError::other("unexpected stream conversion"))
     }
     fn assemble_anthropic_sse_stream(
         &self,
@@ -776,7 +775,7 @@ impl StreamAssembly for NoAssembly {
         &self,
         _response: &ChatModelResponse,
     ) -> Result<Vec<Vec<u8>>, Self::Error> {
-        Err(std::io::Error::other("unexpected SSE conversion"))
+        Err(IoError::other("unexpected SSE conversion"))
     }
 }
 
@@ -876,8 +875,7 @@ async fn classes_typesafe_marker() {
     let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
     let guard = classes.by_name("guard-compact").await.unwrap();
     assert!(matches!(guard.as_ref(), LiveGuardrail::Typesafe(_)));
-    assert!(guard.overrides().apply_guardrail);
-    assert!(!guard.overrides().request.pre_call);
+    assert!(guard.overrides().apply_guardrail && !guard.overrides().request.pre_call);
     assert_eq!(
         classes.callbacks().callbacks().await[0].class_name(),
         "TypeSafeGuardrail"
