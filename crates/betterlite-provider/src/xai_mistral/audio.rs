@@ -11,7 +11,6 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
@@ -35,7 +34,6 @@ use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
-use std::iter;
 use url::Url;
 
 pub struct Audio<'call> {
@@ -222,23 +220,7 @@ impl<'call> Audio<'call> {
         );
         let url = transcription::complete_url(self.base);
         let mapped = transcription::transcription_request(model, file, options)?;
-        let mut fields: IndexMap<String, FormValue> = convert(mapped.form)?;
-        // The JSON map sorts by name, but Voxtral puts the model first and the provider extras last.
-        fields.sort_by_key(|name, _| {
-            iter::once("model")
-                .chain(transcription::OPENAI_PARAMS)
-                .position(|field| field == name.as_str())
-                .unwrap_or(usize::MAX)
-        });
-        let body = form::multipart(
-            fields,
-            MultipartPart {
-                name: "file".to_owned(),
-                file_name: Some(mapped.file.filename),
-                content_type: Some(mapped.file.content_type),
-                data: mapped.file.file_content,
-            },
-        );
+        let body = form::voxtral(mapped)?;
         let answer = self
             .send(&url, header_map(&auth.into_iter().collect())?, body)
             .await?;
