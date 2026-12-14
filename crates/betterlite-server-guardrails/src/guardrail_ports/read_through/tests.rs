@@ -21,17 +21,19 @@ use betterlite_guardrails::guardrail_registry::rows::{
 };
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
-use betterlite_server_base::registry_read_through::ResyncError;
 use betterlite_server_base::registry_read_through::lookup::GuardrailLookup as _;
 use betterlite_server_base::registry_read_through::resyncs::{
     DbObjects, GuardrailSync as _, ObjectType,
 };
+use betterlite_server_base::registry_read_through::{Resync as _, ResyncError};
 use chrono::NaiveDateTime;
 use tokio::time::advance;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 
-use super::{RuntimeGuardrailLookup, RuntimeGuardrailSync, guardrail_read_through};
+use super::{
+    RuntimeGuardrailLookup, RuntimeGuardrailResync, RuntimeGuardrailSync, guardrail_read_through,
+};
 
 const BEDROCK_PARAMS: &str = r#"{"guardrail":"bedrock","mode":"pre_call"}"#;
 const GRAYSWAN_PARAMS: &str = r#"{"guardrail":"grayswan","mode":"pre_call"}"#;
@@ -535,6 +537,44 @@ async fn read_through_attempt_retries_after_a_sync_error() {
             .initialized("pii-guard")
             .await
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn read_through_resync_keeps_the_typed_decode_error() {
+    let broken = row("g-1", "pii-guard", "{not json", "active");
+    let (runtime, _, _) = runtime_with(vec![Ok(Some(broken))]);
+    let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
+    let adapter = RuntimeGuardrailResync {
+        sync: runtime_sync(&runtime),
+        db: db_objects,
+    };
+    let error = adapter.resync("pii-guard").await.unwrap_err();
+    let ResyncError::Guardrail { source } = error else {
+        panic!("a decode failure keeps its typed registry source");
+    };
+    assert!(matches!(&source, RegistryError::Params(_)));
+}
+
+#[tokio::test]
+async fn read_through_resync_keeps_the_typed_sync_error() {
+    let unsupported = row("g-1", "pii-guard", GRAYSWAN_PARAMS, "active");
+    let (runtime, _, _) = runtime_with(vec![Ok(Some(unsupported))]);
+    let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
+    let adapter = RuntimeGuardrailResync {
+        sync: runtime_sync(&runtime),
+        db: db_objects,
+    };
+    let error = adapter.resync("pii-guard").await.unwrap_err();
+    let ResyncError::Guardrail { source } = error else {
+        panic!("a sync failure keeps its typed registry source");
+    };
+    assert!(matches!(&source, RegistryError::InitFailed { .. }));
+    assert_eq!(
+        std::error::Error::source(&source)
+            .expect("the unsupported guardrail error stays in the source chain")
+            .to_string(),
+        "Unsupported guardrail: grayswan"
     );
 }
 
