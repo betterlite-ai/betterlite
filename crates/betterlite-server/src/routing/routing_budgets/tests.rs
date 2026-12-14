@@ -23,6 +23,7 @@ use tokio_util::task::TaskTracker;
 
 use super::filter;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 use crate::state::audit_sink::Slot;
 
 #[tokio::test(start_paused = true)]
@@ -45,20 +46,29 @@ async fn routing_budgets_shutdown() {
     assert!(runtime.flushes.is_closed());
 }
 
-#[tokio::test]
-async fn routing_budgets_spend() {
-    let fixture = RedisFixture::start().await.unwrap();
+async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>, TaskTracker) {
     let config = ConfigLoader {
         lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
     }
-    .load("router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}")
+    .load(source)
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
     Slot::install(&state, &tasks).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    installed.runtime.cancel_sync_task();
+    (state, tasks)
+}
+
+#[tokio::test]
+async fn routing_budgets_spend() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, tasks) = redis_state(
+        &fixture,
+        "router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}",
+    ).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let runtime = &installed.runtime;
-    runtime.cancel_sync_task();
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
     let keys = [key.clone()];
@@ -108,17 +118,12 @@ fn candidate() -> CandidateSet {
 #[tokio::test]
 async fn routing_budgets_failed_batch() {
     let fixture = RedisFixture::start().await.unwrap();
-    let config = ConfigLoader {
-        lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
-    }
-    .load("router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}")
-    .unwrap();
-    let state = state_for(&config);
-    let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    let (state, tasks) = redis_state(
+        &fixture,
+        "router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}",
+    ).await;
     let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
     let runtime = &installed.runtime;
-    runtime.cancel_sync_task();
     let cache = runtime.increments.cache.as_ref();
     set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
     let policy = filter(&state, None).unwrap();
