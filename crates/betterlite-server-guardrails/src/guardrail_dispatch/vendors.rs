@@ -223,11 +223,15 @@ impl ClassPorts {
         args: &TypeSafeArgs,
         base: GuardrailBase,
     ) -> Result<LiveGuardrail, DispatchError> {
-        let api_base = self.fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE");
-        let api_key = self.fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY");
-        let defaults = TypeSafeDefaults { api_base, api_key };
-        let guard = TypeSafeGuard::new(args, defaults, base, self.client.client.clone())?;
-        Ok(LiveGuardrail::Typesafe(Box::new(guard)))
+        Ok(LiveGuardrail::Typesafe(Box::new(TypeSafeGuard::new(
+            args,
+            TypeSafeDefaults {
+                api_base: self.fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE"),
+                api_key: self.fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY"),
+            },
+            base,
+            self.client.client.clone(),
+        )?)))
     }
 
     pub(super) async fn presidio(

@@ -842,7 +842,7 @@ async fn pipeline_registered() {
 struct VendorSecrets;
 
 impl SecretLookup for VendorSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
+    fn get_secret_str(&self, key: &str) -> Option<SecretString> {
         let entries = [
             ("TYPESAFE_API_KEY", "from-lookup"),
             ("VIGIL_GUARD_API_KEY", "from-lookup"),
@@ -851,7 +851,7 @@ impl SecretLookup for VendorSecrets {
         ];
         entries
             .iter()
-            .find(|entry| entry.0 == name)
+            .find(|entry| entry.0 == key)
             .map(|entry| SecretString::from(entry.1))
     }
 }

@@ -206,6 +206,7 @@ impl LiveGuardrail {
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub async fn moderation(
         &self,
         _data: &mut Object,
@@ -215,6 +216,7 @@ impl LiveGuardrail {
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub async fn post_call_failure(
         &self,
         _data: &mut Object,
@@ -225,6 +227,7 @@ impl LiveGuardrail {
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub async fn response_headers(
         &self,
         _data: &Object,

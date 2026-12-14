@@ -221,7 +221,8 @@ fn convert<T: Serialize, U: DeserializeOwned>(value: &T) -> Result<U, ProxyHookE
 }
 
 fn read_fields(data: &JsonMap) -> Result<OpaqueParams, ProxyHookError> {
-    convert(&JsonValue::Object(data.clone()))
+    serde_json::from_value::<OpaqueParams>(JsonValue::Object(data.clone()))
+        .map_err(|error| invalid(&error))
 }
 
 fn write_fields(fields: &OpaqueParams, data: &mut JsonMap) -> Result<(), ProxyHookError> {
