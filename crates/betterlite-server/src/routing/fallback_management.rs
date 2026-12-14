@@ -1,7 +1,7 @@
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http::StatusCode};
 use betterlite_server_management::ui_settings_routes::decode::{
-    PatchBodyError, decode_ui_settings_patch,
+    PatchBodyError as BodyError, decode_ui_settings_patch,
 };
 use betterlite_server_ops::fallback_management::Kind;
 use betterlite_server_spend::cost_settings_routes::decode::{
@@ -32,24 +32,24 @@ pub enum Invalid {
     #[error("body exceeds 1048576 bytes")]
     TooLarge,
     #[error(transparent)]
-    Body(#[from] PatchBodyError),
+    Body(#[from] BodyError),
     #[error("invalid fallback request: {0:?}")]
     Fields(Vec<Issue>),
     #[error("invalid fallback_type")]
     Query,
-}
-fn issue(name: &str, kind: &'static str, msg: &'static str) -> Issue {
-    let loc = vec![Field("body".to_owned()), Field(name.to_owned())];
-    Issue { kind, loc, msg }
 }
 pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
     if body.len() > 0x0010_0000 {
         return Err(Invalid::TooLarge);
     }
     if body.trim_ascii() == b"null" {
-        return Err(Invalid::Body(PatchBodyError::Missing));
+        return Err(Invalid::Body(BodyError::Missing));
     }
     let mut fields = decode_ui_settings_patch(body)?;
+    let issue = |name: &str, kind, msg| {
+        let loc = vec![Field("body".to_owned()), Field(name.to_owned())];
+        Issue { kind, loc, msg }
+    };
     let mut issues = Vec::new();
     let mut data = Create::default();
     let blank = "Value error, model must be a non-empty string";
@@ -59,14 +59,12 @@ pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
         Some(Ok(text)) => text.trim().clone_into(&mut data.model),
         Some(Err(_)) => issues.push(issue(MODEL, "string_type", STRING)),
     }
-    let list = "Input should be a valid list";
     match fields.remove(TARGETS).map(List::deserialize) {
         None => issues.push(issue(TARGETS, "missing", "Field required")),
-        Some(Err(_)) => issues.push(issue(TARGETS, "list_type", list)),
+        Some(Err(_)) => issues.push(issue(TARGETS, "list_type", "Input should be a valid list")),
         Some(Ok(items)) => data.fallback_models = targets(items, &mut issues),
     }
-    let category = fields.remove(CATEGORY).unwrap_or_default();
-    match from_value::<Option<Kind>>(category) {
+    match from_value::<Option<Kind>>(fields.remove(CATEGORY).unwrap_or_default()) {
         Ok(kind) => data.fallback_type = kind.unwrap_or_default(),
         Err(_) => issues.push(issue(CATEGORY, "literal_error", LITERAL)),
     }
@@ -82,48 +80,50 @@ pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
 fn targets(items: Vec<Option<String>>, issues: &mut Vec<Issue>) -> Vec<String> {
     let length = items.len();
     let mut names = Vec::with_capacity(length);
+    let mut report = |kind, msg, index: Option<usize>| {
+        let mut loc = vec![Field("body".to_owned()), Field(TARGETS.to_owned())];
+        loc.extend(index.map(Index));
+        issues.push(Issue { kind, loc, msg });
+    };
     for (index, item) in items.into_iter().enumerate() {
-        if let Some(name) = item {
-            names.push(name);
-        } else {
-            let mut problem = issue(TARGETS, "string_type", STRING);
-            problem.loc.push(Index(index));
-            issues.push(problem);
+        match item {
+            Some(name) => names.push(name),
+            None => report("string_type", STRING, Some(index)),
         }
     }
     let mut seen = BTreeSet::new();
     if length == 0 {
         let msg = "List should have at least 1 item after validation, not 0";
-        issues.push(issue(TARGETS, "too_short", msg));
+        report("too_short", msg, None);
     }
     if length == names.len() && names.iter().any(|name| !seen.insert(name)) {
         let msg = "Value error, fallback_models must not contain duplicates";
-        issues.push(issue(TARGETS, "value_error", msg));
+        report("value_error", msg, None);
     }
     names
 }
 impl IntoResponse for Invalid {
     fn into_response(self) -> Response {
+        let body_issue = |kind, msg, part| {
+            let mut loc = vec![Field("body".to_owned())];
+            loc.extend(part);
+            vec![Issue { kind, loc, msg }]
+        };
         let detail = match self {
-            Self::TooLarge => vec![issue("body", "too_long", "body exceeds 1048576 bytes")],
+            Self::TooLarge => {
+                let msg = "body exceeds 1048576 bytes";
+                body_issue("too_long", msg, Some(Field("body".to_owned())))
+            }
             Self::Fields(issues) => issues,
             Self::Query => {
                 let loc = vec![Field("query".to_owned()), Field(CATEGORY.to_owned())];
-                let kind = "literal_error";
-                let msg = LITERAL;
+                let (kind, msg) = ("literal_error", LITERAL);
                 vec![Issue { kind, loc, msg }]
             }
-            Self::Body(error) => {
-                let mut loc = vec![Field("body".to_owned())];
-                let (kind, msg) = match error {
-                    PatchBodyError::Missing => ("missing", "Field required"),
-                    PatchBodyError::NotAnObject => ("model_attributes_type", OBJECT),
-                    PatchBodyError::JsonInvalid { position } => {
-                        loc.push(Index(position));
-                        ("json_invalid", "JSON decode error")
-                    }
-                };
-                vec![Issue { kind, loc, msg }]
+            Self::Body(BodyError::Missing) => body_issue("missing", "Field required", None),
+            Self::Body(BodyError::NotAnObject) => body_issue("model_attributes_type", OBJECT, None),
+            Self::Body(BodyError::JsonInvalid { position }) => {
+                body_issue("json_invalid", "JSON decode error", Some(Index(position)))
             }
         };
         let body = Json(BTreeMap::from([("detail", detail)]));
