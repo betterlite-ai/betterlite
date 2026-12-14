@@ -1,0 +1,184 @@
+use std::sync::Arc;
+
+use betterlite_db::budget_sweep::BudgetSweep;
+use betterlite_db::budget_sweep::settings::BudgetResetSettings;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::spend_flush::redis::jobs::{DailyTagSpendFlush, SpendUpdateJob};
+use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionHandler;
+use betterlite_server::spend::runtime::SpendRuntime;
+use tokio_util::task::TaskTracker;
+
+use self::other::{
+    cleanup_job, fallback_stats_factory, key_rotation_factory, periodic_reload_job,
+    ui_cleanup_factory,
+};
+use super::super::inputs::{BackgroundJobHandles, LockedJobFactory};
+use super::super::ports::StartTask;
+use super::adapters::{FlushPassAdapter, LogsAdapter, PhasesAdapter, TagAdapter};
+use super::inputs::JobBodyInputs;
+use super::locks::shared_budget_manager;
+use super::ports::{DailyTagCommitPort, ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
+use crate::job_scheduler::JobFn;
+
+mod other;
+
+pub fn job_handles(inputs: JobBodyInputs) -> BackgroundJobHandles {
+    let (update_spend, update_daily_tag_spend, spend_logs_monitor) = spend_handles(&inputs);
+    let key_rotation = key_rotation_factory(&inputs);
+    let cleanup = cleanup_job(&inputs);
+    BackgroundJobHandles {
+        budget_reset: budget_reset_factory(
+            inputs.budget_reset_settings,
+            inputs.budget_phases,
+            Arc::clone(&inputs.database.store),
+            inputs.tasks.clone(),
+        ),
+        update_spend,
+        update_daily_tag_spend,
+        spend_logs_monitor,
+        periodic_reload: periodic_reload_job(
+            inputs.periodic_reloads,
+            inputs.reload_sources,
+            inputs.reload_rows,
+            Arc::clone(&inputs.current_general_settings),
+        ),
+        fallback_stats: fallback_stats_factory(inputs.fallback_metric, inputs.model_alert),
+        key_rotation,
+        ui_session_cleanup: ui_cleanup_factory(
+            Arc::clone(&inputs.database.store),
+            inputs.ui_deleter,
+            inputs.deleted_key_hook,
+            inputs.ui_cleanup_clock,
+            inputs.ui_cleanup_batch_size,
+        ),
+        cleanup,
+    }
+}
+
+fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
+    let runtime = inputs.spend_runtime.as_ref();
+    let use_redis = runtime.is_some_and(|rt| rt.settings.use_redis_transaction_buffer);
+    let logs = Arc::clone(&inputs.spend_flush.logs);
+    let update_spend = spend_update_job(
+        Arc::clone(&inputs.spend_flush.redis_pass),
+        Arc::clone(&inputs.spend_flush.memory_pass),
+        Arc::clone(&logs),
+        use_redis,
+    );
+    let update_daily_tag_spend = daily_tag_job(
+        Arc::clone(&inputs.spend_flush.redis_tags),
+        Arc::clone(&inputs.spend_flush.memory_tags),
+        use_redis,
+    );
+    (
+        update_spend,
+        update_daily_tag_spend,
+        monitor_start(runtime, logs),
+    )
+}
+
+fn monitor_start(
+    slot: Option<&Arc<SpendRuntime>>,
+    logs: Arc<dyn SpendLogsPort>,
+) -> Option<StartTask> {
+    let runtime = slot?;
+    if runtime.settings.writer.disable_spend_logs == Some(true) {
+        return None;
+    }
+    let owned = Arc::clone(runtime);
+    let service = Arc::new(LogsAdapter(logs));
+    Some(Arc::new(move || {
+        if let Err(error) = owned.monitor.start(
+            Arc::clone(&service),
+            Arc::clone(&owned.logs),
+            owned.settings.monitor,
+        ) {
+            tracing::warn!(%error, "the spend log size monitor did not start");
+        }
+    }))
+}
+
+fn spend_update_job(
+    redis_pass: Arc<dyn SpendFlushPassPort>,
+    memory_pass: Arc<dyn SpendFlushPassPort>,
+    logs: Arc<dyn SpendLogsPort>,
+    use_redis: bool,
+) -> JobFn {
+    Arc::new(move || {
+        let redis_port = Arc::clone(&redis_pass);
+        let memory_port = Arc::clone(&memory_pass);
+        let logs_port = Arc::clone(&logs);
+        Box::pin(async move {
+            let redis = FlushPassAdapter(redis_port);
+            let memory = FlushPassAdapter(memory_port);
+            let logs_adapter = LogsAdapter(logs_port);
+            let balance = SpendUpdateTransactionHandler::select(use_redis, &redis, &memory);
+            let job = SpendUpdateJob {
+                balance,
+                logs: &logs_adapter,
+            };
+            if let Err(error) = job.update_spend().await {
+                tracing::error!(%error, "the spend update job failed");
+            }
+        })
+    })
+}
+
+fn daily_tag_job(
+    redis_tags: Arc<dyn DailyTagCommitPort>,
+    memory_tags: Arc<dyn DailyTagCommitPort>,
+    use_redis: bool,
+) -> JobFn {
+    Arc::new(move || {
+        let redis_port = Arc::clone(&redis_tags);
+        let memory_port = Arc::clone(&memory_tags);
+        Box::pin(async move {
+            let redis = TagAdapter(redis_port);
+            let memory = TagAdapter(memory_port);
+            let flush = DailyTagSpendFlush::select(use_redis, &redis, &memory);
+            if let Err(error) = flush.update_daily_tag_spend().await {
+                tracing::error!(%error, "the daily tag spend update failed");
+            }
+        })
+    })
+}
+
+fn budget_reset_factory(
+    settings: BudgetResetSettings,
+    phases: Arc<dyn ResetPhasePort>,
+    store: Arc<PostgresStore>,
+    tasks: TaskTracker,
+) -> LockedJobFactory {
+    Arc::new(move |lock| {
+        let Some(manager) = shared_budget_manager(Arc::clone(&lock)) else {
+            return Arc::new(|| {
+                Box::pin(async {
+                    tracing::error!("the budget reset job could not create its pod identity");
+                })
+            });
+        };
+        let phase_port = Arc::clone(&phases);
+        let reset_settings = settings.clone();
+        let sweep_store = Arc::clone(&store);
+        let tracker = tasks.clone();
+        Arc::new(move || {
+            let job_phases = Arc::clone(&phase_port);
+            let job_settings = reset_settings.clone();
+            let job_store = Arc::clone(&sweep_store);
+            let job_manager = Arc::clone(&manager);
+            let job_tasks = tracker.clone();
+            Box::pin(async move {
+                let mut sweep = BudgetSweep {
+                    database: PostgresStore::clone(job_store.as_ref()),
+                    settings: job_settings,
+                    lock_manager: Some(job_manager),
+                    phases: PhasesAdapter(job_phases),
+                    tasks: job_tasks,
+                };
+                if let Err(error) = sweep.reset_budget().await {
+                    tracing::error!(%error, "the budget reset job failed");
+                }
+            })
+        })
+    })
+}

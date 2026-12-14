@@ -1,0 +1,462 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use betterlite_db::finops::vantage_settings::{VantageSettingsWrite, set_vantage_settings};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::finops::focus::engine::ExportSettings;
+use betterlite_logging::focus_records::destinations::FocusTimeWindow;
+use betterlite_logging::focus_records::transformer::UsageRow;
+use betterlite_logging::mavvrik_delivery::api::MetricsMarker;
+use betterlite_server_spend::finops::cloudzero::schedule::{
+    CloudZeroLogger, CloudZeroSettings, EXPORT_JOB_NAME, ExportPipeline,
+};
+use betterlite_server_spend::finops::focus::export::{
+    FocusEngineFactory, FocusExporter, FocusLogger, FocusLoggerDeps, FocusLoggerParams,
+};
+use betterlite_server_spend::finops::focus::export_schedule::{
+    FOCUS_USAGE_DATA_JOB_NAME, FocusLoggerType, RegisteredFocusLogger, ScheduleTrigger,
+};
+use betterlite_server_spend::finops::mavvrik::export::{
+    MavvrikEngineFactory, MavvrikExporter, MavvrikFocusLogger, MavvrikLoggerDeps,
+};
+use betterlite_server_spend::finops::mavvrik::schedule::{
+    MavvrikLoggerType, RegisteredMavvrikLogger,
+};
+use betterlite_server_spend::finops::vantage::VANTAGE_USAGE_DATA_JOB_NAME;
+use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, VantageLogger};
+use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
+use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
+use chrono::{DateTime, TimeZone as _, Utc};
+use jiff::tz::TimeZoneDatabase;
+use secrecy::SecretString;
+use tokio_util::task::TaskTracker;
+
+use super::super::FinopsExports;
+use super::super::trigger::{interval_trigger, schedule_trigger};
+use super::support::{
+    Case, FakeError, FakeTransport, FixedClock, RecordingLease, cipher, fixed_now,
+    handle_without_database,
+};
+use crate::background_jobs::ports::{SpendExportKind, VantageSetup};
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::scheduled_job_stagger::Trigger;
+
+#[derive(Clone)]
+struct FakeFocusFactory(Arc<AtomicUsize>);
+
+struct FakeFocusEngine(Arc<AtomicUsize>);
+
+impl FocusExporter for FakeFocusEngine {
+    type Error = FakeError;
+
+    fn export_all(
+        &self,
+        _limit: Option<i64>,
+    ) -> impl Future<Output = Result<(), FakeError>> + Send {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(()))
+    }
+
+    fn export_window(
+        &self,
+        _window: &FocusTimeWindow,
+        _limit: Option<i64>,
+    ) -> impl Future<Output = Result<(), FakeError>> + Send {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(()))
+    }
+}
+
+impl FocusEngineFactory for FakeFocusFactory {
+    type Engine = FakeFocusEngine;
+
+    fn create(&self, _settings: ExportSettings) -> Result<FakeFocusEngine, FakeError> {
+        Ok(FakeFocusEngine(Arc::clone(&self.0)))
+    }
+}
+
+#[derive(Clone)]
+struct FakeMavvrikFactory(Arc<AtomicUsize>);
+
+struct FakeMavvrikEngine(Arc<AtomicUsize>);
+
+impl MavvrikExporter for FakeMavvrikEngine {
+    type Error = FakeError;
+
+    async fn metrics_marker(&self) -> Result<MetricsMarker, FakeError> {
+        Ok(MetricsMarker::Epoch(fixed_now().timestamp()))
+    }
+
+    async fn usage_rows(
+        &self,
+        _limit: i64,
+        _start_time: DateTime<Utc>,
+        _end_time: DateTime<Utc>,
+    ) -> Result<Vec<UsageRow>, FakeError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(FakeError)
+    }
+
+    fn payload(&self, _rows: &[UsageRow]) -> Result<Vec<u8>, FakeError> {
+        Ok(Vec::new())
+    }
+
+    fn filename(&self, _window: &FocusTimeWindow) -> Result<String, FakeError> {
+        Ok(String::from("mavvrik.csv"))
+    }
+
+    async fn deliver(
+        &self,
+        _content: &[u8],
+        _window: &FocusTimeWindow,
+        _filename: &str,
+    ) -> Result<(), FakeError> {
+        Ok(())
+    }
+}
+
+impl MavvrikEngineFactory for FakeMavvrikFactory {
+    type Engine = FakeMavvrikEngine;
+
+    fn create(&self, _settings: ExportSettings) -> Result<FakeMavvrikEngine, FakeError> {
+        Ok(FakeMavvrikEngine(Arc::clone(&self.0)))
+    }
+}
+
+fn empty_env() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+fn focus_logger(
+    factory: FakeFocusFactory,
+    frequency: &str,
+    interval_seconds: Option<i64>,
+) -> Arc<FocusLogger<FakeFocusFactory>> {
+    let logger = FocusLogger::new(
+        &empty_env(),
+        FocusLoggerParams {
+            frequency: Some(frequency.to_owned()),
+            interval_seconds,
+            ..FocusLoggerParams::default()
+        },
+        FocusLoggerDeps {
+            factory,
+            clock: Arc::new(FixedClock::at_fixed_now()),
+            pod_lock: None,
+            tasks: TaskTracker::new(),
+        },
+    )
+    .ok()
+    .unwrap();
+    Arc::new(logger)
+}
+
+fn vantage_logger(
+    factory: FakeFocusFactory,
+    logger: Arc<VantageLoggers>,
+) -> Arc<dyn VantageExportLogger> {
+    let logger_value = VantageLogger::new(
+        &empty_env(),
+        VantageLoggerParams {
+            frequency: Some(String::from("hourly")),
+            ..VantageLoggerParams::default()
+        },
+        FocusLoggerDeps {
+            factory,
+            clock: Arc::new(FixedClock::at_fixed_now()),
+            pod_lock: None,
+            tasks: TaskTracker::new(),
+        },
+    )
+    .ok()
+    .unwrap();
+    let export_logger: Arc<dyn VantageExportLogger> = Arc::new(logger_value);
+    logger.register(Arc::clone(&export_logger), VantageCallbackList::Callbacks);
+    export_logger
+}
+
+fn cloudzero_logger(
+    lease: Arc<RecordingLease>,
+    interval_minutes: i64,
+) -> Arc<CloudZeroLogger<FakeTransport, FixedClock>> {
+    Arc::new(CloudZeroLogger {
+        settings: CloudZeroSettings {
+            api_key: None,
+            connection_id: None,
+            timezone: String::from("UTC"),
+            interval_minutes,
+            max_fetched_records: 100,
+        },
+        pipeline: ExportPipeline {
+            store: PostgresStore { pool: None },
+            timezone_database: TimeZoneDatabase::none(),
+            clock: FixedClock::at_fixed_now(),
+            transport: FakeTransport,
+        },
+        lease: Some(lease),
+    })
+}
+
+type TestExports = FinopsExports<FakeFocusFactory, FakeMavvrikFactory, FakeTransport, FixedClock>;
+
+fn base_exports(database: DatabaseHandle) -> TestExports {
+    FinopsExports {
+        database,
+        cipher: Arc::new(cipher()),
+        vantage_loggers: Arc::new(VantageLoggers::new()),
+        callbacks: Vec::new(),
+        cloudzero_loggers: Vec::new(),
+        focus_loggers: Vec::new(),
+        mavvrik_loggers: Vec::new(),
+        focus_factory: FakeFocusFactory(Arc::new(AtomicUsize::new(0))),
+        mavvrik_factory: FakeMavvrikFactory(Arc::new(AtomicUsize::new(0))),
+        environment: empty_env(),
+        clock: Arc::new(FixedClock::at_fixed_now()),
+        pod_lock: None,
+        tasks: TaskTracker::new(),
+    }
+}
+
+async fn seed_vantage(handle: &DatabaseHandle) {
+    let client = handle.client();
+    set_vantage_settings(
+        Some(client),
+        &cipher(),
+        &VantageSettingsWrite {
+            api_key: SecretString::from(String::from("vantage-key")),
+            integration_token: SecretString::from(String::from("vantage-token")),
+            base_url: String::from("https://vantage.example"),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn export_setup_vantage_in_config_needs_no_database() {
+    let mut exports = base_exports(handle_without_database());
+    exports.callbacks = vec![String::from("vantage")];
+    let setup = exports.setup().await;
+    assert_eq!(setup.vantage, VantageSetup::InConfig);
+    assert!(!setup.cloudzero);
+}
+
+#[tokio::test]
+async fn export_setup_vantage_states_from_database() {
+    let case = Case::new().await;
+    let handle = case.handle();
+    let missing = base_exports(handle).setup().await;
+    assert_eq!(missing.vantage, VantageSetup::Absent);
+    assert!(!missing.cloudzero);
+    let seed_handle = case.handle();
+    seed_vantage(&seed_handle).await;
+    let in_database = base_exports(case.handle()).setup().await;
+    assert_eq!(in_database.vantage, VantageSetup::InDatabase);
+    let mut both = base_exports(case.handle());
+    both.callbacks = vec![String::from("vantage")];
+    let in_both = both.setup().await;
+    assert_eq!(in_both.vantage, VantageSetup::InConfigAndDatabase);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn export_setup_reports_cloudzero_from_config_callbacks() {
+    let mut exports = base_exports(handle_without_database());
+    exports.callbacks = vec![String::from("cloudzero")];
+    let setup = exports.setup().await;
+    assert!(setup.cloudzero);
+    exports.callbacks = Vec::new();
+    let absent = exports.setup().await;
+    assert!(!absent.cloudzero);
+}
+
+#[tokio::test]
+async fn export_cloudzero_job_runs_when_configured_and_is_absent_otherwise() {
+    let absent = base_exports(handle_without_database());
+    assert!(matches!(absent.job(SpendExportKind::CloudZero).await, None));
+    let lease = Arc::new(RecordingLease::granting());
+    let mut configured = base_exports(handle_without_database());
+    configured.callbacks = vec![String::from("cloudzero")];
+    configured.cloudzero_loggers = vec![cloudzero_logger(Arc::clone(&lease), 15)];
+    let job = configured.job(SpendExportKind::CloudZero).await.unwrap();
+    assert_eq!(job.id, EXPORT_JOB_NAME);
+    assert!(!job.replace_existing);
+    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    (job.run)().await;
+    assert_eq!(lease.acquired.load(Ordering::SeqCst), 1);
+    assert_eq!(lease.released.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        lease.ids.lock().unwrap().clone(),
+        vec![
+            format!("acquire:{EXPORT_JOB_NAME}"),
+            format!("release:{EXPORT_JOB_NAME}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn export_focus_job_needs_logger_and_runs_engine_once() {
+    let absent = base_exports(handle_without_database());
+    assert!(matches!(absent.job(SpendExportKind::Focus).await, None));
+    let counter = Arc::new(AtomicUsize::new(0));
+    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let mut exports = base_exports(handle_without_database());
+    exports.focus_factory = FakeFocusFactory(Arc::clone(&counter));
+    exports.focus_loggers = vec![RegisteredFocusLogger {
+        logger: focus_logger(factory, "interval", Some(120)),
+        logger_type: FocusLoggerType::Focus,
+    }];
+    let job = exports.job(SpendExportKind::Focus).await.unwrap();
+    assert_eq!(job.id, FOCUS_USAGE_DATA_JOB_NAME);
+    assert!(!job.replace_existing);
+    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    (job.run)().await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn export_focus_job_is_absent_for_unsupported_frequency() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let mut exports = base_exports(handle_without_database());
+    exports.focus_loggers = vec![RegisteredFocusLogger {
+        logger: focus_logger(factory, "weekly", None),
+        logger_type: FocusLoggerType::Focus,
+    }];
+    assert!(matches!(exports.job(SpendExportKind::Focus).await, None));
+}
+
+#[tokio::test]
+async fn export_vantage_job_runs_registered_logger_once() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let factory = FakeFocusFactory(Arc::clone(&counter));
+    let loggers = Arc::new(VantageLoggers::new());
+    let _ = vantage_logger(factory, Arc::clone(&loggers));
+    let mut exports = base_exports(handle_without_database());
+    exports.vantage_loggers = Arc::clone(&loggers);
+    exports.callbacks = vec![String::from("vantage")];
+    let job = exports.job(SpendExportKind::Vantage).await.unwrap();
+    assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
+    assert!(!job.replace_existing);
+    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    (job.run)().await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn export_vantage_job_is_absent_without_setup() {
+    let exports = base_exports(handle_without_database());
+    assert!(matches!(exports.job(SpendExportKind::Vantage).await, None));
+}
+
+#[tokio::test]
+async fn export_mavvrik_job_runs_lazy_logger_once() {
+    let absent = base_exports(handle_without_database());
+    assert!(matches!(absent.job(SpendExportKind::Mavvrik).await, None));
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut exports = base_exports(handle_without_database());
+    exports.callbacks = vec![String::from("mavvrik")];
+    exports.mavvrik_factory = FakeMavvrikFactory(Arc::clone(&counter));
+    let job = exports.job(SpendExportKind::Mavvrik).await.unwrap();
+    assert_eq!(job.id, "mavvrik_focus_export_usage_data");
+    assert!(job.replace_existing);
+    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    (job.run)().await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn export_mavvrik_job_uses_registered_logger() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let factory = FakeMavvrikFactory(Arc::clone(&counter));
+    let logger = MavvrikFocusLogger::new(
+        &empty_env(),
+        factory,
+        MavvrikLoggerDeps {
+            clock: Arc::new(FixedClock::at_fixed_now()),
+            pod_lock: None,
+            tasks: TaskTracker::new(),
+        },
+    )
+    .ok()
+    .unwrap();
+    let mut exports = base_exports(handle_without_database());
+    exports.mavvrik_loggers = vec![RegisteredMavvrikLogger {
+        logger: Arc::new(logger),
+        logger_type: MavvrikLoggerType::Mavvrik,
+    }];
+    let job = exports.job(SpendExportKind::Mavvrik).await.unwrap();
+    assert_eq!(job.id, "mavvrik_focus_export_usage_data");
+    (job.run)().await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn export_register_vantage_from_db_adds_logger() {
+    let case = Case::new().await;
+    let empty = base_exports(case.handle());
+    empty.register_vantage_from_db().await;
+    assert_eq!(empty.vantage_loggers.snapshot().len(), 0);
+    let seed_handle = case.handle();
+    seed_vantage(&seed_handle).await;
+    let handle = case.handle();
+    let exports = base_exports(handle);
+    exports.register_vantage_from_db().await;
+    assert_eq!(exports.vantage_loggers.snapshot().len(), 1);
+    assert!(
+        exports
+            .vantage_loggers
+            .has_registered_in(VantageCallbackList::Callbacks)
+    );
+    case.close().await;
+}
+
+#[tokio::test]
+async fn export_register_vantage_from_db_without_database_does_nothing() {
+    let exports = base_exports(handle_without_database());
+    exports.register_vantage_from_db().await;
+    assert_eq!(exports.vantage_loggers.snapshot().len(), 0);
+}
+
+#[tokio::test]
+async fn export_triggers_reject_invalid_shapes_and_accept_valid() {
+    assert!(matches!(interval_trigger(-1_i64), None));
+    assert!(matches!(interval_trigger(60_i64), Some(_)));
+    let origin = fixed_now();
+    assert!(matches!(
+        schedule_trigger(ScheduleTrigger::Cron {
+            hour: None,
+            minute: 0,
+            second: 1,
+        }),
+        None
+    ));
+    assert!(matches!(
+        schedule_trigger(ScheduleTrigger::Cron {
+            hour: None,
+            minute: 0,
+            second: 0,
+        })
+        .unwrap()
+        .next_fire_time(None, origin),
+        Some(_)
+    ));
+    assert_eq!(
+        schedule_trigger(ScheduleTrigger::Cron {
+            hour: Some(9),
+            minute: 30,
+            second: 0,
+        })
+        .unwrap()
+        .next_fire_time(None, origin),
+        Some(Utc.with_ymd_and_hms(2026, 1, 16, 9, 30, 0).unwrap())
+    );
+    let interval = schedule_trigger(ScheduleTrigger::Interval { seconds: 120 }).unwrap();
+    assert!(matches!(interval.next_fire_time(None, origin), Some(_)));
+    assert!(matches!(
+        schedule_trigger(ScheduleTrigger::Interval { seconds: -5 }),
+        None
+    ));
+}

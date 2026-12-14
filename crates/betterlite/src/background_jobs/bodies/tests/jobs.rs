@@ -1,0 +1,708 @@
+#![allow(
+    clippy::shadow_reuse,
+    clippy::shadow_same,
+    clippy::shadow_unrelated,
+    clippy::too_many_lines,
+    reason = "test scenarios stay in one place"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_config::sections::settings::{JsonValue, SettingsStore};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_sweep::phase::ResetPhase;
+use betterlite_db::queues::pod_lock::LockCache as _;
+use betterlite_db::spend_flush::redis::leader::dispatch::SpendFlushPass as _;
+use betterlite_db::spend_flush::redis::tags::DailyTagCommit as _;
+use betterlite_db::spend_flush::service::SpendLogsService as _;
+use betterlite_db::spend_retention::batches::settings::{
+    CleanupGeneralSettings, DurationParser as _, SettingValue,
+};
+use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
+use betterlite_models::decisions::Json;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server_management::model_alerts::ModelAlertSender as _;
+use betterlite_server_management::model_alerts::fallback_stats::FallbackMetricSource as _;
+use betterlite_server_ops::periodic_reloads::config_rows::ReloadConfigRows as _;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
+
+use super::super::adapters::{
+    AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, FlushPassAdapter, LogsAdapter,
+    PhasesAdapter, RowsAdapter, TagAdapter, cleanup_general_settings,
+};
+use super::super::inputs::{JobBodyInputs, SpendFlushInputs};
+use super::super::jobs::job_handles;
+use super::super::locks::SharedLockCache;
+use super::super::ports::SpendLockManager;
+use super::support::{
+    Case, FixedClock, QuietService, RecordingAlert, RecordingDeletedHook, RecordingDeleter,
+    RecordingLock, RecordingLogs, RecordingMetric, RecordingPartitions, RecordingPass,
+    RecordingPhases, RecordingRegenerator, RecordingRotatedHook, RecordingRows, RecordingTag,
+    catalog_provenance, fixed_now, general_settings, handle_without_database, reload_sources,
+    reset_settings, rotation_reset_settings, rotation_settings, runtime, tracker,
+};
+use crate::background_jobs::inputs::CurrentGeneralSettings;
+use crate::deployment_sync::ports::DatabaseHandle;
+
+const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
+
+struct Fakes {
+    redis_pass: Arc<RecordingPass>,
+    memory_pass: Arc<RecordingPass>,
+    redis_tags: Arc<RecordingTag>,
+    memory_tags: Arc<RecordingTag>,
+    logs: Arc<RecordingLogs>,
+    phases: Arc<RecordingPhases>,
+    rows: Arc<RecordingRows>,
+    metric: Arc<RecordingMetric>,
+    alert: Arc<RecordingAlert>,
+    partitions: Arc<RecordingPartitions>,
+    lock: Arc<RecordingLock>,
+    registry: Arc<CollectorRegistry>,
+}
+
+impl Fakes {
+    fn new(lock_outcome: Option<bool>) -> Self {
+        Self::with_partitions(lock_outcome, false)
+    }
+
+    fn with_partitions(lock_outcome: Option<bool>, partitioned: bool) -> Self {
+        Self {
+            redis_pass: RecordingPass::succeeding(),
+            memory_pass: RecordingPass::succeeding(),
+            redis_tags: RecordingTag::succeeding(),
+            memory_tags: RecordingTag::succeeding(),
+            logs: RecordingLogs::with_queued(2),
+            phases: RecordingPhases::new(),
+            rows: RecordingRows::empty(),
+            metric: RecordingMetric::succeeding(),
+            alert: RecordingAlert::new(),
+            partitions: RecordingPartitions::new(partitioned),
+            lock: RecordingLock::new(lock_outcome),
+            registry: Arc::new(CollectorRegistry::default()),
+        }
+    }
+
+    fn inputs(
+        &self,
+        handle: DatabaseHandle,
+        spend_runtime: Option<Arc<SpendRuntime>>,
+    ) -> JobBodyInputs {
+        let settings: CurrentGeneralSettings = Arc::new(|| general_settings());
+        JobBodyInputs {
+            budget_reset_settings: reset_settings(),
+            budget_phases: Arc::clone(&self.phases),
+            database: handle,
+            spend_lock: Arc::clone(&self.lock),
+            spend_runtime,
+            spend_flush: SpendFlushInputs {
+                redis_pass: Arc::clone(&self.redis_pass),
+                memory_pass: Arc::clone(&self.memory_pass),
+                redis_tags: Arc::clone(&self.redis_tags),
+                memory_tags: Arc::clone(&self.memory_tags),
+                logs: Arc::clone(&self.logs),
+            },
+            current_general_settings: settings,
+            environment: BTreeMap::new(),
+            timezones: TimeZoneDatabase::none(),
+            tasks: tracker(),
+            periodic_reloads: Arc::new(PeriodicReloads::new(&catalog_provenance(), fixed_now())),
+            reload_sources: reload_sources(),
+            reload_rows: Arc::clone(&self.rows),
+            fallback_metric: Arc::clone(&self.metric),
+            model_alert: Arc::clone(&self.alert),
+            key_regenerator: Arc::new(RecordingRegenerator),
+            rotated_hook: Arc::new(RecordingRotatedHook),
+            key_rotation_settings: rotation_settings(),
+            rotation_reset_settings: rotation_reset_settings(),
+            rotation_clock: Arc::new(FixedClock::at_fixed_now()),
+            ui_deleter: Arc::new(RecordingDeleter),
+            deleted_key_hook: Arc::new(RecordingDeletedHook),
+            ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
+            ui_cleanup_batch_size: 10,
+            cleanup_partitions: Arc::clone(&self.partitions),
+            prometheus_registry: Arc::clone(&self.registry),
+            cleanup_timezone: None,
+        }
+    }
+
+    fn lock(&self) -> Arc<dyn SpendLockManager> {
+        Arc::clone(&self.lock)
+    }
+}
+
+fn settings_from_yaml(yaml: &str) -> SettingsStore {
+    let values: BTreeMap<String, JsonValue> = serde_json::from_str(yaml).unwrap();
+    let mut store = general_settings();
+    store.load_yaml(values);
+    store
+}
+
+#[tokio::test]
+async fn handles_update_spend_memory_branch_updates_logs_when_queued() {
+    let fakes = Fakes::new(None);
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    (handles.update_spend)().await;
+    assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_pass.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fakes.memory_pass.retries.lock().unwrap().clone(),
+        vec![3_u32]
+    );
+    assert_eq!(fakes.logs.recover.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.logs.update.load(Ordering::SeqCst), 1);
+    (handles.update_spend)().await;
+    assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fakes.logs.recover.load(Ordering::SeqCst), 2);
+    assert_eq!(fakes.logs.update.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn handles_update_spend_redis_branch_uses_redis_pass() {
+    let spend_runtime = runtime(true, Some(false));
+    let fakes = Fakes::new(None);
+    let handles =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
+    (handles.update_spend)().await;
+    assert_eq!(fakes.redis_pass.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fakes.redis_pass.retries.lock().unwrap().clone(),
+        vec![3_u32]
+    );
+    assert_eq!(fakes.logs.update.load(Ordering::SeqCst), 1);
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn handles_update_spend_failure_stops_before_logs() {
+    let fakes = Fakes::new(None);
+    let failing = RecordingPass::failing();
+    let mut inputs = fakes.inputs(handle_without_database(), None);
+    inputs.spend_flush.memory_pass = failing.clone();
+    let handles = job_handles(inputs);
+    (handles.update_spend)().await;
+    assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.logs.recover.load(Ordering::SeqCst), 0);
+    assert_eq!(fakes.logs.update.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn handles_daily_tag_memory_branch_commits_with_retries() {
+    let fakes = Fakes::new(None);
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    (handles.update_daily_tag_spend)().await;
+    assert_eq!(fakes.memory_tags.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fakes.memory_tags.retries.lock().unwrap().clone(),
+        vec![3_u32]
+    );
+}
+
+#[tokio::test]
+async fn handles_daily_tag_redis_branch_commits_redis_tags() {
+    let spend_runtime = runtime(true, Some(false));
+    let fakes = Fakes::new(None);
+    let handles =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
+    (handles.update_daily_tag_spend)().await;
+    assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.memory_tags.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fakes.redis_tags.retries.lock().unwrap().clone(),
+        vec![3_u32]
+    );
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn handles_daily_tag_cancellation_completes_without_panicking() {
+    let spend_runtime = runtime(true, Some(false));
+    let mut fakes = Fakes::new(None);
+    fakes.redis_tags = RecordingTag::cancelling();
+    let handles =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
+    (handles.update_daily_tag_spend)().await;
+    assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fakes.redis_tags.retries.lock().unwrap().clone(),
+        vec![3_u32]
+    );
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn handles_monitor_absent_without_runtime_and_when_disabled() {
+    let fakes = Fakes::new(None);
+    let absent = job_handles(fakes.inputs(handle_without_database(), None));
+    assert!(matches!(absent.spend_logs_monitor, None));
+    let spend_runtime = runtime(false, Some(true));
+    let disabled =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
+    assert!(matches!(disabled.spend_logs_monitor, None));
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn handles_monitor_starts_and_refuses_a_second_start() {
+    let spend_runtime = runtime(false, Some(false));
+    let fakes = Fakes::new(None);
+    let handles =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
+    let start = handles.spend_logs_monitor.unwrap();
+    start();
+    assert!(spend_runtime.monitor.is_running());
+    start();
+    assert!(spend_runtime.monitor.is_running());
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+    assert!(!spend_runtime.monitor.is_running());
+}
+
+#[tokio::test]
+async fn handles_budget_reset_lock_outcomes_and_phases() {
+    let case = Case::new().await;
+    let phases = ["keys", "users", "teams", "tiers", "windows"];
+    let leader = Fakes::new(Some(true));
+    let handles = job_handles(leader.inputs(case.handle(), None));
+    let job = (handles.budget_reset)(leader.lock());
+    (job)().await;
+    assert_eq!(
+        leader.lock.events(),
+        vec![
+            String::from("acquire:reset_budget_job:Some(900):true"),
+            String::from("release:reset_budget_job"),
+        ]
+    );
+    assert_eq!(leader.phases.calls(), phases.to_vec());
+    let follower = Fakes::new(Some(false));
+    let handles = job_handles(follower.inputs(case.handle(), None));
+    let job = (handles.budget_reset)(follower.lock());
+    (job)().await;
+    assert_eq!(
+        follower.lock.events(),
+        vec![String::from("acquire:reset_budget_job:Some(900):true")]
+    );
+    assert!(follower.phases.calls().is_empty());
+    let unavailable = Fakes::new(None);
+    let handles = job_handles(unavailable.inputs(case.handle(), None));
+    let job = (handles.budget_reset)(unavailable.lock());
+    (job)().await;
+    assert_eq!(
+        unavailable.lock.events(),
+        vec![
+            String::from("acquire:reset_budget_job:Some(900):true"),
+            String::from("release:reset_budget_job"),
+        ]
+    );
+    assert_eq!(unavailable.phases.calls(), phases.to_vec());
+    case.close().await;
+}
+
+#[tokio::test]
+async fn handles_budget_reset_without_database_skips_locking() {
+    let fakes = Fakes::new(Some(true));
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    let job = (handles.budget_reset)(fakes.lock());
+    (job)().await;
+    assert!(fakes.lock.events().is_empty());
+    assert!(fakes.phases.calls().is_empty());
+}
+
+#[tokio::test]
+async fn handles_periodic_reload_reads_schedule_only_when_object_is_loaded() {
+    let fakes = Fakes::new(None);
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    (handles.periodic_reload)().await;
+    assert_eq!(fakes.rows.schedule_reads.load(Ordering::SeqCst), 1);
+    let disabled = settings_from_yaml("{\"supported_db_objects\":[\"callbacks\"]}");
+    let settings: CurrentGeneralSettings = Arc::new(move || disabled.clone());
+    let mut inputs = fakes.inputs(handle_without_database(), None);
+    inputs.current_general_settings = settings;
+    let handles = job_handles(inputs);
+    (handles.periodic_reload)().await;
+    assert_eq!(fakes.rows.schedule_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn handles_fallback_stats_sends_alert_when_lock_granted() {
+    let fakes = Fakes::new(Some(true));
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    let job = (handles.fallback_stats)(fakes.lock());
+    (job)().await;
+    assert_eq!(fakes.metric.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fakes.alert.messages(),
+        vec![String::from("*Fallback Statistics:*\nfallback total: 3")]
+    );
+    assert_eq!(
+        fakes.lock.events(),
+        vec![String::from(
+            "acquire:prometheus_fallback_stats_job:Some(3600):false"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn handles_fallback_stats_skips_when_lock_denied() {
+    let fakes = Fakes::new(Some(false));
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    let job = (handles.fallback_stats)(fakes.lock());
+    (job)().await;
+    assert_eq!(fakes.metric.calls.load(Ordering::SeqCst), 0);
+    assert!(fakes.alert.messages().is_empty());
+    assert_eq!(
+        fakes.lock.events(),
+        vec![String::from(
+            "acquire:prometheus_fallback_stats_job:Some(3600):false"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn handles_fallback_stats_runs_when_lock_is_unavailable() {
+    let fakes = Fakes::new(None);
+    let handles = job_handles(fakes.inputs(handle_without_database(), None));
+    let job = (handles.fallback_stats)(fakes.lock());
+    (job)().await;
+    assert_eq!(fakes.metric.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.alert.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn handles_key_rotation_acquires_shared_lock_and_releases() {
+    let case = Case::new().await;
+    let granted = Fakes::new(Some(true));
+    let handles = job_handles(granted.inputs(case.handle(), None));
+    let job = (handles.key_rotation)(granted.lock());
+    (job)().await;
+    assert_eq!(
+        granted.lock.events(),
+        vec![
+            String::from("acquire:litellm_key_rotation_job:Some(600):true"),
+            String::from("release:litellm_key_rotation_job"),
+        ]
+    );
+    let unavailable = Fakes::new(None);
+    let handles = job_handles(unavailable.inputs(case.handle(), None));
+    let job = (handles.key_rotation)(unavailable.lock());
+    (job)().await;
+    assert_eq!(
+        unavailable.lock.events(),
+        vec![
+            String::from("acquire:litellm_key_rotation_job:Some(600):true"),
+            String::from("release:litellm_key_rotation_job"),
+        ]
+    );
+    case.close().await;
+}
+
+#[tokio::test]
+async fn handles_ui_cleanup_lock_outcomes() {
+    let case = Case::new().await;
+    let granted = Fakes::new(Some(true));
+    let handles = job_handles(granted.inputs(case.handle(), None));
+    let job = (handles.ui_session_cleanup)(granted.lock());
+    (job)().await;
+    assert_eq!(
+        granted.lock.events(),
+        vec![
+            String::from("acquire:litellm_expired_ui_session_key_cleanup_job:None:true"),
+            String::from("release:litellm_expired_ui_session_key_cleanup_job"),
+        ]
+    );
+    let denied = Fakes::new(Some(false));
+    let handles = job_handles(denied.inputs(case.handle(), None));
+    let job = (handles.ui_session_cleanup)(denied.lock());
+    (job)().await;
+    assert_eq!(
+        denied.lock.events(),
+        vec![String::from(
+            "acquire:litellm_expired_ui_session_key_cleanup_job:None:true"
+        )]
+    );
+    let unavailable = Fakes::new(None);
+    let handles = job_handles(unavailable.inputs(case.handle(), None));
+    let job = (handles.ui_session_cleanup)(unavailable.lock());
+    (job)().await;
+    assert_eq!(
+        unavailable.lock.events(),
+        vec![
+            String::from("acquire:litellm_expired_ui_session_key_cleanup_job:None:true"),
+            String::from("release:litellm_expired_ui_session_key_cleanup_job"),
+        ]
+    );
+    case.close().await;
+}
+
+#[tokio::test]
+async fn handles_cleanup_records_skipped_disabled_without_locking() {
+    let case = Case::new().await;
+    let fakes = Fakes::new(Some(true));
+    let handles = job_handles(fakes.inputs(case.handle(), None));
+    (handles.cleanup)().await;
+    assert!(fakes.registry.get(RUNS_METRIC).is_some());
+    assert!(fakes.lock.events().is_empty());
+    assert_eq!(fakes.partitions.probe_calls.load(Ordering::SeqCst), 0);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn handles_cleanup_malformed_environment_skips_run() {
+    let fakes = Fakes::new(Some(true));
+    let mut inputs = fakes.inputs(handle_without_database(), None);
+    inputs.environment.insert(
+        String::from("SPEND_LOG_CLEANUP_BATCH_SIZE"),
+        String::from("nope"),
+    );
+    let handles = job_handles(inputs);
+    (handles.cleanup)().await;
+    assert!(matches!(fakes.registry.get(RUNS_METRIC), None));
+    assert!(fakes.lock.events().is_empty());
+}
+
+#[tokio::test]
+async fn handles_cleanup_enabled_runs_lock_and_partition_maintenance() {
+    let case = Case::new().await;
+    let yaml =
+        "{\"maximum_spend_logs_retention_period\":\"1d\",\"use_spend_logs_partitioning\":true}";
+    let granted = Fakes::with_partitions(Some(true), true);
+    let mut inputs = granted.inputs(case.handle(), None);
+    inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
+    let handles = job_handles(inputs);
+    (handles.cleanup)().await;
+    assert_eq!(
+        granted.lock.events(),
+        vec![
+            String::from("acquire:spend_log_cleanup:None:true"),
+            String::from("release:spend_log_cleanup"),
+        ]
+    );
+    assert_eq!(granted.partitions.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(granted.partitions.ensure_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(granted.partitions.drop_calls.load(Ordering::SeqCst), 1);
+    assert!(granted.registry.get(RUNS_METRIC).is_some());
+    let denied = Fakes::with_partitions(Some(false), true);
+    let mut inputs = denied.inputs(case.handle(), None);
+    inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
+    let handles = job_handles(inputs);
+    (handles.cleanup)().await;
+    assert_eq!(
+        denied.lock.events(),
+        vec![String::from("acquire:spend_log_cleanup:None:true")]
+    );
+    assert_eq!(denied.partitions.probe_calls.load(Ordering::SeqCst), 0);
+    assert!(denied.registry.get(RUNS_METRIC).is_some());
+    let unavailable = Fakes::with_partitions(None, false);
+    let mut inputs = unavailable.inputs(case.handle(), None);
+    inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
+    let handles = job_handles(inputs);
+    (handles.cleanup)().await;
+    assert_eq!(
+        unavailable.lock.events(),
+        vec![
+            String::from("acquire:spend_log_cleanup:None:true"),
+            String::from("release:spend_log_cleanup"),
+        ]
+    );
+    assert_eq!(unavailable.partitions.probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        unavailable.partitions.ensure_calls.load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(unavailable.partitions.drop_calls.load(Ordering::SeqCst), 0);
+    case.close().await;
+}
+
+#[test]
+fn cleanup_general_settings_reads_every_known_key() {
+    let empty = cleanup_general_settings(&general_settings());
+    assert_eq!(empty, CleanupGeneralSettings::default());
+    let yaml = concat!(
+        "{",
+        "\"maximum_spend_logs_cleanup_batch_size\":25,",
+        "\"maximum_spend_logs_cleanup_max_batches\":\"7\",",
+        "\"maximum_spend_logs_cleanup_run_budget\":false,",
+        "\"maximum_spend_logs_cleanup_batch_timeout\":[1],",
+        "\"maximum_spend_logs_retention_period\":\"30d\",",
+        "\"maximum_autorouter_session_retention_period\":{\"days\":1},",
+        "\"maximum_health_check_retention_period\":true,",
+        "\"maximum_daily_tag_spend_retention_period\":null,",
+        "\"use_spend_logs_partitioning\":true,",
+        "\"unrelated_key\":\"x\"",
+        "}"
+    );
+    let general = cleanup_general_settings(&settings_from_yaml(yaml));
+    assert_eq!(
+        general.batch_size,
+        Some(SettingValue::Number(serde_json::Number::from(25_i64)))
+    );
+    assert_eq!(
+        general.max_batches,
+        Some(SettingValue::Text(String::from("7")))
+    );
+    assert_eq!(general.run_budget, Some(SettingValue::Flag(false)));
+    assert!(matches!(
+        general.batch_timeout,
+        Some(SettingValue::Nested(_))
+    ));
+    assert_eq!(
+        general.spend_logs_retention,
+        Some(SettingValue::Text(String::from("30d")))
+    );
+    assert!(matches!(
+        general.session_retention,
+        Some(SettingValue::Nested(_))
+    ));
+    assert_eq!(
+        general.health_check_retention,
+        Some(SettingValue::Flag(true))
+    );
+    assert_eq!(general.tag_spend_retention, None);
+    assert_eq!(
+        general.use_spend_logs_partitioning,
+        Some(SettingValue::Flag(true))
+    );
+}
+
+#[test]
+fn duration_adapter_parses_and_rejects_specs() {
+    let adapter = DurationAdapter {
+        timezone: None,
+        database: TimeZoneDatabase::none(),
+    };
+    assert_eq!(adapter.duration_seconds("2h").unwrap(), 7200_i64);
+    assert_eq!(adapter.duration_seconds("1d").unwrap(), 86_400_i64);
+    assert!(matches!(adapter.duration_seconds("not-a-duration"), Err(_)));
+}
+
+#[tokio::test]
+async fn adapters_forward_every_port_method() {
+    let rows = RecordingRows::empty();
+    let rows_adapter = RowsAdapter(Arc::clone(&rows));
+    let _ = rows_adapter.read_schedule().await.unwrap();
+    rows_adapter.record_run(fixed_now()).await.unwrap();
+    let _ = rows_adapter.read_beta_headers().await.unwrap();
+    rows_adapter
+        .write_beta_headers(JsonData::Null)
+        .await
+        .unwrap();
+    rows_adapter.evict_beta_headers().await.unwrap();
+    assert_eq!(rows.schedule_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.recorded_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.beta_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.beta_writes.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.beta_evicts.load(Ordering::SeqCst), 1);
+    let logs = RecordingLogs::with_queued(4);
+    let logs_adapter = LogsAdapter(Arc::clone(&logs));
+    assert_eq!(logs_adapter.recover_parked_logs().await, 1);
+    assert_eq!(logs_adapter.queued_transactions(), 4);
+    logs_adapter.update_spend_logs().await.unwrap();
+    logs_adapter.run_spend_logs().await.unwrap();
+    assert_eq!(logs.recover.load(Ordering::SeqCst), 1);
+    assert_eq!(logs.update.load(Ordering::SeqCst), 1);
+    assert_eq!(logs.run.load(Ordering::SeqCst), 1);
+    let phases = RecordingPhases::new();
+    let mut phases_adapter = PhasesAdapter(Arc::clone(&phases));
+    phases_adapter.run(ResetPhase::Teams).await.unwrap();
+    assert_eq!(phases.calls(), vec!["teams"]);
+    let failing_pass = RecordingPass::failing();
+    let pass_adapter = FlushPassAdapter(Arc::clone(&failing_pass));
+    assert!(matches!(pass_adapter.commit_spend_updates(4).await, Err(_)));
+    assert_eq!(failing_pass.retries.lock().unwrap().clone(), vec![4_u32]);
+    let tag = RecordingTag::cancelling();
+    let tag_adapter = TagAdapter(Arc::clone(&tag));
+    assert!(matches!(
+        tag_adapter.commit_daily_tag_spend(5).await,
+        Err(_)
+    ));
+    assert_eq!(tag.retries.lock().unwrap().clone(), vec![5_u32]);
+    let metric = RecordingMetric::succeeding();
+    let source = FallbackSourceAdapter(Arc::clone(&metric));
+    assert_eq!(source.fallback_metric().await.unwrap(), "fallback total: 3");
+    assert_eq!(metric.calls.load(Ordering::SeqCst), 1);
+    let alert_sink = RecordingAlert::new();
+    let sender = AlertSenderAdapter(Arc::clone(&alert_sink));
+    let metadata: IndexMap<String, Json> = IndexMap::new();
+    let alert = Alert {
+        message: "hello",
+        level: AlertLevel::Low,
+        alert_type: AlertType::FallbackReports,
+        alerting_metadata: &metadata,
+        user_info: None,
+        request_model: None,
+        api_base: None,
+        kwargs: &metadata,
+    };
+    sender.send_alert(alert).await.unwrap();
+    assert_eq!(alert_sink.messages(), vec![String::from("hello")]);
+}
+
+#[tokio::test]
+async fn shared_lock_cache_owns_and_deletes_keys() {
+    let shared = RecordingLock::new(Some(true));
+    let cache = SharedLockCache::new(shared.clone());
+    assert!(matches!(
+        cache.get_owner("cronjob_lock:demo").await.unwrap(),
+        None
+    ));
+    assert!(
+        cache
+            .set_owner_if_absent("cronjob_lock:demo", "pod-owner", 42_i64)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        cache.get_owner("cronjob_lock:demo").await.unwrap(),
+        Some(b"pod-owner".to_vec())
+    );
+    assert!(matches!(cache.compare_and_delete_script(), None));
+    assert_eq!(cache.delete("cronjob_lock:demo").await.unwrap(), 1);
+    assert_eq!(cache.delete("cronjob_lock:demo").await.unwrap(), 0);
+    assert!(matches!(
+        cache.get_owner("cronjob_lock:demo").await.unwrap(),
+        None
+    ));
+    assert_eq!(
+        shared.events(),
+        vec![
+            String::from("acquire:demo:Some(42):true"),
+            String::from("release:demo"),
+            String::from("release:demo"),
+        ]
+    );
+    let denied = RecordingLock::new(Some(false));
+    let denied_cache = SharedLockCache::new(denied);
+    assert!(
+        !denied_cache
+            .set_owner_if_absent("cronjob_lock:demo", "pod-owner", 42_i64)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        denied_cache.get_owner("cronjob_lock:demo").await.unwrap(),
+        Some(b"another_pod".to_vec())
+    );
+    let unavailable = RecordingLock::new(None);
+    let unavailable_cache = SharedLockCache::new(unavailable.clone());
+    assert!(
+        unavailable_cache
+            .set_owner_if_absent("demo", "owner", 5_i64)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        unavailable_cache.get_owner("demo").await.unwrap(),
+        Some(b"owner".to_vec())
+    );
+    assert_eq!(
+        unavailable.events(),
+        vec![String::from("acquire:demo:Some(5):true")]
+    );
+}
