@@ -111,11 +111,14 @@ pub fn production_routes(
     ))
 }
 
-pub fn routes<Model: PolicySuggestModel>(
+pub fn routes<Model>(
     settings: PolicyCatalogSettings,
     fetcher: PolicyCatalogFetcher,
     model: Model,
-) -> Router {
+) -> Router
+where
+    Model: PolicySuggestModel,
+{
     Router::new()
         .route("/policy/templates", get(list::<Model>))
         .route("/policy/templates/suggest", post(suggest::<Model>))
@@ -206,25 +209,31 @@ where
     .map(Json)
 }
 
-async fn list<Model: PolicySuggestModel>(
+async fn list<Model>(
     State(state): State<Arc<Catalog<Model>>>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<Json<Box<RawValue>>, RouteError> {
-    managed(
+) -> Result<Json<Box<RawValue>>, RouteError>
+where
+    Model: PolicySuggestModel,
+{
+    Box::pin(managed(
         "get_policy_templates",
         caller,
         state.fetcher.templates(state.settings),
-    )
+    ))
     .await
 }
 
-async fn suggest<Model: PolicySuggestModel>(
+async fn suggest<Model>(
     State(state): State<Arc<Catalog<Model>>>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
-) -> Result<Json<Box<RawValue>>, RouteError> {
+) -> Result<Json<Box<RawValue>>, RouteError>
+where
+    Model: PolicySuggestModel,
+{
     let request = decode_suggest_request(&body)?;
-    managed("suggest_policy_templates", caller, async move {
+    Box::pin(managed("suggest_policy_templates", caller, async move {
         let templates = (state.fetcher.local)()?;
         let model = request
             .model
@@ -246,7 +255,7 @@ async fn suggest<Model: PolicySuggestModel>(
         Box::pin(select(&state.model, &selection, &templates))
             .await
             .inspect_err(|error| tracing::error!("AI policy suggestion failed: {error}"))
-    })
+    }))
     .await
 }
 
@@ -256,11 +265,14 @@ struct NoMatch {
     explanation: &'static str,
 }
 
-async fn select<Model: PolicySuggestModel>(
+async fn select<Model>(
     client: &Model,
     request: &SuggestModelRequest,
     templates: &[TemplateRecord],
-) -> Answer {
+) -> Answer
+where
+    Model: PolicySuggestModel,
+{
     let reply = client.select_templates(request).await?;
     let Some(arguments) = reply.tool_arguments else {
         return Ok(to_raw_value(&NoMatch {

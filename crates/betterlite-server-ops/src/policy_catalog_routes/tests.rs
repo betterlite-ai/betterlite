@@ -1,6 +1,7 @@
 #![cfg(test)]
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -300,10 +301,10 @@ impl PolicySuggestModel for Fake {
         assert_eq!(provider, self.model.map(|(_, prefix)| prefix));
         self.supported.clone()
     }
-    async fn select_templates(
+    fn select_templates(
         &self,
         request: &SuggestModelRequest,
-    ) -> Result<SuggestModelReply, SuggestModelError> {
+    ) -> impl Future<Output = Result<SuggestModelReply, SuggestModelError>> + Send {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(
             request.model,
@@ -316,9 +317,9 @@ impl PolicySuggestModel for Fake {
             build_system_prompt(&local_templates().unwrap()).unwrap()
         );
         if self.arguments == Some("fail") {
-            return Err(SuggestModelError {
+            return ready(Err(SuggestModelError {
                 message: String::from("provider unavailable"),
-            });
+            }));
         }
         if self.model.is_some() {
             assert_eq!(
@@ -328,9 +329,9 @@ impl PolicySuggestModel for Fake {
         } else {
             assert!(request.user_prompt.is_empty());
         }
-        Ok(SuggestModelReply {
+        ready(Ok(SuggestModelReply {
             tool_arguments: self.arguments.map(str::to_owned),
-        })
+        }))
     }
 }
 async fn suggest(fake: Fake, text: &'static str) -> Response {

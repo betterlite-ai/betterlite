@@ -38,80 +38,77 @@ use serde_json::value::RawValue;
 use tokio::time::sleep;
 use uuid::Uuid;
 
-impl SdkSuggestModel {
-    fn capabilities(&self, model: &str) -> BTreeSet<OpenAiCapability> {
-        let mut flags = BTreeSet::new();
-        if self.chat.capabilities.is_catalog_model(model) {
-            flags.insert(OpenAiCapability::CatalogModel);
-        }
-        let Some(entry) = self.catalog.entries.get(model) else {
-            return flags;
-        };
-        let capabilities = &entry.fields.capabilities;
-        let tools = &capabilities.tooling;
-        let known = [
-            (
-                tools.supports_function_calling,
-                OpenAiCapability::FunctionCalling,
-            ),
-            (
-                tools.supports_parallel_calls,
-                OpenAiCapability::ParallelToolCalls,
-            ),
-            (tools.supports_tool_choice, OpenAiCapability::ToolChoice),
-            (
-                tools.supports_response_schema,
-                OpenAiCapability::ResponseSchema,
-            ),
-            (
-                capabilities.reasoning.supports_none_reasoning_effort,
-                OpenAiCapability::NoneReasoningEffort,
-            ),
-        ];
-        flags.extend(
-            known
-                .into_iter()
-                .filter(|(enabled, _)| enabled.unwrap_or(false))
-                .map(|(_, flag)| flag),
-        );
-        flags
+fn capabilities(client: &SdkSuggestModel, model: &str) -> BTreeSet<OpenAiCapability> {
+    let mut flags = BTreeSet::new();
+    if client.chat.capabilities.is_catalog_model(model) {
+        flags.insert(OpenAiCapability::CatalogModel);
     }
+    let Some(entry) = client.catalog.entries.get(model) else {
+        return flags;
+    };
+    let capabilities = &entry.fields.capabilities;
+    let tools = &capabilities.tooling;
+    let known = [
+        (
+            tools.supports_function_calling,
+            OpenAiCapability::FunctionCalling,
+        ),
+        (
+            tools.supports_parallel_calls,
+            OpenAiCapability::ParallelToolCalls,
+        ),
+        (tools.supports_tool_choice, OpenAiCapability::ToolChoice),
+        (
+            tools.supports_response_schema,
+            OpenAiCapability::ResponseSchema,
+        ),
+        (
+            capabilities.reasoning.supports_none_reasoning_effort,
+            OpenAiCapability::NoneReasoningEffort,
+        ),
+    ];
+    flags.extend(
+        known
+            .into_iter()
+            .filter(|(enabled, _)| enabled.unwrap_or(false))
+            .map(|(_, flag)| flag),
+    );
+    flags
+}
 
-    pub(super) fn parameters(
-        &self,
-        model: &str,
-        provider: Option<&str>,
-    ) -> Option<Vec<&'static str>> {
-        let identity = match provider {
-            Some(name) => name.parse::<ProviderId>().ok()?,
-            None => {
-                let resolved = self.resolved(model).ok()?;
-                let ProviderIdentity::Known(known) = resolved.provider else {
-                    return None;
-                };
-                known
-            }
+pub(super) fn listed_params(
+    client: &SdkSuggestModel,
+    model: &str,
+    provider: Option<&str>,
+) -> Option<Vec<&'static str>> {
+    let identity = if let Some(name) = provider {
+        name.parse::<ProviderId>().ok()?
+    } else {
+        let resolved = client.resolved(model).ok()?;
+        let ProviderIdentity::Known(known) = resolved.provider else {
+            return None;
         };
-        let name = model.strip_prefix("openai/").unwrap_or(model);
-        let config = match model_family(name, &self.chat.capabilities) {
-            ModelFamily::Gpt | ModelFamily::Audio => OpenAiConfigTag::Gpt,
-            ModelFamily::OSeries => OpenAiConfigTag::OSeries,
-            ModelFamily::GptReasoning => OpenAiConfigTag::Gpt5,
-            ModelFamily::Unknown => OpenAiConfigTag::UnknownModel,
-        };
-        match supported_parameters(&CapabilityQuery {
-            provider: identity,
-            call_type: CallType::ChatCompletion,
-            config,
-            model: ModelProjection {
-                model: name,
-                capabilities: &self.capabilities(name),
-            },
-            base_model: None,
-        }) {
-            ParameterCapabilities::Absent => None,
-            ParameterCapabilities::Listed(names) => Some(names),
-        }
+        known
+    };
+    let name = model.strip_prefix("openai/").unwrap_or(model);
+    let config = match model_family(name, &client.chat.capabilities) {
+        ModelFamily::Gpt | ModelFamily::Audio => OpenAiConfigTag::Gpt,
+        ModelFamily::OSeries => OpenAiConfigTag::OSeries,
+        ModelFamily::GptReasoning => OpenAiConfigTag::Gpt5,
+        ModelFamily::Unknown => OpenAiConfigTag::UnknownModel,
+    };
+    match supported_parameters(&CapabilityQuery {
+        provider: identity,
+        call_type: CallType::ChatCompletion,
+        config,
+        model: ModelProjection {
+            model: name,
+            capabilities: &capabilities(client, name),
+        },
+        base_model: None,
+    }) {
+        ParameterCapabilities::Absent => None,
+        ParameterCapabilities::Listed(names) => Some(names),
     }
 }
 
@@ -147,7 +144,7 @@ impl ModelMetadata for SdkSuggestModel {
         &self,
         request: &ParameterMappingRequest<'_>,
     ) -> Result<ParameterMapping, ParameterError> {
-        let listed = self.parameters(request.model, Some(request.custom_llm_provider));
+        let listed = listed_params(self, request.model, Some(request.custom_llm_provider));
         let mut parameters = request.parameters.clone();
         parameters
             .passthrough

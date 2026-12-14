@@ -44,7 +44,7 @@ use serde::Deserialize as _;
 use serde_json::Number;
 use thiserror::Error;
 
-use self::ports::Runtime;
+use self::ports::{Runtime, listed_params};
 use self::provider::ProviderChat;
 use super::{PolicySuggestModel, SuggestModelError, SuggestModelReply, SuggestModelRequest};
 
@@ -278,7 +278,7 @@ fn first_tool(answer: CallOutcome) -> Result<SuggestModelReply, CompletionError>
 
 impl PolicySuggestModel for SdkSuggestModel {
     fn supported_params(&self, model: &str, provider: Option<&str>) -> Option<Vec<String>> {
-        let params = self.parameters(model, provider)?;
+        let params = listed_params(self, model, provider)?;
         Some(params.into_iter().map(str::to_owned).collect())
     }
 
