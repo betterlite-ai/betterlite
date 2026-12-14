@@ -108,7 +108,7 @@ pub async fn fim(
         .map(Duration::try_from_secs_f64)
         .transpose()
         .map_err(|error| Failure::new(400, None, format!("invalid timeout: {error}")))?
-        .map_or(target.timeout, |requested| requested.min(target.timeout));
+        .unwrap_or(target.timeout);
     let request = CodestralRequest {
         api_key: key.as_ref(),
         api_base: Some(&url),

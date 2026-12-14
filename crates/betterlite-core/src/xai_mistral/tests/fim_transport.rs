@@ -74,7 +74,7 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
 }
 
 #[tokio::test]
-async fn fim_request_timeout_cannot_outlive_the_call_deadline() {
+async fn fim_request_timeout_can_extend_the_deployment_timeout() {
     let server = serve(
         reply("200 OK", &[("content-type", "application/json")], WIRE),
         Duration::from_millis(500),
@@ -87,7 +87,7 @@ async fn fim_request_timeout_cannot_outlive_the_call_deadline() {
         deployment: target,
         request: &input,
     };
-    let Err(error) = codestral_fim(
+    codestral_fim(
         &call,
         "codestral-latest",
         proxied_client(),
@@ -95,9 +95,33 @@ async fn fim_request_timeout_cannot_outlive_the_call_deadline() {
         &Settings::default(),
     )
     .await
-    else {
-        panic!("expected the caller deadline to bound the request")
-    };
-    assert_eq!(error.status, 500);
+    .unwrap();
     finish_server(server).await;
+}
+
+#[tokio::test]
+async fn fim_rejects_timeouts_outside_duration_range() {
+    for timeout in ["-1", "1e30"] {
+        let body = format!(r#"{{"prompt":"before","timeout":{timeout}}}"#);
+        let input = CompletionRequest::parse(body.as_bytes()).unwrap();
+        let call = TextCompletionCallInput {
+            deployment: deployment("id", Duration::from_secs(8)),
+            request: &input,
+        };
+        let Err(error) = codestral_fim(
+            &call,
+            "codestral-latest",
+            proxied_client(),
+            &fim_prompts(),
+            &Settings::default(),
+        )
+        .await
+        else {
+            panic!("expected invalid timeout")
+        };
+        assert_eq!(error.status, 400);
+        assert!(error.error_type.is_none());
+        assert!(error.param.is_none());
+        assert!(error.message.starts_with("invalid timeout:"));
+    }
 }

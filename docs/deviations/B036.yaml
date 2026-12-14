@@ -12,4 +12,7 @@ deviations:
   - what: A speech request that supplies ref_audio answers 400 with param ref_audio, before any provider call.
     why: LiteLLM hands a string ref_audio to the Mistral Voxtral text-to-speech mapper and the other speech providers ignore it, but betterlite's speech request options carry only response_format, speed and instructions, so no provider can receive it; no-silent-drops turns the request into a named error instead of a synthesis with a different voice.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/audio_speech/transformation.py#L83-L89
+  - what: Codestral FIM returns 400 before contacting the provider when the timeout is negative or exceeds the range of std::time::Duration.
+    why: The checked Duration constructor rejects both values. LiteLLM lets a negative timeout expire with a 500 and can complete a call with an oversized timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/codestral/completion/handler.py#L406-L409
 kept_bugs: []
