@@ -502,6 +502,8 @@ async fn read_through_attempt_answers_false_for_a_sync_error() {
     assert!(written.contains("WARN"));
     assert!(written.contains("guardrail_name=pii-guard"));
     assert!(written.contains("could not synchronize"));
+    assert!(!read_through.attempt("pii-guard").await);
+    assert_eq!(queries.lock().unwrap().len(), 1);
     assert!(
         runtime_lookup(&runtime)
             .initialized("pii-guard")
