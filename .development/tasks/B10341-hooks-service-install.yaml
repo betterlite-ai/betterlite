@@ -13,28 +13,35 @@ description: >-
 
   Assembly, in proxy_logging/hooks_service.rs and hooks_service/:
 
-  - HookExecution (betterlite-server-guardrails hook_execution/execute.rs L100-L111): unified and clock from B10343;
-    balancer a RouterGuardrailBalancer (hook_execution/balancer.rs) over B8610's `shared.guardrails.router_list` with
-    callbacks_by_id from the held guardrails by guardrail_id and a seeded StdRng; bases from B10345;
-    recorder MetadataGuardrailRecorder; metrics None (see out_of_scope); sensitive_routing what
-    `ProxyLogging::sensitive_routing()` answers (B10336); sink the span sink in the held classes' ClassPorts (B10300).
+  - The registry: `ProxyLogging::translations()` (B10343, installed in application()); a missing one is an error.
 
-  - PipelineExecution over a PipelineExecutor: lookup B10345's HeldGuardrails, unified B10343's hooks, own_hooks B8666's
+  - HookExecution (betterlite-server-guardrails hook_execution/execute.rs L100-L111): unified (B10343's
+    ProductionUnifiedHooks over that registry) and clock from B10343;
+    balancer a RouterGuardrailBalancer (hook_execution/balancer.rs) over B8610's `shared.guardrails.router_list` with
+    callbacks_by_id from the guardrail callbacks state::callbacks::callbacks lists at install, keyed by guardrail id, and a
+    seeded StdRng; bases from B10345;
+    recorder MetadataGuardrailRecorder; metrics None (see out_of_scope); sensitive_routing what
+    `ProxyLogging::sensitive_routing()` answers (B10336); sink catalog_apply::ports::NoSpans, the production sink B10300 puts in ClassPorts.
+
+  - PipelineExecution over a PipelineExecutor: lookup B10345's LiveGuardrails, unified B10343's pipeline_hooks(), own_hooks B8666's
     GuardrailClasses (its pipeline.rs impl), pre_call_token a PreCallToken drawn once from uuid4, and record_applied a
     fn that calls MetadataGuardrailRecorder's record, LiteLLM's add_guardrail_to_applied_guardrails_header.
 
   - HookParts (proxy_logging/adapters.rs L97-L107): those two, service_logging None, deferral, deployments,
     pipeline_callbacks and a2a_text from B10345, stream_translation from B10343, failure from B10344's failure_hook.
 
-  - `pub fn install_hooks(state: &Arc<ServerState>) -> Result<(), HooksServiceError>` builds HookParts and calls a new
+  - `pub async fn install_hooks(state: &Arc<ServerState>) -> Result<(), HooksServiceError>` builds HookParts and calls a new
     `ProxyLogging::install_hook_parts(&self, parts: HookParts)` in proxy_logging/state.rs. That method assembles the
     service with assemble_hooks over its own capability_cache and a RuntimeAlertHooks over its own SlackAlerting
-    runtime, exactly as ProxyLogging::new does for hook_parts, and hands it to install_hooks_service.
+    runtime, exactly as ProxyLogging::new does for hook_parts, and hands it to install_hooks_service. install_hooks also
+    fills B10309's stream parts with `install_stream_parts(StreamParts { pipelines, translations })`, the same
+    PipelineExecution and B10343's stream translation struct, so the stream wrapper reads the values the hooks run.
 
 
   Startup. In app::callbacks::start (crates/betterlite-server/src/app/callbacks.rs), add one line right after B8742's
-  init_callbacks line: `crate::proxy_logging::hooks_service::install_hooks(state)?`, so the service exists before the
-  listener opens and after every PROXY_HOOKS object is registered. Change nothing else in that file.
+  init_callbacks line: `crate::proxy_logging::hooks_service::install_hooks(state).await?`, so the service exists before the
+  listener opens and after every PROXY_HOOKS object is registered. Convert HooksServiceError into the error start
+  answers for init_callbacks (B8742) with a From impl in hooks_service. Change nothing else in that file.
 
 
   Tests in proxy_logging/hooks_service/tests.rs (names start with `hooks_service_`) boot B8610's in-memory
@@ -42,7 +49,8 @@ description: >-
   route_hooks::pre_call_hook answers the guardrail's block for a chat request with the word, and for one without it
   answers the data with the guardrail in applied_guardrails; cache_control_check (B10336) answers 403 for a no-cache
   request from a key without the permission; post_call_failure_hook runs B10344's failure hook once; and a
-  ProxyLogging built without install_hooks answers the request unchanged.
+  ProxyLogging built without install_hooks answers the request unchanged; after install_hooks, stream_parts() holds the
+  same PipelineExecution the hooks service runs.
 scope:
   paths:
     - crates/betterlite-server/src/proxy_logging/hooks_service.rs

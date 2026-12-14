@@ -35,19 +35,22 @@ description: >-
 
   ProxyLogging (crates/betterlite-server/src/proxy_logging/stream_guardrails.rs and stream_guardrails/, declared in
   proxy_logging.rs). `pub struct StreamGuardrails` is built per stream from `state::callbacks::callbacks(logging).await`,
-  the capabilities through ProxyLogging's capability_cache, and the stream translation and pipeline execution
-  that HookParts (proxy_logging/adapters.rs) already carries; it implements CallbackSet, PipelineSource and
-  PipelineRunner. iterator_overrides maps each B8390 IteratorOverride to an IteratorEntry whose StreamingCallback
+  the capabilities through ProxyLogging's capability_cache, and the stream parts B10341 installs; it implements
+  CallbackSet, PipelineSource and PipelineRunner. Declare them here: in stream_guardrails.rs, `pub struct StreamParts {
+  pipelines: Arc<PipelineExecution>, translations: Arc<dyn StreamTranslations> }` and the object-safe trait
+  `StreamTranslations`, whose one method runs B6260's run_streaming_iterator_hook for a GuardrailContract, the stream
+  and the request route over the registry and routes its implementer holds (B10343 implements it). Give ProxyLogging
+  (proxy_logging/state.rs) a `stream_parts: OnceLock<StreamParts>` field, empty in ProxyLogging::new, with
+  `install_stream_parts` (a second install is an error) and `stream_parts(&self) -> Option<&StreamParts>`. While it
+  is empty, PipelineSource answers no pipelines and an ApplyGuardrail entry fails closed like the kinds above. iterator_overrides maps each B8390 IteratorOverride to an IteratorEntry whose StreamingCallback
   wraps the `Arc<dyn ProxyCallback>`: guardrail_name and error_context from `guardrail()`, should_run_post_call from
   GuardrailCallback::should_run_guardrail with PostCall, facts from overrides().apply_guardrail,
   use_native_lifecycle_hooks and mask_response_content, and iterator_hook by kind. An Override entry calls the
-  callback's iterator_hook. An ApplyGuardrail entry runs B6260's run_streaming_iterator_hook
-  (unified_stream_hook/run.rs) with a GuardrailContract adapter over the callback's apply_guardrail, the registry, the
-  routes and the request route. PipelineSource forwards to B8391's streamable_post_call_pipelines and
+  callback's iterator_hook. An ApplyGuardrail entry calls the stream parts' StreamTranslations with a GuardrailContract adapter over the
+  callback's apply_guardrail and the request route. PipelineSource forwards to B8391's streamable_post_call_pipelines and
   stream_gated_guardrail_names (pipeline_slots/streaming.rs) and merge_model_level_guardrails
   (pipeline_slots/model_guardrails.rs), and to B10160's handle_pipeline_result (pipeline_execution/result.rs), mapping
-  its error into PipelineStop. PipelineRunner forwards to B3247's PipelineExecutor::execute_steps through the PipelineExecution HookParts
-  holds.
+  its error into PipelineStop. PipelineRunner forwards to B3247's PipelineExecutor::execute_steps through the stream parts' PipelineExecution.
   `state::callbacks::callbacks` is async while StreamHooks::wrap_iterator is not, so expose `pub async fn
   stream_guardrails(logging: &ProxyLogging) -> StreamGuardrails` for B8632 to await inside the stream it returns.
 
@@ -68,6 +71,7 @@ scope:
     - crates/betterlite-server/src/proxy_logging.rs
     - crates/betterlite-server/src/proxy_logging/stream_guardrails.rs
     - crates/betterlite-server/src/proxy_logging/stream_guardrails/**
+    - crates/betterlite-server/src/proxy_logging/state.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
@@ -101,8 +105,9 @@ out_of_scope:
   - "Calling the wrapper from the SSE generator: B8632. The booted-proxy stream cases: B8633 and B8993."
   - "Tool permission and Presidio stream bridges, with the services and the StreamAssembly they need: B10333."
   - "ParkedStreamLogging over the request's logging object: B10334."
+  - "Filling the stream parts at startup: B10341. The StreamTranslations impl over the production registry: B10343."
 pitfalls:
-  - "StreamingCallback is a trait object, so it cannot be generic over the translation type; hold the concrete registry HookParts' stream_translation source gives instead of adding generics to env.rs."
+  - "StreamingCallback is a trait object, so it cannot be generic over the translation type; hold the stream parts' Arc<dyn StreamTranslations> instead of adding generics to env.rs."
   - "The pump task must end when the client drops the stream; spawn it on the client tracker or drive it inside the returned stream, never detached."
   - "IteratorOverride already filters base loggers and decides the kind; do not walk the callbacks a second time with other rules."
 review_level: security
