@@ -101,7 +101,7 @@ deviations:
 out_of_scope:
   - "Building the limiter and its ports: B10316, B10318 and B10319. Calling assemble and install_limiter at startup: B10298. Calling register_limiter_loggers in application(): B8742. Passing the call id on a stream disconnect: B8633."
   - "The v3 async_logging_hook header mirror: left out by the architect's call; B10332's loop reaches it once a task overrides it on this success logger."
-  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: not owned yet, the architect assigns it."
+  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: B10339."
 pitfalls:
   - "Remove a map entry only where the request settles; removing it in post_call_success leaves the success logger with an empty slot and no TPM count."
   - "Never key the map by the principal or the model; two requests of one key run at once."
