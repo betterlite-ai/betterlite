@@ -506,7 +506,9 @@ fn agent_lookup_answers_an_agent_added_after_build() {
     )
     .unwrap();
     registry.register_agent(agent);
-    assert_eq!(jwt_lookup.get_agent_list().len(), 1_usize);
+    let agents = jwt_lookup.get_agent_list();
+    assert_eq!(agents.len(), 1_usize);
+    assert_eq!(agents[0].agent_name, "late_agent");
     assert_eq!(
         jwt_lookup.get_agent_by_id("agent-1").unwrap().agent_name,
         "late_agent"

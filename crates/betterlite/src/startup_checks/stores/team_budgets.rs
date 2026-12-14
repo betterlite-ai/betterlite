@@ -32,9 +32,6 @@ const TEAM_METADATA_SQL: &str = r#"UPDATE "LiteLLM_TeamTable"
     SET "metadata" = $2::text::jsonb, "updated_at" = CURRENT_TIMESTAMP
     WHERE "team_id" = $1"#;
 
-const MEMBERSHIP_USER_IDS_SQL: &str =
-    r#"SELECT "user_id" FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1"#;
-
 const MEMBERSHIP_CREATE_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "budget_id")
     SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id)
     ON CONFLICT ("user_id", "team_id") DO NOTHING"#;
@@ -155,22 +152,6 @@ impl DatabaseTeamBudgets {
         Ok(())
     }
 
-    async fn existing_member_ids(&self, team_id: &str) -> Result<BTreeSet<String>, PortError> {
-        let client = self
-            .database
-            .store
-            .session()
-            .await
-            .map_err(PortError::from_error)?;
-        let rows = client
-            .query(MEMBERSHIP_USER_IDS_SQL, &[&team_id])
-            .await
-            .map_err(PortError::from_error)?;
-        rows.into_iter()
-            .map(|row| row.try_get::<_, String>(0).map_err(PortError::from_error))
-            .collect()
-    }
-
     async fn backfill_memberships(
         &self,
         team_id: &str,
@@ -180,11 +161,9 @@ impl DatabaseTeamBudgets {
         if roster.is_empty() {
             return Ok(());
         }
-        let existing = self.existing_member_ids(team_id).await?;
-        let missing: BTreeSet<String> = roster
+        let roster_user_ids: BTreeSet<String> = roster
             .iter()
             .filter_map(|member| member.base.user_id.as_deref())
-            .filter(|user_id| !existing.contains(*user_id))
             .map(str::to_owned)
             .collect();
         let client = self
@@ -193,10 +172,10 @@ impl DatabaseTeamBudgets {
             .session()
             .await
             .map_err(PortError::from_error)?;
-        if !missing.is_empty() {
-            let members: Vec<String> = missing.into_iter().collect();
+        if !roster_user_ids.is_empty() {
+            let user_ids: Vec<String> = roster_user_ids.into_iter().collect();
             client
-                .execute(MEMBERSHIP_CREATE_SQL, &[&team_id, &members, &budget_id])
+                .execute(MEMBERSHIP_CREATE_SQL, &[&team_id, &user_ids, &budget_id])
                 .await
                 .map_err(PortError::from_error)?;
         }
