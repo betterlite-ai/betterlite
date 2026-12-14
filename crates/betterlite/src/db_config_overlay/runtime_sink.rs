@@ -153,8 +153,8 @@ impl AlertingPort for ProxyLoggingAlerts {
             alert_type_config: update.alert_type_config.cloned(),
         };
         convert(input)
-            .and_then(|update| {
-                values::update_values(&self.logging, update)
+            .and_then(|converted| {
+                values::update_values(&self.logging, converted)
                     .map_err(|source| AlertingError::Apply { source })
             })
             .map_err(|source| ConfigBootError::Step {

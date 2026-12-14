@@ -45,8 +45,8 @@ pub(super) fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, Alerti
         "alert_type_config",
         input.alert_type_config,
     )?;
-    let destinations = names.map(|names| {
-        names
+    let destinations = names.map(|listed| {
+        listed
             .iter()
             .filter_map(|name| destination(name))
             .collect::<Vec<AlertDestination>>()
@@ -64,15 +64,15 @@ pub(super) fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, Alerti
 
 fn parse_setting<T>(
     field: &'static str,
-    value: Option<JsonValue>,
+    setting: Option<JsonValue>,
 ) -> Result<Option<T>, AlertingError>
 where
     T: DeserializeOwned,
 {
-    let Some(value) = value.filter(|value| !value.is_null()) else {
+    let Some(raw) = setting.filter(|entry| !entry.is_null()) else {
         return Ok(None);
     };
-    serde_json::from_value(value)
+    serde_json::from_value(raw)
         .map(Some)
         .map_err(|source| AlertingError::Parse { field, source })
 }
