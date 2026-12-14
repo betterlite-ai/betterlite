@@ -2,6 +2,7 @@
 
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
+use super::replies::bytes_answer;
 use super::requests::with_params;
 use super::{call, catalog};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
@@ -136,14 +137,7 @@ fn stream_response(encoded: &str) -> Vec<u8> {
     } else {
         "application/vnd.amazon.eventstream"
     };
-    let mut response = reply(
-        "200 OK",
-        &[("content-type", media)],
-        " ".repeat(body.len()).as_str(),
-    );
-    response.truncate(response.len().saturating_sub(body.len()));
-    response.extend(body);
-    response
+    bytes_answer("200 OK", &[("content-type", media)], &body)
 }
 
 #[rstest]

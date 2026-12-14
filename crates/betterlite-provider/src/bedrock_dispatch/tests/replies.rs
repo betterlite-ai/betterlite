@@ -293,7 +293,7 @@ async fn provider_status_fallback() {
     assert!(!text.contains("invalid_value"), "{text}");
 }
 
-fn bytes_answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub(super) fn bytes_answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut response = answer(status, headers, &" ".repeat(body.len()));
     response.truncate(response.len().saturating_sub(body.len()));
     response.extend_from_slice(body);
