@@ -31,8 +31,8 @@ description: >-
   3. The slot. The lifespan registers the job before server::run builds the routes, so the state reaches it late, the
   way Started.spend_producer does. app/admin/roi.rs declares `pub type RoiSlot = std::sync::OnceLock<Arc<RoiRouteState>>`.
   B10298's start makes one empty `Arc<RoiSlot>` and keeps it in Started (lifespan/started.rs) as `roi`; B8610's
-  StartupOutputs (server/inputs.rs) and Shared (state/shared.rs) gain the same `roi` field, run_proxy
-  (crates/betterlite/src/lifespan.rs) copies it, and every Shared and StartupOutputs literal in the files below gets
+  StartupOutputs (server/inputs.rs) and Shared (state/shared.rs) gain the same `roi` field, Started::outputs
+  (crates/betterlite/src/lifespan/handoff.rs) copies it, and every Shared and StartupOutputs literal in the files below gets
   it. A slot already set when mount_roi runs is logged and left as it is.
 
   4. Scheduled sync at LiteLLM's position. proxy_startup_event registers the job only when there is a scheduler and a
@@ -86,6 +86,7 @@ scope:
     - crates/betterlite-server/src/routes/tests.rs
     - crates/betterlite-server/src/cost_service/tests.rs
     - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/handoff.rs
     - crates/betterlite/src/lifespan/ports.rs
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/started/**

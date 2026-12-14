@@ -30,7 +30,7 @@ description: >-
   start keeps `user_model: Option<String>` and `cli_overrides: CliOverrides` (betterlite-server-management
   pre_call::rewrites: temperature, request_timeout, max_tokens, api_base and headers from the CLI) in Started
   (lifespan/started.rs). B8610's StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs) gain
-  the same two fields, and run_proxy (crates/betterlite/src/lifespan.rs) copies them across. Every Shared and
+  the same two fields, and Started::outputs (crates/betterlite/src/lifespan/handoff.rs) copies them across. Every Shared and
   StartupOutputs literal in the files below gets the two fields. ProductionStartup's `install_cli_model`
   (lifespan/production.rs) answers Ok, so `--model` no longer stops startup.
 

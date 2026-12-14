@@ -43,7 +43,8 @@ description: >-
   L382). B077's adapters in app/admin/public_hubs.rs back ModelHubState's `PublicModelGroups` port
   (betterlite-server-ops public_endpoints/model_hub.rs L58) and the useful links of hub_surface.rs; both read the store
   per request with config.sections.model_management and public_discovery as fallback, the store B10324's make_public
-  and useful-links writes land in.
+  and useful-links writes land in, and parse a stored public_model_groups with the model_management list parser B10324
+  makes reachable.
 
 
   mcp_tool_search. LiteLLM reads litellm.mcp_tool_search per call in tool_search.py `mcp_tool_search_settings()`
@@ -59,20 +60,7 @@ description: >-
   the budget_reset section (only a JSON true counts, default false). B10291's budget_reset body
   (crates/betterlite/src/background_jobs/bodies.rs) sets betterlite-db's `RolloverPolicy { enabled }` in SweepPorts on
   each run from the store, else the section; B10299's job_inputs (lifespan/sync_wiring.rs) passes Started's
-  `Arc<RuntimeOverrides>` to it. B10324's ConfigFieldRuntime (betterlite-server app/admin/config/) answers
-  false as budget_rollover's startup value until this task; make that entry the section's value.
-
-
-  Settings publisher. B8675 builds settings_api's SettingsState in betterlite-server app/admin/config.rs, and its
-  signup and search states take `runtime: Arc<dyn LitellmSettingPublisher>` (betterlite-server-ops
-  settings_services/ports.rs L23, LiteLLM's setattr after a settings update). B8675's task names no production value
-  and none exists on main, so B8675 mounts with whatever its worker writes there. This task writes the production
-  publisher in the same app/admin/config/ file B10324 put its ports in and has config.rs pass it in place of B8675's:
-  default_internal_user_params, default_team_params and mcp_tool_search go through RuntimeOverrides::set (B10289), so
-  B10327's and this task's readers see an update on the next call. mcp_semantic_tool_filter and
-  websearch_interception_params are not among the 23 keys and LiteLLM reads neither as a module attribute (only from
-  the litellm_settings dict at reload, proxy_server.py L8331 and L8397), so publish leaves those two to the reload
-  that follows the save.
+  `Arc<RuntimeOverrides>` to it.
 
 
   Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
@@ -82,12 +70,9 @@ description: >-
   next hub and /public/model_hub/info (tests `db_override_hub_public_model_groups` and
   `db_override_hub_public_model_groups_links`, so they differ from B10324's /model_group/info tests); a stored mcp_tool_search reaches the next tool search; a stored
   budget_rollover carries spend in the next reset run. betterlite-config sections::budget_reset tests named
-  `budget_rollover_` load the config key, and app/admin/config tests named `settings_publisher_` show a published
-  default_team_params and mcp_tool_search in RuntimeOverrides and budget_rollover's config value on /config/list.
+  `budget_rollover_` load the config key.
 scope:
   paths:
-    - crates/betterlite-server/src/app/admin/config.rs
-    - crates/betterlite-server/src/app/admin/config/**
     - crates/betterlite-mcp/src/registry/servers.rs
     - crates/betterlite-mcp/src/registry/public_servers.rs
     - crates/betterlite-mcp/src/registry/lookup.rs
@@ -147,16 +132,11 @@ dod:
     proof: [late-override-readers]
   - text: The config file's budget_rollover is read, and a stored one changes the next reset run.
     proof: [rollover-config, late-override-readers]
-  - text: The signup and search settings updates publish through a production LitellmSettingPublisher over RuntimeOverrides that config.rs passes in place of B8675's.
-    proof: [settings-publisher]
   - text: The registry, hub, MCP, agent, config and job body tests the change touches still pass.
     proof: [late-override-regression]
 checks:
   optional: []
   commands:
-    - id: settings-publisher
-      why: a settings update is saved but never reaches the running proxy, or lands in a second cell
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::.*settings_publisher_/)'
     - id: rollover-config
       why: the budget_reset section still ignores litellm_settings.budget_rollover
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::budget_reset::tests::budget_rollover_/)'

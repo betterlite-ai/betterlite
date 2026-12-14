@@ -11,24 +11,22 @@ description: >-
   and auth. B10327 switches the user and team defaults, and B10323 to B10326 the other keys, over the same store.
 
 
-  The store in Shared. B8610's StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs) gain
-  `runtime_overrides: Arc<RuntimeOverrides>`; run_proxy (crates/betterlite/src/lifespan.rs) copies Started's Arc, and
-  every Shared and StartupOutputs literal in the files below gets a fresh empty store. Add one read to RuntimeOverrides:
-  `current<T, E, F>(&self, key: &'static str, startup: &T, parse: F) -> T` with `T: Clone`, `E: std::fmt::Display`
-  and `F: Fn(&JsonValue) -> Result<T, E>` (a generic, since the rules bar impl Trait arguments; the caller passes a
-  closure over its parser and `&shared.environment`) answers the parsed stored value when one is stored and the startup value otherwise. A stored value the parser
-  refuses keeps the startup value and logs one warning naming the key per stored value, not one per request (RuntimeOverrides keeps
-  `warned: std::sync::Mutex<BTreeMap<&'static str, JsonValue>>`, the last refused value per key, and warns only when
-  the refused value differs from it); a key
-  no row ever set, or one a later row left out, behaves as before (LiteLLM keeps a module attribute's last value).
+  The store in Shared. B10314 carries Started's store through B8610's StartupOutputs (betterlite-server
+  server/inputs.rs) as `runtime_overrides`. Shared (state/shared.rs) gains the same `runtime_overrides:
+  Arc<RuntimeOverrides>`, set from that StartupOutputs value where Shared is built, and every Shared literal in the
+  files below gets a fresh empty store. Each reader below goes through B10329's `RuntimeOverrides::current(key,
+  startup, parse)`: the parsed stored value when one is stored, the startup value otherwise, and one warning per
+  refused stored value. A key no row ever set, or one a later row left out, behaves as before (LiteLLM keeps a module
+  attribute's last value).
 
 
   Parse entry points. Each key parses through its own betterlite-config section, so the stored JSON and the config file
   read the same way; make the private parsers reachable without copying them, each taking the JSON value and an env
   lookup (pass `shared.environment`, as the config load resolves os.environ/ references): session_token_codec's budget convert
   (max_ui_session_budget: a missing key is Some(1), null is None, a number goes through parse_money), budget_primitives'
-  throttle convert (budget_exceeded_throttle_percentage), auth_common_checks' `resolve_flag`
-  (block_requests_for_models_without_pricing) and auth_errors' flag (log_auth_failure_key_identity).
+  throttle convert (budget_exceeded_throttle_percentage) and auth_errors' flag (log_auth_failure_key_identity).
+  block_requests_for_models_without_pricing uses the auth_common_checks flag parse B10329 made reachable for its cost
+  port.
 
 
   The readers, each switched to `shared.runtime_overrides.current(...)` at the place that runs per request:
@@ -48,20 +46,14 @@ description: >-
   (auth_exception_handler.py L113).
 
 
-  Tests. config_overlay_port/runtime_overrides/tests.rs, names starting `current_`: a stored value wins, no stored
-  value gives the startup value, a refused value gives the startup value and warns once. state/shared/tests.rs:
-  `shared_runtime_overrides_is_the_startup_store` (Arc::ptr_eq with the StartupOutputs value). lifespan/handoff_tests.rs:
-  `handoff_runtime_overrides` (Started's store reaches StartupOutputs). In betterlite-server, one test per key named
+  Tests. state/shared/tests.rs:
+  `shared_runtime_overrides_is_the_startup_store` (Arc::ptr_eq with the StartupOutputs value).
+  In betterlite-server, one test per key named
   `db_override_<key>` beside each reader's existing tests: with the config value set and a different value stored
   through RuntimeOverrides, the next request answers with the stored one (a login token the stored session budget, an over-budget key the stored throttle, an unpriced
   model the stored block flag, an auth failure log the stored key identity flag).
 scope:
   paths:
-    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs
-    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides/**
-    - crates/betterlite/src/lifespan.rs
-    - crates/betterlite/src/lifespan/handoff_tests.rs
-    - crates/betterlite/src/lifespan/handoff_tests/**
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
     - crates/betterlite-server/src/server/shared_state.rs
@@ -79,8 +71,6 @@ scope:
     - crates/betterlite-config/src/sections/session_token_codec/**
     - crates/betterlite-config/src/sections/budget_primitives.rs
     - crates/betterlite-config/src/sections/budget_primitives/**
-    - crates/betterlite-config/src/sections/auth_common_checks.rs
-    - crates/betterlite-config/src/sections/auth_common_checks/**
     - crates/betterlite-config/src/sections/auth_errors.rs
     - crates/betterlite-config/src/sections/auth_errors/**
     - crates/betterlite-server/src/state/auth_key_validation.rs
@@ -111,8 +101,8 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L108-L118
     why: The per-failure read of log_auth_failure_key_identity.
 dod:
-  - text: Shared and StartupOutputs carry Started's RuntimeOverrides, and RuntimeOverrides.current answers a stored value, the startup value without one, and the startup value with one warning for a value the parser refuses.
-    proof: [override-store, override-handoff]
+  - text: Shared carries the RuntimeOverrides StartupOutputs hands over, so the readers below see what the overlay applied.
+    proof: [override-handoff]
   - text: A stored max_ui_session_budget, budget_exceeded_throttle_percentage, block_requests_for_models_without_pricing or log_auth_failure_key_identity applies on the next request without a restart.
     proof: [auth-override-readers]
   - text: The config sections, auth lookup and routes whose readers moved still pass their tests.
@@ -120,12 +110,9 @@ dod:
 checks:
   optional: []
   commands:
-    - id: override-store
-      why: the fallback, the refused-value warning or the per-stored-value warning is missing
-      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_overlay_port::runtime_overrides::tests::current_/)'
     - id: override-handoff
-      why: Shared or StartupOutputs holds a second store, so the routes never see what the overlay applied
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_runtime_overrides/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_runtime_overrides_is_the_startup_store/)'
+      why: Shared holds a second store, so the routes never see what the overlay applied
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_runtime_overrides_is_the_startup_store/)'
     - id: auth-override-readers
       why: a reader still uses the startup value, so a stored override needs a restart
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_max_ui_session_budget/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_budget_exceeded_throttle_percentage/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_block_requests_for_models_without_pricing/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_log_auth_failure_key_identity/)'
@@ -136,6 +123,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "default_internal_user_params and default_team_params: B10327. The URL policy and the Anthropic caching keys: B10323. openai_system_messages_first: B10326. Cost adjustments, turn_off_message_logging and public_model_groups: B10324. Keys whose readers are not built yet and budget_rollover: B10325."
+  - "RuntimeOverrides::current and the block flag parse: B10329. Carrying the store through StartupOutputs: B10314."
 pitfalls:
   - "LiteLLM skips a stored None, and betterlite's overlay already filters null before RuntimeOverrides; never treat a missing key as clearing an earlier override."
   - "max_ui_session_budget has three states (missing is 1 USD, null is no budget, a number); parse the stored value with the same convert, not as a plain Option<Decimal>."
