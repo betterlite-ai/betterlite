@@ -25,7 +25,6 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
-use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
 
 use crate::alerting::runtime::AlertRuntime;
@@ -35,7 +34,7 @@ use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::FailureLogging;
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::proxy_logging::adapters::{
     BuiltinProxyHook, HookParts, RuntimeAlertHooks, assemble_hooks,
 };
@@ -46,45 +45,6 @@ use crate::proxy_logging::ports::{
 pub(crate) enum CallbackEntry {
     Named(String),
     Built(Arc<dyn ProxyCallback>),
-}
-
-struct GuardrailOnlyCallback {
-    guardrail: Arc<dyn GuardrailCallback>,
-}
-
-impl ProxyCallback for GuardrailOnlyCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn class_name(&self) -> &str {
-        self.guardrail.guardrail_name().unwrap_or("guardrail")
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        Some(self.guardrail.as_ref())
-    }
-}
-
-// asked on every listing, never cached, so a runtime change shows at once
-pub trait GuardrailCallbackSource: Send + Sync {
-    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn GuardrailCallback>>>;
-}
-
-pub trait ProxyCallbackSource: Send + Sync {
-    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -192,7 +152,7 @@ impl Core {
 pub struct ProxyLogging {
     core: Core,
     pub(crate) callbacks: RwLock<Vec<CallbackEntry>>,
-    guardrail_sources: RwLock<Vec<Arc<dyn GuardrailCallbackSource>>>,
+    guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
     pub(crate) builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
