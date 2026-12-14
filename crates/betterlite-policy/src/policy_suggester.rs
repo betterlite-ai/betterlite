@@ -1,6 +1,8 @@
 use crate::template_catalog::TemplateRecord;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use serde_json::value::{RawValue, to_raw_value};
 use thiserror::Error;
 
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
@@ -10,7 +12,7 @@ pub const NO_MATCH_EXPLANATION: &str = "No templates could be matched to your re
 
 #[derive(Debug, Error)]
 pub enum SuggesterError {
-    #[error("invalid policy template: {0}")]
+    #[error("invalid policy JSON: {0}")]
     Template(#[from] serde_json::Error),
     #[error("a template must be an object")]
     Record,
@@ -137,15 +139,38 @@ pub fn filter_selection(
         .or_insert_with(|| TemplateRecord::Array(Vec::new()))
         .as_array_mut()
         .ok_or(SuggesterError::Array)?;
-    selected.retain(|entry| {
-        let Some(id) = entry.get("template_id").and_then(TemplateRecord::as_str) else {
-            return false;
-        };
-        templates
-            .iter()
-            .any(|template| template.get("id").and_then(TemplateRecord::as_str) == Some(id))
-    });
+    selected.retain(|entry| known_template(entry, templates));
     Ok(result)
+}
+
+fn known_template(entry: &TemplateRecord, templates: &[TemplateRecord]) -> bool {
+    let Some(id) = entry.get("template_id").and_then(TemplateRecord::as_str) else {
+        return false;
+    };
+    templates
+        .iter()
+        .any(|template| template.get("id").and_then(TemplateRecord::as_str) == Some(id))
+}
+
+// Keep the original argument fields and matching entries in wire order. TemplateRecord
+// alone would sort every object, including the fields we pass through untouched.
+pub fn filter_tool_arguments(
+    arguments: &str,
+    templates: &[TemplateRecord],
+) -> Result<Box<RawValue>, SuggesterError> {
+    let mut fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(arguments)?;
+    let mut matches = Vec::new();
+    if let Some(selected) = fields.get("selected_templates") {
+        let entries: Vec<&RawValue> = serde_json::from_str(selected.get())?;
+        for entry in entries {
+            if known_template(&serde_json::from_str(entry.get())?, templates) {
+                matches.push(entry);
+            }
+        }
+    }
+    let filtered = to_raw_value(&matches)?;
+    fields.insert(String::from("selected_templates"), filtered);
+    Ok(to_raw_value(&fields)?)
 }
 
 mod tests;

@@ -1,5 +1,7 @@
 #![cfg(test)]
-use super::{build_system_prompt, build_user_prompt, filter_selection, suggest_tool};
+use super::{
+    build_system_prompt, build_user_prompt, filter_selection, filter_tool_arguments, suggest_tool,
+};
 use crate::template_catalog::TemplateRecord;
 use rstest::rstest;
 
@@ -8,10 +10,12 @@ fn fixture(input: &str) -> TemplateRecord {
 }
 
 #[test]
-fn tool_schema_and_key_order() {
+fn tool_schema_and_required_field_order() {
     assert_eq!(
-        suggest_tool().to_string(),
-        r#"{"type":"function","function":{"name":"select_policy_templates","description":"Select one or more policy templates that best match the user's security requirements","parameters":{"type":"object","properties":{"selected_templates":{"type":"array","items":{"type":"object","properties":{"template_id":{"type":"string","description":"The ID of the selected template"},"reason":{"type":"string","description":"Brief reason why this template matches"}},"required":["template_id","reason"]},"description":"List of templates that match the user's requirements"},"explanation":{"type":"string","description":"Overall explanation of why these templates were suggested"}},"required":["selected_templates","explanation"]}}}"#
+        suggest_tool(),
+        fixture(
+            r#"{"type":"function","function":{"name":"select_policy_templates","description":"Select one or more policy templates that best match the user's security requirements","parameters":{"type":"object","properties":{"selected_templates":{"type":"array","items":{"type":"object","properties":{"template_id":{"type":"string","description":"The ID of the selected template"},"reason":{"type":"string","description":"Brief reason why this template matches"}},"required":["template_id","reason"]},"description":"List of templates that match the user's requirements"},"explanation":{"type":"string","description":"Overall explanation of why these templates were suggested"}},"required":["selected_templates","explanation"]}}}"#
+        )
     );
 }
 
@@ -70,23 +74,29 @@ fn user_numbers_nonblank_examples_and_keeps_spaces() {
 
 #[test]
 fn filter_keeps_known_ids_and_extra_fields_in_order() {
-    let result = fixture(
-        r#"{"extra":true,"selected_templates":[null,{},{"template_id":"no"},{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"}"#,
-    );
-    let filtered = filter_selection(result, &[fixture(r#"{"id":"yes"}"#)]).unwrap();
+    let arguments = r#"{"extra":true,"selected_templates":[null,{},{"template_id":"no"},{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"}"#;
+    let templates = [fixture(r#"{"id":"yes"}"#)];
+    let filtered = filter_selection(fixture(arguments), &templates).unwrap();
+    let wire = filter_tool_arguments(arguments, &templates).unwrap();
+    assert_eq!(filtered, fixture(wire.get()));
     assert_eq!(
-        filtered.to_string(),
+        wire.get(),
         r#"{"extra":true,"selected_templates":[{"template_id":"yes","reason":"a"},{"template_id":"yes"}],"explanation":"ok"}"#
     );
-    let absent = filter_selection(fixture(r#"{"explanation":"why"}"#), &[]).unwrap();
+    let missing = r#"{"explanation":"why","z":true}"#;
+    let absent = filter_selection(fixture(missing), &[]).unwrap();
+    let appended = filter_tool_arguments(missing, &[]).unwrap();
+    assert_eq!(absent, fixture(appended.get()));
     assert_eq!(
-        absent.to_string(),
-        r#"{"explanation":"why","selected_templates":[]}"#
+        appended.get(),
+        r#"{"explanation":"why","z":true,"selected_templates":[]}"#
     );
 }
 
 #[test]
 fn filter_rejects_bad_shapes() {
+    filter_tool_arguments("[]", &[]).unwrap_err();
+    filter_tool_arguments(r#"{"selected_templates":null}"#, &[]).unwrap_err();
     filter_selection(fixture("[]"), &[]).unwrap_err();
     filter_selection(fixture(r#"{"selected_templates":null}"#), &[]).unwrap_err();
 }

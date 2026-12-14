@@ -138,6 +138,21 @@ async fn fetch_preserves_published_order_then_empty_without_caching() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn fetch_preserves_remote_object_keys() {
+    let source = r#"[{"z":{"b":1,"a":2},"a":true}]"#;
+    let upstream = Router::new().route("/", get(move || async move { source }));
+    let (url, mut server) = start(upstream).await;
+    let fetcher = PolicyCatalogFetcher::new(client(), &url, CATALOG_DEADLINE).unwrap();
+    let app = routes(
+        PolicyCatalogSettings { local_only: false },
+        fetcher,
+        Fake::default(),
+    );
+    assert_eq!(catalog(app).await, source.as_bytes());
+    server.shutdown().await;
+}
+
 #[rstest]
 #[case::missing(404, "[]", false)]
 #[case::server(500, "[]", false)]
@@ -361,8 +376,8 @@ async fn suggest_unknown_model_filters_against_local() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        read_json(response).await,
-        fixture(r#"{"selected_templates":[{"template_id":"topic-filtering"}],"extra":true}"#)
+        to_bytes(response.into_body(), 10000).await.unwrap(),
+        r#"{"selected_templates":[{"template_id":"topic-filtering"}],"extra":true}"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -381,10 +396,8 @@ async fn suggest_no_tool_call(#[case] body: &'static str) {
     let response = suggest(fake, body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        read_json(response).await,
-        fixture(
-            r#"{"selected_templates":[],"explanation":"No templates could be matched to your requirements."}"#
-        )
+        to_bytes(response.into_body(), 10000).await.unwrap(),
+        r#"{"selected_templates":[],"explanation":"No templates could be matched to your requirements."}"#
     );
 }
 

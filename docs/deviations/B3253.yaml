@@ -15,4 +15,7 @@ deviations:
   - what: Non-object items in the selection are discarded along with unmatched ids.
     why: An invalid item should not cause the valid suggestions to be lost when LiteLLM calls get on it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L104
+  - what: The tool schema and the in-memory template and suggestion values use sorted object keys. Required field arrays, remote catalog responses and filtered suggestion responses retain their original order.
+    why: The shared SDK and B3252 use serde_json values. Enabling preserve_order across the build enlarges the OpenAI ResponsesTool enum and breaks its size lint. Object key order is outside the compatibility contract. The HTTP routes use validated raw JSON for ordered passthrough.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L14
 kept_bugs: []

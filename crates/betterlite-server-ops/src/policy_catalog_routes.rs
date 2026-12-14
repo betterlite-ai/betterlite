@@ -22,7 +22,7 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::policy_suggester::{
     DEFAULT_MODEL, NO_MATCH_EXPLANATION, SUGGEST_TEMPERATURE, SuggesterError, build_system_prompt,
-    build_user_prompt, filter_selection, suggest_tool,
+    build_user_prompt, filter_tool_arguments, suggest_tool,
 };
 use betterlite_policy::template_catalog::{TemplateCatalogError, TemplateRecord};
 use betterlite_server_base::{
@@ -36,7 +36,8 @@ use betterlite_server_management::management_effects::wrapper::{
 };
 use http::StatusCode;
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -166,12 +167,12 @@ impl IntoResponse for RouteError {
     }
 }
 
-type Answer = Result<TemplateRecord, RouteError>;
+type Answer = Result<Box<RawValue>, RouteError>;
 async fn managed<Handler>(
     name: &str,
     caller: Option<Extension<AuthContext>>,
     handler: Handler,
-) -> Result<Json<TemplateRecord>, RouteError>
+) -> Result<Json<Box<RawValue>>, RouteError>
 where
     Handler: Future<Output = Answer> + Send,
 {
@@ -208,14 +209,12 @@ where
 async fn list<Model: PolicySuggestModel>(
     State(state): State<Arc<Catalog<Model>>>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<Json<TemplateRecord>, RouteError> {
-    managed("get_policy_templates", caller, async {
-        state
-            .fetcher
-            .templates(state.settings)
-            .await
-            .map_err(RouteError::from)
-    })
+) -> Result<Json<Box<RawValue>>, RouteError> {
+    managed(
+        "get_policy_templates",
+        caller,
+        state.fetcher.templates(state.settings),
+    )
     .await
 }
 
@@ -223,7 +222,7 @@ async fn suggest<Model: PolicySuggestModel>(
     State(state): State<Arc<Catalog<Model>>>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
-) -> Result<Json<TemplateRecord>, RouteError> {
+) -> Result<Json<Box<RawValue>>, RouteError> {
     let request = decode_suggest_request(&body)?;
     managed("suggest_policy_templates", caller, async move {
         let templates = (state.fetcher.local)()?;
@@ -251,6 +250,12 @@ async fn suggest<Model: PolicySuggestModel>(
     .await
 }
 
+#[derive(Serialize)]
+struct NoMatch {
+    selected_templates: [TemplateRecord; 0],
+    explanation: &'static str,
+}
+
 async fn select<Model: PolicySuggestModel>(
     client: &Model,
     request: &SuggestModelRequest,
@@ -258,11 +263,10 @@ async fn select<Model: PolicySuggestModel>(
 ) -> Answer {
     let reply = client.select_templates(request).await?;
     let Some(arguments) = reply.tool_arguments else {
-        return Ok(TemplateRecord::from_iter([
-            ("selected_templates", TemplateRecord::Array(Vec::new())),
-            ("explanation", TemplateRecord::from(NO_MATCH_EXPLANATION)),
-        ]));
+        return Ok(to_raw_value(&NoMatch {
+            selected_templates: [],
+            explanation: NO_MATCH_EXPLANATION,
+        })?);
     };
-    let result = serde_json::from_str(&arguments)?;
-    Ok(filter_selection(result, templates)?)
+    Ok(filter_tool_arguments(&arguments, templates)?)
 }

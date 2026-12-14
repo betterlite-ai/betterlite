@@ -1,3 +1,4 @@
+use super::RouteError;
 use betterlite_env::flag;
 use betterlite_http::proxy::{
     ProxiedClient,
@@ -6,6 +7,7 @@ use betterlite_http::proxy::{
 };
 use betterlite_policy::template_catalog::{TemplateCatalogError, TemplateRecord, local_templates};
 use http::{HeaderMap, Method, StatusCode};
+use serde_json::value::{RawValue, to_raw_value};
 use std::time::Duration;
 use thiserror::Error;
 use url::{ParseError, Url};
@@ -62,7 +64,7 @@ impl PolicyCatalogFetcher {
             local: local_templates,
         })
     }
-    async fn remote(&self) -> Result<Option<TemplateRecord>, FetchError> {
+    async fn remote(&self) -> Result<Option<Box<RawValue>>, FetchError> {
         let response = self
             .client
             .send(OutboundRequest {
@@ -78,13 +80,13 @@ impl PolicyCatalogFetcher {
             return Ok(None);
         }
         let bytes = response.buffered(self.client.limits.body_bytes).await?;
-        let body: TemplateRecord = serde_json::from_slice(&bytes.body)?;
-        Ok(body.is_array().then_some(body))
+        let body: Box<RawValue> = serde_json::from_slice(&bytes.body)?;
+        Ok(body.get().starts_with('[').then_some(body))
     }
     pub(super) async fn templates(
         &self,
         settings: PolicyCatalogSettings,
-    ) -> Result<TemplateRecord, TemplateCatalogError> {
+    ) -> Result<Box<RawValue>, RouteError> {
         if !settings.local_only {
             match self.remote().await {
                 Ok(Some(records)) => return Ok(records),
@@ -94,6 +96,6 @@ impl PolicyCatalogFetcher {
                 ),
             }
         }
-        (self.local)().map(TemplateRecord::Array)
+        Ok(to_raw_value(&(self.local)()?)?)
     }
 }
