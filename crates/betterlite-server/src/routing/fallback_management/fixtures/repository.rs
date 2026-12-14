@@ -31,7 +31,7 @@ impl Repository for Rows {
 }
 
 pub struct Fixture {
-    config: Config,
+    pub config: Config,
     pub rows: Arc<Rows>,
 }
 impl Fixture {
