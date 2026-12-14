@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
@@ -26,8 +27,8 @@ pub struct HandlerSettings {
 }
 
 struct CallbackSlots {
-    primary: Option<GuardrailCallback>,
-    siblings: Vec<GuardrailCallback>,
+    primary: Option<Arc<GuardrailCallback>>,
+    siblings: Vec<Arc<GuardrailCallback>>,
 }
 
 pub struct InMemoryGuardrailHandler {
@@ -169,15 +170,20 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn all_callbacks(&self) -> impl Iterator<Item = &GuardrailCallback> {
-        let primaries = self
-            .callbacks
+        self.primary_callbacks()
+            .chain(self.sibling_callbacks())
+            .map(Arc::as_ref)
+    }
+
+    pub(crate) fn primary_callbacks(&self) -> impl Iterator<Item = &Arc<GuardrailCallback>> {
+        self.callbacks
             .values()
-            .filter_map(|slots| slots.primary.as_ref());
-        let siblings = self
-            .callbacks
+            .filter_map(|slots| slots.primary.as_ref())
+    }
+    pub(crate) fn sibling_callbacks(&self) -> impl Iterator<Item = &Arc<GuardrailCallback>> {
+        self.callbacks
             .values()
-            .flat_map(|slots| slots.siblings.iter());
-        primaries.chain(siblings)
+            .flat_map(|slots| slots.siblings.iter())
     }
 
     fn build_callbacks(
@@ -211,7 +217,7 @@ impl InMemoryGuardrailHandler {
         guardrail: Guardrail,
         source: GuardrailDefinitionLocation,
     ) {
-        let mut remaining = callbacks.into_iter();
+        let mut remaining = callbacks.into_iter().map(Arc::new);
         let slots = CallbackSlots {
             primary: remaining.next(),
             siblings: remaining.collect(),
