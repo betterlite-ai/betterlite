@@ -1,0 +1,242 @@
+use std::sync::Arc;
+
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_guardrails::presidio_runtime::{
+    PresidioDefaults, PresidioGuard, PresidioGuardParams,
+};
+use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
+use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
+use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
+use betterlite_guardrails::vigil_guard::analysis::AnalyzePayload;
+use betterlite_guardrails::vigil_guard::handler_protocol::{
+    AsyncPostHandler, HttpResponse, RequestTimeout,
+};
+use betterlite_guardrails::vigil_guard::transient::TransportError;
+use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::limits::read_bounded;
+use futures_util::future::BoxFuture;
+use http::HeaderMap;
+use secrecy::ExposeSecret as _;
+
+use super::error::DispatchError;
+use super::live::{Build, ClassPorts, LiveGuardrail};
+use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
+use betterlite_guardrails::third_party_hooks_a::conduct;
+use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
+
+struct VigilPost(ProxiedClient);
+
+impl AsyncPostHandler for VigilPost {
+    fn post<'call>(
+        &'call self,
+        url: &str,
+        headers: &HeaderMap,
+        json: &AnalyzePayload,
+        timeout: RequestTimeout,
+    ) -> BoxFuture<'call, Result<HttpResponse, TransportError>> {
+        let request = self
+            .0
+            .client
+            .post(url)
+            .headers(headers.clone())
+            .json(json)
+            .timeout(timeout.total);
+        Box::pin(async move {
+            let mut answer = request.send().await.map_err(|error| {
+                match (error.is_connect(), error.is_timeout()) {
+                    (true, true) => TransportError::ConnectTimeout,
+                    (true, false) => TransportError::Connect,
+                    (false, true) => TransportError::Timeout,
+                    (false, false) => TransportError::Other,
+                }
+            })?;
+            let status = answer.status();
+            let body = read_bounded(&mut answer, self.0.limits.body_bytes)
+                .await
+                .map_err(|_error| TransportError::RemoteProtocol)?;
+            Ok(HttpResponse { status, body })
+        })
+    }
+}
+
+// Fail at startup for a registered spec without a runtime, before accepting requests.
+macro_rules! vendor_dispatch {
+    ($($variant:ident => $wire:ident),+ $(,)?) => {
+        pub(super) fn vendor<'ports>(
+            &'ports self, kind: &HookKind, base: &GuardrailBase
+        ) -> Result<Build<'ports>, DispatchError> {
+            let pending: Build<'ports> = match kind {
+                HookKind::SemanticGuard(args) => Box::pin(LiveGuardrail::semantic(*args.clone(), self)),
+                HookKind::VigilGuard(args) => {
+                    let vigil = args.clone();
+                    Box::pin(async move { self.vigil(*vigil) })
+                }
+                HookKind::Typesafe(args) => {
+                    let typesafe = args.clone();
+                    let settings = base.clone();
+                    Box::pin(async move { self.typesafe(&typesafe, settings) })
+                }
+                HookKind::Xecguard(args) => {
+                    let xec = args.clone();
+                    let settings = base.clone();
+                    Box::pin(async move {
+                        let guard = XecGuardGuard::new(
+                            &xec,
+                            &self.xecguard,
+                            settings,
+                            self.client.client.clone(),
+                        )?;
+                        Ok(LiveGuardrail::Xecguard(Box::new(guard)))
+                    })
+                }
+                HookKind::Conduct(args) => {
+                    conduct::build(args)?;
+                    return Err(DispatchError::NotBuilt { kind: wire::CONDUCT });
+                }
+                HookKind::Headroom(_) | HookKind::Compresr(_) => {
+                    Box::pin(async { Ok(LiveGuardrail::Compression) })
+                }
+                $(HookKind::$variant(_) => return Err(DispatchError::NotBuilt { kind: wire::$wire }),)+
+            };
+            Ok(pending)
+        }
+    };
+}
+
+impl ClassPorts {
+    vendor_dispatch! {
+        Aim => AIM,
+        Akto => AKTO,
+        Aporia => APORIA,
+        CiscoAiDefense => CISCO_AI_DEFENSE,
+        CrowdstrikeAidr => CROWDSTRIKE_AIDR,
+        Deepkeep => DEEP_KEEP,
+        GenericGuardrailApi => GENERIC_GUARDRAIL_API,
+        Grayswan => GRAYSWAN,
+        GuardrailsAi => GUARDRAILS_AI,
+        Lasso => LASSO,
+        PanwPrismaAirs => PANW_PRISMA_AIRS,
+        Pillar => PILLAR,
+        Rubrik => RUBRIK,
+        Straiker => STRAIKER,
+        Agent365 => AGENT_365,
+        AzurePromptShield => AZURE_PROMPT_SHIELD,
+        AzureTextModerations => AZURE_TEXT_MODERATIONS,
+        IbmGuardrails => IBM_GUARDRAILS,
+        MicrosoftPurview => MICROSOFT_PURVIEW,
+        ModelArmor => MODEL_ARMOR,
+        OpenaiModeration => OPENAI_MODERATION,
+        LitellmContentFilter => LITELLM_CONTENT_FILTER,
+        McpJwtSigner => MCP_JWT_SIGNER,
+        Promptguard => PROMPTGUARD,
+        QostodianNexus => QOSTODIAN_NEXUS,
+        Qualifire => QUALIFIRE,
+        Singulr => SINGULR,
+        ZscalerAiGuard => ZSCALER_AI_GUARD,
+        BlockCodeExecution => BLOCK_CODE_EXECUTION,
+        CustomCode => CUSTOM_CODE,
+        Hiddenlayer => HIDDENLAYER,
+        Javelin => JAVELIN,
+        LlmAsAJudge => LLM_AS_A_JUDGE,
+        Noma => NOMA,
+        NomaV2 => NOMA_V2,
+        Onyx => ONYX,
+        Ovalix => OVALIX,
+        Pangea => PANGEA,
+        Repelloai => REPELLOAI,
+        Alice => ALICE,
+        CatoNetworks => CATO_NETWORKS,
+        Dynamoai => DYNAMOAI,
+        Enkryptai => ENKRYPTAI,
+    }
+
+    fn secret_text(&self, key: &str) -> Option<String> {
+        self.secrets
+            .get_secret_str(key)
+            .map(|value| value.expose_secret().to_owned())
+    }
+
+    fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, DispatchError> {
+        let defaults = Settings {
+            api_base: args
+                .api_base
+                .is_none()
+                .then(|| self.secret_text(URL_VARIABLE))
+                .flatten(),
+            api_key: args
+                .api_key
+                .is_none()
+                .then(|| self.secrets.get_secret_str(API_KEY_VARIABLE))
+                .flatten(),
+        };
+        let guard = VigilGuard::new(VigilGuardParams {
+            args,
+            defaults,
+            supported_event_hooks: None,
+            strict_modes: false,
+            handler: Arc::new(VigilPost(self.client.clone())),
+        })?;
+        Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
+    }
+
+    fn typesafe(
+        &self,
+        args: &TypeSafeArgs,
+        base: GuardrailBase,
+    ) -> Result<LiveGuardrail, DispatchError> {
+        let defaults = TypeSafeDefaults {
+            api_base: args
+                .api_base
+                .is_none()
+                .then(|| self.secret_text("TYPESAFE_API_BASE"))
+                .flatten(),
+            api_key: args
+                .api_key
+                .is_none()
+                .then(|| self.secrets.get_secret_str("TYPESAFE_API_KEY"))
+                .flatten(),
+        };
+        let guard = TypeSafeGuard::new(args, defaults, base, self.client.client.clone())?;
+        Ok(LiveGuardrail::Typesafe(Box::new(guard)))
+    }
+
+    pub(super) async fn presidio(
+        &self,
+        args: PresidioArgs,
+        base: GuardrailBase,
+    ) -> Result<LiveGuardrail, DispatchError> {
+        let defaults = PresidioDefaults {
+            analyzer_api_base: args
+                .presidio_analyzer_api_base
+                .is_none()
+                .then(|| self.secret_text("PRESIDIO_ANALYZER_API_BASE"))
+                .flatten(),
+            anonymizer_api_base: args
+                .presidio_anonymizer_api_base
+                .is_none()
+                .then(|| self.secret_text("PRESIDIO_ANONYMIZER_API_BASE"))
+                .flatten(),
+        };
+        let settings = self.presidio;
+        let client = self.client.client.clone();
+        let guard = self
+            .client
+            .tracker
+            .spawn_blocking(move || {
+                let params = PresidioGuardParams {
+                    defaults,
+                    settings: &settings,
+                    logging_only: base.event_hook_is_event_type(GuardrailEventHooks::LoggingOnly),
+                    callback_role: Some(args.role),
+                };
+                PresidioGuard::new(&args, &params, base, client)
+            })
+            .await??;
+        Ok(LiveGuardrail::Presidio(Box::new(guard)))
+    }
+}

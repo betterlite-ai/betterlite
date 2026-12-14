@@ -1,0 +1,87 @@
+use super::callback::LiveCallback;
+use super::classes::GuardrailClasses;
+use crate::guardrails::pipeline_executor::hooks::{
+    HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
+};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::guardrails::streaming_rewrite::traits::{
+    ApplySurface, HookSurface, PostCallSurface,
+};
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
+use std::sync::Arc;
+
+impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
+    fn pre_call<'hook>(
+        &'hook self,
+        call: OwnPreCall<'hook>,
+    ) -> HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>> {
+        Box::pin(async move {
+            let Some(live) = self.by_name(call.guardrail_name).await else {
+                return Ok(PreCallOutcome::Unchanged);
+            };
+            live.pre_call(call.data, call.call_type).await
+        })
+    }
+    fn post_call_success<'hook>(
+        &'hook self,
+        call: OwnPostCall<'hook>,
+    ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
+        Box::pin(async move {
+            let Some(live) = self.by_name(call.guardrail_name).await else {
+                return Ok(None);
+            };
+            live.post_call_success(call.data, call.response.as_mut())
+                .await
+        })
+    }
+}
+
+impl PipelineGuardrail for LiveCallback {
+    fn guardrail_name(&self) -> Option<&str> {
+        self.base.settings.guardrail_name.as_deref()
+    }
+    fn guardrail_base(&self) -> &Arc<GuardrailBase> {
+        &self.base
+    }
+    fn hook_surface(&self) -> HookSurface {
+        let hooks = self.live.overrides();
+        HookSurface {
+            apply: ApplySurface {
+                own_apply_guardrail: hooks.apply_guardrail,
+                use_native_lifecycle_hooks: self.base.settings.switches.use_native_lifecycle_hooks,
+            },
+            post_call: PostCallSurface {
+                own_success_hook: hooks.post_call.success,
+                own_streaming_iterator_hook: hooks.streaming.iterator,
+            },
+        }
+    }
+    fn records_own_information(&self) -> bool {
+        self.base.settings.switches.records_own_information
+    }
+    fn messages_cover_full_request(&self) -> bool {
+        self.live.messages_cover_full_request()
+    }
+    fn scan_raw_request(&self) -> bool {
+        self.base.settings.scan_raw_request
+    }
+    fn apply_guardrail<'guardrail>(
+        &'guardrail self,
+        inputs: GuardrailApiInputs,
+        request_data: &'guardrail mut Object,
+        input_type: GuardrailInputType,
+        logging_obj: Option<&'guardrail mut GuardrailLogTarget>,
+    ) -> HookFuture<'guardrail, Result<GuardrailApiInputs, GuardrailFailure>> {
+        Box::pin(
+            self.live
+                .apply_guardrail(inputs, request_data, input_type, logging_obj),
+        )
+    }
+}
