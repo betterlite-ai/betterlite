@@ -124,7 +124,7 @@ async fn native_files_execute_through_the_dispatcher() {
         panic!("wrong file reply")
     };
     assert_eq!(records.first().unwrap().id, "f");
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("GET /v1/files "), "{}", sent.line);
 }
 
@@ -149,7 +149,7 @@ async fn native_batches_execute_through_the_dispatcher() {
         panic!("wrong batch reply")
     };
     assert_eq!(job.id, "j");
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(
         sent.line.starts_with("GET /v1/batch/jobs/j "),
         "{}",

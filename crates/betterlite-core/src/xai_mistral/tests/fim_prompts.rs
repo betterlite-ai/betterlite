@@ -8,7 +8,7 @@ use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
 use std::time::Duration;
 
-use super::{fim_prompts, fim_server, proxied_client};
+use super::{fim_prompts, fim_server, finish_server, proxied_client};
 
 #[tokio::test]
 async fn fim_renders_the_requested_custom_prompt_template() {
@@ -39,7 +39,7 @@ async fn fim_renders_the_requested_custom_prompt_template() {
         answer.response.choices.first().unwrap().text.as_deref(),
         Some("hi")
     );
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     let body: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(
         body.get("prompt").unwrap().as_str().unwrap(),

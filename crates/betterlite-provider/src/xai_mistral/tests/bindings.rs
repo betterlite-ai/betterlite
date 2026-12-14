@@ -1,10 +1,18 @@
 #![cfg(test)]
 use super::*;
 use crate::xai_mistral::contract::XaiMistralAuth;
+use betterlite_http_fixture::request::Request as RecordedRequest;
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::TempDir;
+use tokio::task::JoinSet;
+
+pub(super) async fn finish_server(server: Serving) -> RecordedRequest {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
 
 // the mapped names, the provider extras and the schema cleanup all reach the wire for a plain Mistral chat
 #[test]
@@ -77,7 +85,7 @@ async fn a_configured_key_wins_over_the_oauth_login() {
         .await
         .unwrap();
     assert!(matches!(upstream, Upstream::Buffered(_)));
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer secret"));
 }
 
@@ -822,7 +830,7 @@ async fn url_userinfo_oauth_sends_the_login_bearer() {
         .await
         .unwrap();
     assert!(matches!(upstream, Upstream::Buffered(_)));
-    let sent = fixture.server.finish().unwrap();
+    let sent = finish_server(fixture.server).await;
     assert!(sent.head.contains("Bearer stored"));
     assert!(!sent.head.contains("Basic "));
 }
@@ -888,7 +896,7 @@ async fn search_summary_recovers_the_original_effort(#[case] wire: &[u8]) {
         .await
         .unwrap();
     XaiMistral.decode(&prepared, answer).unwrap();
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/responses "));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
     let reasoning = fields.get("reasoning").unwrap().as_object().unwrap();

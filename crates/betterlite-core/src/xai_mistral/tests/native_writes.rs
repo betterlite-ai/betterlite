@@ -133,7 +133,7 @@ async fn native_writes_and_typed_replies(
         }
         _ => panic!("wrong reply"),
     }
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(path), "{}", sent.line);
     if matches!(action, Action::Upload(_)) {

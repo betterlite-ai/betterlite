@@ -3,14 +3,14 @@ mod bindings;
 mod contract;
 
 use super::*;
-use crate::operation::EmbeddingOperation;
-use crate::xai_mistral::contract::XaiMistralAuth;
+use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
+use bindings::finish_server;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -348,7 +348,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         };
         assert_eq!(answer.response.text.as_deref(), Some("hello"));
     }
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer audio-key"));
     assert!(sent.line.starts_with(&format!("POST {path} ")));
     if speech {
@@ -491,7 +491,7 @@ async fn transcription_drops_an_unsupported_parameter(
     let upload = audio_clip();
     let data = serde_json::from_str(r#"{"prompt":"context","language":"en"}"#).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.body.contains("name=\"language\""));
     assert!(!sent.body.contains("prompt"));
     assert!(!sent.body.contains("context"));
@@ -536,7 +536,7 @@ async fn transcription_honours_a_request_level_drop_flag(
     let upload = audio_clip();
     let data = serde_json::from_str(wire).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.body.contains("name=\"language\""));
     assert!(!sent.body.contains("prompt"));
     assert!(!sent.body.contains("context"));
@@ -649,7 +649,7 @@ async fn executes_the_search_bridge() {
         chat.choices.first().unwrap().message.content.as_deref(),
         Some("hello")
     );
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/responses "));
     assert!(sent.head.contains("Bearer secret"));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
@@ -799,7 +799,7 @@ async fn streams_the_search_bridge() {
     let text = stream.response.text().await.unwrap();
     assert!(text.contains(r#""content":"hello""#), "{text}");
     assert!(text.ends_with("data: [DONE]\n\n"));
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/responses "));
     let fields: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(fields.get("stream").unwrap(), true);
@@ -833,7 +833,7 @@ async fn chat_oauth_uses_the_configured_origin() {
         panic!("missing error")
     };
     assert_eq!(response.status, 401);
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     assert!(sent.head.contains("Bearer stored"));
     assert!(!sent.head.contains("Bearer caller"));
@@ -882,7 +882,7 @@ async fn native_chat_streams_repair_provider_chunks(
     assert!(text.contains(expected), "{text}");
     let last = stream.response.chunk().await.unwrap().unwrap();
     assert_eq!(last.as_ref(), b"data: [DONE]\n\n");
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer secret"));
 }
 

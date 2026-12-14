@@ -7,7 +7,7 @@ use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::text_completion_request::CompletionRequest;
 use std::time::Duration;
 
-use super::{edges::finish_delayed, fim_prompts, proxied_client};
+use super::{fim_prompts, finish_server, proxied_client};
 
 const WIRE: &str = r#"{"id":"cmpl-fixed","created":42,"choices":[{"index":0,"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
 
@@ -38,7 +38,7 @@ async fn fim_ignores_request_extra_headers_and_uses_the_configured_key() {
     )
     .await
     .unwrap();
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(!sent.head.contains("evil"));
 }
@@ -70,7 +70,7 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
         panic!("expected a timeout")
     };
     assert_eq!(error.status, 500);
-    finish_delayed(server).await;
+    finish_server(server).await;
 }
 
 #[tokio::test]
@@ -99,5 +99,5 @@ async fn fim_request_timeout_cannot_outlive_the_call_deadline() {
         panic!("expected the caller deadline to bound the request")
     };
     assert_eq!(error.status, 500);
-    finish_delayed(server).await;
+    finish_server(server).await;
 }

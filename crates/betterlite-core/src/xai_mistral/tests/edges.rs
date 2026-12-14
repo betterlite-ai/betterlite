@@ -324,7 +324,7 @@ async fn typed_xai_batch_actions(
         Reply::Bytes(bytes) => assert!(String::from_utf8(bytes).unwrap().contains("invalid")),
         Reply::File(_) | Reply::List(_) | Reply::Deleted(_) => panic!("wrong operation"),
     }
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(path), "{}", sent.line);
     assert!(matches!(
@@ -547,7 +547,7 @@ async fn the_dispatch_entry_carries_the_native_runtime() {
         panic!("wrong reply")
     };
     assert_eq!(job.id, "batch_a");
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }
 
@@ -751,7 +751,7 @@ async fn the_dispatch_entry_rejects_an_expired_call() {
     assert!(matches!(error, DispatchError::DeadlineExpired { call_id } if call_id == "call"));
 }
 
-pub(super) async fn finish_delayed(server: Serving) -> RecordedRequest {
+pub(super) async fn finish_server(server: Serving) -> RecordedRequest {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap().unwrap()
@@ -782,7 +782,7 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
         panic!("wrong error: {error}")
     };
     assert!(message.contains("deadline"), "{message}");
-    let sent = finish_delayed(server).await;
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }
 
@@ -812,7 +812,7 @@ async fn a_delayed_batch_creation_reports_408() {
         panic!("wrong error: {error}")
     };
     assert_eq!((status, code.as_str()), (408, "408"));
-    let sent = finish_delayed(server).await;
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/batches "), "{}", sent.line);
 }
 
@@ -845,7 +845,7 @@ async fn a_delayed_file_read_reports_408() {
         panic!("wrong error: {error}")
     };
     assert_eq!((status, code.as_str()), (408, "408"));
-    let sent = finish_delayed(server).await;
+    let sent = finish_server(server).await;
     assert!(
         sent.line.starts_with("GET /v1/files/file-1 "),
         "{}",

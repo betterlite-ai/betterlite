@@ -13,6 +13,7 @@ use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
+use edges::finish_server;
 use secrecy::ExposeSecret as _;
 
 // the dispatcher entry the routes take, driven from a native action by the transport tests
@@ -516,7 +517,7 @@ async fn native_file_batch_and_model_plans(
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"bytes");
     assert_eq!(response.headers.get("x-request-id").unwrap(), "fixed");
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer configured-key"));
     assert!(sent.line.starts_with(&format!("GET {path} ")));
     let mistral = gateway("mistral");
@@ -581,7 +582,7 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     .unwrap();
     let result = answer.response;
     assert_eq!(result.choices.first().unwrap().text.as_deref(), Some("hi"));
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /fill "));
     assert!(sent.head.contains("Bearer configured-key"));
     let body: Object = serde_json::from_str(&sent.body).unwrap();
@@ -627,7 +628,7 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
     let text = serde_json::to_string(&chunks).unwrap();
     assert!(text.contains(r#""content":"hi""#));
     assert!(text.contains(r#""finish_reason":"stop""#));
-    let sent = server.finish().unwrap();
+    let sent = finish_server(server).await;
     let body: Object = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body.get("stream").unwrap(), true);
     assert_eq!(body.get("suffix").unwrap(), "after");
@@ -661,7 +662,7 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
     assert_eq!(error.status, status);
     assert!(error.error_type.is_none());
     assert!(error.param.is_none());
-    server.finish().unwrap();
+    finish_server(server).await;
 }
 
 #[tokio::test]
