@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod auth_pubsub;
 mod capture_rate;
 mod deployment_support;

@@ -6,5 +6,4 @@ pub mod spend_reports;
 pub mod sync_steps;
 pub mod tuning_baseline;
 
-#[cfg(test)]
 mod tests;

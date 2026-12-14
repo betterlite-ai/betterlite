@@ -80,7 +80,19 @@ async fn run_spend_job(parts: SpendReportsParts, job: SpendJobSettings) {
         if !wait_for_job(&parts.tasks, delay).await {
             return;
         }
-        run_once(&parts, &job).await;
+        let runner = SpendJobRunner {
+            lock: LockAdapter(Arc::clone(&parts.lock)),
+            target: TargetAdapter(Arc::clone(&parts.target)),
+            has_database: parts.has_database,
+        };
+        match job.schedule {
+            SpendJobSchedule::EveryDays(days) => {
+                let range = format!("{days}d");
+                runner.run_weekly(&job, &range).await;
+            }
+            SpendJobSchedule::EverySeconds(_seconds) => runner.run_user_spend(&job).await,
+            SpendJobSchedule::MonthlyOnFirstDay => runner.run_monthly(&job).await,
+        }
         if parts.tasks.is_closed() {
             return;
         }
@@ -123,22 +135,6 @@ fn next_month_delay(now: DateTime<Utc>) -> Duration {
         .signed_duration_since(now)
         .to_std()
         .unwrap_or(Duration::ZERO)
-}
-
-async fn run_once(parts: &SpendReportsParts, job: &SpendJobSettings) {
-    let runner = SpendJobRunner {
-        lock: LockAdapter(Arc::clone(&parts.lock)),
-        target: TargetAdapter(Arc::clone(&parts.target)),
-        has_database: parts.has_database,
-    };
-    match job.schedule {
-        SpendJobSchedule::EveryDays(days) => {
-            let range = format!("{days}d");
-            runner.run_weekly(job, &range).await;
-        }
-        SpendJobSchedule::EverySeconds(_seconds) => runner.run_user_spend(job).await,
-        SpendJobSchedule::MonthlyOnFirstDay => runner.run_monthly(job).await,
-    }
 }
 
 async fn wait_for_job(tasks: &TaskTracker, delay: Duration) -> bool {
