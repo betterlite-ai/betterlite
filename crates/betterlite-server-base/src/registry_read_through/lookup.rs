@@ -43,11 +43,12 @@ where
     L: GuardrailLookup,
     R: Resync,
 {
-    if let Some(callback) = lookup.initialized(guardrail_name).await {
-        return Some(callback);
+    let initialized = lookup.initialized(guardrail_name).await;
+    if initialized.is_some() {
+        return initialized;
     }
-    if !read_through.attempt(guardrail_name).await {
-        return None;
+    if read_through.attempt(guardrail_name).await {
+        return lookup.initialized(guardrail_name).await;
     }
-    lookup.initialized(guardrail_name).await
+    None
 }
