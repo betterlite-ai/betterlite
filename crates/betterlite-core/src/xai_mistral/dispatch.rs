@@ -56,8 +56,8 @@ pub enum Action {
 }
 
 impl fmt::Debug for Action {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(<&str>::from(self))
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(<&str>::from(self))
     }
 }
 

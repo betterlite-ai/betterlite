@@ -71,7 +71,10 @@ impl Account {
     }
 
     #[must_use]
-    pub fn tokens<T: Transport + Clone>(&self, client: &T, timeout: Duration) -> Tokens<T> {
+    pub fn tokens<T>(&self, client: &T, timeout: Duration) -> Tokens<T>
+    where
+        T: Transport + Clone,
+    {
         let service = XaiOauth::new(
             self.oauth.clone(),
             LocalFiles,
@@ -96,13 +99,16 @@ impl Account {
         xai_responses::get_complete_url(&input)
     }
 
-    pub async fn responses_headers<T: Transport + Clone>(
+    pub async fn responses_headers<T>(
         &self,
         client: &T,
         model: &str,
         headers: Headers,
         params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
+    ) -> Result<Headers, ConfigFailure>
+    where
+        T: Transport + Clone,
+    {
         let mut tokens = self.tokens(client, Duration::from_secs(60));
         let input = xai_responses::Environment {
             headers,

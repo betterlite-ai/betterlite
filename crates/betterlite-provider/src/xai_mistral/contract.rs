@@ -4,8 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_context::call_context::CallContext;
 use betterlite_core::dispatch::{Dispatch, error::DispatchError};
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_core::xai_mistral::NativeError;
-use betterlite_core::xai_mistral::dispatch;
+use betterlite_core::xai_mistral::{NativeError, dispatch};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
@@ -15,8 +14,7 @@ use crate::prepared::PreparedChat;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
 
-use super::XaiMistral;
-use super::failure;
+use super::{XaiMistral, failure};
 
 // the xAI discovery plan or one native action B678's dispatcher executes
 #[derive(Debug, Clone)]
@@ -79,13 +77,17 @@ impl XaiMistralPrepared {
         }
     }
 
-    pub async fn execute_native<Metadata: Sync, Client: Sync>(
+    pub async fn execute_native<Metadata, Client>(
         self,
         dispatch: &Dispatch,
         deployment: &Deployment,
         runtime: XaiMistralRuntime,
         context: &CallContext<'_, Metadata, Client>,
-    ) -> Result<OperationResult, DispatchError> {
+    ) -> Result<OperationResult, DispatchError>
+    where
+        Metadata: Sync,
+        Client: Sync,
+    {
         let Self::Native(action) = self else {
             return Err(DispatchError::from(NativeError::Unsupported));
         };
