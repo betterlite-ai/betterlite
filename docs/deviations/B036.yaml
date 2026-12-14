@@ -15,4 +15,7 @@ deviations:
   - what: Codestral FIM returns 400 before contacting the provider when the timeout is negative or exceeds the range of std::time::Duration.
     why: The checked Duration constructor rejects both values. LiteLLM lets a negative timeout expire with a 500 and can complete a call with an oversized timeout.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/codestral/completion/handler.py#L406-L409
-kept_bugs: []
+kept_bugs:
+  - what: Transcription can forward prompt and temperature as provider extras even when drop_params removed them from the supported parameter mapping.
+    why: LiteLLM rebuilds extras from the original arguments using a shorter list of OpenAI fields. Existing xAI calls send those extras before language.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3588-L3594

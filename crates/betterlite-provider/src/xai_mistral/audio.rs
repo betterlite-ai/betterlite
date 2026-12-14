@@ -195,7 +195,9 @@ impl<'call> Audio<'call> {
             .map(convert::<_, IndexMap<String, FormValue>>)
             .transpose()?
             .unwrap_or_default();
-        let form = xai_stt::transcription_form(model, file, &extra, &convert(options)?);
+        let mut direct: IndexMap<String, FormValue> = convert(options)?;
+        direct.sort_by_key(|name, _| xai_stt::SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()));
+        let form = xai_stt::transcription_form(model, file, &extra, &direct);
         let body = form::multipart(form.fields, form.file);
         let answer = self.send(&base, auth, body).await?;
         let limit = self.client.limits.body_bytes;

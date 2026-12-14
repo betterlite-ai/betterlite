@@ -54,7 +54,7 @@ steps:
           - *file
     upstream: *words
     compare: *form
-  - name: grok-drops-unsupported-prompt
+  - name: grok-drop-params-forwards-prompt-as-extra
     request:
       method: POST
       path: /v1/audio/transcriptions

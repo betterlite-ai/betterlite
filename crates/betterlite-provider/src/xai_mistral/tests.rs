@@ -489,6 +489,7 @@ async fn transcription_refuses_a_parameter_the_provider_lacks(
 #[rstest]
 #[case::global(true, false)]
 #[case::additional(false, true)]
+#[case::both(true, true)]
 #[tokio::test]
 async fn transcription_drops_an_unsupported_parameter(
     #[case] global_drop: bool,
@@ -508,17 +509,23 @@ async fn transcription_drops_an_unsupported_parameter(
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let provider = Audio::bind(&client, &redactor, &config, &deployment);
     let upload = audio_clip();
-    let data = serde_json::from_str(r#"{"prompt":"context","language":"en"}"#).unwrap();
-    provider.transcribe(&data, &upload).await.unwrap();
+    let data = if additional_drop {
+        r#"{"prompt":"context","language":"en"}"#
+    } else {
+        r#"{"response_format":"verbose_json","language":"en"}"#
+    };
+    let request = serde_json::from_str(data).unwrap();
+    provider.transcribe(&request, &upload).await.unwrap();
     let sent = finish_server(server).await;
     assert!(sent.body.contains("name=\"language\""));
     assert!(!sent.body.contains("prompt"));
+    assert!(!sent.body.contains("response_format"));
     assert!(!sent.body.contains("context"));
 }
 
 #[rstest]
 #[case::call_flag(
-    r#"{"prompt":"context","language":"en","drop_params":true,"atranscription":true}"#,
+    r#"{"prompt":"context","temperature":0.4,"language":"en","drop_params":true,"atranscription":true}"#,
     false,
     None
 )]
@@ -556,9 +563,13 @@ async fn transcription_honours_a_request_level_drop_flag(
     let data = serde_json::from_str(wire).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
     let sent = finish_server(server).await;
-    assert!(sent.body.contains("name=\"language\""));
-    assert!(!sent.body.contains("prompt"));
-    assert!(!sent.body.contains("context"));
+    let prompt = sent.body.find("name=\"prompt\"\r\n\r\ncontext").unwrap();
+    let language = sent.body.find("name=\"language\"\r\n\r\nen").unwrap();
+    assert!(prompt < language);
+    if wire.contains("temperature") {
+        let temperature = sent.body.find("name=\"temperature\"\r\n\r\n0.4").unwrap();
+        assert!(prompt < temperature && temperature < language);
+    }
     assert!(!sent.body.contains("drop_params"));
     assert!(!sent.body.contains("atranscription"));
 }

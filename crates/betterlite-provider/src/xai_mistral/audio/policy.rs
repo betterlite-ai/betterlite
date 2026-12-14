@@ -1,4 +1,5 @@
 use super::AudioError;
+use betterlite_context::non_default_params::names::OPENAI_TRANSCRIPTION_PARAMS;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 
@@ -28,7 +29,7 @@ pub(super) fn strip_call_fields(options: &mut Object) {
     }
 }
 
-// an unsupported non-default name is dropped under drop_params or refused the way UnsupportedParamsError is
+// LiteLLM validates five names, then reintroduces prompt and temperature as provider extras.
 pub(super) fn apply(
     options: &mut Object,
     model: &str,
@@ -38,6 +39,7 @@ pub(super) fn apply(
 ) -> Result<(), AudioError> {
     let effective = call_drop.or(deployment.drop_policy.drop_params);
     let drop_params = effective.unwrap_or(false) || deployment.global_drop_params;
+    let drops = &deployment.drop_policy.additional_drop_params;
     let mut unsupported = Vec::new();
     for name in TRANSCRIPTION_PARAMS {
         if options
@@ -46,17 +48,12 @@ pub(super) fn apply(
         {
             continue;
         }
-        if drop_params
-            || deployment
-                .drop_policy
-                .additional_drop_params
-                .iter()
-                .any(|dropped| dropped.as_str() == name)
-        {
+        let listed = drops.iter().any(|key| key == name);
+        if listed || (drop_params && OPENAI_TRANSCRIPTION_PARAMS.contains(&name)) {
             options.remove(name);
-            continue;
+        } else if !drop_params {
+            unsupported.push(name.to_owned());
         }
-        unsupported.push(name.to_owned());
     }
     if unsupported.is_empty() {
         return Ok(());
