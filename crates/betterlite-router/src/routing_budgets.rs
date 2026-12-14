@@ -97,44 +97,38 @@ impl Filter<'_> {
                 BTreeMap::new()
             }
         };
-        self.retain_allowed(&mut pool, tags, &plan, &spends);
+        let tags_allowed = self.tags_allowed(tags, &spends);
+        let mut providers = plan.deployment_providers.iter();
+        pool.deployments.retain(|deployment| {
+            let provider = providers.next().and_then(Option::as_deref);
+            if !self.provider_allowed(provider, &plan, &spends) || !tags_allowed {
+                return false;
+            }
+            let Some((id, budget)) = deployment
+                .id()
+                .and_then(|id| plan.deployment_configs.get_key_value(id))
+            else {
+                return true;
+            };
+            let key = deployment_keys(id, &budget.period).spend;
+            within(spends.get(&key).copied().flatten(), budget.max_budget)
+        });
         if pool.deployments.is_empty() {
             return Err(BudgetError::Exceeded);
         }
         Ok(pool)
     }
 
-    fn retain_allowed(
-        &self,
-        pool: &mut CandidateSet,
-        tags: &[String],
-        plan: &CacheKeys,
-        spends: &BTreeMap<String, Option<Decimal>>,
-    ) {
-        let spend = |key: &str| spends.get(key).copied().flatten().unwrap_or_default();
+    fn tags_allowed(&self, tags: &[String], spends: &BTreeMap<String, Option<Decimal>>) -> bool {
         let configured = self.windows.tag.as_ref();
-        let tags_allowed = tags
-            .iter()
+        tags.iter()
             .filter_map(|tag| Some((tag, configured?.get(tag)?)))
             .all(|(tag, budget)| {
-                let used = spend(&tag_keys(tag, &budget.period).spend);
-                budget.max_budget.is_none_or(|limit| within(used, limit))
-            });
-        let mut providers = plan.deployment_providers.iter();
-        pool.deployments.retain(|deployment| {
-            let provider = providers.next().and_then(Option::as_deref);
-            self.provider_allowed(provider, plan, spends)
-                && deployment
-                    .id()
-                    .and_then(|id| plan.deployment_configs.get_key_value(id))
-                    .is_none_or(|(id, budget)| {
-                        within(
-                            spend(&deployment_keys(id, &budget.period).spend),
-                            budget.max_budget,
-                        )
-                    })
-                && tags_allowed
-        });
+                let key = tag_keys(tag, &budget.period).spend;
+                budget
+                    .max_budget
+                    .is_none_or(|limit| within(spends.get(&key).copied().flatten(), limit))
+            })
     }
 
     fn plan(&self, pool: &CandidateSet, tags: &[String]) -> CacheKeys {
@@ -183,24 +177,24 @@ impl Filter<'_> {
             return false;
         };
         let key = provider_keys(provider, &budget.period).spend;
-        let used = spends.get(&key).copied().flatten().unwrap_or_default();
+        let used = spends.get(&key).copied().flatten();
         if let Some(observer) = &self.observer
             && observer
                 .registry
                 .phase_identities(CallbackPhase::Success)
                 .any(|entry| matches!(entry.class_name.as_str(), "PrometheusLogger" | "prometheus"))
         {
-            (observer.record)(provider, used, limit);
+            (observer.record)(provider, used.unwrap_or_default(), limit);
         }
         within(used, limit)
     }
 }
 
-fn within(spend: Decimal, limit: Decimal) -> bool {
+fn within(spend: Option<Decimal>, limit: Decimal) -> bool {
     if limit.is_zero() {
         return true;
     }
-    spend < limit
+    spend.unwrap_or_default() < limit
 }
 
 fn provider(spec: &DeploymentSpec, context: &ResolutionContext<'_>) -> Option<String> {
