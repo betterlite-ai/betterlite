@@ -21,7 +21,7 @@ use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::{deployment_id, user_urls};
+use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_urls};
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -156,13 +156,7 @@ fn chat_deployments(
             apply_aiohttp_defaults(&mut chat, deployment)?;
         }
         if matches!(provider, Ok(Provider::BedrockChat(_))) && deployment.model_info.id.is_none() {
-            let aws = config.sections.bedrock_settings.deployments.get(index);
-            let platform = config
-                .sections
-                .claude_platform_inputs
-                .deployments
-                .get(index);
-            chat.model_id = deployment_id(&chat.model_id, aws, platform);
+            chat.model_id = chat_deployment_id(config, index, &chat);
         }
         resolved.push(chat);
     }

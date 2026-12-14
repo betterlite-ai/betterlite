@@ -13,13 +13,16 @@ use betterlite_prompts::bedrock_images::remote::RemoteImage;
 
 use super::{Completion, Globals, gateway::rejected};
 use crate::operation::OperationError;
+use crate::provider::Provider;
 use betterlite_anthropic::stream_state::state;
 use betterlite_bedrock::invoke_primitives::config::Params;
 use betterlite_bedrock::{
     agentcore_stream, invoke_events::DecoderClock, request_policy::BedrockRequestPolicy,
 };
 use betterlite_config::sections::drop_params;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use secrecy::ExposeSecret;
 use serde_json::value::to_raw_value;
 use sha2::{Digest as _, Sha256};
@@ -173,4 +176,55 @@ pub fn metadata_policy(fields: &[String]) -> Option<BedrockRequestPolicy> {
     Some(BedrockRequestPolicy {
         fields: fields.iter().cloned().collect(),
     })
+}
+
+#[must_use]
+pub fn chat_settings(
+    config: &Config,
+    deployments: &[ChatDeployment],
+) -> bedrock_settings::Settings {
+    let mut settings = config.sections.bedrock_settings.clone();
+    for (index, (aws, chat)) in settings.deployments.iter_mut().zip(deployments).enumerate() {
+        apply_region_source(config, index, chat, aws);
+    }
+    settings
+}
+
+// Explicit and inherited regions can be identical strings but route to different Mantle hosts.
+#[must_use]
+pub fn chat_deployment_id(config: &Config, index: usize, chat: &ChatDeployment) -> String {
+    let sections = &config.sections;
+    let mut aws = sections.bedrock_settings.deployments.get(index).cloned();
+    if let Some(settings) = &mut aws {
+        apply_region_source(config, index, chat, settings);
+    }
+    let platform = sections.claude_platform_inputs.deployments.get(index);
+    deployment_id(&chat.model_id, aws.as_ref(), platform)
+}
+
+// AWS settings already include AWS_REGION_NAME, which ranks below a Mantle model prefix and BEDROCK_MANTLE_REGION.
+fn apply_region_source(
+    config: &Config,
+    index: usize,
+    chat: &ChatDeployment,
+    aws: &mut AwsSettings,
+) {
+    if Provider::slug(chat) != "bedrock_mantle" {
+        return;
+    }
+    let Some(ConfigValue::List(rows)) = config.document.values.get("model_list") else {
+        return;
+    };
+    let Some(ConfigValue::Object(row)) = rows.get(index) else {
+        return;
+    };
+    let Some(ConfigValue::Object(params)) = row.get("litellm_params") else {
+        return;
+    };
+    if matches!(
+        params.get("aws_region_name"),
+        None | Some(ConfigValue::Null)
+    ) {
+        aws.region_name = None;
+    }
 }

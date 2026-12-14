@@ -1,7 +1,10 @@
 #![cfg(test)]
 use super::super::{
     BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals,
-    runtime::{BedrockRuntime, Sources, deployment_id, identity, metadata_policy, user_urls},
+    runtime::{
+        BedrockRuntime, Sources, chat_deployment_id, chat_settings, deployment_id, identity,
+        metadata_policy, user_urls,
+    },
     transform::Inputs,
     wire,
 };
@@ -26,6 +29,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use http::HeaderMap;
@@ -43,6 +47,7 @@ model_list:
   - model_name: first
     litellm_params:
       model: bedrock/chat_completions/test
+      api_base: https://upstream.example
       aws_access_key_id: first-access
       aws_secret_access_key: secret-one
       aws_session_token: first-token
@@ -50,6 +55,7 @@ model_list:
   - model_name: first
     litellm_params:
       model: bedrock/chat_completions/test
+      api_base: https://upstream.example
       aws_access_key_id: second-access
       aws_secret_access_key: secret-two
       aws_session_token: second-token
@@ -64,10 +70,14 @@ pub(super) fn deployment() -> Deployment {
             "workspace".to_owned(),
         ),
     ]);
+    configured_deployment(CONFIG, environment)
+}
+
+fn configured_deployment(source: &str, environment: BTreeMap<String, String>) -> Deployment {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load(CONFIG)
+    .load(source)
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
@@ -79,17 +89,21 @@ pub(super) fn deployment() -> Deployment {
     .unwrap();
     let mut shared =
         AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
-    install(&mut shared, config, client, credentials);
-    let mut inputs = Deployment::from_params(
-        serde_json::from_str(
-            r#"{"model":"chat_completions/test","api_base":"https://upstream.example"}"#,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let deployments = resolved_deployments(&config);
+    let mut inputs = Deployment::from_chat(deployments.first().unwrap());
+    install(&mut shared, config, client, credentials, &deployments);
     inputs.model_id = Some("one".to_owned());
     inputs.anthropic = Some(Arc::new(shared));
     inputs
+}
+
+fn resolved_deployments(config: &Config) -> Vec<ChatDeployment> {
+    let defaults = OpenAiDefaults::default();
+    config
+        .model_list
+        .iter()
+        .map(|entry| ChatDeployment::resolve(entry, &defaults).unwrap())
+        .collect()
 }
 
 fn install(
@@ -97,8 +111,10 @@ fn install(
     config: Config,
     client: ProxiedClient,
     credentials: AwsCredentialChain,
+    deployments: &[ChatDeployment],
 ) {
     let urls = user_urls(&config);
+    let settings = chat_settings(&config, deployments);
     let sections = config.sections;
     shared.bedrock = Some(BedrockRuntime {
         environment: BTreeMap::new(),
@@ -113,7 +129,7 @@ fn install(
         policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
         drops: sections.drop_params,
         ids: vec!["one".to_owned(), "two".to_owned()],
-        settings: sections.bedrock_settings,
+        settings,
         endpoints: sections.bedrock_aws_endpoints,
         legacy: sections.bedrock_legacy_models,
         invoke: sections.bedrock_invoke_request,
@@ -126,8 +142,109 @@ fn install(
             deadline: TRANSPORT_LIMITS.read_timeout,
             max_download_size_mb: 1.0,
         },
-        globals: Globals::default(),
+        globals: Globals {
+            api_base: sections.resource_sdk_settings.api_base,
+            api_key: sections.resource_sdk_settings.api_key,
+            mantle: sections.bedrock_mantle_inputs,
+            nova: sections.bedrock_nova_chat,
+            headers: sections.embedding_provider_settings.headers,
+            prompts: ParamMap::new(),
+        },
     });
+}
+
+#[rstest]
+#[case::prefix("us-west-2/", "", "us-west-2")]
+#[case::mantle("", "", "eu-central-1")]
+#[case::explicit("us-west-2/", "aws_region_name: eu-west-1", "eu-west-1")]
+#[case::reference("us-west-2/", "aws_region_name: os.environ/REGION", "ap-south-1")]
+#[case::null("us-west-2/", "aws_region_name: null", "us-west-2")]
+#[tokio::test]
+async fn mantle_loaded_region(#[case] prefix: &str, #[case] field: &str, #[case] region: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: first\n    litellm_params:\n      model: bedrock_mantle/{prefix}openai.gpt-oss-20b\n      {field}\n"
+    );
+    let environment = BTreeMap::from([
+        ("AWS_REGION_NAME".to_owned(), "eu-west-1".to_owned()),
+        (
+            "BEDROCK_MANTLE_REGION".to_owned(),
+            "eu-central-1".to_owned(),
+        ),
+        ("REGION".to_owned(), "ap-south-1".to_owned()),
+        ("BEDROCK_MANTLE_API_KEY".to_owned(), "trusted".to_owned()),
+    ]);
+    let inputs = configured_deployment(&source, environment);
+    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
+    let (url, _, body) = signed_call(&inputs, prepared).await;
+    assert_eq!(
+        url,
+        format!("https://bedrock-mantle.{region}.api.aws/v1/chat/completions")
+    );
+    assert_eq!(
+        body.get("model"),
+        Some(&ParamValue::Text("openai.gpt-oss-20b".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn mantle_loaded_credentials() {
+    let source = "
+litellm_settings:
+  api_base: https://global.example/v1
+  api_key: general
+model_list:
+  - model_name: first
+    litellm_params:
+      model: bedrock_mantle/openai.gpt-oss-20b
+";
+    let environment = BTreeMap::from([
+        (
+            "BEDROCK_MANTLE_API_BASE".to_owned(),
+            "https://mantle.example/v1".to_owned(),
+        ),
+        ("BEDROCK_MANTLE_API_KEY".to_owned(), "specific".to_owned()),
+    ]);
+    let inputs = configured_deployment(source, environment);
+    let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
+    let (url, headers, _) = signed_call(&inputs, prepared).await;
+    assert_eq!(url, "https://mantle.example/v1/chat/completions");
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer specific");
+}
+
+#[test]
+fn loaded_aws_region_sources() {
+    let environment = BTreeMap::from([("AWS_REGION_NAME".to_owned(), "eu-west-1".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment,
+    }
+    .load(
+        "
+model_list:
+  - model_name: same
+    litellm_params: {model: bedrock_mantle/us-west-2/openai.gpt-oss-20b}
+  - model_name: same
+    litellm_params: {model: bedrock_mantle/us-west-2/openai.gpt-oss-20b, aws_region_name: eu-west-1}
+  - model_name: other
+    litellm_params: {model: bedrock/chat_completions/test}
+",
+    )
+    .unwrap();
+    let deployments = resolved_deployments(&config);
+    let settings = chat_settings(&config, &deployments);
+    let [implicit, explicit, runtime] = settings.deployments.as_slice() else {
+        panic!("missing AWS settings")
+    };
+    assert_eq!(implicit.region_name, None);
+    assert_eq!(explicit.region_name.as_deref(), Some("eu-west-1"));
+    assert_eq!(runtime.region_name.as_deref(), Some("eu-west-1"));
+    let [first, second, _other] = deployments.as_slice() else {
+        panic!("missing deployments")
+    };
+    assert_eq!(first.model_id, second.model_id);
+    assert_ne!(
+        chat_deployment_id(&config, 0, first),
+        chat_deployment_id(&config, 1, second)
+    );
 }
 
 pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {

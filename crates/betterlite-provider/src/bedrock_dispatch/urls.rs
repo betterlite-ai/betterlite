@@ -83,13 +83,14 @@ pub(super) fn mantle_endpoint(input: &mut Call, globals: &Globals) -> Result<(),
     };
     let params = ChatEndpointParams {
         model: Some(&plan.model),
-        api_base: plan.api_base.as_deref().or(globals.api_base.as_deref()),
+        api_base: plan.api_base.as_deref(),
         api_key: input.api_key.as_ref(),
         aws_region_name: plan.aws_region_name.as_deref(),
     };
     let endpoint =
         chat_endpoint_inputs(params, &mantle_globals(globals, regions), &plan.price_map)?;
     plan.api_base = Some(endpoint.api_base);
+    input.api_key = endpoint.api_key;
     let (_, model) = split_region_prefix(&plan.model);
     plan.model = model.to_owned();
     Ok(())

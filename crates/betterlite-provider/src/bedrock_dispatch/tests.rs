@@ -141,7 +141,7 @@ fn mantle() {
         .insert("x-test".to_owned(), "default".to_owned());
     globals.mantle.api_base = Some("env".to_owned());
     let out = compose(input.clone(), &globals, &catalog()).unwrap();
-    assert_eq!(out.api_base, globals.api_base);
+    assert_eq!(out.api_base, globals.mantle.api_base);
     assert_eq!(out.headers, globals.headers);
     assert!(out.shared_session.0);
     assert_eq!(out.api_key.unwrap().expose_secret(), "global");
@@ -153,6 +153,38 @@ fn mantle() {
     assert_eq!(explicit.api_base, input.plan.api_base);
     assert_eq!(explicit.headers, input.headers);
 }
+
+#[test]
+fn mantle_key_precedence() {
+    let mut input = call("openai.gpt-oss-20b");
+    input.provider = BedrockChat::Mantle;
+    let mut globals = Globals {
+        api_base: Some("https://global.example/v1".to_owned()),
+        api_key: Some(SecretString::from("global")),
+        nova: bedrock_nova_chat::Settings::default(),
+        mantle: bedrock_mantle_inputs::Settings::default(),
+        headers: BTreeMap::new(),
+        prompts: ParamMap::new(),
+    };
+    globals.mantle.aws_bearer_token = Some(SecretString::from("aws"));
+    let aws = compose(input.clone(), &globals, &catalog()).unwrap();
+    assert_eq!(
+        aws.api_base.as_deref(),
+        Some("https://bedrock-mantle.us-east-1.api.aws/v1")
+    );
+    assert_eq!(aws.api_key.unwrap().expose_secret(), "aws");
+    globals.mantle.api_base = Some("https://mantle.example/v1".to_owned());
+    globals.mantle.api_key = Some(SecretString::from("mantle"));
+    let env = compose(input.clone(), &globals, &catalog()).unwrap();
+    assert_eq!(env.api_base, globals.mantle.api_base);
+    assert_eq!(env.api_key.unwrap().expose_secret(), "mantle");
+    input.plan.api_base = Some("https://explicit.example/v1".to_owned());
+    input.api_key = Some(SecretString::from("explicit"));
+    let explicit = compose(input.clone(), &globals, &catalog()).unwrap();
+    assert_eq!(explicit.api_base, input.plan.api_base);
+    assert_eq!(explicit.api_key.unwrap().expose_secret(), "explicit");
+}
+
 #[rstest]
 #[case::prefix(None, "us-west-2")]
 #[case::deployment(Some("eu-central-1"), "eu-central-1")]

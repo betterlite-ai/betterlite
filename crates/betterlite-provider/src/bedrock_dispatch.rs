@@ -209,12 +209,10 @@ fn model_name(route: BedrockRoute, plan: &BedrockPlanRequest) -> String {
 }
 
 fn mantle(input: &mut Call, globals: &Globals) -> Result<(), DispatchError> {
-    input.api_key = input
-        .api_key
-        .take()
-        .or_else(|| globals.api_key.clone())
-        .or_else(|| globals.mantle.api_key.clone());
     urls::mantle_endpoint(input, globals)?;
+    if input.api_key.is_none() {
+        input.api_key.clone_from(&globals.api_key);
+    }
     if input.headers.is_empty() {
         input.headers.clone_from(&globals.headers);
     }

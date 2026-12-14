@@ -9,7 +9,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_provider::bedrock_dispatch::Globals;
 use betterlite_provider::bedrock_dispatch::runtime::{
-    BedrockRuntime, Sources, metadata_policy, user_urls,
+    BedrockRuntime, Sources, chat_settings, metadata_policy, user_urls,
 };
 
 use super::anthropic_runtime::Slot;
@@ -44,7 +44,7 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
             .iter()
             .map(|deployment| deployment.model_id.clone())
             .collect(),
-        settings: sections.bedrock_settings.clone(),
+        settings: chat_settings(config, &executor.deployments),
         endpoints: sections.bedrock_aws_endpoints.clone(),
         legacy: sections.bedrock_legacy_models.clone(),
         invoke: sections.bedrock_invoke_request.clone(),
