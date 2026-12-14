@@ -4,7 +4,7 @@ use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::row_adapter::{PolicyClause, PolicyOrder, PolicySort};
 use betterlite_redis::config_sync::publish::PublishChange;
-use deadpool_postgres::GenericClient as _;
+use deadpool_postgres::{Client, GenericClient as _};
 use serde::de::DeserializeOwned;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
@@ -23,47 +23,47 @@ pub(super) struct TableStore<'db> {
 }
 
 impl<'db> TableStore<'db> {
-    fn repository<B: TableBinding>(&self, binding: B) -> PrismaTableRepository<'db, B> {
-        PrismaTableRepository::new(self.client, Arc::clone(&self.publish), binding)
+    async fn session<B: TableBinding>(
+        &self,
+        binding: B,
+        write: bool,
+    ) -> Result<Client, PostgresTableError> {
+        let repository =
+            PrismaTableRepository::new(self.client, Arc::clone(&self.publish), binding);
+        let access = repository.access().map_err(TableError::Database)?;
+        let store = if write { access.write } else { access.read };
+        let client = store.session().await.map_err(TableError::Database)?;
+        Ok(client)
     }
 
-    pub(super) async fn read_rows<B: TableBinding>(
+    pub(super) async fn rows<B: TableBinding>(
         &self,
         binding: B,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
+        write: bool,
     ) -> Result<Vec<Row>, PostgresTableError> {
-        let access = self
-            .repository(binding)
-            .access()
-            .map_err(TableError::Database)?;
-        let client = access.read.session().await.map_err(TableError::Database)?;
+        let client = self.session(binding, write).await?;
         let rows = client
             .query(sql, params)
             .await
             .map_err(|source| TableError::Database(backend(source)))?;
-        Ok(rows)
-    }
-
-    pub(super) async fn write_rows<B: TableBinding>(
-        &self,
-        binding: B,
-        sql: &str,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PostgresTableError> {
-        let access = self
-            .repository(binding)
-            .access()
-            .map_err(TableError::Database)?;
-        let client = access.write.session().await.map_err(TableError::Database)?;
-        let rows = client
-            .query(sql, params)
-            .await
-            .map_err(|source| TableError::Database(backend(source)))?;
-        if !rows.is_empty() {
+        if write && !rows.is_empty() {
             (self.publish)(B::NAME).await?;
         }
         Ok(rows)
+    }
+
+    pub(super) async fn one<B: TableBinding, Stored: DeserializeOwned>(
+        &self,
+        binding: B,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        write: bool,
+    ) -> Result<Option<Stored>, PostgresTableError> {
+        let rows = self.rows(binding, sql, params, write).await?;
+        let mut decoded = decode_rows::<Stored>(&rows)?;
+        Ok(decoded.pop())
     }
 
     pub(super) async fn write_count<B: TableBinding>(
@@ -72,16 +72,13 @@ impl<'db> TableStore<'db> {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<usize, PostgresTableError> {
-        let access = self
-            .repository(binding)
-            .access()
-            .map_err(TableError::Database)?;
-        let client = access.write.session().await.map_err(TableError::Database)?;
+        let client = self.session(binding, true).await?;
         let affected = client
             .execute(sql, params)
             .await
             .map_err(|source| TableError::Database(backend(source)))?;
-        let count = usize::try_from(affected).map_err(|source| TableError::RowCount { source })?;
+        let count =
+            usize::try_from(affected).map_err(|source| PostgresTableError::RowCount { source })?;
         (self.publish)(B::NAME).await?;
         Ok(count)
     }
@@ -211,6 +208,16 @@ pub(super) fn filter_clause(
         return Ok((String::new(), binds));
     }
     Ok((format!("WHERE {}", conditions.join(" AND ")), binds))
+}
+
+pub(super) fn select_sql(
+    table: &str,
+    projection: &str,
+    filter: &PolicyClause,
+) -> Result<(String, Vec<BindValue>), PostgresTableError> {
+    let (where_sql, binds) = filter_clause(filter, 0)?;
+    let sql = format!(r#"SELECT ({projection})::text FROM "{table}" AS t {where_sql} LIMIT 1"#);
+    Ok((sql, binds))
 }
 
 pub(super) fn order_clause(order: Option<&PolicyOrder>) -> Result<String, PostgresTableError> {

@@ -54,6 +54,12 @@ const PROMPTS_SQL: &str = concat!(
     r#")::text FROM"#
 );
 
+#[derive(Clone, Copy)]
+enum RegistrySync<'a> {
+    Policies(&'a Mutex<PolicyRegistry>),
+    Attachments(&'a Mutex<AttachmentRegistry>),
+}
+
 pub struct DatabaseObjectRows {
     database: DatabaseHandle,
     guardrails: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
@@ -64,7 +70,6 @@ pub struct DatabaseObjectRows {
 
 impl DatabaseObjectRows {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions
     pub const fn new(
         database: DatabaseHandle,
         guardrails: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
@@ -86,34 +91,43 @@ impl DatabaseObjectRows {
         poll_database(self.guardrails.as_ref()).await;
     }
 
-    pub async fn sync_policies_from_db(&self) -> Result<(), DbObjectStoreError> {
+    async fn sync_registry(&self, target: RegistrySync<'_>) -> Result<(), DbObjectStoreError> {
         let tables = PostgresPolicyTables::new(
             Some(self.database.client()),
             redis_config_change_publisher(None),
         );
-        let store = PolicyStore {
-            client: &tables,
-            registry: self.policies.as_ref(),
-            now: Utc::now,
-        };
-        sync_policies(&store)
-            .await
-            .map_err(DbObjectStoreError::from)
+        match target {
+            RegistrySync::Policies(registry) => {
+                let store = PolicyStore {
+                    client: &tables,
+                    registry,
+                    now: Utc::now,
+                };
+                sync_policies(&store)
+                    .await
+                    .map_err(DbObjectStoreError::from)
+            }
+            RegistrySync::Attachments(registry) => {
+                let store = AttachmentStore {
+                    client: &tables,
+                    registry,
+                    now: Utc::now,
+                };
+                sync_attachments(&store)
+                    .await
+                    .map_err(DbObjectStoreError::from)
+            }
+        }
+    }
+
+    pub async fn sync_policies_from_db(&self) -> Result<(), DbObjectStoreError> {
+        let target = RegistrySync::Policies(self.policies.as_ref());
+        self.sync_registry(target).await
     }
 
     pub async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
-        let tables = PostgresPolicyTables::new(
-            Some(self.database.client()),
-            redis_config_change_publisher(None),
-        );
-        let store = AttachmentStore {
-            client: &tables,
-            registry: self.attachments.as_ref(),
-            now: Utc::now,
-        };
-        sync_attachments(&store)
-            .await
-            .map_err(DbObjectStoreError::from)
+        let target = RegistrySync::Attachments(self.attachments.as_ref());
+        self.sync_registry(target).await
     }
 
     pub async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {

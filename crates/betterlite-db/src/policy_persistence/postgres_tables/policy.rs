@@ -9,7 +9,7 @@ use crate::auxiliary_repository::repository::{TableBinding as _, TableError};
 use super::error::PostgresTableError;
 use super::sql::{
     TableStore, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
-    order_clause, update_params,
+    order_clause, select_sql, update_params,
 };
 
 const PROJECTION: &str = r#"json_build_object(
@@ -51,7 +51,7 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
         let sql = insert_sql(PolicyBinding::TABLE, &data, PROJECTION)?;
         let params: [&(dyn ToSql + Sync); 1] = [&payload];
-        let rows = self.store.write_rows(PolicyBinding, &sql, &params).await?;
+        let rows = self.store.rows(PolicyBinding, &sql, &params, true).await?;
         let mut decoded = decode_rows::<PolicyRow>(&rows)?;
         decoded
             .pop()
@@ -62,15 +62,11 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         &self,
         filter: PolicyClause,
     ) -> Result<Option<PolicyRow>, PostgresTableError> {
-        let (where_sql, binds) = filter_clause(&filter, 0)?;
-        let sql = format!(
-            r#"SELECT ({PROJECTION})::text FROM "{}" AS t {where_sql} LIMIT 1"#,
-            PolicyBinding::TABLE
-        );
+        let (sql, binds) = select_sql(PolicyBinding::TABLE, PROJECTION, &filter)?;
         let params = bind_params(&binds);
-        let rows = self.store.read_rows(PolicyBinding, &sql, &params).await?;
-        let mut decoded = decode_rows::<PolicyRow>(&rows)?;
-        Ok(decoded.pop())
+        self.store
+            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, false)
+            .await
     }
 
     async fn find_many(
@@ -88,7 +84,7 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             PolicyBinding::TABLE
         );
         let params = bind_params(&binds);
-        let rows = self.store.read_rows(PolicyBinding, &sql, &params).await?;
+        let rows = self.store.rows(PolicyBinding, &sql, &params, false).await?;
         decode_rows::<PolicyRow>(&rows)
     }
 
@@ -110,7 +106,7 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             PolicyBinding::TABLE
         );
         let params = update_params(&payload, &binds);
-        let rows = self.store.write_rows(PolicyBinding, &sql, &params).await?;
+        let rows = self.store.rows(PolicyBinding, &sql, &params, true).await?;
         let mut decoded = decode_rows::<PolicyRow>(&rows)?;
         decoded
             .pop()
@@ -145,9 +141,9 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             PolicyBinding::TABLE
         );
         let params = bind_params(&binds);
-        let rows = self.store.write_rows(PolicyBinding, &sql, &params).await?;
-        let mut decoded = decode_rows::<PolicyRow>(&rows)?;
-        Ok(decoded.pop())
+        self.store
+            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, true)
+            .await
     }
 
     async fn delete_many(&self, filter: PolicyClause) -> Result<usize, PostgresTableError> {
