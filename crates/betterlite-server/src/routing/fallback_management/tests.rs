@@ -2,26 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, path::PathBuf, pin::pin, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use axum::response::IntoResponse as _;
+use axum::{Router, response::IntoResponse as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_repository::config::ConfigError;
-use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::pinned_schema;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_ops::fallback_management::error::FallbackError as Failure;
 use betterlite_server_ops::fallback_management::{Kind, Repository, Service};
 use clap::Parser;
-use futures_util::poll;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::watch;
+use tokio::{sync::watch, task::yield_now};
 use tower::ServiceExt as _;
 
 use super::{Invalid, parse};
@@ -153,7 +151,7 @@ impl Repository for Rows {
         Ok(Some(self.row.borrow().clone()))
     }
     async fn write(&self, data: JsonData) -> Result<(), ConfigError> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         if self.fail.load(Ordering::SeqCst) {
             return Err(ConfigError::Database(DbError::NoDbConnected));
         }
@@ -163,15 +161,23 @@ impl Repository for Rows {
 }
 async fn isolation(kind: Kind) {
     let raw = r#"{"num_retries":9,"fallbacks":[{"a":["b"]},{"a":["c"]},{"*":["d"]}]}"#;
-    let row = watch::channel(serde_json::from_str(raw).unwrap()).0;
     let rows = Arc::new(Rows {
-        row,
+        row: watch::Sender::new(serde_json::from_str(raw).unwrap()),
         fail: AtomicBool::new(false),
     });
     let config = empty_config();
     let store: Option<Arc<dyn Repository>> = Some(Arc::<Rows>::clone(&rows));
     let make = |models| Service::new(&config, settings_store(&config), store.clone(), models);
     let service = make(Some(BTreeSet::from(["a", "b", "c"].map(String::from))));
+    check_edits(&service, &rows, kind).await;
+    let absent = make(None).get("a", kind).await;
+    assert!(matches!(absent, Err(Failure::NoRouter)));
+    drop(rows.row.send_replace(JsonData::Null));
+    let unavailable = make(Some(BTreeSet::new()));
+    let missing = unavailable.get("a", Kind::General).await;
+    assert!(matches!(missing, Err(Failure::Missing(..))));
+}
+async fn check_edits(service: &Service, rows: &Rows, kind: Kind) {
     let general = Kind::General;
     let get = |category| service.get("a", category);
     let change = |category, targets| service.change("a", category, targets);
@@ -179,29 +185,23 @@ async fn isolation(kind: Kind) {
     let both = Some(vec!["c".to_owned(), "b".to_owned()]);
     change(kind, Some(vec!["c".to_owned()])).await.unwrap();
     change(general, both).await.unwrap();
-    let stored = serde_json::to_string(&*rows.row.borrow()).unwrap();
-    assert!(stored.contains(r#""fallbacks":[{"a":["c","b"]},{"a":["c"]},{"*":["d"]}]"#));
-    assert!(stored.contains(r#""num_retries":9"#));
-    {
-        let mut pinned = pin!(change(general, None));
-        assert!(poll!(&mut pinned).is_pending());
-    }
-    rows.fail.store(true, Ordering::SeqCst);
-    let failure = change(general, None).await;
-    assert!(matches!(failure, Err(Failure::Storage(_))));
-    assert_eq!(serde_json::to_string(&*rows.row.borrow()).unwrap(), stored);
-    let live = get(general).await.unwrap();
-    assert_eq!(live.fallback_models.unwrap(), ["c", "b"]);
-    rows.fail.store(false, Ordering::SeqCst);
+    interrupted_delete(service, rows).await;
     change(general, None).await.unwrap();
     assert_eq!(get(general).await.unwrap().fallback_models.unwrap(), ["d"]);
     assert_eq!(get(kind).await.unwrap().fallback_models.unwrap(), ["c"]);
-    let absent = make(None).get("a", kind).await;
-    assert!(matches!(absent, Err(Failure::NoRouter)));
-    drop(rows.row.send_replace(JsonData::Null));
-    let unavailable = make(Some(BTreeSet::new()));
-    let missing = unavailable.get("a", general).await;
-    assert!(matches!(missing, Err(Failure::Missing(..))));
+}
+async fn interrupted_delete(service: &Service, rows: &Rows) {
+    let delete = || service.change("a", Kind::General, None);
+    let stored = serde_json::to_string(&*rows.row.borrow()).unwrap();
+    assert!(stored.contains(r#""fallbacks":[{"a":["c","b"]},{"a":["c"]},{"*":["d"]}]"#));
+    assert!(stored.contains(r#""num_retries":9"#));
+    assert!(delete().now_or_never().is_none());
+    rows.fail.store(true, Ordering::SeqCst);
+    assert!(matches!(delete().await, Err(Failure::Storage(_))));
+    assert_eq!(serde_json::to_string(&*rows.row.borrow()).unwrap(), stored);
+    let live = service.get("a", Kind::General).await.unwrap();
+    assert_eq!(live.fallback_models.unwrap(), ["c", "b"]);
+    rows.fail.store(false, Ordering::SeqCst);
 }
 #[rstest]
 fn replays_the_fallback_corpus(#[files("fuzz/corpus/fallback/*")] path: PathBuf) {
