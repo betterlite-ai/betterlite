@@ -6,10 +6,7 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
-use betterlite_server::proxy_logging::state::values;
-use betterlite_server::proxy_logging::state::{
-    ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate,
-};
+use betterlite_server::proxy_logging::state::{ProxyLoggingError, ProxyLoggingUpdate};
 use serde::de::DeserializeOwned;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,15 +33,7 @@ pub(super) struct AlertingInput {
     pub(super) alert_type_config: Option<JsonValue>,
 }
 
-pub(super) fn apply_update(
-    logging: &ProxyLogging,
-    input: AlertingInput,
-) -> Result<(), AlertingError> {
-    let update = convert(input)?;
-    values::update_values(logging, update).map_err(|source| AlertingError::Apply { source })
-}
-
-fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, AlertingError> {
+pub(super) fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, AlertingError> {
     let names = parse_setting::<Vec<String>>("alerting", input.alerting)?;
     let alert_types = parse_setting::<Vec<AlertType>>("alert_types", input.alert_types)?;
     let alerting_args = parse_setting::<RawAlertingArgs>("alerting_args", input.alerting_args)?;

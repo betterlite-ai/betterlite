@@ -5,7 +5,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
-use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_logging::state::{ProxyLogging, values};
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 use crate::config_boot::alerting::{AlertingPort, AlertingUpdate};
@@ -16,7 +16,7 @@ mod alerting;
 mod rows;
 mod tests;
 
-use alerting::{AlertingInput, apply_update};
+use alerting::{AlertingError, AlertingInput, convert};
 
 pub struct LiveRuntimeSink {
     pub logging: Arc<ProxyLogging>,
@@ -79,7 +79,11 @@ impl LiveRuntimeSink {
     }
 
     fn apply_alerting_input(&self, input: AlertingInput) {
-        if let Err(error) = apply_update(&self.logging, input) {
+        let result = convert(input).and_then(|update| {
+            values::update_values(&self.logging, update)
+                .map_err(|source| AlertingError::Apply { source })
+        });
+        if let Err(error) = result {
             tracing::error!("{error}");
         }
     }
@@ -148,10 +152,15 @@ impl AlertingPort for ProxyLoggingAlerts {
             alert_to_webhook_url: update.alert_to_webhook_url.cloned(),
             alert_type_config: update.alert_type_config.cloned(),
         };
-        apply_update(&self.logging, input).map_err(|source| ConfigBootError::Step {
-            step: "updating the alerting settings",
-            source: Box::new(source),
-        })
+        convert(input)
+            .and_then(|update| {
+                values::update_values(&self.logging, update)
+                    .map_err(|source| AlertingError::Apply { source })
+            })
+            .map_err(|source| ConfigBootError::Step {
+                step: "updating the alerting settings",
+                source: Box::new(source),
+            })
     }
 
     fn add_alerting_logger(

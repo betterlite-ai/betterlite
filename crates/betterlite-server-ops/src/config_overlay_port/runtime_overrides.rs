@@ -108,5 +108,4 @@ impl RuntimeOverrides {
     }
 }
 
-#[cfg(test)]
 mod tests;
