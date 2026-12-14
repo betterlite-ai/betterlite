@@ -5110,6 +5110,8 @@ dependencies = [
  "betterlite-pyhost",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-router",
+ "betterlite-semantic",
  "betterlite-server-base",
  "betterlite-streaming",
  "betterlite-tokenizer",
