@@ -201,9 +201,11 @@ impl Adapter for BedrockChat {
 
 #[rustfmt::skip]
     fn decode( &self, prepared: &PreparedRequest, upstream: Upstream, ) -> Result<OperationResult, OperationError> {
-        if *self == Self::Nova {
-            return OpenAi.decode(prepared, upstream);
-        }
+        let provider = match self {
+            Self::Runtime => Self::NAME,
+            Self::Mantle => "bedrock_mantle",
+            Self::Nova => return OpenAi.decode(prepared, upstream),
+        };
         let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
             return Err(unsupported());
         };
@@ -216,10 +218,10 @@ impl Adapter for BedrockChat {
                     headers,
                     chunks: stream.body_stream(),
                 };
-                BedrockChatResult::Stream(frames::stream(inner, head)?)
+                BedrockChatResult::Stream(frames::stream(inner, head, provider)?)
             }
             Upstream::Buffered(reply) => {
-                let body = success(mapped_failure(inner, reply))?.body;
+                let body = success(mapped_failure(inner, reply, provider))?.body;
                 if inner.completion.stream.0 {
                     BedrockChatResult::Stream(frames::fake(inner, &body)?)
                 } else {

@@ -294,51 +294,71 @@ async fn provider_status_fallback() {
 }
 
 fn bytes_answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
-    let mut head = format!(
-        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n",
-        body.len()
-    );
-    for (name, value) in headers {
-        head.push_str(name);
-        head.push_str(": ");
-        head.push_str(value);
-        head.push_str("\r\n");
-    }
-    head.push_str("\r\n");
-    let mut answer = head.into_bytes();
-    answer.extend_from_slice(body);
-    answer
+    let mut response = answer(status, headers, &" ".repeat(body.len()));
+    response.truncate(response.len().saturating_sub(body.len()));
+    response.extend_from_slice(body);
+    response
 }
 
-// The mapped envelope replaces the provider body and status but keeps the upstream headers the route forwards.
-#[tokio::test]
-async fn provider_error_keeps_upstream_headers() {
-    let body = r#"{"error":{"message":"bad request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
-    let serving = serve(
-        answer(
-            "400 Bad Request",
-            &[
-                ("x-request-id", "req-123"),
-                ("x-ratelimit-remaining-tokens", "7"),
-            ],
-            body,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+async fn buffered_error(adapter: BedrockChat, model: &str, reply: Vec<u8>) -> OperationError {
+    let serving = serve(reply, Duration::ZERO).unwrap();
     let mut inputs = deployment();
     inputs.api_base = format!("http://{}", serving.address);
-    let adapter = BedrockChat::Runtime;
-    let prepared = prepare(&inputs, false);
+    inputs.model = model.to_owned();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    let prepared = with_params(&inputs, r#""temperature":0.5"#, adapter, false);
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let upstream = adapter
         .execute(&runtime.remote.client, &prepared, &inputs)
         .await
         .unwrap();
     serving.finish().unwrap();
-    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+    let Err(error) = adapter.decode(&prepared, upstream) else {
         panic!("lost upstream error")
     };
+    error
+}
+
+#[rstest]
+#[case::direct(BedrockChat::Mantle, "google.gemma-4-31b", 500)]
+#[case::runtime(BedrockChat::Runtime, "mantle/claude-sonnet-4-5", 503)]
+#[tokio::test]
+async fn buffered_mantle_context_window(
+    #[case] adapter: BedrockChat,
+    #[case] model: &str,
+    #[case] status: u16,
+) {
+    let body = r#"{"type":"validation_error","message":"prompt tokens (1025) exceed model maximum (1024)"}"#;
+    let reply = answer("500 Internal Server Error", &[], body);
+    let OperationError::Provider { response } = buffered_error(adapter, model, reply).await else {
+        panic!("expected provider error")
+    };
+    assert_eq!(response.status, status);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(r#""type":"internal_server_error""#), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(text.contains(&format!(r#""code":"{status}""#)), "{text}");
+}
+
+// The mapped envelope replaces the provider body and status but keeps the upstream headers the route forwards.
+#[tokio::test]
+async fn provider_error_keeps_upstream_headers() {
+    let body = r#"{"error":{"message":"bad request","type":"invalid_request_error","param":"messages","code":"invalid_value"}}"#;
+    let reply = answer(
+        "400 Bad Request",
+        &[
+            ("x-request-id", "req-123"),
+            ("x-ratelimit-remaining-tokens", "7"),
+            ("set-cookie", "session=fixture-session-token"),
+        ],
+        body,
+    );
+    let error = buffered_error(BedrockChat::Runtime, "chat_completions/test", reply).await;
+    assert!(!format!("{error:?}").contains("fixture-session-token"));
+    let OperationError::Provider { response } = error else {
+        panic!("lost upstream error")
+    };
+    assert!(response.headers.get("set-cookie").unwrap().is_sensitive());
     assert_eq!(response.status, 400);
     assert_eq!(response.headers.get("x-request-id").unwrap(), "req-123");
     assert_eq!(
@@ -378,30 +398,16 @@ async fn provider_error_uses_the_shared_timeout_preamble() {
     assert!(text.contains(r#""code":"408""#), "{text}");
 }
 
-// httpx reads the declared charset, so a Latin-1 error body classifies on its real text instead of an empty string.
+#[rstest]
+#[case::latin1("iso-8859-1", b"ThrottlingException quota d\xe9pass\xe9".to_vec())]
+#[case::utf32("utf-32", "\u{feff}ThrottlingException quota d\u{e9}pass\u{e9}".chars().flat_map(|character| u32::from(character).to_le_bytes()).collect::<Vec<_>>())]
 #[tokio::test]
-async fn provider_error_decodes_the_declared_charset() {
-    let body = b"ThrottlingException quota d\xe9pass\xe9";
-    let serving = serve(
-        bytes_answer(
-            "400 Bad Request",
-            &[("content-type", "text/plain; charset=iso-8859-1")],
-            body,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let mut inputs = deployment();
-    inputs.api_base = format!("http://{}", serving.address);
-    let adapter = BedrockChat::Runtime;
-    let prepared = prepare(&inputs, false);
-    let (_, runtime, _) = inputs.bedrock().unwrap();
-    let upstream = adapter
-        .execute(&runtime.remote.client, &prepared, &inputs)
-        .await
-        .unwrap();
-    serving.finish().unwrap();
-    let Err(OperationError::Provider { response }) = adapter.decode(&prepared, upstream) else {
+async fn provider_error_decodes_the_declared_charset(#[case] charset: &str, #[case] body: Vec<u8>) {
+    let content_type = format!("text/plain; charset={charset}");
+    let reply = bytes_answer("400 Bad Request", &[("content-type", &content_type)], &body);
+    let OperationError::Provider { response } =
+        buffered_error(BedrockChat::Runtime, "chat_completions/test", reply).await
+    else {
         panic!("lost upstream error")
     };
     assert_eq!(response.status, 429);
@@ -508,14 +514,11 @@ struct IdentityDelta {
 
 fn llama_stream_body() -> Vec<u8> {
     let events = STANDARD.decode(LLAMA_STREAM).unwrap();
-    let mut response = answer(
+    bytes_answer(
         "200 OK",
         &[("content-type", "application/vnd.amazon.eventstream")],
-        &" ".repeat(events.len()),
-    );
-    response.truncate(response.len().saturating_sub(events.len()));
-    response.extend(events);
-    response
+        &events,
+    )
 }
 
 async fn llama_stream_text() -> String {

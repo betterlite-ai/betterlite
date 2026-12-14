@@ -60,7 +60,11 @@ fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>>
     .boxed()
 }
 
-pub(super) fn stream(inner: &Prepared, mut head: StreamHead) -> Result<Frames, OperationError> {
+pub(super) fn stream(
+    inner: &Prepared,
+    mut head: StreamHead,
+    provider: &'static str,
+) -> Result<Frames, OperationError> {
     // A body read that ran out of time arrives as a request error, and a finish reason must not turn it into a clean end.
     head.chunks = head.chunks.map_err(timed_out).boxed();
     let call = &inner.completion;
@@ -73,11 +77,6 @@ pub(super) fn stream(inner: &Prepared, mut head: StreamHead) -> Result<Frames, O
     let split = call.tag == Tag::RuntimeChatCompletions;
     let model = call.model.clone();
     if call.target.is_none() || split || (call.tag == Tag::OpenAi && !binary) {
-        let provider = if call.target.is_none() {
-            "bedrock_mantle"
-        } else {
-            "bedrock"
-        };
         let clock = sources.clock;
         return Ok(reasoning(head.chunks, model, clock, split, provider));
     }
