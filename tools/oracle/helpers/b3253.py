@@ -66,7 +66,7 @@ class Model:
 
 
 def run(input_value: SystemPrompt | UserPrompt | Selection) -> JsonValue:
-    adapter = TypeAdapter(list[Template])
+    adapter: TypeAdapter[list[Template]] = TypeAdapter(list[Template])
     records = adapter.validate_python(endpoints._load_policy_templates_from_local_backup())  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610
     attacks: list[str] = []
     description = ""
@@ -79,7 +79,7 @@ def run(input_value: SystemPrompt | UserPrompt | Selection) -> JsonValue:
     model = Model(input_value["result"] if input_value["function"] == "filter_selection" else {})
     litellm.acompletion = model
     suggester = AiPolicySuggester()
-    output = TypeAdapter(JsonValue)
+    output: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
     answer = output.validate_python(asyncio.run(suggester.suggest(records, attacks, description)))  # type: ignore[misc]  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L54
     match input_value["function"]:
         case "system_prompt":
