@@ -69,6 +69,7 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::routing::io_token_limits;
 use crate::routing::routing_state::RoutingState;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
@@ -84,6 +85,7 @@ pub struct ServerState {
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
+    pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
@@ -170,6 +172,11 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
+            token_limits: io_token_limits::Runtime::new(config)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the routing counter cache is unavailable");
+                })
+                .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime: anthropic_runtime::Slot::new(config, &shared),
             audit_sink: audit_sink::Slot::new(config, &shared),
