@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
@@ -672,11 +673,11 @@ async fn bedrock_stream(model: &str, response: Vec<u8>) -> String {
     text
 }
 
-async fn bedrock_reply(model: &str, response: Vec<u8>) -> (StatusCode, HeaderMap, String, String) {
+async fn bedrock_reply(model: &str, reply: Vec<u8>) -> (StatusCode, HeaderMap, String, ParamMap) {
     bedrock_exchange(
         model,
         r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        response,
+        reply,
     )
     .await
 }
@@ -686,14 +687,24 @@ async fn bedrock_exchange(
     model: &str,
     request: &str,
     response: Vec<u8>,
-) -> (StatusCode, HeaderMap, String, String) {
+) -> (StatusCode, HeaderMap, String, ParamMap) {
     let serving = serve(response, Duration::ZERO).unwrap();
-    let config = format!(
+    let mut config = format!(
         "model_list:\n  - model_name: gateway-model\n    model_info: {{id: fixed-id}}\n    litellm_params:\n      model: {model}\n      api_key: trusted\n      api_base: 'http://{}'\n      aws_region_name: us-east-1\n",
         serving.address
     );
+    let platform = model.starts_with("bedrock/claude_platform/");
+    if platform {
+        config.push_str("      workspace_id: fixture\n");
+    }
     let (status, headers, body) = mock_call_with_headers(&config, request).await;
-    let sent = serving.finish().unwrap().body;
+    let upstream = serving.finish().unwrap();
+    if platform {
+        let head = upstream.head.to_ascii_lowercase();
+        let workspace = "anthropic-workspace-id: fixture";
+        assert!(head.lines().any(|line| line == workspace));
+    }
+    let sent = serde_json::from_str(&upstream.body).unwrap();
     (status, headers, String::from_utf8(body).unwrap(), sent)
 }
 
@@ -862,13 +873,7 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
     let (status, headers, text, sent) =
         bedrock_exchange("bedrock/chat_completions/test", request, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(
-        headers
-            .get("content-type")
-            .and_then(|value| value.to_str().ok()),
-        Some("text/event-stream; charset=utf-8"),
-        "{headers:?}"
-    );
+    assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
     let events: Vec<_> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -887,11 +892,10 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
             .iter()
             .all(|event| event.contains(r#""id":"chatcmpl-fake""#))
     );
-    assert!(sent.contains(r#""model":"test""#), "{sent}");
-    assert!(sent.contains(r#""role":"user""#), "{sent}");
-    assert!(sent.contains(r#""content":"hi""#), "{sent}");
-    assert!(sent.contains(r#""stream":true"#), "{sent}");
-    assert!(!sent.contains("fake_stream"));
+    let expected: ParamMap = serde_json::from_str(
+        r#"{"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+    ).unwrap();
+    assert_eq!(sent, expected);
 }
 
 #[tokio::test]
@@ -935,8 +939,8 @@ async fn dropped_fake_stream() {
         bedrock_exchange("bedrock/chat_completions/test", request, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("streamed"));
-    assert!(sent.contains(r#""stream":true"#), "{sent}");
-    assert!(!sent.contains("fake_stream"));
+    assert_eq!(sent.get("stream"), Some(&ParamValue::Bool(true)));
+    assert!(!sent.contains_key("fake_stream"));
 }
 
 #[rstest]
@@ -949,7 +953,7 @@ async fn configured_simulation(#[case] model: &str, #[case] answer: &str) {
     let (status, _, text, sent) =
         bedrock_exchange(model, request, upstream_reply("200 OK", &[], answer)).await;
     if model.starts_with("bedrock/claude_platform/") {
-        assert!(!sent.contains(r#""stream""#), "{sent}");
+        assert!(!sent.contains_key("stream"), "{sent:?}");
     }
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("simulated"), "{text}");
