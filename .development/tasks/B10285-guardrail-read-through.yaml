@@ -46,6 +46,7 @@ description: >-
   existing ones in their crates.
 scope:
   paths:
+    - "crates/betterlite-server-base/src/registry_read_through.rs"
     - crates/betterlite-guardrails/src/guardrail_registry/registry.rs
     - crates/betterlite-guardrails/src/guardrail_registry/handler.rs
     - crates/betterlite-guardrails/src/guardrail_registry/tests/registry.rs
