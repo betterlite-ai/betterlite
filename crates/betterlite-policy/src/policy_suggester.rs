@@ -147,17 +147,17 @@ fn known_template(entry: &TemplateRecord, templates: &[TemplateRecord]) -> bool 
     let Some(id) = entry.get("template_id").and_then(TemplateRecord::as_str) else {
         return false;
     };
+
     templates
         .iter()
         .any(|template| template.get("id").and_then(TemplateRecord::as_str) == Some(id))
 }
 
-// Keep the original argument fields and matching entries in wire order. TemplateRecord
-// alone would sort every object, including the fields we pass through untouched.
 pub fn filter_tool_arguments(
     arguments: &str,
     templates: &[TemplateRecord],
 ) -> Result<Box<RawValue>, SuggesterError> {
+    // TemplateRecord would sort the fields that must pass through in wire order.
     let mut fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(arguments)?;
     let mut matches = Vec::new();
     if let Some(selected) = fields.get("selected_templates") {
