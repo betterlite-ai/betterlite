@@ -121,13 +121,13 @@ impl DatabaseObjectRows {
     }
 
     pub async fn sync_policies_from_db(&self) -> Result<(), DbObjectStoreError> {
-        let target = RegistrySync::Policies(self.policies.as_ref());
-        self.sync_registry(target).await
+        self.sync_registry(RegistrySync::Policies(self.policies.as_ref()))
+            .await
     }
 
     pub async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
-        let target = RegistrySync::Attachments(self.attachments.as_ref());
-        self.sync_registry(target).await
+        self.sync_registry(RegistrySync::Attachments(self.attachments.as_ref()))
+            .await
     }
 
     pub async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {

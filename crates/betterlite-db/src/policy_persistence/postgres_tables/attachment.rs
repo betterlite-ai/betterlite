@@ -9,7 +9,7 @@ use crate::policy_persistence::attachment_row::AttachmentRow;
 
 use super::error::PostgresTableError;
 use super::sql::{
-    TableStore, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
+    TableStore, WriteMode, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
     order_clause, select_sql, update_params,
 };
 
@@ -49,7 +49,7 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         let params: [&(dyn ToSql + Sync); 1] = [&payload];
         let rows = self
             .store
-            .rows(AttachmentBinding, &sql, &params, true)
+            .rows(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
             .await?;
         let mut decoded = decode_rows::<AttachmentRow>(&rows)?;
         decoded
@@ -64,7 +64,7 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         let (sql, binds) = select_sql(AttachmentBinding::TABLE, PROJECTION, &filter)?;
         let params = bind_params(&binds);
         self.store
-            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, false)
+            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, WriteMode::Read)
             .await
     }
 
@@ -85,7 +85,7 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         let params = bind_params(&binds);
         let rows = self
             .store
-            .rows(AttachmentBinding, &sql, &params, false)
+            .rows(AttachmentBinding, &sql, &params, WriteMode::Read)
             .await?;
         decode_rows::<AttachmentRow>(&rows)
     }
@@ -110,7 +110,7 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         let params = update_params(&payload, &binds);
         let rows = self
             .store
-            .rows(AttachmentBinding, &sql, &params, true)
+            .rows(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
             .await?;
         let mut decoded = decode_rows::<AttachmentRow>(&rows)?;
         decoded
@@ -128,14 +128,16 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         let payload =
             serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
         let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql}"#,
+            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING 1"#,
             AttachmentBinding::TABLE,
             AttachmentBinding::TABLE
         );
         let params = update_params(&payload, &binds);
-        self.store
-            .write_count(AttachmentBinding, &sql, &params)
-            .await
+        let rows = self
+            .store
+            .rows(AttachmentBinding, &sql, &params, WriteMode::Always)
+            .await?;
+        Ok(rows.len())
     }
 
     async fn delete(
@@ -152,19 +154,21 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         );
         let params = bind_params(&binds);
         self.store
-            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, true)
+            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
             .await
     }
 
     async fn delete_many(&self, filter: PolicyClause) -> Result<usize, PostgresTableError> {
         let (where_sql, binds) = filter_clause(&filter, 0)?;
         let sql = format!(
-            r#"DELETE FROM "{}" AS t {where_sql}"#,
+            r#"DELETE FROM "{}" AS t {where_sql} RETURNING 1"#,
             AttachmentBinding::TABLE
         );
         let params = bind_params(&binds);
-        self.store
-            .write_count(AttachmentBinding, &sql, &params)
-            .await
+        let rows = self
+            .store
+            .rows(AttachmentBinding, &sql, &params, WriteMode::Always)
+            .await?;
+        Ok(rows.len())
     }
 }

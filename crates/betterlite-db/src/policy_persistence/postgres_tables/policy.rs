@@ -8,7 +8,7 @@ use crate::auxiliary_repository::repository::{TableBinding as _, TableError};
 
 use super::error::PostgresTableError;
 use super::sql::{
-    TableStore, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
+    TableStore, WriteMode, assignments_clause, bind_params, decode_rows, filter_clause, insert_sql,
     order_clause, select_sql, update_params,
 };
 
@@ -51,7 +51,10 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
         let sql = insert_sql(PolicyBinding::TABLE, &data, PROJECTION)?;
         let params: [&(dyn ToSql + Sync); 1] = [&payload];
-        let rows = self.store.rows(PolicyBinding, &sql, &params, true).await?;
+        let rows = self
+            .store
+            .rows(PolicyBinding, &sql, &params, WriteMode::IfChanged)
+            .await?;
         let mut decoded = decode_rows::<PolicyRow>(&rows)?;
         decoded
             .pop()
@@ -65,7 +68,7 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         let (sql, binds) = select_sql(PolicyBinding::TABLE, PROJECTION, &filter)?;
         let params = bind_params(&binds);
         self.store
-            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, false)
+            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, WriteMode::Read)
             .await
     }
 
@@ -84,7 +87,10 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             PolicyBinding::TABLE
         );
         let params = bind_params(&binds);
-        let rows = self.store.rows(PolicyBinding, &sql, &params, false).await?;
+        let rows = self
+            .store
+            .rows(PolicyBinding, &sql, &params, WriteMode::Read)
+            .await?;
         decode_rows::<PolicyRow>(&rows)
     }
 
@@ -106,7 +112,10 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
             PolicyBinding::TABLE
         );
         let params = update_params(&payload, &binds);
-        let rows = self.store.rows(PolicyBinding, &sql, &params, true).await?;
+        let rows = self
+            .store
+            .rows(PolicyBinding, &sql, &params, WriteMode::IfChanged)
+            .await?;
         let mut decoded = decode_rows::<PolicyRow>(&rows)?;
         decoded
             .pop()
@@ -123,12 +132,16 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         let payload =
             serde_json::to_string(&data).map_err(|source| PostgresTableError::Json { source })?;
         let sql = format!(
-            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql}"#,
+            r#"UPDATE "{}" AS t SET {assignments} FROM jsonb_populate_record(NULL::"{}", $1::text::jsonb) AS r {where_sql} RETURNING 1"#,
             PolicyBinding::TABLE,
             PolicyBinding::TABLE
         );
         let params = update_params(&payload, &binds);
-        self.store.write_count(PolicyBinding, &sql, &params).await
+        let rows = self
+            .store
+            .rows(PolicyBinding, &sql, &params, WriteMode::Always)
+            .await?;
+        Ok(rows.len())
     }
 
     async fn delete(&self, filter: PolicyClause) -> Result<Option<PolicyRow>, PostgresTableError> {
@@ -142,14 +155,21 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         );
         let params = bind_params(&binds);
         self.store
-            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, true)
+            .one::<_, PolicyRow>(PolicyBinding, &sql, &params, WriteMode::IfChanged)
             .await
     }
 
     async fn delete_many(&self, filter: PolicyClause) -> Result<usize, PostgresTableError> {
         let (where_sql, binds) = filter_clause(&filter, 0)?;
-        let sql = format!(r#"DELETE FROM "{}" AS t {where_sql}"#, PolicyBinding::TABLE);
+        let sql = format!(
+            r#"DELETE FROM "{}" AS t {where_sql} RETURNING 1"#,
+            PolicyBinding::TABLE
+        );
         let params = bind_params(&binds);
-        self.store.write_count(PolicyBinding, &sql, &params).await
+        let rows = self
+            .store
+            .rows(PolicyBinding, &sql, &params, WriteMode::Always)
+            .await?;
+        Ok(rows.len())
     }
 }

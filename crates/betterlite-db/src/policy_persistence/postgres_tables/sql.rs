@@ -22,6 +22,13 @@ pub(super) struct TableStore<'db> {
     pub(super) publish: PublishChange<TableError>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum WriteMode {
+    Read,
+    IfChanged,
+    Always,
+}
+
 impl<'db> TableStore<'db> {
     async fn session<B: TableBinding>(
         &self,
@@ -41,15 +48,22 @@ impl<'db> TableStore<'db> {
         binding: B,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
-        write: bool,
+        mode: WriteMode,
     ) -> Result<Vec<Row>, PostgresTableError> {
+        let write = !matches!(mode, WriteMode::Read);
         let client = self.session(binding, write).await?;
         let rows = client
             .query(sql, params)
             .await
             .map_err(|source| TableError::Database(backend(source)))?;
-        if write && !rows.is_empty() {
-            (self.publish)(B::NAME).await?;
+        match mode {
+            WriteMode::Read => {}
+            WriteMode::IfChanged => {
+                if !rows.is_empty() {
+                    (self.publish)(B::NAME).await?;
+                }
+            }
+            WriteMode::Always => (self.publish)(B::NAME).await?,
         }
         Ok(rows)
     }
@@ -59,28 +73,11 @@ impl<'db> TableStore<'db> {
         binding: B,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
-        write: bool,
+        mode: WriteMode,
     ) -> Result<Option<Stored>, PostgresTableError> {
-        let rows = self.rows(binding, sql, params, write).await?;
+        let rows = self.rows(binding, sql, params, mode).await?;
         let mut decoded = decode_rows::<Stored>(&rows)?;
         Ok(decoded.pop())
-    }
-
-    pub(super) async fn write_count<B: TableBinding>(
-        &self,
-        binding: B,
-        sql: &str,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<usize, PostgresTableError> {
-        let client = self.session(binding, true).await?;
-        let affected = client
-            .execute(sql, params)
-            .await
-            .map_err(|source| TableError::Database(backend(source)))?;
-        let count =
-            usize::try_from(affected).map_err(|source| PostgresTableError::RowCount { source })?;
-        (self.publish)(B::NAME).await?;
-        Ok(count)
     }
 }
 
