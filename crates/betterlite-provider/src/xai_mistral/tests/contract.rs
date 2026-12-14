@@ -13,6 +13,7 @@ use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
+use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -200,49 +201,40 @@ async fn native_realtime_executes_through_the_dispatcher() {
     ));
 }
 
-#[test]
-fn native_actions_check_the_provider_slug() {
-    let Err(error) = XaiMistral.prepare(
+#[rstest]
+#[case::mistral("mistral/up")]
+#[case::codestral("codestral/fim")]
+fn model_discovery_requires_xai(#[case] model: &str) {
+    let result = XaiMistral.prepare(
         &OperationRequest::XaiMistral(XaiMistralRequest::Models),
-        &target("mistral/up"),
+        &target(model),
         &catalog(),
-    ) else {
-        panic!("mistral model discovery is unsupported")
-    };
+    );
     assert!(matches!(
-        error,
-        OperationError::UnavailableAdapter { provider } if provider == "xai_mistral"
+        result,
+        Err(OperationError::UnavailableAdapter { provider }) if provider == "xai_mistral"
     ));
-    let ocr = Action::Ocr(CallType::Ocr);
-    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(ocr)));
-    let Err(error) = XaiMistral.prepare(&request, &target("xai/up"), &catalog()) else {
-        panic!("xai ocr is unsupported")
-    };
+}
+
+#[rstest]
+#[case::ocr("xai/up", Action::Ocr(CallType::Ocr), "ocr")]
+#[case::realtime(
+    "mistral/up",
+    Action::RealtimeSession(serde_json::from_str(r#"{"type":"session.update"}"#).unwrap()),
+    "realtime"
+)]
+#[case::files("codestral/fim", Action::ReadCollection, "files")]
+#[case::batches("codestral/fim", Action::RetrieveBatch(String::from("j")), "batches")]
+fn native_actions_check_the_provider_slug(
+    #[case] model: &str,
+    #[case] action: Action,
+    #[case] expected: &str,
+) {
+    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(action)));
     assert!(matches!(
-        error,
-        OperationError::UnsupportedOperation {
-            provider,
-            operation,
-        } if provider == "xai_mistral" && operation == "ocr"
-    ));
-    let session =
-        Action::RealtimeSession(serde_json::from_str(r#"{"type":"session.update"}"#).unwrap());
-    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(session)));
-    let Err(error) = XaiMistral.prepare(&request, &target("mistral/up"), &catalog()) else {
-        panic!("mistral realtime is unsupported")
-    };
-    assert!(matches!(
-        error,
-        OperationError::UnsupportedOperation { operation, .. } if operation == "realtime"
-    ));
-    let files = Action::ReadCollection;
-    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(files)));
-    let Err(error) = XaiMistral.prepare(&request, &target("codestral/fim"), &catalog()) else {
-        panic!("codestral files are unsupported")
-    };
-    assert!(matches!(
-        error,
-        OperationError::UnsupportedOperation { operation, .. } if operation == "files"
+        XaiMistral.prepare(&request, &target(model), &catalog()),
+        Err(OperationError::UnsupportedOperation { provider, operation })
+            if provider == "xai_mistral" && operation == expected
     ));
 }
 
@@ -256,20 +248,19 @@ async fn the_adapter_does_not_send_native_plans() {
         .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let Err(error) = XaiMistral.execute(&client, &prepared, &deployment).await else {
-        panic!("the adapter must not send a native plan")
-    };
+    let sent = XaiMistral.execute(&client, &prepared, &deployment).await;
     assert!(matches!(
-        error,
-        OperationError::UnsupportedOperation { operation, .. } if operation == "files"
+        sent,
+        Err(OperationError::UnsupportedOperation { operation, .. }) if operation == "files"
     ));
     let raw = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
         body: Vec::new(),
     };
-    let Err(error) = XaiMistral.decode(&prepared, Upstream::Buffered(raw)) else {
-        panic!("the adapter must not decode a native plan")
-    };
-    assert!(matches!(error, OperationError::UnsupportedOperation { .. }));
+    let decoded = XaiMistral.decode(&prepared, Upstream::Buffered(raw));
+    assert!(matches!(
+        decoded,
+        Err(OperationError::UnsupportedOperation { operation, .. }) if operation == "files"
+    ));
 }
