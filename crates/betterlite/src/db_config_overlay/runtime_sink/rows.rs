@@ -3,26 +3,30 @@ use std::convert::Infallible;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
-use betterlite_db::key_user_writes::retry::SystemWriteClock;
+use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_db::table_ops::{
-    ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
-    TableOps, TableOpsError, TablePorts, TableSettings,
+    ConfigParamInvalidator, FailureSink, InvalidateFuture, TableOps, TableOpsError, TablePorts,
+    TableSettings,
 };
-use betterlite_db::tool_spend::TokioPause;
+use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_ops::config_param_cache::store::{
     ConfigParamStore as _, TableConfigParamStore,
 };
-use serde::de::Error as _;
+use deadpool_postgres::{PoolError, TimeoutType};
 
 pub(super) async fn read_config_param(
     store: &PostgresStore,
     name: &str,
+    clock: &dyn WriteClock,
+    pause: &dyn RetryPause,
+    failures: &dyn FailureSink<Infallible>,
 ) -> Result<Option<JsonValue>, DbError<RowError>> {
     if store.pool.is_none() {
         return Err(DbError::NoDbConnected);
@@ -34,10 +38,10 @@ pub(super) async fn read_config_param(
     let operations = TableOps {
         database: Some(WriterPinnedClient::Writer(&client)),
         ports: TablePorts {
-            clock: &SystemWriteClock,
+            clock,
             jitter: &NoJitter,
-            pause: &TokioPause,
-            sink: &NoSink,
+            pause,
+            sink: failures,
             invalidator: &NoInvalidator,
         },
         settings: TableSettings::default(),
@@ -49,19 +53,24 @@ pub(super) async fn read_config_param(
     Ok(found.map(|row| json_value(row.param_value)))
 }
 
-fn table_error(error: TableOpsError<Infallible>) -> DbError<RowError> {
+#[must_use]
+pub(super) fn table_error(error: TableOpsError<Infallible>) -> DbError<RowError> {
     match error {
         TableOpsError::NoDbConnected => DbError::NoDbConnected,
         TableOpsError::Database { source } => source,
-        other @ (TableOpsError::MissingAttribute { .. }
-        | TableOpsError::Lookup { .. }
+        TableOpsError::Lookup { source } => match source {},
+        TableOpsError::Timeout { .. } => DbError::Pool {
+            source: PoolFailure {
+                driver: PoolError::Timeout(TimeoutType::Wait),
+            },
+        },
+        TableOpsError::Encode { source, .. } => DbError::InvalidRecord {
+            source: RowError::Json(source),
+        },
+        TableOpsError::MissingAttribute { .. }
         | TableOpsError::MissingField { .. }
-        | TableOpsError::WrongType { .. }
-        | TableOpsError::Encode { .. }
-        | TableOpsError::Timeout { .. }) => DbError::InvalidRecord {
-            source: RowError::Json(serde_json::Error::custom(format!(
-                "the config row read failed: {other}"
-            ))),
+        | TableOpsError::WrongType { .. } => DbError::InvalidRecord {
+            source: RowError::NotAnObject,
         },
     }
 }
@@ -88,15 +97,6 @@ impl JitterSource for NoJitter {
     #[cfg_attr(test, mutants::skip)]
     fn uniform_nanos(&self, _upper_exclusive_nanos: u64) -> u64 {
         0
-    }
-}
-
-struct NoSink;
-
-impl FailureSink<Infallible> for NoSink {
-    #[cfg_attr(test, mutants::skip)]
-    fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
-        Box::pin(async {})
     }
 }
 

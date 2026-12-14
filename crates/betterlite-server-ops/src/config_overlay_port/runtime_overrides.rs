@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
 
+use betterlite_config::sections::provider_url_destination::Settings as ProviderUrlPolicy;
+use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 
 // LITELLM_SETTINGS_SAFE_DB_OVERRIDES: the litellm_settings keys a stored row also sets on the running proxy
 const SAFE_KEYS: [&str; 23] = [
@@ -30,12 +33,20 @@ const SAFE_KEYS: [&str; 23] = [
     "aws_sqs_callback_params",
 ];
 
+#[derive(Debug, thiserror::Error)]
+#[error("the {field} setting must be a list of host strings")]
+pub struct UrlHostListError {
+    field: &'static str,
+    #[source]
+    source: serde_json::Error,
+}
+
 #[derive(Default)]
 pub struct RuntimeOverrides {
     values: RwLock<BTreeMap<&'static str, JsonValue>>,
-    user_url_allowed_hosts: RwLock<Option<JsonValue>>,
+    user_url_allowed_hosts: RwLock<Option<Vec<String>>>,
     user_url_validation: RwLock<Option<bool>>,
-    provider_url_allowed_hosts: RwLock<Option<JsonValue>>,
+    provider_url_allowed_hosts: RwLock<Option<Vec<AllowedDestination>>>,
 }
 
 impl RuntimeOverrides {
@@ -59,19 +70,21 @@ impl RuntimeOverrides {
     }
 
     #[must_use]
-    pub fn user_url_allowed_hosts(&self) -> Option<JsonValue> {
+    pub fn user_url_allowed_hosts(&self) -> Option<Vec<String>> {
         self.user_url_allowed_hosts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    pub fn set_user_url_allowed_hosts(&self, hosts: JsonValue) {
+    pub fn set_user_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
+        let parsed = parse_host_list("user_url_allowed_hosts", hosts)?;
         let mut slot = self
             .user_url_allowed_hosts
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(hosts);
+        *slot = Some(parsed);
+        Ok(())
     }
 
     #[must_use]
@@ -92,20 +105,52 @@ impl RuntimeOverrides {
     }
 
     #[must_use]
-    pub fn provider_url_allowed_hosts(&self) -> Option<JsonValue> {
+    pub fn provider_url_allowed_hosts(&self) -> Option<Vec<AllowedDestination>> {
         self.provider_url_allowed_hosts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    pub fn set_provider_url_allowed_hosts(&self, hosts: JsonValue) {
+    pub fn set_provider_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
+        let listed = parse_host_list("provider_url_allowed_hosts", hosts)?;
+        let parsed = listed
+            .iter()
+            .filter_map(|entry| AllowedDestination::parse(entry))
+            .collect();
         let mut slot = self
             .provider_url_allowed_hosts
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(hosts);
+        *slot = Some(parsed);
+        Ok(())
     }
+
+    #[must_use]
+    pub fn url_policy(&self) -> Option<UserUrlPolicy> {
+        let validation = self.user_url_validation();
+        let hosts = self.user_url_allowed_hosts();
+        if validation.is_none() && hosts.is_none() {
+            return None;
+        }
+        Some(UserUrlPolicy {
+            user_url_validation: validation.unwrap_or(true),
+            user_url_allowed_hosts: hosts.unwrap_or_default(),
+        })
+    }
+
+    #[must_use]
+    pub fn provider_url_policy(&self) -> Option<ProviderUrlPolicy> {
+        self.provider_url_allowed_hosts()
+            .map(|allowed_hosts| ProviderUrlPolicy { allowed_hosts })
+    }
+}
+
+fn parse_host_list(field: &'static str, hosts: JsonValue) -> Result<Vec<String>, UrlHostListError> {
+    if hosts.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value(hosts).map_err(|source| UrlHostListError { field, source })
 }
 
 mod tests;

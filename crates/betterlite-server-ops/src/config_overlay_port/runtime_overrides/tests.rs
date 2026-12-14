@@ -1,9 +1,14 @@
 #![cfg(test)]
 
+use betterlite_config::sections::provider_url_destination::pattern::{AllowedDestination, Scheme};
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 
 use super::RuntimeOverrides;
+
+fn parse(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
 
 #[rstest]
 #[case::default_internal_user_params("default_internal_user_params", r#"{"max_tokens": 5}"#)]
@@ -34,7 +39,7 @@ use super::RuntimeOverrides;
 #[case::aws_sqs_callback_params("aws_sqs_callback_params", r#"{"queue_url": "q"}"#)]
 fn each_safe_key_round_trips(#[case] key: &'static str, #[case] text: &str) {
     let overrides = RuntimeOverrides::default();
-    let value: JsonValue = serde_json::from_str(text).unwrap();
+    let value = parse(text);
     overrides.set(key, value.clone());
     assert_eq!(overrides.get(key), Some(value));
 }
@@ -46,6 +51,8 @@ fn a_new_store_has_no_values() {
     assert_eq!(overrides.user_url_allowed_hosts(), None);
     assert_eq!(overrides.user_url_validation(), None);
     assert_eq!(overrides.provider_url_allowed_hosts(), None);
+    assert!(overrides.url_policy().is_none());
+    assert!(overrides.provider_url_policy().is_none());
 }
 
 #[test]
@@ -78,7 +85,7 @@ fn a_null_value_differs_from_an_absent_key() {
 #[test]
 fn each_key_keeps_its_own_value() {
     let overrides = RuntimeOverrides::default();
-    let budget: JsonValue = serde_json::from_str("25").unwrap();
+    let budget = parse("25");
     overrides.set("budget_rollover", JsonValue::Bool(true));
     overrides.set("max_ui_session_budget", budget.clone());
     assert_eq!(
@@ -91,34 +98,200 @@ fn each_key_keeps_its_own_value() {
 #[test]
 fn the_url_fields_are_stored_apart() {
     let overrides = RuntimeOverrides::default();
-    let user: JsonValue = serde_json::from_str(r#"["user.example"]"#).unwrap();
-    let provider: JsonValue = serde_json::from_str(r#"["provider.example"]"#).unwrap();
-    overrides.set_user_url_allowed_hosts(user.clone());
+    overrides
+        .set_user_url_allowed_hosts(parse(r#"["user.example"]"#))
+        .unwrap();
     overrides.set_user_url_validation(false);
-    overrides.set_provider_url_allowed_hosts(provider.clone());
-    assert_eq!(overrides.user_url_allowed_hosts(), Some(user));
+    overrides
+        .set_provider_url_allowed_hosts(parse(r#"["provider.example"]"#))
+        .unwrap();
+    assert_eq!(
+        overrides.user_url_allowed_hosts(),
+        Some(vec!["user.example".to_owned()])
+    );
     assert_eq!(overrides.user_url_validation(), Some(false));
-    assert_eq!(overrides.provider_url_allowed_hosts(), Some(provider));
+    assert_eq!(
+        overrides.provider_url_allowed_hosts(),
+        Some(vec![AllowedDestination {
+            host: "provider.example".to_owned(),
+            scheme: None,
+            port: None,
+        }])
+    );
 }
 
 #[test]
 fn setting_only_validation_keeps_the_host_list() {
     let overrides = RuntimeOverrides::default();
-    let hosts: JsonValue = serde_json::from_str(r#"["allowed.example"]"#).unwrap();
-    overrides.set_user_url_allowed_hosts(hosts.clone());
+    overrides
+        .set_user_url_allowed_hosts(parse(r#"["allowed.example"]"#))
+        .unwrap();
     overrides.set_user_url_validation(true);
-    assert_eq!(overrides.user_url_allowed_hosts(), Some(hosts));
+    assert_eq!(
+        overrides.user_url_allowed_hosts(),
+        Some(vec!["allowed.example".to_owned()])
+    );
     assert_eq!(overrides.user_url_validation(), Some(true));
+    let policy = overrides.url_policy().unwrap();
+    assert!(policy.user_url_validation);
+    assert_eq!(
+        policy.user_url_allowed_hosts,
+        vec!["allowed.example".to_owned()]
+    );
 }
 
 #[test]
-fn a_null_host_list_is_kept_as_given() {
+fn setting_only_hosts_keeps_the_validation_flag() {
     let overrides = RuntimeOverrides::default();
-    overrides.set_user_url_allowed_hosts(JsonValue::Null);
-    overrides.set_provider_url_allowed_hosts(JsonValue::Null);
-    assert_eq!(overrides.user_url_allowed_hosts(), Some(JsonValue::Null));
+    overrides.set_user_url_validation(false);
+    overrides
+        .set_user_url_allowed_hosts(parse(r#"["allowed.example"]"#))
+        .unwrap();
+    let policy = overrides.url_policy().unwrap();
+    assert!(!policy.user_url_validation);
+    assert_eq!(
+        policy.user_url_allowed_hosts,
+        vec!["allowed.example".to_owned()]
+    );
+}
+
+#[test]
+fn validation_alone_sets_a_policy_with_the_default_hosts() {
+    let overrides = RuntimeOverrides::default();
+    overrides.set_user_url_validation(true);
+    let policy = overrides.url_policy().unwrap();
+    assert!(policy.user_url_validation);
+    assert!(policy.user_url_allowed_hosts.is_empty());
+}
+
+#[test]
+fn a_null_host_list_is_an_empty_list() {
+    let overrides = RuntimeOverrides::default();
+    overrides
+        .set_user_url_allowed_hosts(JsonValue::Null)
+        .unwrap();
+    overrides
+        .set_provider_url_allowed_hosts(JsonValue::Null)
+        .unwrap();
+    assert_eq!(overrides.user_url_allowed_hosts(), Some(Vec::new()));
+    assert_eq!(overrides.user_url_validation(), None);
+    assert_eq!(overrides.provider_url_allowed_hosts(), Some(Vec::new()));
+    let policy = overrides.url_policy().unwrap();
+    assert!(policy.user_url_validation);
+    assert!(policy.user_url_allowed_hosts.is_empty());
+    let provider = overrides.provider_url_policy().unwrap();
+    assert!(provider.allowed_hosts.is_empty());
+}
+
+#[rstest]
+#[case::not_a_list(r#""allowed.example""#)]
+#[case::number("4")]
+#[case::mixed_list(r#"["allowed.example", 4]"#)]
+#[case::null_entry(r#"[null]"#)]
+#[case::secret_value(r#"["https://allowed.example?token=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4]"#)]
+fn an_invalid_user_host_list_is_rejected_and_keeps_the_stored_one(#[case] raw: &str) {
+    let overrides = RuntimeOverrides::default();
+    overrides
+        .set_user_url_allowed_hosts(parse(r#"["allowed.example"]"#))
+        .unwrap();
+    overrides.set_user_url_validation(false);
+    let error = overrides
+        .set_user_url_allowed_hosts(parse(raw))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the user_url_allowed_hosts setting must be a list of host strings"
+    );
+    assert!(!error.to_string().contains("sk-aaaaaaaa"));
+    assert_eq!(
+        overrides.user_url_allowed_hosts(),
+        Some(vec!["allowed.example".to_owned()])
+    );
+    let policy = overrides.url_policy().unwrap();
+    assert!(!policy.user_url_validation);
+    assert_eq!(
+        policy.user_url_allowed_hosts,
+        vec!["allowed.example".to_owned()]
+    );
+}
+
+#[test]
+fn an_invalid_host_list_does_not_set_a_policy_on_a_new_store() {
+    let overrides = RuntimeOverrides::default();
+    let user_error = overrides
+        .set_user_url_allowed_hosts(parse(r#""allowed.example""#))
+        .unwrap_err();
+    assert_eq!(
+        user_error.to_string(),
+        "the user_url_allowed_hosts setting must be a list of host strings"
+    );
+    assert!(overrides.url_policy().is_none());
+    assert_eq!(overrides.user_url_allowed_hosts(), None);
+}
+
+#[test]
+fn an_invalid_provider_host_list_is_rejected_and_keeps_the_stored_one() {
+    let overrides = RuntimeOverrides::default();
+    overrides
+        .set_provider_url_allowed_hosts(parse(r#"["provider.example"]"#))
+        .unwrap();
+    let error = overrides
+        .set_provider_url_allowed_hosts(parse(r#"{"hosts": ["evil.example"]}"#))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the provider_url_allowed_hosts setting must be a list of host strings"
+    );
     assert_eq!(
         overrides.provider_url_allowed_hosts(),
-        Some(JsonValue::Null)
+        Some(vec![AllowedDestination {
+            host: "provider.example".to_owned(),
+            scheme: None,
+            port: None,
+        }])
     );
+    let numeric = overrides
+        .set_provider_url_allowed_hosts(parse(r#"["provider.example", 9]"#))
+        .unwrap_err();
+    assert_eq!(
+        numeric.to_string(),
+        "the provider_url_allowed_hosts setting must be a list of host strings"
+    );
+    assert_eq!(
+        overrides.provider_url_allowed_hosts(),
+        Some(vec![AllowedDestination {
+            host: "provider.example".to_owned(),
+            scheme: None,
+            port: None,
+        }])
+    );
+}
+
+#[test]
+fn provider_entries_that_do_not_parse_are_dropped() {
+    let overrides = RuntimeOverrides::default();
+    assert!(overrides.provider_url_policy().is_none());
+    overrides
+        .set_provider_url_allowed_hosts(parse(
+            r#"["API.Example.COM.", "ftp://bad.example", "https://api.example.com/v1", "user@evil.example"]"#,
+        ))
+        .unwrap();
+    let expected = vec![
+        AllowedDestination {
+            host: "api.example.com".to_owned(),
+            scheme: None,
+            port: None,
+        },
+        AllowedDestination {
+            host: "api.example.com".to_owned(),
+            scheme: Some(Scheme::Https),
+            port: Some(443),
+        },
+    ];
+    assert_eq!(
+        overrides.provider_url_allowed_hosts(),
+        Some(expected.clone())
+    );
+    let policy = overrides.provider_url_policy().unwrap();
+    assert_eq!(policy.allowed_hosts, expected);
 }

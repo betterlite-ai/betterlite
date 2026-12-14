@@ -7,11 +7,12 @@ use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_server::proxy_logging::state::{ProxyLoggingError, ProxyLoggingUpdate};
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Number;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum AlertingError {
-    #[error("the {field} setting could not be read: {source}")]
+    #[error("the {field} setting could not be read")]
     Parse {
         field: &'static str,
         #[source]
@@ -24,19 +25,41 @@ pub(super) enum AlertingError {
     },
 }
 
-pub(super) struct AlertingInput {
-    pub(super) alerting: Option<JsonValue>,
-    pub(super) alerting_threshold: Option<f64>,
-    pub(super) alert_types: Option<JsonValue>,
-    pub(super) alerting_args: Option<JsonValue>,
-    pub(super) alert_to_webhook_url: Option<JsonValue>,
-    pub(super) alert_type_config: Option<JsonValue>,
+#[derive(Debug, thiserror::Error)]
+#[error("the {name} alerting destination is not supported")]
+pub(super) struct UnsupportedDestinationError {
+    name: String,
 }
 
-pub(super) fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, AlertingError> {
-    let names = parse_setting::<Vec<String>>("alerting", input.alerting)?;
+pub(super) struct AlertingInput<'value> {
+    pub(super) alerting: Option<&'value [String]>,
+    pub(super) alerting_threshold: Option<f64>,
+    pub(super) alert_types: Option<&'value JsonValue>,
+    pub(super) alerting_args: Option<&'value JsonValue>,
+    pub(super) alert_to_webhook_url: Option<&'value JsonValue>,
+    pub(super) alert_type_config: Option<&'value JsonValue>,
+}
+
+pub(super) struct Converted {
+    pub(super) update: ProxyLoggingUpdate,
+    pub(super) unsupported: Vec<UnsupportedDestinationError>,
+}
+
+pub(super) fn parse_names(values: Vec<JsonValue>) -> Result<Vec<String>, AlertingError> {
+    values
+        .into_iter()
+        .map(|entry| {
+            serde_json::from_value::<String>(entry).map_err(|source| AlertingError::Parse {
+                field: "alerting",
+                source,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn convert(input: &AlertingInput<'_>) -> Result<Converted, AlertingError> {
     let alert_types = parse_setting::<Vec<AlertType>>("alert_types", input.alert_types)?;
-    let alerting_args = parse_setting::<RawAlertingArgs>("alerting_args", input.alerting_args)?;
+    let alerting_args = parse_args(input.alerting_args)?;
     let webhooks = parse_setting::<BTreeMap<AlertType, RawWebhookUrl>>(
         "alert_to_webhook_url",
         input.alert_to_webhook_url,
@@ -45,36 +68,109 @@ pub(super) fn convert(input: AlertingInput) -> Result<ProxyLoggingUpdate, Alerti
         "alert_type_config",
         input.alert_type_config,
     )?;
-    let destinations = names.map(|listed| {
-        listed
-            .iter()
-            .filter_map(|name| destination(name))
-            .collect::<Vec<AlertDestination>>()
-    });
-    Ok(ProxyLoggingUpdate {
-        alerting: destinations,
-        alerting_threshold: input.alerting_threshold,
-        alert_types,
-        alerting_args,
-        alert_to_webhook_url: webhooks,
-        alert_type_config: type_config,
-        redis_cache: None,
+    let (alerting, unsupported) = input.alerting.map_or_else(
+        || (None, Vec::new()),
+        |listed| {
+            let (supported, warnings) = split_destinations(listed);
+            (Some(supported), warnings)
+        },
+    );
+    Ok(Converted {
+        update: ProxyLoggingUpdate {
+            alerting,
+            alerting_threshold: input.alerting_threshold,
+            alert_types,
+            alerting_args,
+            alert_to_webhook_url: webhooks,
+            alert_type_config: type_config,
+            redis_cache: None,
+        },
+        unsupported,
     })
 }
 
-fn parse_setting<T>(
+fn parse_setting<'value, T>(
     field: &'static str,
-    setting: Option<JsonValue>,
+    setting: Option<&'value JsonValue>,
 ) -> Result<Option<T>, AlertingError>
 where
-    T: DeserializeOwned,
+    T: Deserialize<'value>,
 {
     let Some(raw) = setting.filter(|entry| !entry.is_null()) else {
         return Ok(None);
     };
-    serde_json::from_value(raw)
+    T::deserialize(raw)
         .map(Some)
         .map_err(|source| AlertingError::Parse { field, source })
+}
+
+fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, AlertingError> {
+    let Some(raw) = setting.filter(|entry| !entry.is_null()) else {
+        return Ok(None);
+    };
+    if let Ok(parsed) = RawAlertingArgs::deserialize(raw) {
+        return Ok(Some(parsed));
+    }
+    let normalized = normalized_alerting_args(raw);
+    serde_json::from_value(normalized)
+        .map(Some)
+        .map_err(|source| AlertingError::Parse {
+            field: "alerting_args",
+            source,
+        })
+}
+
+fn normalized_alerting_args(raw: &JsonValue) -> JsonValue {
+    let JsonValue::Object(fields) = raw else {
+        return raw.clone();
+    };
+    let entries = fields
+        .iter()
+        .map(|(key, entry)| {
+            let value = match entry {
+                JsonValue::Number(number) => normalized_alerting_number(key, number),
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_) => entry.clone(),
+            };
+            (key.clone(), value)
+        })
+        .collect();
+    JsonValue::Object(entries)
+}
+
+fn normalized_alerting_number(key: &str, number: &Number) -> JsonValue {
+    if is_money_field(key) {
+        return JsonValue::String(number.to_string());
+    }
+    let canonical = number.as_f64().and_then(Number::from_f64);
+    canonical.map_or_else(|| JsonValue::Number(number.clone()), JsonValue::Number)
+}
+
+fn is_money_field(key: &str) -> bool {
+    matches!(
+        key,
+        "daily_spend_per_user_threshold"
+            | "monthly_spend_per_user_threshold"
+            | "spend_anomaly_multiplier"
+            | "spend_anomaly_min_spend"
+    )
+}
+
+fn split_destinations(
+    names: &[String],
+) -> (Vec<AlertDestination>, Vec<UnsupportedDestinationError>) {
+    let mut supported = Vec::new();
+    let mut unsupported = Vec::new();
+    for name in names {
+        match destination(name) {
+            Some(parsed) => supported.push(parsed),
+            None => unsupported.push(UnsupportedDestinationError { name: name.clone() }),
+        }
+    }
+    (supported, unsupported)
 }
 
 fn destination(name: &str) -> Option<AlertDestination> {
