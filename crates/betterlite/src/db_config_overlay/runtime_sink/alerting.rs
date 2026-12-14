@@ -40,15 +40,7 @@ pub(super) fn apply_update(
     logging: &ProxyLogging,
     input: AlertingInput,
 ) -> Result<(), AlertingError> {
-    let mut update = convert(input)?;
-    if only_args(&update) {
-        let threshold = logging
-            .slack_alerting()
-            .snapshot()
-            .settings
-            .alerting_threshold_seconds;
-        update.alerting_threshold = Some(threshold);
-    }
+    let update = convert(input)?;
     values::update_values(logging, update).map_err(|source| AlertingError::Apply { source })
 }
 
@@ -105,13 +97,4 @@ fn destination(name: &str) -> Option<AlertDestination> {
         "webhook" => Some(AlertDestination::Webhook),
         _ => None,
     }
-}
-
-const fn only_args(update: &ProxyLoggingUpdate) -> bool {
-    update.alerting.is_none()
-        && update.alerting_threshold.is_none()
-        && update.alert_types.is_none()
-        && update.alert_to_webhook_url.is_none()
-        && update.alert_type_config.is_none()
-        && update.alerting_args.is_some()
 }

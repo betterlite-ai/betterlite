@@ -138,6 +138,11 @@ fn an_alerting_args_effect_updates_the_alerting_args() {
     )));
     assert_eq!(logging.alerting_args().daily_report_frequency, 60);
     assert_eq!(logging.alerting(), Some(vec![AlertDestination::Slack]));
+    let snapshot = logging.slack_alerting().snapshot();
+    assert_eq!(
+        snapshot.settings.alerting_threshold_seconds.to_bits(),
+        300.0_f64.to_bits()
+    );
 }
 
 #[test]

@@ -32,6 +32,14 @@ enum AlertingField {
 }
 
 impl LiveRuntimeSink {
+    fn alerting_threshold(&self) -> f64 {
+        self.logging
+            .slack_alerting()
+            .snapshot()
+            .settings
+            .alerting_threshold_seconds
+    }
+
     fn apply_alerting_field(&self, field: AlertingField, value: JsonValue) {
         let input = match field {
             AlertingField::Alerting => AlertingInput {
@@ -44,7 +52,7 @@ impl LiveRuntimeSink {
             },
             AlertingField::Args => AlertingInput {
                 alerting: None,
-                alerting_threshold: None,
+                alerting_threshold: Some(self.alerting_threshold()),
                 alert_types: None,
                 alerting_args: Some(value),
                 alert_to_webhook_url: None,
