@@ -95,6 +95,7 @@ scope:
     - crates/betterlite/src/lifespan/guardrail_classes/**
     - crates/betterlite/src/lifespan/handoff.rs
     - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/shared_state.rs
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
   lint_tables: false

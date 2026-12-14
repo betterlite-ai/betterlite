@@ -2,10 +2,10 @@ id: B10313
 title: Shared carries the values the server makes, application() takes Shared and starts logging, and the health area takes B003's handlers
 description: >-
   This is a part of B8610. It moves into Shared the values the server already makes on the boot path main runs, and
-  settles application()'s and router()'s signatures once, so the parts that need only these values start before the
-  lifespan hand-off (B9966 reads `shared.http`, B9840 swaps the one stream assembler, B8540 reads the ShutdownState and
-  replaces the health stub, B8742 registers callback loggers before start_logging) and B8610 changes only where the
-  values come from.
+  settles application()'s and router()'s signatures once, so B9966 (reads `shared.http`) and B9840 (swaps the one stream assembler) start
+  before the lifespan hand-off, B8540 (reads the ShutdownState, replaces the health stub) and B8742 (registers callback
+  loggers before start_logging) find these in place when B8610 lands, and B8610 changes only where the values come
+  from.
 
 
   New Shared fields (crates/betterlite-server/src/state/shared.rs), each built once:
@@ -14,9 +14,10 @@ description: >-
   read `client`; the parts after B8610 read `http`, and both stay). Its task tracker is the client's own, the one run
   already drains at shutdown with OUTBOUND_DRAIN_TIMEOUT.
 
-  `stream_assembler: Arc<dyn StreamAssembler>` (betterlite-logging logging_success::ports): one
-  `Arc::new(ChatStreamAssembler)`, the value run passes to start_logging today. B9840 later swaps the literal on that
-  one line.
+  `stream_assembler: Arc<dyn StreamAssembler>` (betterlite-logging logging_success::ports): the value run passes to
+  start_logging today. The one production `Arc::new(ChatStreamAssembler)` line moves into shared_from_process
+  (server/shared_state.rs), and start_logging takes `Arc::clone(&shared.stream_assembler)`; B9840 later swaps that one
+  line.
 
   `python_hooks: Arc<PythonHooks>`: the Arc run is given today, so application() stops taking it separately.
 
@@ -28,13 +29,16 @@ description: >-
   in-flight layer and ShutdownState count the same requests. B8610 later replaces these three with the lifespan's.
 
 
-  Construction. shared_state::shared keeps its three arguments, since 32 test files call it, and fills the new fields
-  with in-process values (the client it was given, `Arc::new(ChatStreamAssembler)`, PythonHooks with no config path, a
-  default registry and the in-flight and ShutdownState over it with the section's default graceful timeout).
-  shared_from_process takes the config and the python hooks and fills the same fields. run_with_listener builds Shared
+  Construction. shared_from_process takes the config, the chat executor and the python hooks and is the one place that
+  writes the Shared struct literal. shared_state::shared keeps its three arguments for its 32 test callers, becomes
+  `#[cfg(any(test, feature = "testing"))]` once production stops calling it, and calls the same construction with
+  in-process values (the client it was given, PythonHooks with no config path, the section's default graceful timeout),
+  so there is one literal. The test in utility_routes/provider_counter/vertex/tests.rs that writes `Shared { .. }` by
+  hand builds it through shared_state::shared and replaces `client` instead. run_with_listener builds Shared
   once and calls `application(config, chat, Arc<Shared>, &tasks) -> Result<(Router, Arc<ServerState>), ServerError>`;
   application() no longer builds Shared or takes the shutdown flag or the python hooks. serve_component in
-  server/component.rs does the same. run keeps its accept-loop flag and stops accepting on the signal only; when the
+  server/component.rs builds Shared through shared_from_process too and stops the logging pipeline after serve returns,
+  as run does. run keeps its accept-loop flag and stops accepting on the signal only; when the
   signal fires it also calls `start_shutdown` on `shared.shutdown`.
 
 
@@ -93,6 +97,7 @@ scope:
     - crates/betterlite-server/src/routes.rs
     - crates/betterlite-server/src/routes/tests.rs
     - crates/betterlite-server/src/app/health.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
     - crates/betterlite-server/src/admission_control/tests/boundaries.rs
     - crates/betterlite-server/src/api/anthropic_messages_routes/tests/methods_and_paths.rs
     - crates/betterlite-server/src/api/assistant_object_routes/tests/cases.rs
@@ -230,7 +235,7 @@ checks:
       why: removing the flag or building Shared in run broke a caller or changed what an existing route answers
       run: |-
         if grep -qF 'shutting_down: Arc<AtomicBool>' crates/betterlite-server/src/routes.rs; then echo "router() still takes the shutdown flag"; exit 1; fi
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/) | test(/^auth::/) | test(/^api::/) | test(/^virtual_key_auth::/) | test(/^admission_control::/)'
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/) | test(/^auth::/) | test(/^api::/) | test(/^virtual_key_auth::/) | test(/^admission_control::/) | test(/^utility_routes::/) | binary(logging_integration)'
 oracle_cases: []
 deviations: []
 out_of_scope:

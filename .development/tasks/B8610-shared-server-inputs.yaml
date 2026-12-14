@@ -81,8 +81,10 @@ description: >-
   server::component::serve_component without a lifespan today. Add `betterlite` to both crates' [dependencies]; write
   `ComponentServe { routes: ComponentRoutes }` beside RealProxyServe in lifespan/ports.rs, which runs
   serve_component with the ServerInputs and its routes; each main.rs passes its --config, --host and --port to
-  run_cli as proxy CLI arguments over `production_parts(Arc::new(ComponentServe { routes }))`. serve_component takes
-  ServerInputs and its routes and still exits with status 2 when startup fails.
+  run_cli as proxy CLI arguments over `production_parts(Arc::new(ComponentServe { routes }))`. serve_component becomes an
+  async fn over ServerInputs and its routes that returns Result<(), ServerError>, with no runtime or config load of its
+  own, since ComponentServe already runs inside the lifespan's runtime and a block_on there would panic; each
+  component main.rs exits with status 2 when run_cli reports a startup failure.
 
 
   Test builder. `StartupOutputs::in_memory()` in server/inputs.rs, gated `#[cfg(any(test, feature = "testing"))]` as
@@ -94,8 +96,11 @@ description: >-
 
 
   Callers. Update the callers of run and run_with_listener listed in scope (src/tests.rs, server/tests.rs,
-  auth/auth_route_patterns/tests.rs, api/request_intake/tests/startup.rs, routes/key_update/tests.rs and
-  tests/logging_integration) to pass ServerInputs over `StartupOutputs::in_memory()`.
+  auth/auth_route_patterns/tests.rs, api/request_intake/tests/startup.rs and routes/key_update/tests.rs) to pass
+  ServerInputs over `StartupOutputs::in_memory()`. The integration test binary tests/logging_integration builds the
+  library without the testing feature, so move its one run_with_listener test into server/tests/logging_pipeline.rs
+  (declared from server/tests.rs) unchanged apart from the inputs. Update the ProxyServe doubles in B10298's
+  lifespan/handoff_tests.rs too.
 
 
   Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
@@ -126,6 +131,7 @@ scope:
     - crates/betterlite-server/src/api/request_intake/tests/startup.rs
     - crates/betterlite-server/src/routes/key_update/tests.rs
     - crates/betterlite-server/tests/logging_integration/logging_pipeline_logging_integration_tests_behavior.rs
+    - crates/betterlite-server/src/server/tests/logging_pipeline.rs
     - crates/betterlite/Cargo.toml
     - crates/betterlite/src/main.rs
     - crates/betterlite/src/lifespan.rs
@@ -133,6 +139,9 @@ scope:
     - crates/betterlite/src/lifespan/tests.rs
     - crates/betterlite/src/lifespan/handoff.rs
     - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/proxy_cli/tests/collector.rs
     - crates/betterlite/src/proxy_cli/deps.rs
     - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - crates/betterlite/src/proxy_cli/tests/launch.rs
@@ -171,8 +180,10 @@ checks:
       why: main.rs still calls server::run directly or run_cli with production parts answers Unavailable
       run: grep -q 'run_cli' crates/betterlite/src/main.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^proxy_cli::/)'
     - id: component-database-startup
-      why: a component binary skips the lifespan's database startup or exits with another status when it fails
-      run: cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component) & test(/database_startup_failure/)'
+      why: a component binary skips the lifespan's database startup or exits with another status when it fails, or the main.rs switch broke a component test that spawns the binary
+      run: >-
+        cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component) & test(/database_startup_failure/)' &&
+        cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component)'
 oracle_cases: []
 deviations: []
 out_of_scope:
