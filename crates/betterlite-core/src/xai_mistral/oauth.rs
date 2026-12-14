@@ -1,10 +1,11 @@
 use super::{ChatDeployment, Config, Dispatch, Json, NativeError, ProxiedClient, SecretString};
 use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_create_http::config::{CreateParams, Headers};
-use crate::api::subscription_dispatch::SystemClock;
+use crate::api::subscription_dispatch::{SubscriptionRuntime, SystemClock};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{Section as _, xai_identity, xai_oauth_settings};
 use betterlite_openai::chatgpt::token_store::Clock as LoginClock;
+use betterlite_openai::xai_tokens::transport::Transport;
 use betterlite_openai::xai_tokens::{Clock, XaiOauth, error::XaiOauthError, files::LocalFiles};
 use betterlite_openai::{xai_chat, xai_responses};
 use rust_decimal::Decimal;
@@ -17,9 +18,9 @@ impl Clock for SystemClock {
     }
 }
 
-pub struct Tokens(pub XaiOauth<LocalFiles, SystemClock, ProxiedClient>);
+pub struct Tokens<T>(pub XaiOauth<LocalFiles, SystemClock, T>);
 
-impl xai_chat::OauthTokens for Tokens {
+impl<T: Transport> xai_chat::OauthTokens for Tokens<T> {
     fn api_base(&self) -> String {
         self.0.settings.api_base.clone()
     }
@@ -27,7 +28,7 @@ impl xai_chat::OauthTokens for Tokens {
         self.0.get_access_token().await
     }
 }
-impl xai_responses::OauthAccess for Tokens {
+impl<T: Transport> xai_responses::OauthAccess for Tokens<T> {
     async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
         self.0.get_access_token().await
     }
@@ -53,7 +54,7 @@ impl Account {
     // the caller's shared runtime owns the one lock every request's token service refreshes under
     pub fn from_env(
         env: &dyn EnvironmentLookup,
-        refresh_lock: Arc<Mutex<()>>,
+        runtime: &SubscriptionRuntime,
     ) -> Result<Self, ConfigFailure> {
         let lookup = Environment(env);
         let identity = xai_identity::Raw::default()
@@ -65,12 +66,12 @@ impl Account {
         Ok(Self {
             identity,
             oauth,
-            refresh_lock,
+            refresh_lock: Arc::clone(&runtime.refresh_lock),
         })
     }
 
     #[must_use]
-    pub fn tokens(&self, client: &ProxiedClient, timeout: Duration) -> Tokens {
+    pub fn tokens<T: Transport + Clone>(&self, client: &T, timeout: Duration) -> Tokens<T> {
         let service = XaiOauth::new(
             self.oauth.clone(),
             LocalFiles,
@@ -95,9 +96,9 @@ impl Account {
         xai_responses::get_complete_url(&input)
     }
 
-    pub async fn responses_headers(
+    pub async fn responses_headers<T: Transport + Clone>(
         &self,
-        client: &ProxiedClient,
+        client: &T,
         model: &str,
         headers: Headers,
         params: &CreateParams,

@@ -5,7 +5,6 @@ use betterlite_config::sections::{
 };
 use betterlite_openai::xai_chat;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use url::Url;
 
 pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
@@ -167,8 +166,7 @@ async fn oauth_target(
             "the xAI OAuth call has no shared subscription runtime",
         ))
     })?;
-    let account = Account::from_env(env, Arc::clone(&runtime.refresh_lock))
-        .map_err(|error| failed(error.to_string()))?;
+    let account = Account::from_env(env, runtime).map_err(|error| failed(error.to_string()))?;
     let mut tokens = account.tokens(client, deployment.timeout);
     let headers = xai_chat::validate_environment(xai_chat::Environment {
         headers: Headers::new(),

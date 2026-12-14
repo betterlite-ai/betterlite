@@ -4,18 +4,14 @@ use crate::routes::CallType;
 use crate::xai_mistral::native::hooks::ocr;
 use crate::xai_mistral::native::{Action, OcrTranslations, Reply, Runtime};
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_http_fixture::request::Request as RecordedRequest;
 use betterlite_openai::xai_chat;
-use betterlite_openai::xai_responses;
 use betterlite_openai::xai_tokens::Clock as _;
-use betterlite_openai::xai_tokens::XaiOauth;
-use betterlite_openai::xai_tokens::error::XaiOauthError;
-use betterlite_openai::xai_tokens::files::LocalFiles;
 use betterlite_openai::xai_tokens::transport::Transport;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 
 struct Home;
 impl EnvironmentLookup for Home {
@@ -27,13 +23,18 @@ impl EnvironmentLookup for Home {
     }
 }
 
-// a standalone lock for the tests that do not exercise sharing
-fn account_lock() -> Arc<AsyncMutex<()>> {
-    Arc::new(AsyncMutex::new(()))
+fn subscription() -> SubscriptionRuntime {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    SubscriptionRuntime::new(&config, &proxied_client())
 }
+
 #[test]
 fn oauth_resolves_account_home_and_time() {
-    let account = oauth::Account::from_env(&Home, account_lock()).unwrap();
+    let account = oauth::Account::from_env(&Home, &subscription()).unwrap();
     assert_eq!(
         account.oauth.token_dir,
         "/home/test-user/.config/litellm/xai_oauth"
@@ -63,37 +64,6 @@ impl Transport for TokenExchange {
     }
 }
 
-struct AccountTokens(XaiOauth<LocalFiles, SubscriptionClock, TokenExchange>);
-
-impl xai_chat::OauthTokens for AccountTokens {
-    fn api_base(&self) -> String {
-        self.0.settings.api_base.clone()
-    }
-    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
-        self.0.get_access_token().await
-    }
-}
-
-impl xai_responses::OauthAccess for AccountTokens {
-    async fn access_token(&mut self) -> Result<SecretString, XaiOauthError> {
-        self.0.get_access_token().await
-    }
-}
-
-// the account's one lock reaches both surfaces' token services, as Account::tokens hands it out
-fn locked_tokens(account: &oauth::Account, exchange: &TokenExchange) -> AccountTokens {
-    AccountTokens(
-        XaiOauth::new(
-            account.oauth.clone(),
-            LocalFiles,
-            SubscriptionClock,
-            exchange.clone(),
-            Duration::from_secs(5),
-        )
-        .with_refresh_lock(Arc::clone(&account.refresh_lock)),
-    )
-}
-
 // the token directory and API base every account fixture resolves from
 fn oauth_env() -> (tempfile::TempDir, BTreeMap<String, String>) {
     let dir = tempfile::tempdir().unwrap();
@@ -117,13 +87,19 @@ fn authorization(headers: &Headers) -> Option<&str> {
 #[tokio::test]
 async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
     let (dir, env) = oauth_env();
-    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
+    let runtime = subscription();
+    let account = oauth::Account::from_env(&env, &runtime).unwrap();
+    let responses = oauth::Account::from_env(&env, &runtime).unwrap();
     fs::write(dir.path().join("auth.json"), STALE_AUTH).unwrap();
     let exchange = TokenExchange {
         calls: Arc::new(AtomicUsize::new(0)),
     };
-    let mut chat = locked_tokens(&account, &exchange);
-    let mut responses = locked_tokens(&account, &exchange);
+    let mut chat = account.tokens(&exchange, Duration::from_secs(5));
+    assert!(Arc::ptr_eq(&chat.0.refresh_lock, &responses.refresh_lock));
+    let mut params = CreateParams::default();
+    params
+        .extra
+        .insert(String::from("use_xai_oauth"), Json::Bool(true));
     let (chat_headers, response_headers) = tokio::join!(
         xai_chat::validate_environment(xai_chat::Environment {
             headers: Headers::new(),
@@ -133,14 +109,7 @@ async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
             use_xai_oauth: true,
             oauth: &mut chat,
         }),
-        xai_responses::validate_environment(xai_responses::Environment {
-            headers: Headers::new(),
-            api_key: None,
-            model: "grok",
-            use_xai_oauth: true,
-            settings: &account.identity,
-            oauth: &mut responses,
-        }),
+        responses.responses_headers(&exchange, "grok", Headers::new(), &params),
     );
     assert_eq!(
         authorization(&chat_headers.unwrap()),
@@ -165,8 +134,7 @@ async fn oauth_is_scoped_to_the_configured_deployment(
     #[case] model: &str,
     #[case] id: &str,
 ) {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let client = proxied_client();
     let dir = tempfile::tempdir().unwrap();
     let env = BTreeMap::from([(
         "XAI_OAUTH_TOKEN_DIR".to_owned(),
@@ -189,7 +157,8 @@ async fn oauth_is_scoped_to_the_configured_deployment(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let answer = xai_chat_target(&dispatch, "id", &config, &client, account_lock())
+    let lock = SubscriptionRuntime::new(&config, &client).refresh_lock;
+    let answer = xai_chat_target(&dispatch, "id", &config, &client, lock)
         .await
         .unwrap();
     assert_eq!(
@@ -207,7 +176,7 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
+    let account = oauth::Account::from_env(&env, &subscription()).unwrap();
     let client = proxied_client();
     let mut tokens = account.tokens(&client, Duration::from_secs(8));
     let base = xai_chat::complete_url(&xai_chat::UrlInput {
@@ -239,7 +208,7 @@ async fn responses_oauth_serves_the_cached_token_and_base() {
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let account = oauth::Account::from_env(&env, account_lock()).unwrap();
+    let account = oauth::Account::from_env(&env, &subscription()).unwrap();
     let client = proxied_client();
     let mut params = CreateParams::default();
     params
@@ -782,6 +751,12 @@ async fn the_dispatch_entry_rejects_an_expired_call() {
     assert!(matches!(error, DispatchError::DeadlineExpired { call_id } if call_id == "call"));
 }
 
+pub(super) async fn finish_delayed(server: Serving) -> RecordedRequest {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
+
 // the call's own deadline clamps the deployment timeout the native request travels with
 #[tokio::test]
 async fn a_short_caller_deadline_bounds_a_native_request() {
@@ -807,7 +782,7 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
         panic!("wrong error: {error}")
     };
     assert!(message.contains("deadline"), "{message}");
-    let sent = server.finish().unwrap();
+    let sent = finish_delayed(server).await;
     assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
 }
 
@@ -837,7 +812,7 @@ async fn a_delayed_batch_creation_reports_408() {
         panic!("wrong error: {error}")
     };
     assert_eq!((status, code.as_str()), (408, "408"));
-    let sent = server.finish().unwrap();
+    let sent = finish_delayed(server).await;
     assert!(sent.line.starts_with("POST /v1/batches "), "{}", sent.line);
 }
 
@@ -870,7 +845,7 @@ async fn a_delayed_file_read_reports_408() {
         panic!("wrong error: {error}")
     };
     assert_eq!((status, code.as_str()), (408, "408"));
-    let sent = server.finish().unwrap();
+    let sent = finish_delayed(server).await;
     assert!(
         sent.line.starts_with("GET /v1/files/file-1 "),
         "{}",
