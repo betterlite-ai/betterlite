@@ -1,10 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, pin::pin};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -65,7 +64,6 @@ async fn send(app: &Router, method: &str, path: &str, body: &'static str) -> (u1
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
-
 #[tokio::test]
 async fn fallback_management_behaviors() {
     isolation(Kind::ContentPolicy).await;
@@ -98,7 +96,6 @@ async fn fallback_management_behaviors() {
     drop((first, restarted));
     fixture.close_async().await.unwrap();
 }
-
 #[rstest]
 #[case::blank(r#"{"model":" ","fallback_models":["b"]}"#, "model")]
 #[case::empty(r#"{"model":"a","fallback_models":[]}"#, "fallback_models")]
@@ -131,7 +128,6 @@ async fn fallback_management_boundaries(#[case] input: &str, #[case] field: &str
     body[0] = b'!';
     assert!(matches!(parse(&body), Err(Invalid::TooLarge)));
 }
-
 #[rstest]
 #[case::primary(r#"{"model":"x","fallback_models":["x"]}"#, 404, "not found in router")]
 #[case::target(r#"{"model":"p","fallback_models":["p","x"]}"#, 400, "['x']")]

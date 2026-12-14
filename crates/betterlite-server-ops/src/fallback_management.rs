@@ -23,6 +23,7 @@ pub mod error;
 use self::error::FallbackError as Failure;
 const ROW: &str = "router_settings";
 type Plans = BTreeMap<Kind, Vec<Entry>>;
+type Snapshot = watch::Sender<Arc<Plans>>;
 type Outcome = Result<Reply, Failure>;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display)]
 #[strum(serialize_all = "snake_case")]
@@ -82,7 +83,7 @@ pub struct Service {
     store: Option<Arc<dyn Repository>>,
     yaml: SettingsStore,
     initial: Plans,
-    live: OnceCell<watch::Sender<Arc<Plans>>>,
+    live: OnceCell<Snapshot>,
     writer: Semaphore,
     registry: JSONProviderRegistry,
     catalog: Arc<ModelCatalog>,
@@ -123,7 +124,7 @@ impl Service {
         }
         Ok((settings, plans))
     }
-    async fn restore(&self) -> watch::Sender<Arc<Plans>> {
+    async fn restore(&self) -> Snapshot {
         let plans = match self.load().await {
             Ok((_, plans)) => plans,
             Err(error) => {
