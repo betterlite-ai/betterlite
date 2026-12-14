@@ -133,13 +133,13 @@ checks:
   commands:
     - id: initialize-cli
       why: a null timeout still becomes 600, or a config file value beats the CLI flag
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::(null_request_timeout_sets_no_override|cli_drop_params_sets_every_section_flag|cli_max_budget_wins_over_the_config_file)/)'
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::null_request_timeout_sets_no_override/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::cli_drop_params_sets_every_section_flag/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::cli_max_budget_wins_over_the_config_file/)'
     - id: cli-handoff
       why: the CLI values are dropped between initialize and the routes, or startup still refuses --model
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_model_reaches_started/) | test(/^lifespan::production::tests::cli_model_install_is_accepted/)'
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_model_reaches_started/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::cli_model_install_is_accepted/)'
     - id: cli-routes
       why: chat keeps the body model, ignores the CLI overrides, or answers not-found with a CLI model and no router
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::cli_model_/) | test(/^app::inference::pre_call::tests::cli_model_/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::cli_model_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::cli_model_/)'
     - id: cli-regression
       why: a route or lifespan test that builds the changed values broke
       run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
