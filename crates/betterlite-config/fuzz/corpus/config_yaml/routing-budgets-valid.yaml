@@ -1,0 +1,7 @@
+router_settings:
+  optional_pre_call_checks: [router_budget_limiting, deployment_affinity]
+  provider_budget_config:
+    openai: {budget_limit: 0, time_period: 1d}
+litellm_settings:
+  tag_budget_config:
+    paid: {max_budget: 1.25, budget_duration: 1d}
