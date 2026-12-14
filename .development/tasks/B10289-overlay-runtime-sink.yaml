@@ -15,7 +15,10 @@ description: >-
   it (_apply_ssrf_general_settings, proxy_server.py L4847-L4858), so a row that sets only user_url_validation keeps the
   host list the config or an earlier row gave. Each value sits behind a `std::sync::RwLock`; `get(key)` answers the
   stored JSON or None, `user_url_allowed_hosts()` and `provider_url_allowed_hosts()` answer the stored list JSON or
-  None, and `user_url_validation()` answers the stored bool or None. A row without a key leaves its stored value as it
+  None, and `user_url_validation()` answers the stored bool or None. Writes go through `set(key, value)` for the 23 keys and
+  `set_user_url_allowed_hosts`, `set_user_url_validation` and `set_provider_url_allowed_hosts` for the other three, all
+  pub: the sink below calls them, and B10324 and B10325's make_public routes call `set`, so a runtime write and a
+  stored row land in the same value. A row without a key leaves its stored value as it
   is, as LiteLLM's module attribute keeps its last value. B10322 adds the one `Arc<RuntimeOverrides>` to Shared and
   the readers that prefer it over their startup config value.
 

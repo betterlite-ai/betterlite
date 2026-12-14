@@ -22,8 +22,10 @@ description: >-
 
 
   Startup. initialize::run returns the CliModelConfig it built beside the loaded path, applies `--drop_params` by setting
-  every resolved drop_params flag in config.sections to true (drop_params, responses_parameters,
-  compatible_provider_settings, compatible_providers_m_z, hosted_chat_settings, transcription_call, deepinfra_settings),
+  each resolved flag that litellm.drop_params feeds to true (all pub today, so no betterlite-config file changes):
+  config.sections.drop_params.policy.global_drop_params, responses_parameters.drop_params,
+  compatible_provider_settings.hosted_chat.drop_params, compatible_providers_m_z.drop_params,
+  hosted_chat_settings.drop_params, deepinfra_settings.drop_params and transcription_call.drop_params (Some(true)),
   and applies `--max_budget` to config.sections.auth_key_validation.max_budget, both after the config load. B10298's
   start keeps `user_model: Option<String>` and `cli_overrides: CliOverrides` (betterlite-server-management
   pre_call::rewrites, temperature, request_timeout and api_base from the CLI, max_tokens always None) in Started
@@ -49,7 +51,9 @@ description: >-
   When there is no router and Shared holds a user_model, it resolves one deployment from a row built in place,
   `model_name` and `litellm_params.model` the request's model (already the CLI model after the pre-call rewrite) and
   `litellm_params.api_base` the CLI api_base when set, through the same per-entry resolve function B9946 shares with
-  chat_setup, so credentials come from the environment as for a config entry without keys. With a router the pick is
+  chat_setup, so credentials come from the environment as for a config entry without keys. pick_router_deployment gains
+  one argument for this, `cli: Option<CliModelPick<'_>>` (user_model and the CLI api_base, borrowed from Shared), and
+  the attempts in routes/chat.rs, routes/completions.rs and routes/embeddings.rs pass it. With a router the pick is
   unchanged: LiteLLM only reaches the user_model branch when llm_router is None.
 
 
@@ -70,17 +74,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite/src/lifespan.rs
-    - crates/betterlite/src/lifespan/initialize.rs
-    - crates/betterlite/src/lifespan/config_source.rs
-    - crates/betterlite/src/lifespan/started.rs
-    - crates/betterlite/src/lifespan/started/**
-    - crates/betterlite/src/lifespan/startup.rs
-    - crates/betterlite/src/lifespan/startup/**
-    - crates/betterlite/src/lifespan/production.rs
-    - crates/betterlite/src/lifespan/production/**
-    - crates/betterlite/src/lifespan/tests/initialize_cases.rs
-    - crates/betterlite/src/lifespan/handoff_tests.rs
-    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/lifespan/**
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
     - crates/betterlite-server/src/server/shared_state.rs
@@ -90,6 +85,10 @@ scope:
     - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
     - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
     - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
     - crates/betterlite-server/src/app/inference.rs
     - crates/betterlite-server/src/app/inference/pre_call.rs
     - crates/betterlite-server/src/app/inference/pre_call/**
@@ -106,6 +105,9 @@ scope:
     - crates/betterlite-server/src/virtual_key_auth/internal_job.rs
     - crates/betterlite-server/src/routing/simple_shuffle.rs
     - crates/betterlite-server/src/routing/simple_shuffle/tests.rs
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/embeddings.rs
     - docs/deviations/B10320.yaml
   lint_tables: false
 references:

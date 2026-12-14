@@ -1,13 +1,12 @@
 id: B10323
-title: The user and provider URL policy and the Anthropic caching and system-message flags read the override store per call
+title: The user and provider URL policy and the Anthropic prompt caching flag and TTL read the override store per call
 description: >-
-  LiteLLM keeps the URL policy and three provider-request flags as module attributes that every call reads.
+  LiteLLM keeps the URL policy and two Anthropic prompt caching values as module attributes that every call reads.
   _apply_ssrf_general_settings (proxy_server.py L4847-L4858) sets litellm.user_url_allowed_hosts,
   litellm.user_url_validation and litellm.provider_url_destination_allowed_hosts from a stored general_settings row,
-  and the litellm_settings overlay (L8058-L8062) sets enable_anthropic_prompt_caching, anthropic_prompt_caching_ttl
-  and openai_system_messages_first. In betterlite the validators, fetchers and provider runtimes copy these values
-  when they are built, so a stored change needs a restart, and two of the flags never reach a request at all. This
-  task reads them through B10322's `Shared.runtime_overrides` with the startup config value as the fallback.
+  and the litellm_settings overlay (L8058-L8062) sets enable_anthropic_prompt_caching and anthropic_prompt_caching_ttl.
+  In betterlite the validators, fetchers and provider runtimes copy these values when they are built, so a stored
+  change needs a restart, and the config file's caching flag is never read. This task reads them through B10322's `Shared.runtime_overrides` with the startup config value as the fallback.
 
 
   User URL policy. LiteLLM reads user_url_allowed_hosts in url_utils.py `_is_host_allowlisted` (L273) and
@@ -53,24 +52,11 @@ description: >-
   CachePolicy) from the store, falling back to the section.
 
 
-  System messages first. LiteLLM moves system and developer messages to the front for openai and azure chat when
-  litellm.openai_system_messages_first is true (llms/openai/chat/gpt_transformation.py L470, llms/azure/chat/
-  gpt_transformation.py L279), read per call. betterlite parses the key (sections/openai_chat_content.rs) but no
-  request reads it: azure_dispatch's Composition flag is always false (call.rs L52, and state/azure_runtime.rs never
-  sets it), and the OpenAI path (openai_dispatch.rs L138 and prepared/body.rs `chat_fields`) never reorders. Carry the
-  flag per call instead of on the shared Composition: azure_dispatch's ChatCall (call.rs L108) gains
-  `openai_system_messages_first: bool` that compose.rs and wire.rs use, and the OpenAI chat body gets the same bool and
-  reorders with betterlite-openai chat_content's existing `system_messages_first` (made reachable, not copied). The
-  server reads the flag from the store with the section as fallback where it builds the per-call provider input:
-  server/chat_setup/provider_call.rs (L97), routes/completions/bridge.rs (L78, L102, L142),
-  routes/completions/streaming.rs (L76) and routes/chat/streaming.rs (L80).
-
-
-  Tests, named `db_override_<key>` beside each reader's tests: a stored host list admits a host the config list lacks
+  Tests, named `db_override_<key>` beside each reader's tests (a key with several readers gets one test per reader,
+  `db_override_<key>_<reader>`, which the key's filter runs together): a stored host list admits a host the config list lacks
   and a stored `user_url_validation: false` lets a private URL through on the next fetch while the other field keeps
   its config value; a stored provider list reaches the tenant destination check; a stored enable flag and TTL change
-  the next /v1/messages cache_control; a stored openai_system_messages_first reorders the next openai and azure chat
-  body. betterlite-http user_url/tests.rs tests named `live_` cover the live constructor and validation_on, and
+  the next /v1/messages cache_control (openai_system_messages_first is B10326's). betterlite-http user_url/tests.rs tests named `live_` cover the live constructor and validation_on, and
   runtime_overrides/url_policy tests named `live_policy_` the per-field fallback.
 scope:
   paths:
@@ -85,8 +71,6 @@ scope:
     - crates/betterlite-config/src/sections/provider_url_destination/**
     - crates/betterlite-config/src/sections/prompt_cache_accounting.rs
     - crates/betterlite-config/src/sections/prompt_cache_accounting/**
-    - crates/betterlite-config/src/sections/openai_chat_content.rs
-    - crates/betterlite-config/src/sections/openai_chat_content/**
     - crates/betterlite-server/src/utility_routes/local_content.rs
     - crates/betterlite-server/src/utility_routes/local_content/**
     - crates/betterlite-server/src/utility_routes/provider_counter/vertex.rs
@@ -107,29 +91,13 @@ scope:
     - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
     - crates/betterlite-provider/src/regional_host_dispatch/gigachat.rs
     - crates/betterlite-provider/src/regional_host_dispatch/tests/**
-    - crates/betterlite-provider/src/azure_dispatch/call.rs
-    - crates/betterlite-provider/src/azure_dispatch/compose.rs
-    - crates/betterlite-provider/src/azure_dispatch/wire.rs
-    - crates/betterlite-provider/src/azure_dispatch/tests.rs
-    - crates/betterlite-provider/src/azure_dispatch/tests/**
-    - crates/betterlite-provider/src/openai_dispatch.rs
-    - crates/betterlite-provider/src/openai_dispatch/**
-    - crates/betterlite-provider/src/prepared/body.rs
-    - crates/betterlite-openai/src/chat_content.rs
-    - crates/betterlite-openai/src/chat_content/messages.rs
     - crates/betterlite-server/src/state/anthropic_runtime.rs
     - crates/betterlite-server/src/state/self_hosted_runtime.rs
     - crates/betterlite-server/src/state/regional_runtime.rs
-    - crates/betterlite-server/src/state/azure_runtime.rs
     - crates/betterlite-server/src/state/request_intake.rs
     - crates/betterlite-server/src/state/request_intake/**
     - crates/betterlite-server/src/pass_through_lifecycle/request_prep/prepare.rs
     - crates/betterlite-server/src/pass_through_lifecycle/websocket.rs
-    - crates/betterlite-server/src/routes/completions/bridge.rs
-    - crates/betterlite-server/src/routes/completions/streaming.rs
-    - crates/betterlite-server/src/routes/completions/tests.rs
-    - crates/betterlite-server/src/routes/chat/streaming.rs
-    - crates/betterlite-server/src/routes/chat/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4847-L4858
@@ -146,18 +114,12 @@ references:
     why: The per-call TTL read.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L736-L746
     why: The per-call enable flag read, `is not True`.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L465-L475
-    why: The openai reorder behind openai_system_messages_first.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/chat/gpt_transformation.py#L275-L283
-    why: The azure reorder behind the same flag.
 dod:
   - text: A stored user_url_allowed_hosts or user_url_validation changes the next fetch of all seven consumers, field by field, and the fixed-policy callers are unchanged.
     proof: [url-policy-live, url-override-readers]
   - text: The tenant destination check reads the stored provider list, else the config list, per request.
     proof: [url-override-readers]
   - text: The config file's enable_anthropic_prompt_caching is read, and a stored enable flag or TTL changes the next /v1/messages cache_control.
-    proof: [url-override-readers]
-  - text: openai_system_messages_first reorders openai and azure chat bodies per call from the store, else the config.
     proof: [url-override-readers]
   - text: The config sections, URL validator, provider dispatch and route tests the change touches still pass.
     proof: [url-override-regression]
@@ -169,10 +131,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::tests::live_/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_overlay_port::runtime_overrides::url_policy::tests::live_policy_/)'
     - id: url-override-readers
       why: a reader still uses the value it copied at startup, or a flag never reaches the request
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_validation/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_provider_url_destination_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_enable_anthropic_prompt_caching/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_anthropic_prompt_caching_ttl/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_openai_system_messages_first/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_validation/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_provider_url_destination_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_enable_anthropic_prompt_caching/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_anthropic_prompt_caching_ttl/)'
     - id: url-override-regression
       why: a section, the validator or a provider dispatch the change touched behaves differently for config-only setups
-      run: grep -q 'UserUrlPolicySource' crates/betterlite-http/src/user_url/validate.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_url_policy::/) | test(/^sections::provider_url_destination::/) | test(/^sections::prompt_cache_accounting::/) | test(/^sections::openai_chat_content::/)' && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::/) | test(/^openai_dispatch::/) | test(/^anthropic_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^prepared::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat_content::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::messages_advisor::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^utility_routes::/) | test(/^server::/) | test(/^state::/) | test(/^pass_through_lifecycle::/)'
+      run: grep -q 'UserUrlPolicySource' crates/betterlite-http/src/user_url/validate.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_url_policy::/) | test(/^sections::provider_url_destination::/) | test(/^sections::prompt_cache_accounting::/)' && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^regional_host_dispatch::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::messages_advisor::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^utility_routes::/) | test(/^server::/) | test(/^state::/) | test(/^pass_through_lifecycle::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

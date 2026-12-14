@@ -8,8 +8,8 @@ description: >-
   tests. The module takes explicit TelemetryInputs: B8742's live callback catalog, the single
   B8910 logger runtime (built below with B10007), B8911's optional started receiver, B198's request context and the
   resolved config. No additional logger registry, environment snapshot, provider or auth
-  lookup is created. The architect adds the shared call sites and resource fields listed in
-  the report before dispatch; this task's scope contains only the implementation they call.
+  lookup is created. This task adds its own call sites and fields: the lifespan step, the Started,
+  StartupOutputs and Shared fields and the registry hand-over below are all in its scope.
 
   Expose start, mount and the auth/management adapters. start runs after B8742 finishes
   init_callbacks, before the first request, and publishes B8910's selected provider only when
@@ -38,7 +38,11 @@ description: >-
   carries, and runs B8911's `trace_lifecycle::start(true, &factory, &loggers, &mut registry)`. A missing native store
   is the warned unavailable receiver below, so the step answers None and the routes answer 501. The TracingSession impl
   holds B8911's TraceSession and the same callbacks Arc, and its close takes the write lock and calls
-  `TraceSession::close`, so the automatic spend logger leaves the registry once. Started (lifespan/started.rs) keeps the
+  `TraceSession::close`, so the automatic spend logger leaves the registry once. The success handler reads the
+  CallbackRegistry that B8610's application() moves into LoggingWiring, not Started's. If application() still builds a
+  fresh `CallbackRegistry::new`, make it take the registry StartupOutputs.callbacks holds instead (a fresh one swapped
+  in under the write lock) before B8742 fills it, so the spend logger reaches success events; at stop the close still
+  flushes the spend batch, and its removal finding nothing is unseen, since it runs after the last request. Started (lifespan/started.rs) keeps the
   receiver as `trace_receiver: Option<Arc<dyn TraceRuntime>>`; B8610's StartupOutputs (betterlite-server
   server/inputs.rs) and Shared (state/shared.rs) gain the same field, run_proxy (crates/betterlite/src/lifespan.rs)
   copies it, every Shared and StartupOutputs literal in the files below gets it, and TelemetryInputs takes the
@@ -148,6 +152,10 @@ scope:
     - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
     - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
     - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/ports.rs
     - crates/betterlite/src/lifespan/started.rs

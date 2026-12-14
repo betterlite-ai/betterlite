@@ -14,12 +14,17 @@ description: >-
   POST /v1/mcp/make_public writes it (mcp_management_endpoints.py L3145). betterlite-mcp's readers take the list from
   `ServerRegistry.settings` (registry/servers.rs L12): `is_server_public` and `public_servers` (registry/public_servers.rs
   L21, L29), `is_accessible_from_ip` (registry/lookup.rs L29-L33) and `public_mcp_servers()` (registry/public_list.rs
-  L11), with `set_public_mcp_servers` (L15) as the runtime holder B8627's PublicServerSetting writes. Move the list
-  behind `pub trait PublicServersSource: Send + Sync` in registry/public_list.rs, answering an owned list per call;
-  the registry keeps a source instead of the copied list, with a fixed-list impl for the callers that build a registry
-  from a literal. In betterlite-server, B9997's server_registries/mcp.rs gives the registry a source over the store and
-  config.sections.public_discovery (parsed by that section's own parser), and B8627's PublicServerSetting writes the
-  store through RuntimeOverrides' setter instead of set_public_mcp_servers (app/mcp/server_admin.rs). Update the five betterlite-server-mcp
+  L11), with `set_public_mcp_servers` (L15) as the runtime holder B8627's PublicServerSetting writes. In
+  registry/public_list.rs add `pub trait PublicServersSource: Send + Sync { fn current(&self) -> Vec<String>; fn
+  set(&self, ids: Vec<String>); }`. ServerRegistry (fields pub(crate), built only through `new`) gains `public:
+  Arc<dyn PublicServersSource>`: `new` seeds it with an in-memory source holding settings.public_mcp_servers, so
+  RegistrySettings and its literals in 56 files stay as they are (the seven production ones pass an empty list and
+  keep it), and `with_public_source(self, source) -> Self` swaps in another. `public_mcp_servers()` answers the
+  source's owned list, `set_public_mcp_servers` writes through it, and the three readers ask it per call. In
+  betterlite-server, B9997's server_registries/mcp.rs calls `with_public_source` with a source over the store
+  (`get` and `set` of "public_mcp_servers", B10289) and config.sections.public_discovery as the fallback, parsed by that
+  section's own parser, so B8627's PublicServerSetting (app/mcp/server_admin.rs), which calls
+  set_public_mcp_servers, writes the store without changing. Update the five betterlite-server-mcp
   callers that borrow `&[String]` (catalog_views/server_list.rs L178, catalog_views/server_detail.rs L192,
   submission_review/shared.rs L124, submission_review/submissions.rs L79, oauth_sessions/route.rs L102) and
   betterlite-server-ops public_endpoints/resource_hubs.rs (L33, read in resource_hubs/mcp_hub.rs L33), which copies
@@ -57,7 +62,8 @@ description: >-
   `Arc<RuntimeOverrides>` to it.
 
 
-  Tests, named `db_override_<key>` beside each reader's tests: a stored public_mcp_servers makes a server public and
+  Tests, named `db_override_<key>` beside each reader's tests (a key with several readers gets one test per reader,
+  `db_override_<key>_<reader>`, which the key's filter runs together): a stored public_mcp_servers makes a server public and
   reachable from an outside IP on the next call, and make_public is seen by the next public list; a stored
   public_agent_groups marks the next agent list; a stored public_model_groups and public_model_groups_links show on the
   next hub and /public/model_hub/info (tests `db_override_hub_public_model_groups` and
@@ -140,7 +146,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The mounts, registries, holders and job bodies themselves: B9997, B8627, B8647, B077, B8626, B8728, B10291 and B10299."
-  - "The mcp_tool_search write route's LitellmSettingPublisher: its production impl is open; see the architect's notes for this task."
+  - "The mcp_tool_search write route's LitellmSettingPublisher (betterlite-server-ops settings_services/ports.rs L23) has no production impl; B8675 mounts the route, and the impl writes RuntimeOverrides::set."
 pitfalls:
   - "public_mcp_servers also gates access by client IP (is_accessible_from_ip), so a copy that misses a stored change keeps a server reachable or unreachable from outside."
   - "budget_rollover counts only when it is exactly true (`is True`); a stored string \"true\" leaves rollover off."

@@ -14,9 +14,12 @@ description: >-
   The store in Shared. B8610's StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs) gain
   `runtime_overrides: Arc<RuntimeOverrides>`; run_proxy (crates/betterlite/src/lifespan.rs) copies Started's Arc, and
   every Shared and StartupOutputs literal in the files below gets a fresh empty store. Add one read to RuntimeOverrides:
-  `current<T: Clone, E: std::fmt::Display>(&self, key: &'static str, parse: fn(&JsonValue) -> Result<T, E>, startup: &T)
-  -> T` answers the parsed stored value when one is stored and the startup value otherwise. A stored value the parser
-  refuses keeps the startup value and logs one warning naming the key per stored value, not one per request; a key
+  `current<T, E, F>(&self, key: &'static str, startup: &T, parse: F) -> T` with `T: Clone`, `E: std::fmt::Display`
+  and `F: Fn(&JsonValue) -> Result<T, E>` (a generic, since the rules bar impl Trait arguments; the caller passes a
+  closure over its parser and `&shared.environment`) answers the parsed stored value when one is stored and the startup value otherwise. A stored value the parser
+  refuses keeps the startup value and logs one warning naming the key per stored value, not one per request (RuntimeOverrides keeps
+  `warned: std::sync::Mutex<BTreeMap<&'static str, JsonValue>>`, the last refused value per key, and warns only when
+  the refused value differs from it); a key
   no row ever set, or one a later row left out, behaves as before (LiteLLM keeps a module attribute's last value).
 
 
@@ -38,8 +41,10 @@ description: >-
   state/jwt_provisioning/teams.rs L56), routes/team_member_writes/engine.rs (L95, L101), routes/team_update/state.rs
   (L167), routes/team_state.rs (L66) and routes/team_member_bulk.rs (L108), which now read it per call; and
   betterlite-auth's `UserLookup.defaults` (auth_user_lookup/lookup.rs L41, read at create.rs L58), filled once from
-  state/auth_key_validation.rs (L73, L129) and state/end_user_identity.rs (L90, L225), which takes the defaults per
-  call instead of holding them. LiteLLM reads litellm.default_internal_user_params on every user creation
+  state/auth_key_validation.rs (L73, L129) and state/end_user_identity.rs (L90, L225). Its type becomes
+  `Option<Arc<dyn UserDefaultsSource>>` (a trait in lookup.rs answering `Option<DefaultUserParams>` per call, read at
+  create.rs), so the 30-odd UserLookup literals that write `defaults: None` across crates compile unchanged and
+  management_admins/adapters.rs keeps cloning the field; the two server states pass a source over the store. LiteLLM reads litellm.default_internal_user_params on every user creation
   (internal_user_endpoints.py L225-L228, auth_checks.py L2682, team_endpoints.py L806-L809).
 
   - default_team_params: captured in routes/team_create/engine.rs (L70) and read in routes/team_create.rs
@@ -65,7 +70,8 @@ description: >-
   value gives the startup value, a refused value gives the startup value and warns once. state/shared/tests.rs:
   `shared_runtime_overrides_is_the_startup_store` (Arc::ptr_eq with the StartupOutputs value). lifespan/handoff_tests.rs:
   `handoff_runtime_overrides` (Started's store reaches StartupOutputs). In betterlite-server, one test per key named
-  `db_override_<key>` beside each reader's existing tests: with the config value set and a different value stored
+  `db_override_<key>` beside each reader's existing tests (a key with several readers gets one test per reader,
+  `db_override_<key>_<reader>`, which the key's filter runs together): with the config value set and a different value stored
   through RuntimeOverrides, the next request answers with the stored one (a new user gets the stored defaults, /team/new
   the stored team params, a login token the stored session budget, an over-budget key the stored throttle, an unpriced
   model the stored block flag, an auth failure log the stored key identity flag).
@@ -85,6 +91,10 @@ scope:
     - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
     - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
     - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
     - crates/betterlite-config/src/sections/auth_user_lookup.rs
     - crates/betterlite-config/src/sections/auth_user_lookup/**
     - crates/betterlite-config/src/sections/team_limits.rs
