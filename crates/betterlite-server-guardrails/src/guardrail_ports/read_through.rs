@@ -39,7 +39,7 @@ impl<R: GuardrailRows> GuardrailSync for RuntimeGuardrailSync<R> {
 
     async fn load_row(&self, row: GuardrailRow) -> bool {
         let guardrail = match row_to_guardrail(&row) {
-            Ok(guardrail) => guardrail,
+            Ok(parsed) => parsed,
             Err(error) => {
                 tracing::warn!(
                     guardrail_name = %row.guardrail_name,
