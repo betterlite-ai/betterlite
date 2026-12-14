@@ -5,7 +5,6 @@ use betterlite_config::{loader::ConfigLoader, proxy::ProxyPolicy, types::ProxyTr
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::CallResult;
 use betterlite_core::routes::CallType;
 use betterlite_core::xai_mistral::dispatch::{self, Action};
 use betterlite_core::xai_mistral::native::Reply;
@@ -68,6 +67,7 @@ fn runtime() -> XaiMistralRuntime {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     XaiMistralRuntime {
         config,
+        normalizer: Some(XaiRealtimeNormalizer::default()),
         client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
         limits: WireDecodeLimits {
             max_json_bytes: 1024,
@@ -86,31 +86,23 @@ fn context() -> CallContext<'static> {
     })
 }
 
-async fn native(action: Action, model: &str, api_base: &str) -> XaiMistralResult {
+async fn native(action: Action, model: &str, api_base: &str) -> OperationResult {
     let deployment = target(model);
     let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(action)));
     let prepared = XaiMistral
         .prepare(&request, &deployment, &catalog())
         .unwrap();
-    let PreparedRequest::XaiMistral(plan) = &prepared else {
+    let PreparedRequest::XaiMistral(plan) = prepared else {
         panic!("wrong prepared request")
     };
-    let operation = plan
-        .native_operation(
-            "call",
-            &deployment,
-            runtime(),
-            Some(XaiRealtimeNormalizer::default()),
-        )
-        .expect("the native plan is not a dispatcher operation");
-    let CallResult::XaiMistralNative(result) = gateway(model, api_base)
-        .execute(operation, &context())
-        .await
-        .unwrap()
-    else {
-        panic!("wrong result")
-    };
-    XaiMistralResult::Native(Box::new(result))
+    plan.execute_native(
+        &gateway(model, api_base),
+        &deployment,
+        runtime(),
+        &context(),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -122,7 +114,7 @@ async fn native_files_execute_through_the_dispatcher() {
     .unwrap();
     let base = format!("http://{}/v1", server.address);
     let answer = native(Action::ReadCollection, "xai/up", &base).await;
-    let XaiMistralResult::Native(result) = answer else {
+    let OperationResult::XaiMistral(XaiMistralResult::Native(result)) = answer else {
         panic!("wrong result")
     };
     let dispatch::Result::Files(response) = *result else {
@@ -147,7 +139,7 @@ async fn native_batches_execute_through_the_dispatcher() {
         &base,
     )
     .await;
-    let XaiMistralResult::Native(result) = answer else {
+    let OperationResult::XaiMistral(XaiMistralResult::Native(result)) = answer else {
         panic!("wrong result")
     };
     let dispatch::Result::Files(response) = *result else {
@@ -173,7 +165,7 @@ async fn native_ocr_executes_through_the_dispatcher() {
         "http://127.0.0.1:9/v1",
     )
     .await;
-    let XaiMistralResult::Native(result) = answer else {
+    let OperationResult::XaiMistral(XaiMistralResult::Native(result)) = answer else {
         panic!("wrong result")
     };
     assert!(matches!(*result, dispatch::Result::Ocr(CallType::Ocr)));
@@ -188,7 +180,7 @@ async fn native_realtime_executes_through_the_dispatcher() {
         "http://127.0.0.1:9/v1",
     )
     .await;
-    let XaiMistralResult::Native(result) = answer else {
+    let OperationResult::XaiMistral(XaiMistralResult::Native(result)) = answer else {
         panic!("wrong result")
     };
     assert!(matches!(
@@ -225,6 +217,9 @@ fn model_discovery_requires_xai(#[case] model: &str) {
 )]
 #[case::files("codestral/fim", Action::ReadCollection, "files")]
 #[case::batches("codestral/fim", Action::RetrieveBatch(String::from("j")), "batches")]
+#[case::cancel("mistral/up", Action::CancelBatch(String::from("j")), "batches")]
+#[case::list("mistral/up", Action::ListBatches { after: None, limit: None }, "batches")]
+#[case::results("mistral/up", Action::BatchResults(String::from("j")), "batches")]
 fn native_actions_check_the_provider_slug(
     #[case] model: &str,
     #[case] action: Action,
@@ -262,5 +257,38 @@ async fn the_adapter_does_not_send_native_plans() {
     assert!(matches!(
         decoded,
         Err(OperationError::UnsupportedOperation { operation, .. }) if operation == "files"
+    ));
+}
+
+#[rstest]
+#[case::mistral("mistral/up")]
+#[case::xai("xai/up")]
+fn batch_debug_only_names_the_action(#[case] model: &str) {
+    let batch = serde_json::from_str(
+        r#"{"input_file_id":"file","extra_headers":{"Authorization":"Bearer private-value"}}"#,
+    )
+    .unwrap();
+    let action = Action::CreateBatch(batch);
+    assert_eq!(format!("{action:?}"), "CreateBatch");
+    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(action)));
+    let prepared = XaiMistral
+        .prepare(&request, &target(model), &catalog())
+        .unwrap();
+    assert_eq!(format!("{request:?}"), "XaiMistral(Native(CreateBatch))");
+    assert_eq!(format!("{prepared:?}"), "XaiMistral(Native(CreateBatch))");
+}
+
+#[rstest]
+#[case::cancel(Action::CancelBatch(String::from("j")))]
+#[case::list(Action::ListBatches { after: None, limit: None })]
+#[case::results(Action::BatchResults(String::from("j")))]
+fn xai_prepares_extended_batch_actions(#[case] action: Action) {
+    let request = OperationRequest::XaiMistral(XaiMistralRequest::Native(Box::new(action)));
+    let prepared = XaiMistral
+        .prepare(&request, &target("xai/up"), &catalog())
+        .unwrap();
+    assert!(matches!(
+        prepared,
+        PreparedRequest::XaiMistral(XaiMistralPrepared::Native(_))
     ));
 }

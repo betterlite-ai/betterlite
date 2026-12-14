@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
-use betterlite_core::operation::Operation;
+use betterlite_context::call_context::CallContext;
+use betterlite_core::dispatch::{Dispatch, error::DispatchError};
+use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::xai_mistral::NativeError;
 use betterlite_core::xai_mistral::dispatch;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 
-use crate::operation::OperationError;
+use crate::operation::{OperationError, OperationResult};
 use crate::prepared::PreparedChat;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
@@ -63,6 +66,7 @@ pub struct XaiMistralRuntime {
     pub config: Config,
     pub client: ProxiedClient,
     pub limits: WireDecodeLimits,
+    pub normalizer: Option<XaiRealtimeNormalizer>,
 }
 
 impl XaiMistralPrepared {
@@ -75,28 +79,36 @@ impl XaiMistralPrepared {
         }
     }
 
-    // a native plan becomes B678's executable operation; an HTTP plan answers None
-    #[must_use]
-    pub fn native_operation(
-        &self,
-        call_id: &str,
+    pub async fn execute_native<Metadata: Sync, Client: Sync>(
+        self,
+        dispatch: &Dispatch,
         deployment: &Deployment,
         runtime: XaiMistralRuntime,
-        normalizer: Option<XaiRealtimeNormalizer>,
-    ) -> Option<Operation> {
+        context: &CallContext<'_, Metadata, Client>,
+    ) -> Result<OperationResult, DispatchError> {
         let Self::Native(action) = self else {
-            return None;
+            return Err(DispatchError::from(NativeError::Unsupported));
         };
         let request = dispatch::Request {
-            call_id: call_id.to_owned(),
-            model_id: deployment.model_id.clone()?,
+            call_id: context.view().state.id.to_string(),
+            model_id: deployment
+                .model_id
+                .clone()
+                .ok_or(NativeError::Unsupported)?,
             config: Some(runtime.config),
             client: Some(runtime.client),
             limits: Some(runtime.limits),
-            normalizer,
-            action: action.as_ref().clone(),
+            normalizer: runtime.normalizer,
+            action: *action,
         };
-        Some(Operation::XaiMistralNative(Box::new(request)))
+        let operation = Operation::XaiMistralNative(Box::new(request));
+        let CallResult::XaiMistralNative(result) = dispatch.execute(operation, context).await?
+        else {
+            return Err(DispatchError::from(NativeError::Unsupported));
+        };
+        Ok(OperationResult::XaiMistral(XaiMistralResult::Native(
+            Box::new(result),
+        )))
     }
 
     // the HTTP plan this adapter sends, or the typed error naming the dispatcher's action
@@ -114,6 +126,7 @@ pub(super) enum NativeKind {
     Realtime,
     Files,
     Batches,
+    XaiBatches,
 }
 
 impl NativeKind {
@@ -129,11 +142,10 @@ impl NativeKind {
             | dispatch::Action::ReadFile(_)
             | dispatch::Action::ReadContent(_)
             | dispatch::Action::ReadCollection => Self::Files,
-            dispatch::Action::CreateBatch(_)
-            | dispatch::Action::RetrieveBatch(_)
-            | dispatch::Action::CancelBatch(_)
+            dispatch::Action::CreateBatch(_) | dispatch::Action::RetrieveBatch(_) => Self::Batches,
+            dispatch::Action::CancelBatch(_)
             | dispatch::Action::ListBatches { .. }
-            | dispatch::Action::BatchResults(_) => Self::Batches,
+            | dispatch::Action::BatchResults(_) => Self::XaiBatches,
         }
     }
 
@@ -142,14 +154,14 @@ impl NativeKind {
             Self::Ocr => "ocr",
             Self::Realtime => "realtime",
             Self::Files => "files",
-            Self::Batches => "batches",
+            Self::Batches | Self::XaiBatches => "batches",
         }
     }
 
     pub(super) fn served_by(self, slug: &str) -> bool {
         match self {
             Self::Ocr => slug == "mistral",
-            Self::Realtime => slug == "xai",
+            Self::Realtime | Self::XaiBatches => slug == "xai",
             Self::Files | Self::Batches => matches!(slug, "xai" | "mistral"),
         }
     }

@@ -18,6 +18,7 @@ use betterlite_openai::xai_files::FilesTarget;
 use betterlite_openai::xai_identity::error::XaiIdentityError;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use betterlite_openai::xai_tokens::error::XaiOauthError;
+use std::fmt;
 use std::result::Result as StdResult;
 
 pub struct Request {
@@ -31,7 +32,7 @@ pub struct Request {
     pub action: Action,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, strum::IntoStaticStr)]
 pub enum Action {
     Upload(FileUploadRequest),
     Delete(String),
@@ -52,6 +53,12 @@ pub enum Action {
     RealtimeEvent {
         event: Json,
     },
+}
+
+impl fmt::Debug for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(<&str>::from(self))
+    }
 }
 
 pub enum Result {
