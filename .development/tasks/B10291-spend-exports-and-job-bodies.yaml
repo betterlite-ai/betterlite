@@ -18,6 +18,9 @@ description: >-
   production impls: implement them in this module over the ExportJob shape B8372's scheduler takes.
 
 
+  Add betterlite-server-spend to the [dependencies] of crates/betterlite/Cargo.toml.
+
+
   `job_handles(...) -> BackgroundJobHandles` builds the nine bodies over the store, the spend writer's lock manager and
   the shared values it is given: `budget_reset` (betterlite-db budget_sweep's `reset_budget`), `update_spend` and
   `update_daily_tag_spend` (betterlite-db spend_flush redis jobs), `spend_logs_monitor` (the spend log size monitor

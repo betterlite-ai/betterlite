@@ -5,7 +5,7 @@ description: >-
   production impl, and nothing calls them outside tests: `load_alerting_settings` takes an `AlertingPort`,
   `init_policy_engine` a `PolicyEngine`, B8293's `init_prompts` (betterlite-prompts startup_init) a
   `PromptCallbackManager`, and B8872's `install_audit_callbacks` (betterlite-server app/callbacks/audit_startup.rs) an
-  `AuditService` that no production code starts. This task writes those impls and one function per step in
+  `AuditService` that no production code starts. This task writes those impls (the alerting one is B10289's) and one function per step in
   crates/betterlite/src/lifespan/config_load.rs and lifespan/config_load/** (the skeleton declares the module), so B10298's
   start can call them in LiteLLM's load_config order with the router and guardrail steps of B10296 between them. Each
   step reads the raw top-level map from `config.document.values`.
@@ -20,13 +20,14 @@ description: >-
   - `resolve_environment`: B8590's `env_overlay` with that lookup, returned as the
   `Arc<tokio::sync::Mutex<BTreeMap<String, String>>>` every later holder clones.
 
-  - `start_audit`: one `AuditService::start` (betterlite-server-management audit/service.rs) over
-  `PostgresAuditLogRepository` over a `PostgresStore` sharing the one pool, or `PostgresStore { pool: None }`
-  without a database so `available()` answers false as LiteLLM does with prisma_client None, then `install_audit_callbacks` with the LifespanInputs `python_hooks` at its config-load position
+  - `start_audit`: one `AuditService::start` (betterlite-server-management audit/service.rs) over `SlotAuditRepository`,
+  written here: an `AuditLogRepository` over the store slot start makes empty and fills once the database opens
+  (load_config runs before _setup_prisma_client, L1298 against L1341). `available()` answers false while the slot is
+  empty, as LiteLLM does with prisma_client None, and inserts go through `PostgresAuditLogRepository` over the slot's
+  store once it is filled. then `install_audit_callbacks` with the LifespanInputs `python_hooks` at its config-load position
   (proxy_server.py L6518-L6547). Returned as `Arc<AuditService>`; nothing else starts one.
 
-  - `apply_alerting`: `load_alerting_settings` with `ProxyLoggingAlerts`, an `AlertingPort` over the one
-  `Arc<ProxyLogging>` that calls betterlite-server's proxy_logging `update_values`.
+  - `apply_alerting`: `load_alerting_settings` with B10289's `ProxyLoggingAlerts` over the one `Arc<ProxyLogging>`.
 
   - `init_policies`: `init_policy_engine` with `RefusingPolicyEngine`: an empty or missing `policies` key skips it as
   LiteLLM does, and a non-empty one stops startup with "no policy engine is installed for 'policies'" until B9320's
@@ -45,7 +46,7 @@ description: >-
 
 
   Tests in config_load/tests.rs: the secret manager is initialized before the overlay resolves an os.environ/ reference;
-  start_audit installs a configured audit callback and returns the service; an alerting block reaches ProxyLogging;
+  start_audit installs a configured audit callback, answers unavailable before the slot is filled and writes after; an alerting block reaches ProxyLogging;
   a non-empty policies key stops startup with the message above and an empty one does not; a config with prompts fills
   the returned registry and registers the prompt client's callback; and load_non_llm returns a registry holding a
   configured agent.

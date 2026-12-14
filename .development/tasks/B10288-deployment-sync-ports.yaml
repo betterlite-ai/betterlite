@@ -22,7 +22,9 @@ description: >-
 
   deployment_sync/config_params.rs: `CachedConfigParams` implements `ConfigParams` over one
   `Arc<ConfigParamCache>` (betterlite-server-ops config_param_cache) and `TableConfigParamStore`: prefetch warms the
-  names, read answers the stored param_value. B10287 reads through the same Arc.
+  names, read answers the stored param_value. It also has the `get_config_param` method of DbObjectStore with its
+  exact signature, the same cached read, so B10299's store delegates to it and no second reader exists. The cache is the
+  one `Arc<ConfigParamCache>` B10299 makes; B10287's evictor clears the same one.
 
   deployment_sync/callback_lists.rs: `RegistryCallbackLists` implements `CallbackLists` over the one
   `Arc<tokio::sync::RwLock<CallbackRegistry>>` (betterlite-logging registry; the type server-ops settings_api already
@@ -37,6 +39,9 @@ description: >-
   its exact signature: `initialize_pass_through_endpoints_in_db` (betterlite-server endpoints/passthrough_config_writes)
   with a `GeneralSettingsReader` over the store and a `ConfigEndpointsSource` over the config file entries; neither
   has a production impl, so write both here.
+
+
+  Add betterlite-server-passthrough to the [dependencies] of crates/betterlite/Cargo.toml for the route registration.
 
 
   Each `new` takes the shared Arcs it uses and makes none. Tests in each module's tests.rs: the router port builds a

@@ -7,6 +7,11 @@ description: >-
   in crates/betterlite/src/lifespan/sync_wiring.rs and lifespan/sync_wiring/** (the skeleton declares the module), as
   functions B10298's start calls; each takes the shared values as arguments and makes only what this list names.
 
+  - `sync_values(...)` makes the values the four share and nothing else makes: one `Arc<ConfigParamCache>`
+  (betterlite-server-ops config_param_cache over `TableConfigParamStore`, which B10287 and B10288 take), the
+  `Arc<DbCipher>` from the master and salt keys, one `Arc<Warnings>` and one `Arc<Workers>` (db_config_overlay
+  environ.rs).
+
 
   - `DatabaseObjectStore` implements `DbObjectStore` (db_object_sync/ports.rs) by delegating each method to B10286's
   `DatabaseObjectRows`, B10287's `DatabaseSettingsReloads` or B10288's `PassThroughLoad`, one line each.
@@ -25,7 +30,11 @@ description: >-
   Arc, B10288's `HandleRouter`, `CachedConfigParams` and `RegistryCallbackLists`, deployment_sync/database.rs's
   ModelRows, UiSettingsSync, CredentialRows and `DatabaseNonLlmObjects` over the object sync, and the one
   `Arc<CredentialRegistry>` (B1601) as `registry`; `ReconcileData` with the cipher, the environment Arc, the secret
-  lookup and the same RouteInstaller; master_key_set; and B10132's one `ModelReconcileLock`, cloned.
+  lookup and the same RouteInstaller; master_key_set; and B10132's one `ModelReconcileLock`, cloned. `ReconcileData.effects` is GeneralSettingsEffects with `cache` the
+  auth cache's `Arc<AuthCache<..>>` (AuthCache implements CacheMaxSize in cleanup_schedule/ports.rs), `plugins` the one
+  PluginRegistry, stagger, identity, timezone and timezones from the job settings, `job` the cleanup JobFn from
+  B10291's handles, and `scheduler` None: the scheduler only exists after register_jobs, which needs this DeploymentSync
+  first (B8613's notes, decision 3).
 
   - `SyncPortAdapter` holds that Arc<DeploymentSync> and the `DatabaseHandle` and implements B10136's
   `DeploymentSyncPort` (betterlite-server-ops deployment_sync_port): add_deployment calls DeploymentSync's
@@ -33,7 +42,7 @@ description: >-
 
   - `build_read_through(...)`: with a database, one B9948 `RegistryReadThrough::new` over ModelResync with
   `DeploymentModelSync` (the store, the same DeploymentSync Arc, the router handle and the reconcile lock) and B8612's
-  `ProxyDbObjects`, as `Option<Arc<dyn ModelReadThrough>>` (betterlite-server-base route_read_through); None without
+  `ProxyDbObjects` over `Started.proxy_config` (B8613's notes, decision 1), as `Option<Arc<dyn ModelReadThrough>>` (betterlite-server-base route_read_through); None without
   one, as LiteLLM answers false with prisma_client None.
 
   - `job_inputs(...) -> BackgroundJobInputs` over B10290's adapters and B10291's bodies, the same DeploymentSync,

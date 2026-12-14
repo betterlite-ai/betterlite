@@ -37,7 +37,10 @@ description: >-
   Guardrails. `boot_guardrails(...) -> Result<GuardrailBoot, GuardrailBootError>` builds B3682's
   `GuardrailFactories::new` with B8665's `StoreToolPolicies` over the one `Arc<std::sync::Mutex<ToolPolicyRegistry>>`
   and `AuthToolNames::new()`, hands them to `InMemoryGuardrailHandler::new`, and wraps the handler and B3682's registry
-  over B10286's `DatabaseGuardrailRows` in one `Arc<GuardrailRuntime<DatabaseGuardrailRows>>`. Two functions then run at
+  over B10286's `DatabaseGuardrailRows` in one `Arc<GuardrailRuntime<DatabaseGuardrailRows>>`. The rows get the store
+  slot start made empty (the database opens after load_config) and a publish closure that reads the live usage Redis
+  from `CacheRuntime.usage` at each publish, since the coordination Redis is chosen later. Add betterlite-server-guardrails
+  to the [dependencies] of crates/betterlite/Cargo.toml for StoreToolPolicies and AuthToolNames. Two functions then run at
   their own load_config positions: `start_legacy` calls `start_legacy_guardrails` at the initialize_guardrails
   position (L6380-L6388), and `start_configured` calls `start_from_config` at the init_guardrails_v2 position
   (L7008-L7018) and returns the `Arc<Vec<RouterGuardrail>>` for SharedGuardrails.router_list. GuardrailBoot holds the

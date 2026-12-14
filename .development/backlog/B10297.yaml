@@ -2,7 +2,7 @@ id: B10297
 milestone: M8 platform
 title: Collector subcommand in the proxy CLI over the lifespan's startup and shutdown
 status: todo
-depends_on: [B1709, B8375, B8374]
+depends_on: [B10294, B1709, B8375, B8374]
 file: tasks/B10297-collector-subcommand.yaml
 covers: []
 parent: B8613

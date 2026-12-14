@@ -18,7 +18,8 @@ description: >-
 
 
   Lifecycle. crates/betterlite/src/collector/lifespan.rs (declared by collector.rs, which this task owns) holds
-  `LifespanCollector` implementing `CollectorLifecycle`: startup calls `lifespan::startup::run` with the inputs and
+  `LifespanCollector` implementing `CollectorLifecycle`, written against B10294's reshaped step traits and its test
+  doubles: startup calls `lifespan::startup::run` with the inputs and
   keeps what it returns, shutdown calls `lifespan::shutdown::run` with it; a shutdown without a startup does nothing.
   Delete `PendingLifecycle` and `PendingLifecycleError` once nothing uses them, and keep collector.rs's other
   functions where they are.

@@ -1,5 +1,5 @@
 id: B10289
-title: Config overlay runtime sink, the runtime override store and the config row reader
+title: Config overlay runtime sink, the alerting port, the runtime override store and the config row reader
 description: >-
   B8379's config overlay (crates/betterlite/src/db_config_overlay) applies stored LiteLLM_Config rows to the running
   proxy through `RuntimeSink` and reads single rows through `ConfigRowReader` (db_config_overlay/state.rs). Neither has a
@@ -25,13 +25,20 @@ description: >-
   are stored in RuntimeOverrides.
 
 
-  Row reader. In the same module, `DatabaseConfigRows` implements `ConfigRowReader` over the `DatabaseHandle`
-  (deployment_sync/ports.rs): one `LiteLLM_Config` row by param_name, its param_value or None when the row is missing.
+  Row reader. In the same module, `DatabaseConfigRows` implements `ConfigRowReader` over betterlite-server-ops'
+  `TableConfigParamStore` (config_param_cache/store.rs), the uncached store under B10288's cached read, so no new SQL
+  is written: one `LiteLLM_Config` row by param_name, its param_value or None when the row is missing.
+
+
+  Alerting port. Also in runtime_sink.rs, `ProxyLoggingAlerts` implements B8590's `AlertingPort`
+  (config_boot/alerting.rs: update_alerting and add_alerting_logger) over the same ProxyLogging. The sink's alerting
+  effects and this port build their ProxyLoggingUpdate through one conversion in this module, and B10295's apply_alerting
+  uses this port, so there is one alerting adapter.
 
 
   Tests: config_overlay_port/runtime_overrides/tests.rs (set and read back each key kind, an unknown key stays None);
   runtime_sink/tests.rs (an Alerting effect changes what ProxyLogging's slack alerting reports, a LitellmSetting effect
-  is readable from RuntimeOverrides, and the row reader answers a seeded row and None for a missing one against the
+  is readable from RuntimeOverrides, an alerting block through ProxyLoggingAlerts reaches ProxyLogging, and the row reader answers a seeded row and None for a missing one against the
   nextest Postgres server).
 scope:
   paths:
@@ -48,7 +55,7 @@ references:
 dod:
   - text: RuntimeOverrides stores the safe override keys and the URL policy and answers them back.
     proof: [runtime-overrides]
-  - text: LiveRuntimeSink sends alerting effects to ProxyLogging and the rest to RuntimeOverrides, and DatabaseConfigRows reads one config row.
+  - text: LiveRuntimeSink sends alerting effects to ProxyLogging and the rest to RuntimeOverrides, ProxyLoggingAlerts backs the alerting port, and DatabaseConfigRows reads one config row.
     proof: [runtime-sink]
 checks:
   optional: []

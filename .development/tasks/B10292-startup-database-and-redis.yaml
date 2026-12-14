@@ -22,8 +22,8 @@ description: >-
 
   - `open_database(config, environment) -> Result<Option<OpenDatabase>, DatabaseStepError>`: `NativeDatabase::packaged`
   over `StartupSettings::from_config` and the credential refresh, then `start`; `OpenDatabase` holds the `Running` and
-  the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) over the one store and one
-  `Arc<Availability>`. None without DATABASE_URL.
+  the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) over the opened store and the
+  `Arc<Availability>` it is given, the one start made first. None without DATABASE_URL.
 
   - `run_migrations(handle, config)`: betterlite-db's `migrate_if_requested` with both master keys and the `DbCipher`
   from the config, over a session of the pool.

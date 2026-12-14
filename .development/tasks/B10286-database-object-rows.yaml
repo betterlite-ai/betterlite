@@ -9,20 +9,22 @@ description: >-
 
 
   Owned guardrail rows. Replace `PostgresGuardrailRows<'db>` in postgres_rows.rs with `DatabaseGuardrailRows`, which owns
-  `store: Option<Arc<PostgresStore>>`, `availability: Arc<Availability>` (both betterlite-db) and `publish:
-  PublishChange<TableError>`, and builds a `PrismaClient` and a `PrismaTableRepository<'_, GuardrailsTable>` for each
+  `store: Arc<std::sync::OnceLock<Arc<PostgresStore>>>`, `availability: Arc<Availability>` (both betterlite-db) and
+  `publish: PublishChange<TableError>`, and builds a `PrismaClient` and a `PrismaTableRepository<'_, GuardrailsTable>` for each
   call, the way crates/betterlite's `DatabaseHandle::client` does.
-  `DatabaseGuardrailRows::new(store: Option<Arc<PostgresStore>>, availability: Arc<Availability>, publish)` keeps the
-  same `GuardrailRows` answers: without a store every method answers the database error LiteLLM raises with
+  `DatabaseGuardrailRows::new(store, availability, publish)` keeps the same `GuardrailRows` answers. The store is a
+  late-bound slot because LiteLLM's load_config starts the guardrails before _setup_prisma_client opens the database
+  (proxy_server.py L1298 against L1341), and the rows read the global prisma_client at call time: start makes the slot
+  empty and fills it once after the database opens. While the slot is empty every method answers the database error LiteLLM raises with
   prisma_client None. Keep the SQL constants and the six methods; only the holder changes, so there is still one rows
-  type. Update the tests in guardrail_registry/tests/postgres.rs to the new constructor and add tests whose names start
-  with `owned_`: a runtime built over the rows outlives the scope that built it, and rows without a store answer the
-  database error on find_active.
+  type. Update guardrail_registry/tests.rs and tests/postgres.rs, which name the old type, to the new constructor and add tests whose names start
+  with `owned_`: a runtime built over the rows outlives the scope that built it, and rows over an empty slot answer the
+  database error on find_active and read rows once the slot is filled.
 
 
   Object rows. crates/betterlite/src/db_object_sync/object_rows.rs (the skeleton declares the module) holds
   `DatabaseObjectRows` with one inherent async method per object loader of `DbObjectStore`, each with the trait
-  method's exact name and signature, so B10298's store delegates to it line by line:
+  method's exact name and signature, so B10299's store delegates to it line by line:
 
   - `sync_guardrails_from_db`: B3683's `poll_database` over the `Arc<GuardrailRuntime<DatabaseGuardrailRows>>` it holds.
 
@@ -46,12 +48,16 @@ description: >-
   `Arc<std::sync::Mutex<ToolPolicyRegistry>>` it holds (the same Arc B8665's StoreToolPolicies reads).
 
 
+  Add betterlite-policy to the [dependencies] of crates/betterlite/Cargo.toml for the registries.
+
+
   `DatabaseObjectRows::new` takes the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) and the Arcs
   above; it makes none of them. Tests in object_rows/tests.rs run against the nextest Postgres server: each loader reads
   seeded rows, and a guardrail row added after the first poll appears in the runtime's handler after the next one.
 scope:
   paths:
     - crates/betterlite-guardrails/src/guardrail_registry/postgres_rows.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests.rs
     - crates/betterlite-guardrails/src/guardrail_registry/tests/postgres.rs
     - crates/betterlite-db/src/policy_persistence/postgres_tables.rs
     - crates/betterlite-db/src/policy_persistence/postgres_tables/**
@@ -86,10 +92,10 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The settings reloads of DbObjectStore (beta headers, SSO, semantic filter, websearch, vault, CyberArk, cache settings, get_config_param): B10287. initialize_pass_through: B10288."
-  - "The DbObjectStore impl that delegates to these methods and the guardrail runtime build: B10298 and B10296."
+  - "The DbObjectStore impl that delegates to these methods: B10299. The guardrail runtime build: B10296."
   - "The GuardrailRows trait, the handler and the registry: B3682 and B10285."
 pitfalls:
-  - "B3682's redis_config_change_publisher captures its Redis client when the closure is built, so the publish closure handed to DatabaseGuardrailRows must be built after the usage Redis is chosen or it publishes to no Redis."
+  - "B3682's redis_config_change_publisher captures its Redis client when the closure is built, and the guardrails start before the usage Redis is chosen, so the publish closure must read the live usage Redis at publish time (B10296 builds it over CacheRuntime.usage)."
   - "Availability is not Clone; the rows share the one `Arc<Availability>` of DatabaseHandle instead of making their own, so a replica failover seen by one reader is seen by all."
   - "LiteLLM's _init_guardrails_in_db swallows its own errors and logs them; sync_guardrails_from_db returns nothing, so poll_database must keep logging inside, not bubble."
 review_level: security
