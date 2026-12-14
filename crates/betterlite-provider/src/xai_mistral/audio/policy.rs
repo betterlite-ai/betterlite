@@ -51,7 +51,9 @@ pub(super) fn apply(
         let listed = drops.iter().any(|key| key == name);
         if listed || (drop_params && OPENAI_TRANSCRIPTION_PARAMS.contains(&name)) {
             options.remove(name);
-        } else if !drop_params {
+            continue;
+        }
+        if !drop_params {
             unsupported.push(name.to_owned());
         }
     }
