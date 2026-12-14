@@ -91,6 +91,18 @@ description: >-
   `shared.guardrails.classes`.
 
 
+  The callback source. B8399's `GuardrailCallbackSource` in crates/betterlite-server/src/proxy_logging/state.rs answers
+  bare `GuardrailCallback`s, and the listing wraps each in `GuardrailOnlyCallback`, whose default overrides drop every
+  hook, while LiteLLM's ProxyLogging calls a CustomGuardrail's hooks like any other logger in litellm.callbacks. It also
+  sits in betterlite-server, so this crate cannot implement it without a dependency cycle. Move `ProxyCallbackSource`
+  from state.rs into callback_caps/traits.rs beside `ProxyCallback` and import it from there in betterlite-server.
+  `add_guardrail_callbacks` takes `Arc<dyn ProxyCallbackSource>` and keeps its own list, so guardrails still come after
+  the built callbacks and before the other proxy sources, and the listing in state/callbacks.rs pushes each callback as
+  it is. Delete `GuardrailCallbackSource` and `GuardrailOnlyCallback`, which nothing else uses.
+  `GuardrailClasses::callbacks()` answers an `Arc<dyn ProxyCallbackSource>` whose callbacks are `LiveCallback`s. A test
+  in proxy_logging/tests/wiring.rs whose name starts with `guardrail_source_` registers a guardrail source and checks
+  that the listed callback keeps its overrides and runs its pre-call hook.
+
 
 
   pipeline.rs implements the trait B3247 declares for a non-unified guardrail's own pre-call and post-call hooks on
@@ -105,6 +117,10 @@ scope:
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/**
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/state/callbacks.rs
+    - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
     - Cargo.lock
   lint_tables: false
 references:
@@ -131,6 +147,8 @@ dod:
     proof: [dispatch-tests]
   - text: LiveCallback implements ProxyCallback and GuardrailCallback from the base settings, B3665's gate and B3666's marker.
     proof: [dispatch-tests]
+  - text: ProxyLogging lists a guardrail source's callbacks as they are, after the built callbacks and before the other proxy sources, so their hooks run.
+    proof: [callback-listing]
   - text: RouterSemanticBuilder builds the route index once and embeds through the slot's embedder, and a semantic guard built with an empty slot fails with LiteLLM's text.
     proof: [dispatch-tests]
 checks:
@@ -139,15 +157,18 @@ checks:
     - id: dispatch-tests
       why: a guardrail class is unreachable, built per request, run with the wrong hook, or one of the ports does not forward
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+    - id: callback-listing
+      why: a guardrail source still loses its hooks, or the listing order changed
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::/)'
 oracle_cases: []
 deviations:
   - what: A held guardrail reaches its class through one match on its spec instead of a Python subclass instance.
     why: Guardrail callbacks are data in betterlite (B3682), and Rust has no class dictionary to inspect; clients see the same hooks run.
 out_of_scope:
   - "The classes and their hooks: each class task under B105 to B109, including B8773 for the content filter class. The spec types: B3682 and B8521, with the decision_model, prompt_security and two MCP variants from B8210, B3792 and B3815."
-  - "Building the one GuardrailClasses and installing its callbacks: B8613. ProxyLogging and its add_guardrail_callbacks: B8399. The unified hook path: B3680."
+  - "Building the one GuardrailClasses and installing its callbacks: B8613. The rest of ProxyLogging: B8399. The unified hook path: B3680."
   - "Setting the embedder slot from the router embedder, and the routes that use ComplianceGuardrails, ContentFilterRunner and the pipeline hooks: B8790."
-  - "The tool policy adapters, the read-through and the suggestion model: B8665."
+  - "The tool policy adapters: B8665. The read-through: B10285. The suggestion model: B3253."
 pitfalls:
   - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the cache holds one live value per callback, not per id, and keeps their order."
   - "A guardrail rebuilt after a parameter change must not keep serving the old class value from the cache."

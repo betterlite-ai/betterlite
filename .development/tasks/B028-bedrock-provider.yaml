@@ -297,6 +297,7 @@ dod:
   proof:
   - secret-safe-failure
 checks:
+  mutants_tests: 'test(/^bedrock_dispatch::/) | test(/^provider::/) | test(/^anthropic_dispatch::gateway::/) | test(/^prepared::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^server::chat_setup::/) | test(/^server::error::/) | test(/^state::bedrock_runtime/) | test(/^proxy::limits::/) | test(/^fetch_policy::/) | test(/^message_utilities::response_streams::/) | test(/^stream_usage_assembly::/) | test(/^pass_through_logging::success_completion::/) | test(/^bedrock_http_stream::/) | test(/^converse_call::/)'
   optional:
   - mutants
   commands:
