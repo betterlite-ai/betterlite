@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::error::Error;
 use std::future::{Future, ready};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -303,7 +304,7 @@ async fn read_through_find_active_maps_a_rows_failure() {
     };
     assert!(matches!(&source, RegistryError::Database { .. }));
     assert_eq!(
-        std::error::Error::source(&source)
+        Error::source(&source)
             .expect("the rows error stays in the source chain")
             .to_string(),
         "guardrail row is missing"
@@ -571,7 +572,7 @@ async fn read_through_resync_keeps_the_typed_sync_error() {
     };
     assert!(matches!(&source, RegistryError::InitFailed { .. }));
     assert_eq!(
-        std::error::Error::source(&source)
+        Error::source(&source)
             .expect("the unsupported guardrail error stays in the source chain")
             .to_string(),
         "Unsupported guardrail: grayswan"

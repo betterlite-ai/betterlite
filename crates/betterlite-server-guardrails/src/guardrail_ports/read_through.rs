@@ -73,10 +73,7 @@ impl<R: GuardrailRows> GuardrailSync for RuntimeGuardrailSync<R> {
     }
 
     async fn load_row(&self, row: GuardrailRow) -> bool {
-        match self.try_load_row(&row).await {
-            Ok(initialized) => initialized,
-            Err(_error) => false,
-        }
+        self.try_load_row(&row).await.unwrap_or_default()
     }
 }
 
