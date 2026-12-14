@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "the owned rows tests hold the empty store slot startup fills later"
+)]
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -24,7 +28,7 @@ use super::changed::params_changed;
 use super::error::RegistryError;
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};
-use super::postgres_rows::{self, PostgresGuardrailRows};
+use super::postgres_rows::{self, DatabaseGuardrailRows};
 use super::registry::GuardrailRegistry;
 use super::rows::{
     GuardrailRow, GuardrailRows, GuardrailUpdate, NewGuardrailRow, RowsError, guardrail_to_new_row,
@@ -142,7 +146,10 @@ include!("tests/stable_id.rs");
 include!("tests/build.rs");
 include!("tests/scoping.rs");
 include!("tests/rows.rs");
-include!("tests/postgres.rs");
+mod postgres {
+    use super::*;
+    include!("tests/postgres.rs");
+}
 include!("tests/registry.rs");
 include!("tests/handler.rs");
 include!("tests/changed.rs");
