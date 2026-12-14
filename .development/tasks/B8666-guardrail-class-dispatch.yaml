@@ -147,7 +147,7 @@ out_of_scope:
   - "The classes and their hooks: each class task under B105 to B109, including B8773 for the content filter class. The spec types: B3682 and B8521, with the decision_model, prompt_security and two MCP variants from B8210, B3792 and B3815."
   - "Building the one GuardrailClasses and installing its callbacks: B8613. ProxyLogging and its add_guardrail_callbacks: B8399. The unified hook path: B3680."
   - "Setting the embedder slot from the router embedder, and the routes that use ComplianceGuardrails, ContentFilterRunner and the pipeline hooks: B8790."
-  - "The tool policy adapters, the read-through and the suggestion model: B8665."
+  - "The tool policy adapters: B8665. The read-through: B10285. The suggestion model: B3253."
 pitfalls:
   - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the cache holds one live value per callback, not per id, and keeps their order."
   - "A guardrail rebuilt after a parameter change must not keep serving the old class value from the cache."

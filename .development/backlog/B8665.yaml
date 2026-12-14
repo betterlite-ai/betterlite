@@ -1,6 +1,6 @@
 id: B8665
 milestone: M8 platform
-title: Guardrail ports for tool policies, read-through and policy suggestions
+title: Guardrail ports for tool policies
 status: todo
 depends_on: [B3682, B3683, B3814, B1606, B888, B8231, B8612, B3680, B10179]
 file: tasks/B8665-guardrail-ports.yaml
