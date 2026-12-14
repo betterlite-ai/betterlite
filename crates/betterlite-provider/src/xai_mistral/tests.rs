@@ -327,11 +327,7 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
             .unwrap();
         assert_eq!(response.content(64).await.unwrap(), b"abc");
     } else {
-        let upload = ProcessedAudioFile {
-            filename: "clip.mp3".to_owned(),
-            content_type: "audio/mpeg".to_owned(),
-            file_content: b"clip bytes".to_vec(),
-        };
+        let upload = audio_clip();
         let data = if model == "mistral/voxtral" {
             serde_json::from_str(
                 r#"{"model":"up","language":"en","temperature":0.4,"user":"actor-7","litellm_call_id":"call-9","timeout":8,"base_url":"https://elsewhere.example/v1","api_key":"caller-key","metadata":{"trace":"x"}}"#,
@@ -388,42 +384,62 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
     }
 }
 
+fn audio_clip() -> ProcessedAudioFile {
+    ProcessedAudioFile {
+        filename: "clip.mp3".to_owned(),
+        content_type: "audio/mpeg".to_owned(),
+        file_content: b"clip bytes".to_vec(),
+    }
+}
+
 fn transcription_deployment(model: &str, drop_params: bool) -> (Config, ChatDeployment) {
     let yaml = format!(
-        "litellm_settings:\n  drop_params: {drop_params}\nmodel_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'https://example.test/v1', api_key: audio-key}}"
+        "model_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'https://example.test/v1', api_key: audio-key}}"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&yaml)
     .unwrap();
-    let deployment = ChatDeployment::resolve(
+    let mut deployment = ChatDeployment::resolve(
         config.model_list.first().unwrap(),
         &OpenAiDefaults::default(),
     )
     .unwrap();
+    deployment.global_drop_params = drop_params;
     (config, deployment)
 }
 
 #[rstest]
-#[case::xai("xai/grok-stt", "grok-stt")]
-#[case::mistral("mistral/voxtral", "voxtral")]
+#[case::xai("xai/grok-stt", "grok-stt", None, r#"{"prompt":"context"}"#)]
+#[case::mistral("mistral/voxtral", "voxtral", None, r#"{"prompt":"context"}"#)]
+#[case::override_deployment(
+    "xai/grok-stt",
+    "grok-stt",
+    Some(true),
+    r#"{"prompt":"context","drop_params":false}"#
+)]
+#[case::multipart_override(
+    "xai/grok-stt",
+    "grok-stt",
+    Some(true),
+    r#"{"prompt":"context","drop_params":"false"}"#
+)]
 #[tokio::test]
 async fn transcription_refuses_a_parameter_the_provider_lacks(
     #[case] listed_model: &str,
     #[case] model: &str,
+    #[case] drop_flag: Option<bool>,
+    #[case] wire: &str,
 ) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let (config, deployment) = transcription_deployment(listed_model, false);
+    let (config, mut deployment) = transcription_deployment(listed_model, false);
+    deployment.drop_policy.drop_params = drop_flag;
     let provider = Audio::bind(&client, &redactor, &config, &deployment);
-    let upload = ProcessedAudioFile {
-        filename: "clip.mp3".to_owned(),
-        content_type: "audio/mpeg".to_owned(),
-        file_content: b"clip bytes".to_vec(),
-    };
-    let data = serde_json::from_str(r#"{"prompt":"context"}"#).unwrap();
+    let upload = audio_clip();
+    let data = serde_json::from_str(wire).unwrap();
     let Err(error) = provider.transcribe(&data, &upload).await else {
         panic!("expected a rejection")
     };
@@ -456,21 +472,8 @@ async fn transcription_drops_an_unsupported_parameter(
         Duration::ZERO,
     )
     .unwrap();
-    let yaml = format!(
-        "model_list:\n  - model_name: voice\n    litellm_params: {{model: xai/grok-stt, api_base: 'http://{}/v1', api_key: audio-key}}",
-        server.address
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let mut deployment = ChatDeployment::resolve(
-        config.model_list.first().unwrap(),
-        &OpenAiDefaults::default(),
-    )
-    .unwrap();
-    deployment.global_drop_params = global_drop;
+    let (config, mut deployment) = transcription_deployment("xai/grok-stt", global_drop);
+    deployment.api_base = format!("http://{}/v1", server.address);
     if additional_drop {
         deployment
             .drop_policy
@@ -481,11 +484,7 @@ async fn transcription_drops_an_unsupported_parameter(
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let provider = Audio::bind(&client, &redactor, &config, &deployment);
-    let upload = ProcessedAudioFile {
-        filename: "clip.mp3".to_owned(),
-        content_type: "audio/mpeg".to_owned(),
-        file_content: b"clip bytes".to_vec(),
-    };
+    let upload = audio_clip();
     let data = serde_json::from_str(r#"{"prompt":"context","language":"en"}"#).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
     let sent = server.finish().unwrap();
@@ -494,18 +493,34 @@ async fn transcription_drops_an_unsupported_parameter(
     assert!(!sent.body.contains("context"));
 }
 
-// main.py consumes the call's drop_params and atranscription; a null flag leaves the global setting in charge
 #[rstest]
 #[case::call_flag(
     r#"{"prompt":"context","language":"en","drop_params":true,"atranscription":true}"#,
-    false
+    false,
+    None
+)]
+#[case::multipart(
+    r#"{"prompt":"context","language":"en","drop_params":"true"}"#,
+    false,
+    Some(false)
 )]
 #[case::null_flag(
-    r#"{"prompt":"context","language":"en","drop_params":null,"atranscription":true}"#,
-    true
+    r#"{"prompt":"context","language":"en","drop_params":null}"#,
+    true,
+    None
+)]
+#[case::deployment(r#"{"prompt":"context","language":"en"}"#, false, Some(true))]
+#[case::global(
+    r#"{"prompt":"context","language":"en","drop_params":false}"#,
+    true,
+    None
 )]
 #[tokio::test]
-async fn transcription_honours_a_request_level_drop_flag(#[case] wire: &str, #[case] global: bool) {
+async fn transcription_honours_a_request_level_drop_flag(
+    #[case] wire: &str,
+    #[case] global: bool,
+    #[case] drop_flag: Option<bool>,
+) {
     let server = serve(
         reply(
             "200 OK",
@@ -515,30 +530,14 @@ async fn transcription_honours_a_request_level_drop_flag(#[case] wire: &str, #[c
         Duration::ZERO,
     )
     .unwrap();
-    let yaml = format!(
-        "model_list:\n  - model_name: voice\n    litellm_params: {{model: xai/grok-stt, api_base: 'http://{}/v1', api_key: audio-key}}",
-        server.address
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let mut deployment = ChatDeployment::resolve(
-        config.model_list.first().unwrap(),
-        &OpenAiDefaults::default(),
-    )
-    .unwrap();
-    deployment.global_drop_params = global;
+    let (config, mut deployment) = transcription_deployment("xai/grok-stt", global);
+    deployment.api_base = format!("http://{}/v1", server.address);
+    deployment.drop_policy.drop_params = drop_flag;
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let provider = Audio::bind(&client, &redactor, &config, &deployment);
-    let upload = ProcessedAudioFile {
-        filename: "clip.mp3".to_owned(),
-        content_type: "audio/mpeg".to_owned(),
-        file_content: b"clip bytes".to_vec(),
-    };
+    let upload = audio_clip();
     let data = serde_json::from_str(wire).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
     let sent = server.finish().unwrap();

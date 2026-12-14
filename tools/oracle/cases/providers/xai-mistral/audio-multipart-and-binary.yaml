@@ -54,3 +54,18 @@ steps:
           - *file
     upstream: *words
     compare: *form
+  - name: grok-drops-unsupported-prompt
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: hear}
+          - {name: language, text: en}
+          - {name: drop_params, text: "true"}
+          - {name: prompt, text: context}
+          - *file
+    upstream: *words
+    compare: *form

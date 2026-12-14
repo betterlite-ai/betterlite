@@ -14,6 +14,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
@@ -269,8 +270,8 @@ impl<'call> Audio<'call> {
         data: &JsonObject,
         file: &ProcessedAudioFile,
     ) -> Result<TranscriptionAnswer, AudioError> {
+        let call_drop = normalize_drop_params(data.get("drop_params"));
         let mut options: Object = convert(data)?;
-        let call_drop = policy::take_call_drop(&mut options)?;
         policy::strip_call_fields(&mut options);
         // the five transcription names still need the provider check; every other owned kwarg is the proxy's own
         options.retain(|name, _| {

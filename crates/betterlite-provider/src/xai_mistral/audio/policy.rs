@@ -1,12 +1,12 @@
 use super::AudioError;
-use crate::prepared::body::convert;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 
 // transcription()'s own named arguments, its async switch and the proxy's call fields never reach a provider form
-const INTERNAL_CALL_FIELDS: [&str; 6] = [
+const INTERNAL_CALL_FIELDS: [&str; 7] = [
     "atranscription",
     "base_url",
+    "drop_params",
     "litellm_call_id",
     "model",
     "timeout",
@@ -28,15 +28,6 @@ pub(super) fn strip_call_fields(options: &mut Object) {
     }
 }
 
-// utils.py pops the call's drop_params and reads it as _check_valid_arg's own flag
-pub(super) fn take_call_drop(options: &mut Object) -> Result<Option<bool>, AudioError> {
-    Ok(match options.remove("drop_params") {
-        None => None,
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(convert(value)?),
-    })
-}
-
 // an unsupported non-default name is dropped under drop_params or refused the way UnsupportedParamsError is
 pub(super) fn apply_transcription_policy(
     options: &mut Object,
@@ -45,10 +36,8 @@ pub(super) fn apply_transcription_policy(
     deployment: &ChatDeployment,
     call_drop: Option<bool>,
 ) -> Result<(), AudioError> {
-    // _check_valid_arg reads the call's flag and the global one as an OR
-    let drop_params = call_drop == Some(true)
-        || deployment.global_drop_params
-        || deployment.drop_policy.drop_params == Some(true);
+    let effective = call_drop.or(deployment.drop_policy.drop_params);
+    let drop_params = effective.unwrap_or(false) || deployment.global_drop_params;
     let mut unsupported = Vec::new();
     for name in TRANSCRIPTION_PARAMS {
         if options
