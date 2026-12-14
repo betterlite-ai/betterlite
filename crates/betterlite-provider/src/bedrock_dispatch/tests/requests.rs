@@ -14,6 +14,7 @@ use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceE
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::ChatRequest;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -134,13 +135,16 @@ async fn mantle_host() {
     // the direct Mantle route is OpenAI-like: its mapper replaces max_completion_tokens with max_tokens
     let prepared = with_params(
         &inputs,
-        r#""max_completion_tokens":5,"frequency_penalty":0.5"#,
+        r#""max_completion_tokens":5,"frequency_penalty":0.5,"aws_bedrock_project_id":"project""#,
         BedrockChat::Mantle,
         false,
     );
     let (_, headers, body) = signed_call(&inputs, prepared).await;
     let auth = headers.get("authorization").unwrap().to_str().unwrap();
     assert!(auth.contains("/eu-west-1/bedrock/"));
+    assert_eq!(headers.get("openai-project").unwrap(), "project");
+    assert!(!headers.contains_key("anthropic-workspace"));
+    assert!(!body.contains_key("aws_bedrock_project_id"));
     assert_eq!(
         body.get("max_tokens"),
         Some(&ParamValue::Number(serde_json::Number::from(5_u32)))
@@ -207,6 +211,17 @@ async fn reasoning_policy() {
     .await;
     assert!(!body.contains_key("temperature"));
 }
+#[tokio::test]
+async fn platform_sigv4_without_api_key() {
+    let mut inputs = deployment();
+    inputs.model = "claude_platform/claude-sonnet-4-5".to_owned();
+    let (_, headers, _) = signed_call(&inputs, prepare(&inputs, false)).await;
+    let auth = headers.get("authorization").unwrap().to_str().unwrap();
+    assert!(auth.contains("/us-east-1/aws-external-anthropic/aws4_request"));
+    assert_eq!(headers.get("anthropic-workspace-id").unwrap(), "workspace");
+    assert!(!headers.contains_key("x-api-key"));
+}
+
 #[tokio::test]
 async fn missing_workspace() {
     let mut inputs = deployment();
@@ -592,15 +607,14 @@ async fn nested_mantle_params() {
     let mut inputs = deployment();
     inputs.model = "mantle/claude-sonnet-4-5".to_owned();
     inputs.api_key = Some(SecretString::from("trusted"));
+    let fields = r#""frequency_penalty":0.5,"stop":"END","aws_bedrock_project_id":"project""#;
+    assert_unsupported(&inputs, fields, "frequency_penalty").await;
     inputs.global_drop_params = true;
-    let prepared = with_params(
-        &inputs,
-        r#""frequency_penalty":0.5,"stop":"END","aws_bedrock_project_id":"project""#,
-        BedrockChat::Runtime,
-        false,
-    );
+    let prepared = with_params(&inputs, fields, BedrockChat::Runtime, false);
     let (_, headers, body) = signed_call(&inputs, prepared).await;
     assert_eq!(headers.get("anthropic-workspace").unwrap(), "project");
+    assert!(!headers.contains_key("openai-project"));
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer trusted");
     assert!(!body.contains_key("frequency_penalty"));
     assert!(body.contains_key("stop_sequences"));
 }
@@ -611,20 +625,14 @@ async fn imported_params() {
     let mut inputs = deployment();
     inputs.model = "openai/test".to_owned();
     inputs.api_key = Some(SecretString::from("trusted"));
-    let request = ChatRequest::parse(
-        br#"{"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"high"}"#,
-    )
-    .unwrap();
-    let chat = ChatOperation {
-        request,
-        model: inputs.model.clone(),
-        control: ControlOptions::default(),
-    };
-    let prepared = BedrockChat::Runtime
-        .prepare(&OperationRequest::Chat(Box::new(chat)), &inputs, &catalog())
-        .unwrap();
+    assert_unsupported(&inputs, r#""reasoning_effort":"high""#, "reasoning_effort").await;
+}
+
+// Each runtime route checks its supported parameters when mapping the body for signing.
+async fn assert_unsupported(inputs: &Deployment, fields: &str, name: &str) {
+    let prepared = with_params(inputs, fields, BedrockChat::Runtime, false);
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepared else {
-        panic!("missing imported request")
+        panic!("missing runtime request")
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let mapping = Inputs {
@@ -632,13 +640,15 @@ async fn imported_params() {
         index,
         chat: &inner.chat,
         call: &inner.completion,
-        deployment: &inputs,
+        deployment: inputs,
     };
-    // the imported OpenAI parameter list is checked when the body is mapped for signing, not at prepare
-    let Err(rejected) = wire::request(shared, &mapping).await else {
-        panic!("reasoning_effort must not map")
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = wire::request(shared, &mapping).await
+    else {
+        panic!("expected unsupported parameter {name}")
     };
-    assert!(matches!(rejected, OperationError::Parameters { .. }));
+    assert_eq!(names, [name]);
 }
 
 #[tokio::test]
