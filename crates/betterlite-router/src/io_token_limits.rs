@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::responses_usage::Usage;
+use betterlite_models::decisions::Json;
 use betterlite_tokenizer::reservation::RequestBody;
 use futures_util::FutureExt as _;
 use tokio::runtime::Handle;
@@ -150,6 +151,13 @@ impl IoTokenReservationHook for Hook {
     }
 }
 
+// Normalization fills missing counts with zero, so retain the reported fields for presence checks.
+pub struct FinalUsage<'usage> {
+    pub normalized: &'usage Usage,
+    pub reported: Option<&'usage Json>,
+    pub logged: Option<UsageTokens>,
+}
+
 pub struct Attempt {
     check: ModelRateLimits,
     hook: Arc<Hook>,
@@ -204,24 +212,29 @@ impl Attempt {
 
     pub async fn success(
         self,
-        usage: Option<&Usage>,
-        logged: Option<UsageTokens>,
-        model: &SuccessUsage<'_>,
+        usage: &FinalUsage<'_>,
+        model_id: Option<&str>,
+        model: Option<&str>,
     ) {
-        let response = usage.map(|counts| UsageTokens {
-            prompt_tokens: counts.prompt_tokens,
-            completion_tokens: counts.completion_tokens,
-            cached_tokens: counts
+        let reported = usage.reported.and_then(UsageTokens::from_usage);
+        let response = reported.map(|tokens| UsageTokens {
+            cached_tokens: usage
+                .normalized
                 .prompt_tokens_details
                 .as_ref()
                 .and_then(|details| details.cached_tokens)
-                .filter(|tokens| *tokens != 0)
-                .or_else(|| counts.extensions.get("cache_read_input_tokens")?.as_i64())
-                .unwrap_or_default(),
+                .filter(|value| *value != 0)
+                .unwrap_or(tokens.cached_tokens),
+            ..tokens
         });
-        let resolved = resolve_reconcile_usage(response, logged);
+        let resolved = resolve_reconcile_usage(response, usage.logged);
         self.hook.finish(Outcome::Success(resolved)).await;
-        self.check.async_log_success_event(model).await;
+        let totals = SuccessUsage {
+            model_id,
+            model,
+            total_tokens: usage.normalized.total_tokens,
+        };
+        self.check.async_log_success_event(&totals).await;
     }
 }
 
