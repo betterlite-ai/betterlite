@@ -1,6 +1,7 @@
 #![cfg(test)]
 use crate::routes::router;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
@@ -17,12 +18,17 @@ struct Environment {
     url: Option<String>,
 }
 
-pub(crate) fn app(extra: &str) -> Router {
+fn state(extra: &str) -> Arc<ServerState> {
     let lookup = BTreeMap::<String, String>::new();
     let yaml = format!("{CONFIG}{extra}");
     let config = ConfigLoader { lookup }.load(&yaml).unwrap();
+    state_for(&config)
+}
+
+pub(crate) async fn post(body: &'static str) -> (u16, String) {
     let shutdown = Arc::new(AtomicBool::new(false));
-    router(state_for(&config), shutdown, Router::new(), Router::new())
+    let gateway = router(state(""), shutdown, Router::new(), Router::new());
+    send(&gateway, "POST", "/fallback", body).await
 }
 
 pub(crate) async fn send(
@@ -44,7 +50,7 @@ pub(crate) async fn send(
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-pub(crate) async fn provision() -> (PostgresFixture, String) {
+pub(crate) async fn provision() -> (PostgresFixture, Arc<ServerState>) {
     let environment = Environment::parse_from(["test"]);
     let url = environment.url.map(SecretString::from);
     let schema = pinned_schema::statements().await.unwrap();
@@ -52,5 +58,5 @@ pub(crate) async fn provision() -> (PostgresFixture, String) {
     let fixture = task.resolve().await.unwrap();
     let database = fixture.options.url.expose_secret();
     let yaml = format!("  store_model_in_db: true\n  database_url: '{database}'\n");
-    (fixture, yaml)
+    (fixture, state(&yaml))
 }

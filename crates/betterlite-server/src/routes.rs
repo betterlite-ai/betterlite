@@ -41,7 +41,7 @@ mod customer_update;
 mod customer_validation;
 mod debug_report;
 pub(crate) mod embeddings;
-mod fallback_management;
+pub(crate) mod fallback_management;
 pub(crate) mod file_content;
 mod file_read;
 mod file_upload;

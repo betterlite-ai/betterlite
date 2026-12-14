@@ -11,7 +11,7 @@ use betterlite_server_ops::fallback_management::{Kind, Repository, Service};
 use serde::Deserialize;
 use std::sync::Arc;
 type Answer = Result<Response, Invalid>;
-pub(super) fn routes(state: &Arc<ServerState>) -> Router {
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let cfg = &state.config;
     let store = if cfg.sections.model_patch.store_model_in_db {
         cli_writer_store(state).map(|writer| -> Arc<dyn Repository> { writer })

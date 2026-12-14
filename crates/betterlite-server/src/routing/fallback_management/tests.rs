@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::PathBuf, sync::atomic::Ordering};
 
-use super::fixtures::http::{app, provision, send};
+use super::fixtures::http::{post, provision, send};
 use super::fixtures::repository::{Fixture, Rows};
 use axum::{body::to_bytes, http::StatusCode, response::IntoResponse as _};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -14,21 +14,21 @@ use rstest::rstest;
 
 use super::{Invalid, parse};
 use crate::error_handlers::request::ValidationIssue;
+use crate::routes::fallback_management::routes;
 
 const CREATE: &str = r#"{"model":"  p ","fallback_models":["b"]}"#;
 #[tokio::test]
 async fn fallback_management_behaviors() {
     isolation(Kind::ContentPolicy).await;
-    let bad = app("router_settings: {context_window_fallbacks: [{p: [{model: b}]}]}");
+    let (fixture, state) = provision().await;
+    let first = routes(&state);
     let path_window = "/fallback/p?fallback_type=context_window";
-    assert_eq!(send(&bad, "GET", path_window, "").await.0, 500);
-    let (fixture, yaml) = provision().await;
-    let first = app(&yaml);
+    assert_eq!(send(&first, "GET", path_window, "").await.0, 500);
     let path = "/fallback/p";
     let created = send(&first, "POST", "/fallback", CREATE).await;
     assert_eq!(created.0, 200);
     assert!(created.1.contains("created successfully"));
-    let restarted = app(&yaml);
+    let restarted = routes(&state);
     let expected = r#"{"model":"p","fallback_type":"general","fallback_models":["b"]}"#;
     assert_eq!(send(&restarted, "GET", path, "").await.1, expected);
     let replaced = send(&restarted, "POST", "/fallback", CREATE).await;
@@ -37,8 +37,9 @@ async fn fallback_management_behaviors() {
     assert!(deleted.1.contains("deleted successfully"));
     assert_eq!(send(&first, "GET", path, "").await.0, 200);
     assert_eq!(send(&restarted, "GET", path, "").await.0, 404);
-    assert_eq!(send(&app(&yaml), "DELETE", path, "").await.0, 404);
     drop((first, restarted));
+    assert_eq!(send(&routes(&state), "DELETE", path, "").await.0, 404);
+    drop(state);
     fixture.close_async().await.unwrap();
 }
 #[rstest]
@@ -78,7 +79,7 @@ async fn fallback_management_errors(
     #[case] status: u16,
     #[case] message: &str,
 ) {
-    let (actual, detail) = send(&app(""), "POST", "/fallback", body).await;
+    let (actual, detail) = post(body).await;
     assert_eq!(actual, status);
     assert!(detail.starts_with(r#"{"detail":{"error":""#));
     assert!(detail.contains(message), "{detail}");
@@ -108,8 +109,7 @@ async fn check_edits(service: &Service, rows: &Rows, kind: Kind) {
     let both = Some(vec!["c".to_owned(), "b".to_owned()]);
     change(kind, Some(vec!["c".to_owned()])).await.unwrap();
     change(general, both).await.unwrap();
-    let raw = include_str!("fixtures/stored.json");
-    let expected = serde_json::from_str::<JsonData>(raw).unwrap();
+    let expected: JsonData = serde_json::from_str(include_str!("fixtures/stored.json")).unwrap();
     assert_eq!(rows.settings(), expected);
     interrupted_delete(service, rows).await;
     change(general, None).await.unwrap();
