@@ -6,8 +6,9 @@ description: >-
   API, Gray Swan, Guardrails AI, HiddenLayer, Javelin, Lakera v1 and v2, Lasso), B8217 and B8521 turn a
   configured guardrail into a class, and B8666 runs the held classes from ProxyLogging, with Lakera v1
   and v2 built by B10302 and Akto, CrowdStrike AIDR, DeepKeep, the Generic Guardrail API, Gray Swan and
-  HiddenLayer by B10303 (AIM, Aporia, Cato, Cisco, DynamoAI, EnkryptAI, Guardrails AI, Javelin, Lasso
-  and Alice have no task yet). Three things are
+  HiddenLayer by B10303, AIM, Aporia, Cato, DynamoAI, EnkryptAI and Javelin by B10308, Lasso and
+  Guardrails AI by B10307, Cisco by B10306 and Alice by B10305. cisco-stream-block needs the chat stream to run the
+  guardrail stream wrapper: B8633 does that over B8632 and B10309's callback set. Three things are
   left: the two legacy callback names of initialize_callbacks_on_proxy that build an A to L class
   (lakera_prompt_injection and aporia_prompt_injection), a check that LiteLLM's Generic Guardrail API
   example config means what it says, and HTTP oracle cases through the booted proxy for the family,
@@ -186,7 +187,7 @@ oracle_cases:
   - tools/oracle/cases/guardrails/third-party-a-l-http/no-auth.yaml
 deviations: []
 out_of_scope:
-  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613; the Lakera variants B10302, the apply-only vendor variants B10303."
+  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613; the Lakera variants B10302, the apply-only vendor variants B10303, the other variants B10305 to B10308. The stream wrapper on the chat stream: B8633."
   - "Headroom and Compresr get no HTTP case here: B8666 runs no hook for the Compression variant, and B3546 owns those requests."
   - "Conduct gets no HTTP case: LiteLLM does not start with a Conduct guardrail unless a separate package is installed (B9451)."
   - "callback_utils.py: the other initialize_callbacks_on_proxy arms stay with B189 and B8850 (detect_prompt_injection); add_guardrail_to_applied_guardrails_header is B3680; the helpers B8850's out_of_scope lists keep their owners."

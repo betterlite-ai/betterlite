@@ -21,12 +21,12 @@ description: >-
   `fn should_run_guardrail(&self, base: &GuardrailBase, data: &Object, event: GuardrailEventHooks) -> Result<bool,
   GuardrailSelectionError>` defaulting to `base.should_run_guardrail(data, event, &BTreeSet::new())`, for
   LLM-as-a-judge and PANW, whose classes change should_run_guardrail's answer;
-  `fn pre_call<'call>(&'call self, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, PreCallOutcome>`
+  `fn pre_call<'call>(&'call self, key: &'call UserAPIKeyAuth, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, PreCallOutcome>`
   defaulting to Unchanged;
-  `fn moderation<'call>(&'call self, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, ()>`;
-  `fn post_call_success<'call>(&'call self, data: &'call mut Object, response: &'call mut GuardrailValue) ->
+  `fn moderation<'call>(&'call self, key: Option<&'call UserAPIKeyAuth>, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, ()>`;
+  `fn post_call_success<'call>(&'call self, key: Option<&'call UserAPIKeyAuth>, data: &'call mut Object, response: &'call mut GuardrailValue) ->
   HookFuture<'call, Option<GuardrailValue>>` defaulting to None (response unchanged);
-  `fn streaming_chunk<'call>(&'call self, response: &'call str) -> HookFuture<'call, Option<String>>` for
+  `fn streaming_chunk<'call>(&'call self, key: &'call UserAPIKeyAuth, response: &'call str) -> HookFuture<'call, Option<String>>` for
   async_post_call_streaming_hook (Azure text moderation is the one vendor that overrides it), defaulting to None;
   `fn streaming_iterator<'call>(&'call self, stream: VendorStream<'call>) -> HookFuture<'call,
   Option<VendorStream<'call>>>` defaulting to `Ok(Some(stream))`, the way B8666's streaming_iterator hands back the
@@ -36,7 +36,7 @@ description: >-
   to the inputs unchanged.
   No vendor class at the pin overrides async_post_call_failure_hook or async_post_call_response_headers_hook (grep
   guardrail_hooks/ for both), so the trait has neither and LiveCallback keeps ProxyCallback's defaults for them.
-  `VendorStream<'call> { data: &'call mut Object, input: Receiver<StreamItem>, output: Sender<StreamItem> }` goes into
+  `VendorStream<'call> { key: &'call UserApiKey, data: &'call mut Object, input: Receiver<StreamItem>, output: Sender<StreamItem> }` goes into
   stream.rs beside ToolStream, with a third `StreamCall::Vendor(VendorStream<'call>)` variant.
 
 
@@ -83,9 +83,9 @@ description: >-
   <wire name> has no runtime" text. The kinds no task holds yet stay in the macro's NotBuilt list, in groups with one blank line between them: Aim, Aporia, CatoNetworks,
   Dynamoai, Enkryptai, Javelin; IbmGuardrails, Lasso, Noma, Pangea, GuardrailsAi, Repelloai; CiscoAiDefense,
   PanwPrismaAirs, MicrosoftPurview, AzurePromptShield, AzureTextModerations, Agent365, Straiker; Alice, Onyx,
-  OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik; LitellmContentFilter, LlmAsAJudge, CustomCode. The tasks
-  that build those, and B8210, B3792 and B3815 when they add HookKind variants, edit vendors.rs and so run one after
-  another.
+  OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik; LitellmContentFilter, LlmAsAJudge, CustomCode. B10304 to
+  B10308 build those in one chain, and B8210, B3792 and B3815 add HookKind variants; all of them edit vendors.rs and so
+  run one after another.
 
 
   Each later task owns one error enum (typed-errors), and DispatchError in error.rs is shared, so this task adds the
@@ -148,13 +148,14 @@ description: >-
 
   Tests in vendor_hook/tests.rs, prefixed `seam_`: a fake VendorHook that records calls proves each LiveGuardrail and
   LiveCallback method forwards to it (pre_call, moderation, post_call_success, streaming_chunk, streaming_iterator,
-  apply_guardrail, should_run_guardrail) and that the overrides and class_name LiveCallback reports are the fake's; a
+  apply_guardrail, should_run_guardrail), that each hook sees the caller's key, and that the overrides and class_name
+  LiveCallback reports are the fake's; a
   default-only fake proves every default answers like CustomGuardrail's (Unchanged, Ok, None, the channels back, the
   inputs unchanged, the base gate); ContractHook forwards apply_guardrail to a GuardrailContract fake;
-  SharedEnvironment forwards lookup; an `Arc` around a recording sink forwards emit; a held aim guardrail still stops
+  SharedEnvironment forwards lookup; an `Arc` around a recording sink forwards emit; a held custom_code guardrail still stops
   `GuardrailClasses::new` with its NotBuilt text and the guardrail name. Test no kind B10301, B10302, B10303 or B9460
   builds: their tasks replace the stubs and must not have to edit this file. For the same reason, move the pillar case
-  of B8666's classes_startup_failures in tests.rs to aim. B8666's other guardrail_dispatch tests must keep passing,
+  of B8666's classes_startup_failures in tests.rs to custom_code, the kind B10304 to B10308 leave unbuilt. B8666's other guardrail_dispatch tests must keep passing,
   since this task moves code out of live.rs and callback.rs. Nothing a client sees changes until a vendor is
   built, so this task adds no oracle case.
 scope:
@@ -206,7 +207,7 @@ dod:
     proof: [seam-tests]
   - text: LiveCallback implements ProxyCallback's moderation and streaming_chunk and routes should_run_guardrail through the live guardrail, and reports the vendor's class name and overrides.
     proof: [seam-tests]
-  - text: A kind no task builds yet still stops startup with its NotBuilt text and the guardrail name, classes_startup_failures checks aim instead of pillar, and B8666's dispatch tests still pass after the moves out of live.rs and callback.rs.
+  - text: A kind no task builds yet still stops startup with its NotBuilt text and the guardrail name, classes_startup_failures checks custom_code instead of pillar, and B8666's dispatch tests still pass after the moves out of live.rs and callback.rs.
     proof: [seam-tests, dispatch-tests]
   - text: ClassPorts carries the environment, strict_modes, spans, aws, vertex, usage_cache, catalog, routes, legacy_guardrails and add_function_to_prompt fields, and the lifespan fills them.
     proof: [ports-fields, seam-tests]
@@ -226,9 +227,9 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Building Model Armor and moving VertexArmorTokens: B10301. Bedrock, Lakera and LakeraV2: B10302. The twelve apply-only vendors routed to apply_vendors: B10303. Pillar: B9460."
-  - "The kinds in the five unowned groups (AIM to Javelin, IBM to Repello, Cisco to Straiker, Alice to Rubrik, the content filter, judge and custom code): tasks the architect has not created yet. The content filter, LLM-as-a-judge and custom code need a router completion port and a Python module host that only exist after the server state, the OpenAI moderation guardrail needs litellm.api_key and litellm.openai_key, and PANW needs a TlsPolicy; those tasks add their own ports."
-  - "Running streaming iterator hooks from the proxy: no production CallbackSet lists live guardrails for B6370's stream wrapper yet. This task only gives LiveGuardrail the vendor arm."
-  - "async_logging_hook (GuardrailsAI, Microsoft Purview): ProxyCallback has no logging hook; the tasks for those kinds decide."
+  - "The kinds in the five unowned groups: B10304 (content filter and judge, with the router completion slot), B10305 (Alice to Rubrik, plus the two Azure kinds and Agent 365), B10306 (Cisco, PANW, Purview and Straiker), B10307 (IBM to Repello) and B10308 (AIM to Javelin). Each adds the ports its kinds need beyond this task's. CustomCode stays NotBuilt until a ModuleHost over betterlite-pyhost has a task."
+  - "Running streaming iterator hooks from the proxy: B10309 builds the production CallbackSet and the stream bridge. This task only gives LiveGuardrail the vendor arm and VendorStream."
+  - "async_logging_hook: B10306 adds it to VendorHook with Purview's body and B10307 gives Guardrails AI its body; calling it from the logging pipeline has no task yet."
 pitfalls:
   - "GuardrailContract::apply_guardrail returns impl Future, so ContractHook must box the call (Box::pin(self.guard.apply_guardrail(...))) rather than make GuardrailContract a supertrait."
   - "A generic constructor bound `L: EnvironmentLookup` rejects `&*ports.environment` (dyn is unsized); pass `&SharedEnvironment(Arc::clone(&ports.environment))`."
