@@ -28,8 +28,9 @@ description: >-
   Owned config database. betterlite-server-mcp's `DatabaseConfigState<'db>` borrows its store, cipher and invalidator,
   so it cannot sit in an Arc. Add `OwnedConfigDatabase` in config_fields/rows.rs (betterlite-server-ops depends on
   betterlite-server-mcp, so it names both types) holding Arc<PostgresStore>, Arc<DbCipher> and the
-  Arc<ConfigParamCache> B10299's sync_values makes, plus the same ConfigChangePublisher the other config writers use
-  (model_team_assignment's RedisConfigChangePublisher over the usage Redis when one is set). It implements
+  Arc<ConfigParamCache> B10299's sync_values makes, plus a `RedisParamChangePublisher { cache: Option<Arc<RedisCache>> }` (also in rows.rs; no production
+  implementation of config_param_cache's ConfigChangePublisher exists yet) that calls betterlite-redis
+  `config_sync::publish_config_param_change`, which publishes nothing without a Redis, as LiteLLM's does. It implements
   ConfigStateDatabase by building the borrowed DatabaseConfigState over a ConfigParamCacheInvalidator per call and
   delegating, as key_info's OwnedDurations delegates to ZoneDurations, so the trait's logic exists once and
   DatabaseConfigState's other constructors stay as they are.
@@ -86,7 +87,7 @@ pitfalls:
   - "A second LiteLLM_Config read in config_fields would drift from the overlay's decoding; DatabaseConfigRows calls the one in rows.rs."
   - "Copying ConfigStateDatabase's logic into the owned form would leave two seal and merge paths; build the borrowed state and delegate."
   - "The overlay's lock and the config lock must always be taken in the same order, or a reload and a config save deadlock."
-  - "If the publisher the other config writers use has no form that can live in an Arc, report a blocker instead of writing a second one."
+  - "The publisher wraps betterlite-redis publish_config_param_change; writing the channel name or the message again would drift from the config sync subscriber."
 review_level: security
 budget:
   max_changed_lines: 900

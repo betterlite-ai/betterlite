@@ -98,8 +98,11 @@ description: >-
   Callers. Update the callers of run and run_with_listener listed in scope (src/tests.rs, server/tests.rs,
   auth/auth_route_patterns/tests.rs, api/request_intake/tests/startup.rs and routes/key_update/tests.rs) to pass
   ServerInputs over `StartupOutputs::in_memory()`. The integration test binary tests/logging_integration builds the
-  library without the testing feature, so move its one run_with_listener test into server/tests/logging_pipeline.rs
-  (declared from server/tests.rs) unchanged apart from the inputs. Update the ProxyServe doubles in B10298's
+  library without the testing feature (only server.rs's test_support and the in_memory builder need it), and all nine of
+  its tests start the server through one run_with_listener helper. Move the suite with git mv to
+  server/tests/logging_pipeline.rs (declared from server/tests.rs), change only the imports (`crate::` for
+  `betterlite_server::`) and the inputs, and drop the logging_integration [[test]] target with its two module files.
+  The tests raise SIGTERM, which is safe because nextest runs each test in its own process. Update the ProxyServe doubles in B10298's
   lifespan/handoff_tests.rs too.
 
 
@@ -130,7 +133,8 @@ scope:
     - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
     - crates/betterlite-server/src/api/request_intake/tests/startup.rs
     - crates/betterlite-server/src/routes/key_update/tests.rs
-    - crates/betterlite-server/tests/logging_integration/logging_pipeline_logging_integration_tests_behavior.rs
+    - crates/betterlite-server/tests/logging_integration.rs
+    - crates/betterlite-server/tests/logging_integration/**
     - crates/betterlite-server/src/server/tests/logging_pipeline.rs
     - crates/betterlite/Cargo.toml
     - crates/betterlite/src/main.rs

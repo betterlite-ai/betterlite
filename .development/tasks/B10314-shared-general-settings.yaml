@@ -13,7 +13,7 @@ description: >-
 
 
   Live config. Started.proxy_config is the file as loaded; B10315 put the overlay's live ProxyConfigState behind one
-  shared lock. In the start step that builds Started (crates/betterlite/src/lifespan/startup.rs) take
+  shared lock. Where B10298's start builds Started (crates/betterlite/src/lifespan.rs or lifespan/startup.rs) take
   `OverlayState::live_config()` once from the overlay B10299 built and carry that Arc through Started and StartupOutputs
   as `live_config`, and give it to ConfigFieldState, so /config/list and /config/field/update see what the last reload
   applied and a save is what the next reload starts from.
@@ -21,7 +21,7 @@ description: >-
 
   Database. `rows` is B10315's TableConfigFieldRows and `store` its OwnedConfigDatabase, over `shared.db`, the
   Arc<DbCipher> and Arc<ConfigParamCache> B10299's sync_values makes, carried through Started and StartupOutputs, and
-  the publisher B10315 names. Without a database `database` is None, as LiteLLM's prisma_client None path answers.
+  B10315's RedisParamChangePublisher over Started.usage_redis. Without a database `database` is None, as LiteLLM's prisma_client None path answers.
 
 
   Runtime: B10312's `LiveFieldRuntime::new(Started.runtime_overrides, the loaded litellm_settings)`; carry
@@ -54,7 +54,9 @@ scope:
     - crates/betterlite-server/src/server/shared_state.rs
     - crates/betterlite-server/src/state/audit_sink.rs
     - crates/betterlite-server/src/state/audit_sink/**
+    - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/handoff.rs
     - crates/betterlite/src/lifespan/handoff/**

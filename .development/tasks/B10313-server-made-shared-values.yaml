@@ -29,11 +29,14 @@ description: >-
   in-flight layer and ShutdownState count the same requests. B8610 later replaces these three with the lifespan's.
 
 
-  Construction. shared_from_process takes the config, the chat executor and the python hooks and is the one place that
-  writes the Shared struct literal. shared_state::shared keeps its three arguments for its 32 test callers, becomes
-  `#[cfg(any(test, feature = "testing"))]` once production stops calling it, and calls the same construction with
-  in-process values (the client it was given, PythonHooks with no config path, the section's default graceful timeout),
-  so there is one literal. The test in utility_routes/provider_counter/vertex/tests.rs that writes `Shared { .. }` by
+  Construction. One private `assemble(values: SharedValues) -> Shared` in server/shared_state.rs writes the Shared
+  struct literal and builds the registry, the in-flight counter and the ShutdownState; SharedValues carries the
+  catalog, the client, the environment, the python hooks, the stream assembler and the graceful timeout.
+  shared_from_process takes the config, the chat executor and the python hooks and calls assemble with the one
+  production `Arc::new(ChatStreamAssembler)`. shared_state::shared keeps its three arguments for its 32 test callers,
+  becomes `#[cfg(any(test, feature = "testing"))]` once production stops calling it, and calls assemble with
+  in-process values (the client it was given, PythonHooks with no config path, its own ChatStreamAssembler, the
+  section's default graceful timeout). The test in utility_routes/provider_counter/vertex/tests.rs that writes `Shared { .. }` by
   hand builds it through shared_state::shared and replaces `client` instead. run_with_listener builds Shared
   once and calls `application(config, chat, Arc<Shared>, &tasks) -> Result<(Router, Arc<ServerState>), ServerError>`;
   application() no longer builds Shared or takes the shutdown flag or the python hooks. serve_component in
