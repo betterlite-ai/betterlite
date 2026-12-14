@@ -71,7 +71,10 @@ impl LiveRuntimeSink {
     }
 
     fn apply_alerting_input(&self, input: &AlertingInput<'_>) {
-        log_error(convert(input).and_then(|converted| apply_converted(&self.logging, converted)));
+        match convert(input) {
+            Ok(converted) => log_error(apply_converted(&self.logging, converted)),
+            Err(error) => tracing::error!("{error}"),
+        }
     }
 }
 
