@@ -996,6 +996,7 @@ dependencies = [
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
+ "betterlite-policy",
  "betterlite-postgres-fixture",
  "betterlite-prompts",
  "betterlite-provider",
