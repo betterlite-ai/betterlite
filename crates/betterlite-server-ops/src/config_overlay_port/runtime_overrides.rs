@@ -78,7 +78,7 @@ impl RuntimeOverrides {
     }
 
     pub fn set_user_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
-        Self::set_host_list(
+        set_host_list(
             "user_url_allowed_hosts",
             hosts,
             &self.user_url_allowed_hosts,
@@ -111,7 +111,7 @@ impl RuntimeOverrides {
     }
 
     pub fn set_provider_url_allowed_hosts(&self, hosts: JsonValue) -> Result<(), UrlHostListError> {
-        Self::set_host_list(
+        set_host_list(
             "provider_url_allowed_hosts",
             hosts,
             &self.provider_url_allowed_hosts,
@@ -159,24 +159,22 @@ impl HostList for String {
 impl HostList for AllowedDestination {
     fn convert_hosts(hosts: Vec<String>) -> Vec<Self> {
         hosts
-            .iter()
-            .filter_map(|entry| Self::parse(entry))
+            .into_iter()
+            .filter_map(|entry| Self::parse(&entry))
             .collect()
     }
 }
 
-impl RuntimeOverrides {
-    fn set_host_list<T: HostList>(
-        field: &'static str,
-        hosts: JsonValue,
-        slot: &RwLock<Option<Vec<T>>>,
-    ) -> Result<(), UrlHostListError> {
-        let parsed = parse_host_list(field, hosts)?;
-        let converted = T::convert_hosts(parsed);
-        let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(converted);
-        Ok(())
-    }
+fn set_host_list<T: HostList>(
+    field: &'static str,
+    hosts: JsonValue,
+    slot: &RwLock<Option<Vec<T>>>,
+) -> Result<(), UrlHostListError> {
+    let parsed = parse_host_list(field, hosts)?;
+    let converted = T::convert_hosts(parsed);
+    let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(converted);
+    Ok(())
 }
 
 mod tests;
