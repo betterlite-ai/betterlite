@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use betterlite_core::api::responses_usage::{UsageInput, normalize_usage};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::usage_sum::PromptTokensDetails;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_tokenizer::reservation::RequestBody;
 use rstest::rstest;
@@ -192,10 +191,9 @@ async fn stale_then_success() {
     };
     let mut used = normalize_usage(UsageInput::Absent).unwrap();
     used.prompt_tokens = 7;
-    used.prompt_tokens_details = Some(PromptTokensDetails {
-        cached_tokens: Some(2),
-        ..PromptTokensDetails::default()
-    });
+    used.prompt_tokens_details
+        .get_or_insert_default()
+        .cached_tokens = Some(2);
     owner.success(Some(&used), None, &model).await;
     assert_eq!(*counts.0.lock().unwrap(), [1, -1, 1, 4]);
     assert_eq!(cache.local_value(&tpm_key("model")), Some(10));
