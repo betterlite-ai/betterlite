@@ -10,7 +10,10 @@ use crate::budget_increment::window::WindowRedis;
 use crate::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
 
 #[async_trait]
-impl<R: WindowRedis + SpendRedis> SpendRedis for DualWindowCache<R> {
+impl<R> SpendRedis for DualWindowCache<R>
+where
+    R: WindowRedis + SpendRedis,
+{
     async fn read_spends(&self, keys: &[String]) -> SpendRead {
         let mut values = BTreeMap::new();
         let mut missing = Vec::new();

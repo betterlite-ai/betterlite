@@ -34,12 +34,15 @@ impl ServiceHooks for CacheEvents {
     }
 }
 
-pub(crate) async fn connect_redis<E: EnvironmentLookup + Sync>(
+pub(crate) async fn connect_redis<E>(
     state: &ServerState,
     events: CacheEvents,
     request: RedisCacheRequest,
     environment: &E,
-) -> Result<Arc<RedisCache>, RedisCacheWiringError> {
+) -> Result<Arc<RedisCache>, RedisCacheWiringError>
+where
+    E: EnvironmentLookup + Sync,
+{
     let started = Instant::now();
     let wiring = RedisCacheWiring {
         factory: Arc::new(LiveClientFactory::new(None)),
