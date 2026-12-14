@@ -381,6 +381,12 @@ case "${result}" in
       rerun_when_done "${run_id}" --failed
       OOMS=$((${OOMS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     fi
+    # a mutants part whose nextest hung before the baseline's first test passed with the same command in the other parts, so it runs once more before a fix round (B036, 12-14)
+    if [[ "${HANGS:-0}" -lt 1 ]] && grep -q -E '^The CI job .* before its unmutated mutants baseline started a test' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} hung in a mutants baseline before any test ran and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      HANGS=$((${HANGS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
     [[ "${CI_ROUNDS:-0}" -lt 8 ]] || {
       park "CI failed on PR #${pr} (run ${run_id}) after 8 fix rounds"
       exit 5
