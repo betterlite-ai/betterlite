@@ -13,7 +13,7 @@ use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
 use betterlite_router::routing_budget_state::spend_redis::{
     SpendRead, SpendRedis as _, set_local_spend,
 };
-use betterlite_router::routing_budgets::BudgetError;
+use betterlite_router::routing_budgets::{BudgetError, ProviderLookup as _};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -21,7 +21,7 @@ use tokio::task::yield_now;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::filter;
+use super::{Providers, filter};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
@@ -180,7 +180,7 @@ async fn routing_budgets_provider(
     let key = format!("provider_spend:{provider}:1mo");
     set_local_spend(runtime.increments.cache.as_ref(), &key, Decimal::ONE).unwrap();
     let policy = filter(&state, None).unwrap();
-    assert!(policy.resolution.registry.exists("helicone"));
+    assert!(installed.providers.resolution.registry.exists("helicone"));
     assert!(matches!(
         policy.filter(candidate(), &[]).await,
         Err(BudgetError::Exceeded)
@@ -226,4 +226,66 @@ router_settings:
     let kept = policy.filter(pool, &[]).await.unwrap();
     assert_eq!(kept.deployments, [prefixed]);
     shutdown(&tasks).await;
+}
+
+#[rstest]
+#[case::proxy(
+    "openai/gpt-4o",
+    "use_litellm_proxy",
+    Json::Bool(true),
+    "litellm_proxy"
+)]
+#[case::oauth("other", "custom_llm_provider", Json::Text("chatgpt".to_owned()), "chatgpt")]
+#[case::custom("vendor/chat", "use_litellm_proxy", Json::Bool(false), "vendor")]
+#[case::endpoint("other", "api_base", Json::Text("https://api.groq.com/openai/v1".to_owned()), "groq")]
+#[case::before_inference("*", "api_base", Json::Text("https://api.groq.com/openai/v1".to_owned()), "groq")]
+fn routing_budgets_identity(
+    #[case] model: &str,
+    #[case] key: &str,
+    #[case] value: Json,
+    #[case] expected: &str,
+) {
+    let mut providers = Providers::default();
+    providers
+        .resolution
+        .custom_providers
+        .insert("vendor".to_owned());
+    let mut rows = candidate().deployments;
+    let params = &mut rows.first_mut().unwrap().litellm_params;
+    params.insert("model".to_owned(), Json::Text(model.to_owned()));
+    params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://api.groq.com/openai/v1".to_owned()),
+    );
+    params.insert(key.to_owned(), value);
+    let names = providers.lookup(&rows);
+    assert_eq!(names, [Some(expected.to_owned())]);
+}
+
+#[test]
+fn routing_budgets_duplicate_ids() {
+    let providers = Providers::default();
+    let direct = candidate().deployments.pop().unwrap();
+    let mut endpoint = direct.clone();
+    endpoint
+        .litellm_params
+        .insert("model".to_owned(), Json::Text("other".to_owned()));
+    endpoint.litellm_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://api.groq.com/openai/v1".to_owned()),
+    );
+    let mut anonymous = endpoint.clone();
+    anonymous.model_info.clear();
+    anonymous
+        .litellm_params
+        .insert("use_litellm_proxy".to_owned(), Json::Bool(true));
+    let names = providers.lookup(&[direct, endpoint, anonymous]);
+    assert_eq!(
+        names,
+        [
+            Some("openai".to_owned()),
+            Some("groq".to_owned()),
+            Some("litellm_proxy".to_owned()),
+        ]
+    );
 }

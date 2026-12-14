@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_provider::identity::spend_proxy::ProxySelection;
 use betterlite_router::budget_windows::budget::{
     BudgetPeriod, DeploymentLimits, ProviderBudget, TagBudget,
 };
@@ -12,7 +11,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_core::candidates::{CandidateSet, deployment_ids};
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
 use betterlite_router::routing_budgets::{BudgetError, Filter};
-use betterlite_server::spend::activity::deployments::ProviderResolution;
+use betterlite_server::routing::routing_budgets::Providers;
 use futures_executor::block_on;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -112,12 +111,11 @@ pub(crate) fn run(
             extra: IndexMap::new(),
         })
         .collect();
-    let providers = ProviderResolution::default();
+    let providers = Providers::default();
     let policy = Filter {
         windows: &configured(input),
         cache: input,
-        resolution: providers.context(),
-        selection: ProxySelection::default(),
+        providers: &providers,
         observer: None,
     };
     let selected = match block_on(policy.filter(CandidateSet { deployments }, &input.tags)) {
