@@ -24,6 +24,7 @@ use betterlite_bedrock::claude_platform::error::NativeHeaderError;
 use betterlite_bedrock::claude_platform::native::{
     NativeHeaders, NativeHeadersRequest, validate_environment,
 };
+use betterlite_bedrock::mantle_inputs::error::MantleInputError;
 use betterlite_bedrock::mantle_settings::chat::MantleChatConfig;
 use betterlite_bedrock::mantle_settings::messages::MantleMessagesConfig;
 use betterlite_bedrock::messages::config::MessagesConfig;
@@ -66,6 +67,8 @@ pub enum DispatchError {
     Plan(#[from] BedrockDispatchError),
     #[error(transparent)]
     Config(#[from] ChatConfigError),
+    #[error(transparent)]
+    Mantle(#[from] MantleInputError),
     #[error("no Bedrock route is installed for 'agent'")]
     Agent,
     #[error("no Bedrock invoke config is installed for 'moonshot'")]
@@ -206,17 +209,12 @@ fn model_name(route: BedrockRoute, plan: &BedrockPlanRequest) -> String {
 }
 
 fn mantle(input: &mut Call, globals: &Globals) -> Result<(), DispatchError> {
-    input.plan.api_base = input
-        .plan
-        .api_base
-        .take()
-        .or_else(|| globals.api_base.clone())
-        .or_else(|| globals.mantle.api_base.clone());
     input.api_key = input
         .api_key
         .take()
         .or_else(|| globals.api_key.clone())
         .or_else(|| globals.mantle.api_key.clone());
+    urls::mantle_endpoint(input, globals)?;
     if input.headers.is_empty() {
         input.headers.clone_from(&globals.headers);
     }

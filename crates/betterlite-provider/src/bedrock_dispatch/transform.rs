@@ -107,10 +107,6 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
     let mut mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;
-    // The region prefix selects the Mantle endpoint but is not part of its wire model ID.
-    if let Some(endpoint) = &env.metadata.resolution.policies.mantle {
-        mapped.model.clone_from(&endpoint.base_model);
-    }
     let fake_stream = if mapped.tag == Tag::Converse {
         false
     } else {

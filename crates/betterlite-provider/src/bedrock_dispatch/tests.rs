@@ -123,6 +123,11 @@ fn native() {
 fn mantle() {
     let mut input = call("gpt");
     input.provider = BedrockChat::Mantle;
+    let default = compose(input.clone(), &Globals::default(), &catalog()).unwrap();
+    assert_eq!(
+        default.api_base.as_deref(),
+        Some("https://bedrock-mantle.us-east-1.api.aws/v1")
+    );
     let mut globals = Globals {
         api_base: Some("global".to_owned()),
         api_key: Some(SecretString::from("global")),
@@ -148,6 +153,41 @@ fn mantle() {
     assert_eq!(explicit.api_base, input.plan.api_base);
     assert_eq!(explicit.headers, input.headers);
 }
+#[rstest]
+#[case::prefix(None, "us-west-2")]
+#[case::deployment(Some("eu-central-1"), "eu-central-1")]
+fn mantle_composed_endpoint(#[case] region: Option<&str>, #[case] expected: &str) {
+    let mut input = call("us-west-2/openai.gpt-oss-20b");
+    input.provider = BedrockChat::Mantle;
+    input.plan.aws_region_name = region.map(str::to_owned);
+    input.plan.settings.aws_region_name = Some("eu-west-1".to_owned());
+    let result = compose(input, &Globals::default(), &catalog()).unwrap();
+    assert_eq!(result.model, "openai.gpt-oss-20b");
+    assert_eq!(
+        result.api_base.unwrap(),
+        format!("https://bedrock-mantle.{expected}.api.aws/v1")
+    );
+}
+
+#[test]
+fn mantle_environment_region() {
+    let mut input = call("openai.gpt-oss-20b");
+    input.provider = BedrockChat::Mantle;
+    input.plan.settings.aws_region_name = Some("eu-west-1".to_owned());
+    let mut globals = Globals::default();
+    let from_aws = compose(input.clone(), &globals, &catalog()).unwrap();
+    assert_eq!(
+        from_aws.api_base.as_deref(),
+        Some("https://bedrock-mantle.eu-west-1.api.aws/v1")
+    );
+    globals.mantle.region = Some("us-west-2".to_owned());
+    let from_mantle = compose(input, &globals, &catalog()).unwrap();
+    assert_eq!(
+        from_mantle.api_base.as_deref(),
+        Some("https://bedrock-mantle.us-west-2.api.aws/v1")
+    );
+}
+
 fn nova() {
     let mut input = call("nova");
     input.provider = BedrockChat::Nova;

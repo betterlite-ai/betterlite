@@ -1,7 +1,7 @@
-use super::Completion;
 use super::gateway::{classified, rejected};
 use super::runtime::{BedrockRuntime, mantle_globals};
 use super::wire::signing;
+use super::{Call, Completion, Globals};
 use crate::operation::OperationError;
 use betterlite_bedrock::claude_platform_inputs::endpoint::{self, UrlInputs};
 use betterlite_bedrock::claude_platform_inputs::error::PlatformInputError;
@@ -11,6 +11,7 @@ use betterlite_bedrock::invoke_primitives::url::{
 };
 use betterlite_bedrock::mantle_chat;
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
+use betterlite_bedrock::mantle_inputs::error::MantleInputError;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_bedrock::openai_invoke::{
     Surface,
@@ -18,7 +19,6 @@ use betterlite_bedrock::openai_invoke::{
 };
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
-use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 
 #[rustfmt::skip]
 pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, optional_params: &Params, ) -> Result<String, OperationError> {
@@ -69,29 +69,28 @@ fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInpu
                 classified(error.status_code(), error)
             });
     }
-    let globals = mantle_globals(runtime, regions);
+    let globals = mantle_globals(&runtime.globals, regions);
     mantle_chat::url::complete_url(api_base, &call.model, options, &globals).map_err(rejected)
 }
 
-// Model capability lookup needs the same endpoint and region-free name as provider resolution.
-pub(super) fn mantle_endpoint(
-    call: &Completion,
-    runtime: &BedrockRuntime,
-    regions: RegionInputs<'_>,
-    aws_region_name: Option<&str>,
-) -> Result<MantleEndpoint, OperationError> {
-    let globals = mantle_globals(runtime, regions);
-    let params = ChatEndpointParams {
-        model: Some(&call.model),
-        api_base: call.api_base.as_deref(),
-        api_key: call.api_key.as_ref(),
-        aws_region_name,
+// The provider resolves the regional base before handing the region-free model to HTTP completion.
+pub(super) fn mantle_endpoint(input: &mut Call, globals: &Globals) -> Result<(), MantleInputError> {
+    let plan = &mut input.plan;
+    let regions = RegionInputs {
+        environment_region_name: plan.settings.aws_region_name.as_deref(),
+        environment_region: plan.settings.aws_region.as_deref(),
+        session_region: plan.settings.session_region.as_deref(),
     };
-    let endpoint = chat_endpoint_inputs(params, &globals, &call.price_map).map_err(rejected)?;
-    let (_, base_model) = split_region_prefix(&call.model);
-    Ok(MantleEndpoint {
-        api_base: endpoint.api_base,
-        api_key: endpoint.api_key,
-        base_model: base_model.to_owned(),
-    })
+    let params = ChatEndpointParams {
+        model: Some(&plan.model),
+        api_base: plan.api_base.as_deref().or(globals.api_base.as_deref()),
+        api_key: input.api_key.as_ref(),
+        aws_region_name: plan.aws_region_name.as_deref(),
+    };
+    let endpoint =
+        chat_endpoint_inputs(params, &mantle_globals(globals, regions), &plan.price_map)?;
+    plan.api_base = Some(endpoint.api_base);
+    let (_, model) = split_region_prefix(&plan.model);
+    plan.model = model.to_owned();
+    Ok(())
 }

@@ -35,6 +35,7 @@ use betterlite_bedrock::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_models::decisions::Json;
+use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
@@ -86,8 +87,13 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         let signed = agentcore(inputs, settings, region_inputs).await?;
         (signed, None, false)
     } else {
-        let mantle = if inputs.call.target.is_none() {
-            Some(urls::mantle_endpoint(inputs.call, runtime, region_inputs, settings.region_name.as_deref())?)
+        let call = inputs.call;
+        let mantle = if call.target.is_none() {
+            Some(MantleEndpoint {
+                api_base: call.api_base.clone().ok_or_else(unavailable)?,
+                api_key: call.api_key.clone(),
+                base_model: call.model.clone(),
+            })
         } else {
             None
         };
@@ -125,7 +131,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let request_data = &payload.data;
     let stream = Some(call.stream.0);
     if let Some(api_base) = mantle_url {
-        let mut globals = mantle_globals(runtime, region_inputs);
+        let mut globals = mantle_globals(&runtime.globals, region_inputs);
         if configured_bearer.is_some() {
             globals.aws_bearer_token = configured_bearer.cloned();
         }

@@ -138,8 +138,8 @@ pub(super) fn regions<'aws>( runtime: &'aws BedrockRuntime, settings: &'aws AwsS
     }
 }
 
-pub(super) fn mantle_globals(runtime: &BedrockRuntime, regions: RegionInputs<'_>) -> MantleGlobals {
-    let settings = &runtime.globals.mantle;
+pub(super) fn mantle_globals(globals: &Globals, regions: RegionInputs<'_>) -> MantleGlobals {
+    let settings = &globals.mantle;
     MantleGlobals {
         aws_region_name: regions.environment_region_name.map(str::to_owned),
         aws_region: regions.environment_region.map(str::to_owned),

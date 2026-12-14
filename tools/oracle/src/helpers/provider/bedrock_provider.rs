@@ -1,5 +1,5 @@
 mod tests;
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
@@ -87,6 +87,12 @@ fn request(input: &Input) -> Call {
         }
     };
     call.plan.model.clone_from(&input.model);
+    if let Some(ParamValue::Text(base)) = input.params.get("api_base") {
+        call.plan.api_base = Some(base.clone());
+    }
+    if let Some(ParamValue::Text(region)) = input.params.get("aws_region_name") {
+        call.plan.aws_region_name = Some(region.clone());
+    }
     call.plan.request_params.clone_from(&input.params);
     call.plan.additional_drop_params.clone_from(&input.drops);
     call.stream = true;
