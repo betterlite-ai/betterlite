@@ -42,9 +42,6 @@ pub fn parse(body: &[u8]) -> Result<Create, Invalid> {
     if body.len() > 0x0010_0000 {
         return Err(Invalid::TooLarge);
     }
-    if body.trim_ascii() == b"null" {
-        return Err(Invalid::Body(BodyError::Missing));
-    }
     let mut fields = decode_ui_settings_patch(body)?;
     let issue = |name: &str, kind, msg| {
         let loc = vec![Field("body".to_owned()), Field(name.to_owned())];
