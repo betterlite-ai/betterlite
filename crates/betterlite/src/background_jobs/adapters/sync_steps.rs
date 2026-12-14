@@ -16,7 +16,7 @@ pub struct SyncSteps {
 impl SyncSteps {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(
+    pub const fn new(
         sync: Arc<DeploymentSync>,
         database: DatabaseHandle,
         redis: Option<Arc<RedisCache>>,

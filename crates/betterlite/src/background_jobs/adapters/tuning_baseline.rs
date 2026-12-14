@@ -37,7 +37,7 @@ pub struct PostgresTuningBaselineStore {
 impl PostgresTuningBaselineStore {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 and the tuning gate build this store over the shared PostgresStore
-    pub fn new(store: Arc<PostgresStore>) -> Self {
+    pub const fn new(store: Arc<PostgresStore>) -> Self {
         Self { store }
     }
 }
@@ -106,7 +106,7 @@ pub struct TuningBaseline {
 impl TuningBaseline {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(parts: TuningBaselineParts) -> Self {
+    pub const fn new(parts: TuningBaselineParts) -> Self {
         Self { parts }
     }
 
@@ -123,13 +123,13 @@ impl TuningBaseline {
     }
 
     async fn database_deployments(&self) -> Option<Vec<Deployment>> {
-        let rows = if self.parts.database.store.pool.is_some() {
+        let found = if self.parts.database.store.pool.is_some() {
             let client = self.parts.database.client();
             read_model_rows(Some(client)).await
         } else {
             read_model_rows(None).await
         };
-        let rows = rows?;
+        let rows = found?;
         let environment = self.parts.environment.lock().await.clone();
         let entries = match decrypt_model_rows(
             &rows,

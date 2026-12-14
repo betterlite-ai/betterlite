@@ -46,7 +46,7 @@ where
 {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(parts: CaptureRateParts<E>) -> Self {
+    pub const fn new(parts: CaptureRateParts<E>) -> Self {
         Self { parts }
     }
 
@@ -55,7 +55,8 @@ where
         settings: &SpendCaptureRateCheckSettings,
         lock: &dyn SpendLockManager,
     ) -> Result<(), CaptureRateJobError<E>> {
-        let (start_date, end_date) = check_window(self.parts.clock.now().date_naive(), settings)?;
+        let (start_date, end_date) =
+            check_window::<E>(self.parts.clock.now().date_naive(), settings)?;
         let captured = PostgresCapturedSpend {
             store: PostgresStore::clone(self.parts.store.as_ref()),
         };
@@ -87,13 +88,13 @@ where
         settings: Option<SpendCaptureRateCheckSettings>,
         lock: Arc<dyn SpendLockManager>,
     ) {
-        let Some(settings) = settings else {
+        let Some(active) = settings else {
             for provider in OPEN_SOURCE_PROVIDERS {
                 self.parts.publisher.publish(provider, None);
             }
             return;
         };
-        if let Err(error) = self.run_check(&settings, lock.as_ref()).await {
+        if let Err(error) = self.run_check(&active, lock.as_ref()).await {
             tracing::error!("spend capture rate check failed: {error}");
         }
     }

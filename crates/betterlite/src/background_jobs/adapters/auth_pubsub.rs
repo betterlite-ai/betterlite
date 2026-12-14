@@ -17,7 +17,7 @@ pub struct AuthPubSub<T: AuthCacheTier + 'static> {
 impl<T: AuthCacheTier + 'static> AuthPubSub<T> {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(
+    pub const fn new(
         sync: Arc<DeploymentSync>,
         redis: Option<Arc<RedisCache>>,
         user_cache: Arc<AuthCache<T>>,

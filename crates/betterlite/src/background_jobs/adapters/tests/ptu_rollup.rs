@@ -97,7 +97,7 @@ impl LockCache for RecordingLease {
 
     fn delete(&self, _key: &str) -> impl Future<Output = Result<i64, LockCacheError>> + Send {
         let removed = lock(&self.owner).take();
-        ready(Ok(if removed.is_some() { 1_i64 } else { 0_i64 }))
+        ready(Ok(i64::from(removed.is_some())))
     }
 
     fn compare_and_delete_script(&self) -> Option<Arc<dyn LockScript>> {

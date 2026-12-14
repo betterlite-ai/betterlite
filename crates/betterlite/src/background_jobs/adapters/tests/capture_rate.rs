@@ -258,8 +258,8 @@ impl CaptureFakes {
     }
 
     fn lock_manager(&self) -> Arc<dyn SpendLockManager> {
-        let lock_manager: Arc<dyn SpendLockManager> = Arc::clone(&self.lock_port);
-        lock_manager
+        let manager: Arc<dyn SpendLockManager> = Arc::clone(&self.lock_port);
+        manager
     }
 }
 

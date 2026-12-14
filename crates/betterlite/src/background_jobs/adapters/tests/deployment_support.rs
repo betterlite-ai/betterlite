@@ -34,7 +34,7 @@ use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverla
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 use super::support::{cipher, json_value, lock, overlay_with_general};
 use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
@@ -364,15 +364,11 @@ pub(crate) fn auth_cache() -> AuthCache<DualCache<LocalMemoryOps>> {
 }
 
 pub(crate) async fn wait_for_log(logs: &LogBuffer, needle: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    for _attempt in 0..1_000_u16 {
         if logs.contents().contains(needle) {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "log line did not arrive: {needle}"
-        );
         sleep(Duration::from_millis(5)).await;
     }
+    panic!("log line did not arrive: {needle}");
 }

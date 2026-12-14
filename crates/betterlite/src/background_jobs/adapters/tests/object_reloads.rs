@@ -148,12 +148,12 @@ fn fixture(general: &JsonValue, with_tool: bool) -> Fixture {
 #[tokio::test]
 async fn search_tool_reloads_reach_the_db_object_sync() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(&json_value("{}"), true);
-    let port = ObjectReloads::new(Arc::clone(&fixture.sync));
+    let loaded = fixture(&json_value("{}"), true);
+    let port = ObjectReloads::new(Arc::clone(&loaded.sync));
     port.reload_search_tools().await;
-    assert_eq!(fixture.store.calls(), vec!["search_tools"]);
+    assert_eq!(loaded.store.calls(), vec!["search_tools"]);
     assert_eq!(
-        fixture.router.tool_names(),
+        loaded.router.tool_names(),
         vec![Some(String::from("db-tool"))]
     );
     assert!(
@@ -164,11 +164,11 @@ async fn search_tool_reloads_reach_the_db_object_sync() {
 
 #[tokio::test]
 async fn a_closed_gate_skips_the_search_tool_reload() {
-    let fixture = fixture(&json_value(r#"{"supported_db_objects":[]}"#), true);
-    let port = ObjectReloads::new(Arc::clone(&fixture.sync));
+    let closed = fixture(&json_value(r#"{"supported_db_objects":[]}"#), true);
+    let port = ObjectReloads::new(Arc::clone(&closed.sync));
     port.reload_search_tools().await;
-    assert!(fixture.store.calls().is_empty());
-    assert!(fixture.router.tool_names().is_empty());
+    assert!(closed.store.calls().is_empty());
+    assert!(closed.router.tool_names().is_empty());
 }
 
 #[tokio::test]

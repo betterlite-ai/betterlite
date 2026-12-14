@@ -6,6 +6,8 @@ use betterlite_server::alerting::spend_report_jobs::{
     SpendJobRunner, SpendJobSchedule, SpendJobSettings, SpendJobTarget, SpendPodLock,
 };
 use chrono::{DateTime, Datelike as _, NaiveDate, NaiveTime, Utc};
+use tokio::task::yield_now;
+use tokio::time::{Instant, sleep};
 use tokio_util::task::TaskTracker;
 
 use super::super::ports::{SpendLockManager, SpendReportSpawner};
@@ -30,7 +32,7 @@ pub struct SpendReports {
 impl SpendReports {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(parts: SpendReportsParts) -> Self {
+    pub const fn new(parts: SpendReportsParts) -> Self {
         Self { parts }
     }
 }
@@ -83,7 +85,7 @@ async fn run_spend_job(parts: SpendReportsParts, job: SpendJobSettings) {
             return;
         }
         delay = next_delay(&parts, job);
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
 }
 
@@ -140,7 +142,7 @@ async fn run_once(parts: &SpendReportsParts, job: &SpendJobSettings) {
 }
 
 async fn wait_for_job(tasks: &TaskTracker, delay: Duration) -> bool {
-    let start = tokio::time::Instant::now();
+    let start = Instant::now();
     loop {
         if tasks.is_closed() {
             return false;
@@ -150,6 +152,6 @@ async fn wait_for_job(tasks: &TaskTracker, delay: Duration) -> bool {
             return true;
         }
         let remaining = delay.saturating_sub(elapsed);
-        tokio::time::sleep(remaining.min(WAIT_STEP)).await;
+        sleep(remaining.min(WAIT_STEP)).await;
     }
 }

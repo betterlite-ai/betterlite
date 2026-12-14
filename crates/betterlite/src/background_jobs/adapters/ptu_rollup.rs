@@ -19,7 +19,7 @@ where
 {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(rollup: Arc<ScheduledPtuRollup<L, A>>) -> Self {
+    pub const fn new(rollup: Arc<ScheduledPtuRollup<L, A>>) -> Self {
         Self { rollup }
     }
 }

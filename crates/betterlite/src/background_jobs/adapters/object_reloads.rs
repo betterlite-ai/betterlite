@@ -12,7 +12,7 @@ pub struct ObjectReloads {
 impl ObjectReloads {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub fn new(sync: Arc<DbObjectSync>) -> Self {
+    pub const fn new(sync: Arc<DbObjectSync>) -> Self {
         Self { sync }
     }
 }

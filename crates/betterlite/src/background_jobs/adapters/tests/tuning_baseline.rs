@@ -154,8 +154,8 @@ async fn tuning_gate_refuses_a_database_with_more_changed_routers_than_the_limit
     database
         .seed_router("model-b", "router-b", r#"["b"]"#)
         .await;
-    let gate = gate(&database, None);
-    let error = TuningGate::enforce(&gate).await.unwrap_err();
+    let tuning = gate(&database, None);
+    let error = TuningGate::enforce(&tuning).await.unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
@@ -179,8 +179,8 @@ async fn a_single_changed_router_is_within_the_open_source_limit() {
     database
         .seed_router("model-a", "router-a", r#"["b"]"#)
         .await;
-    let gate = gate(&database, None);
-    TuningGate::enforce(&gate).await.unwrap();
+    let tuning = gate(&database, None);
+    TuningGate::enforce(&tuning).await.unwrap();
     database.close().await;
 }
 
@@ -198,8 +198,8 @@ async fn configured_model_list_routers_count_toward_the_limit() {
     let model_list = json_value(
         r#"[{"model_name":"config-router","litellm_params":{"model":"auto_router/complexity_router/config-router","complexity_router_config":{"code_keywords":["c"]}}}]"#,
     );
-    let gate = gate(&database, Some(&model_list));
-    let error = TuningGate::enforce(&gate).await.unwrap_err();
+    let tuning = gate(&database, Some(&model_list));
+    let error = TuningGate::enforce(&tuning).await.unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
@@ -217,8 +217,8 @@ async fn the_first_boot_records_the_database_routers_baseline() {
     database
         .seed_router("model-a", "router-a", r#"["a"]"#)
         .await;
-    let gate = gate(&database, None);
-    TuningGate::enforce(&gate).await.unwrap();
+    let tuning = gate(&database, None);
+    TuningGate::enforce(&tuning).await.unwrap();
     let stored: String = {
         let client = database.store.session().await.unwrap();
         let row = client
@@ -242,7 +242,7 @@ async fn the_first_boot_records_the_database_routers_baseline() {
 }
 
 #[tokio::test]
-async fn the_postgres_store_reads_records_and_reports_duplicates() {
+async fn the_postgres_store_records_and_reads_the_baseline() {
     let database = Database::new().await;
     let store = PostgresTuningBaselineStore::new(Arc::clone(&database.store));
     assert_eq!(
@@ -270,6 +270,13 @@ async fn the_postgres_store_reads_records_and_reports_duplicates() {
             .await,
         Err(BaselineWriteError::UniqueViolation)
     ));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn the_postgres_store_reads_null_and_object_rows() {
+    let database = Database::new().await;
+    let store = PostgresTuningBaselineStore::new(Arc::clone(&database.store));
     {
         let client = database.store.session().await.unwrap();
         client
@@ -325,7 +332,7 @@ async fn the_postgres_store_surfaces_database_errors() {
 #[tokio::test]
 async fn a_missing_database_skips_the_gate_and_logs() {
     let (logs, _guard) = capture_logs();
-    let gate = TuningBaseline::new(TuningBaselineParts {
+    let tuning = TuningBaseline::new(TuningBaselineParts {
         database: database_handle(),
         overlay: Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}")))),
         cipher: Arc::new(cipher()),
@@ -333,7 +340,7 @@ async fn a_missing_database_skips_the_gate_and_logs() {
         secrets: secret_lookup(None),
         environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     });
-    TuningGate::enforce(&gate).await.unwrap();
+    TuningGate::enforce(&tuning).await.unwrap();
     assert!(
         logs.contents()
             .contains("Error getting new models from DB - no database client")
