@@ -11,6 +11,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };
@@ -20,6 +21,7 @@ use betterlite_guardrails::guardrail_registry::rows::{
 };
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
+use betterlite_server_base::registry_read_through::ResyncError;
 use betterlite_server_base::registry_read_through::lookup::GuardrailLookup as _;
 use betterlite_server_base::registry_read_through::resyncs::{
     DbObjects, GuardrailSync as _, ObjectType,
@@ -294,6 +296,16 @@ async fn read_through_find_active_maps_a_rows_failure() {
         error.to_string(),
         "the registry resync failed: Error getting guardrail from DB: guardrail row is missing"
     );
+    let ResyncError::Guardrail { source } = error else {
+        panic!("a rows failure keeps its typed registry source");
+    };
+    assert!(matches!(&source, RegistryError::Database { .. }));
+    assert_eq!(
+        std::error::Error::source(&source)
+            .expect("the rows error stays in the source chain")
+            .to_string(),
+        "guardrail row is missing"
+    );
     assert_eq!(queries.lock().unwrap().len(), 1);
 }
 
@@ -478,10 +490,11 @@ async fn read_through_attempt_does_not_load_an_inactive_row() {
     assert_eq!(held.list_in_memory_guardrails().len(), 0);
 }
 
-#[tokio::test]
-async fn read_through_attempt_answers_false_for_a_decode_error() {
+#[tokio::test(start_paused = true)]
+async fn read_through_attempt_retries_after_a_decode_error() {
     let broken = row("g-1", "pii-guard", "{not json", "active");
-    let (runtime, queries, _) = runtime_with(vec![Ok(Some(broken))]);
+    let corrected = row("g-1", "pii-guard", BEDROCK_PARAMS, "active");
+    let (runtime, queries, _) = runtime_with(vec![Ok(Some(broken)), Ok(Some(corrected))]);
     let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
     let read_through = guardrail_read_through(Arc::clone(&runtime), db_objects);
     let (captured, _guard) = capture();
@@ -491,12 +504,21 @@ async fn read_through_attempt_answers_false_for_a_decode_error() {
     assert!(written.contains("WARN"));
     assert!(written.contains("guardrail_name=pii-guard"));
     assert!(written.contains("could not decode"));
+    assert!(read_through.attempt("pii-guard").await);
+    assert_eq!(queries.lock().unwrap().len(), 2);
+    assert!(
+        runtime_lookup(&runtime)
+            .initialized("pii-guard")
+            .await
+            .is_some()
+    );
 }
 
-#[tokio::test]
-async fn read_through_attempt_answers_false_for_a_sync_error() {
+#[tokio::test(start_paused = true)]
+async fn read_through_attempt_retries_after_a_sync_error() {
     let unsupported = row("g-1", "pii-guard", GRAYSWAN_PARAMS, "active");
-    let (runtime, queries, _) = runtime_with(vec![Ok(Some(unsupported))]);
+    let corrected = row("g-1", "pii-guard", BEDROCK_PARAMS, "active");
+    let (runtime, queries, _) = runtime_with(vec![Ok(Some(unsupported)), Ok(Some(corrected))]);
     let (db_objects, _) = FakeDbObjects::new(DbMode::Enabled);
     let read_through = guardrail_read_through(Arc::clone(&runtime), db_objects);
     let (captured, _guard) = capture();
@@ -506,13 +528,13 @@ async fn read_through_attempt_answers_false_for_a_sync_error() {
     assert!(written.contains("WARN"));
     assert!(written.contains("guardrail_name=pii-guard"));
     assert!(written.contains("could not synchronize"));
-    assert!(!read_through.attempt("pii-guard").await);
-    assert_eq!(queries.lock().unwrap().len(), 1);
+    assert!(read_through.attempt("pii-guard").await);
+    assert_eq!(queries.lock().unwrap().len(), 2);
     assert!(
         runtime_lookup(&runtime)
             .initialized("pii-guard")
             .await
-            .is_none()
+            .is_some()
     );
 }
 

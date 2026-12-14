@@ -1,13 +1,3 @@
 task: B10285
-deviations:
-  - what: >-
-      A guardrail row decode or sync error is logged at warning by RuntimeGuardrailSync::load_row and answers false, and
-      GuardrailResync turns that false into Ok(false), so RegistryReadThrough remembers the miss for the default miss TTL.
-      LiteLLM lets the decode or sync exception leave _resync_guardrails, and RegistryReadThrough's attempt catches it,
-      logs the failure and answers false without remembering the miss.
-    why: >-
-      B8231's GuardrailSync::load_row returns bool and GuardrailResync::resync wraps it as Ok(bool); resyncs.rs is outside
-      B10285's scope. B10285 item 3 requires load_row to log the warning with the guardrail name and answer false, so the
-      distinction between an uninitialized row and a failed load is lost before RegistryReadThrough sees it.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/registry_read_through.py#L89-L96
+deviations: []
 kept_bugs: []
