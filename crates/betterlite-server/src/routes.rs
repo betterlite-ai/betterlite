@@ -41,6 +41,7 @@ mod customer_update;
 mod customer_validation;
 mod debug_report;
 pub(crate) mod embeddings;
+mod fallback_management;
 pub(crate) mod file_content;
 mod file_read;
 mod file_upload;
@@ -288,6 +289,7 @@ pub(crate) fn router(
     let outside_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
+        .merge(fallback_management::routes(&state))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth_route_patterns::stage,

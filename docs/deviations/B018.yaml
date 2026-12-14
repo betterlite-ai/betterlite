@@ -1,0 +1,12 @@
+task: B018
+deviations:
+  - what: The fallback parser rejects bodies above 1048576 bytes before JSON decoding.
+    why: Public request parsing needs a finite byte bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/fallback_management_endpoints.py#L48
+  - what: Writes read the latest router settings from the writer and serialize edits within the gateway.
+    why: A cached miss or stale row can discard another fallback when a later request overwrites the whole row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/fallback_management_endpoints.py#L126
+  - what: Internal errors omit database exception text.
+    why: Driver details may expose credentials or private configuration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/fallback_management_endpoints.py#L188
+kept_bugs: []

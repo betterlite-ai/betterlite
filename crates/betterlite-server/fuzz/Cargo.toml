@@ -363,3 +363,10 @@ path = "fuzz_targets/audio_routes.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fallback"
+path = "fuzz_targets/fallback.rs"
+test = false
+doc = false
+bench = false
