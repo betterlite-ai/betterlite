@@ -1,0 +1,12 @@
+[
+  "",
+  [
+    {
+      "type": "missing",
+      "loc": [
+        "body"
+      ],
+      "msg": "Field required"
+    }
+  ]
+]
