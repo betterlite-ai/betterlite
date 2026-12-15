@@ -150,3 +150,38 @@ async fn advisory_lock_expiry_releases_the_team_writer() {
     writer.pool.as_ref().unwrap().close();
     case.close().await;
 }
+
+#[tokio::test]
+async fn relation_lock_expiry_releases_the_single_connection() {
+    let case = Case::new().await;
+    case.execute(SEED_TEAM_SQL).await;
+    let mut holder = case.store.session().await.unwrap();
+    let lock = holder.transaction().await.unwrap();
+    lock.batch_execute(r#"LOCK TABLE "LiteLLM_ModelTable" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let caches = memory_caches();
+    let mut budgets = team_budgets(&case, &caches);
+    budgets.database.store = case.separate_store(1);
+    budgets.deadline_seconds = 0.5_f64;
+    let error = budgets
+        .update_member_budget("team-1", Some(Decimal::ONE), &admin_token())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("team budget find team") || error.message.contains("SQLSTATE"),
+        "{}",
+        error.message
+    );
+    let reader = &budgets.database.store;
+    timeout(Duration::from_secs(2), async {
+        let session = reader.session().await.unwrap();
+        session.query_one("SELECT 1", &[]).await.unwrap();
+    })
+    .await
+    .expect("the relation query must stop while the model table is still locked");
+    lock.rollback().await.unwrap();
+    drop(holder);
+    reader.pool.as_ref().unwrap().close();
+    case.close().await;
+}

@@ -7,12 +7,14 @@ use crate::startup_checks::stores::tests::team::{
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::auth_invalidation::keys::InvalidationKey;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_rows::aliases::ModelAliases;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use rust_decimal::Decimal;
 const SEED_LINKED_TEAM_SQL: &str = r#"
-INSERT INTO "LiteLLM_ModelTable" ("id", "created_by", "updated_by") VALUES (7, 'seed', 'seed');
+INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by") VALUES (7, '{"fast":"deployment-a"}'::jsonb, 'seed', 'seed');
 INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id") VALUES ('op-1');
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration", "model_id", "object_permission_id")
 VALUES ('team-1', 'Core Team', '{}'::jsonb, '[]'::jsonb, '30d', 7, 'op-1');
@@ -40,6 +42,13 @@ fn assert_team_relations(entry: &LiteLLMTeamTableCachedObj) {
         .expect("the refreshed team keeps its model relation");
     assert_eq!(model.id, Some(7_i64));
     assert_eq!(model.created_by, "seed");
+    let Some(ModelAliases::Map(aliases)) = &model.model_aliases else {
+        panic!("the refreshed model must carry its aliases");
+    };
+    assert_eq!(
+        aliases.get("fast"),
+        Some(&JsonData::String("deployment-a".to_owned()))
+    );
     let permission = entry
         .team
         .fields
@@ -75,7 +84,7 @@ async fn clearing_member_budget_refreshes_stale_related_team() {
     let case = Case::new().await;
     case.execute(
         r#"
-        INSERT INTO "LiteLLM_ModelTable" ("id", "created_by", "updated_by") VALUES (7, 'seed', 'seed');
+        INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by") VALUES (7, '{"fast":"deployment-a"}'::jsonb, 'seed', 'seed');
         INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id") VALUES ('op-1');
         INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by") VALUES ('team-budget-1', 25, 'seed', 'seed');
         INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration", "model_id", "object_permission_id")

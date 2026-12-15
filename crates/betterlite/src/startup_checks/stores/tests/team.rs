@@ -27,7 +27,7 @@ use crate::startup_checks::stores::tests::support::{
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 
 const TEAM_BUDGET_ID_SQL: &str = r#"SELECT "metadata"->>'team_member_budget_id' FROM "LiteLLM_TeamTable" WHERE "team_id" = 'team-1'"#;
-const BUDGET_UPDATED_SQL: &str = r#"SELECT "updated_at" > '2000-01-01'::timestamp FROM "LiteLLM_BudgetTable" WHERE "budget_id" = 'team-budget-1'"#;
+const BUDGET_UPDATED_SQL: &str = r#"SELECT "updated_at" = '2030-01-01 00:00:00'::timestamp FROM "LiteLLM_BudgetTable" WHERE "budget_id" = 'team-budget-1'"#;
 const COUNT_TEAM_BUDGETS_SQL: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_BudgetTable" WHERE "budget_id" LIKE 'team-%'"#;
 
