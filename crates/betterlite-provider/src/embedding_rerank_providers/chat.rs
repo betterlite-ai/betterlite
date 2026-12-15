@@ -21,7 +21,7 @@ use super::Common;
 use super::error::FamilyError;
 use super::request::{http_headers, url};
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
-use crate::prepared::body;
+use crate::prepared::body::{self, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 
 // main.py's two Cohere chat defaults, which differ in host as well as version
@@ -49,9 +49,7 @@ pub fn prepare(
         .settings
         .resolve_api_base(common.api_base)
         .unwrap_or_else(|| default.to_owned());
-    let supplied = request
-        .supplied_headers()
-        .map_err(body::headers::supplied_error)?;
+    let supplied = request.supplied_headers().map_err(supplied_error)?;
     let mut headers = common
         .settings
         .resolve_headers(supplied.as_ref().or(common.headers), common.extra_headers);

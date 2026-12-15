@@ -95,30 +95,11 @@ pub(super) fn prepare(
     }
 }
 
-pub(crate) struct DispatchedInput<'call> {
-    pub(crate) messages: &'call [Message],
-    pub(crate) optional: &'call Object,
-    pub(crate) headers: Option<&'call Headers>,
-}
-
-impl<'call> DispatchedInput<'call> {
-    pub(crate) const fn new(
-        messages: &'call [Message],
-        optional: &'call Object,
-        headers: Option<&'call Headers>,
-    ) -> Self {
-        Self {
-            messages,
-            optional,
-            headers,
-        }
-    }
-}
-
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
 pub(crate) fn dispatched(
     regional: Regional,
-    input: DispatchedInput<'_>,
+    messages: &[Message],
+    optional: &Object,
     deployment: &Deployment,
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
@@ -130,11 +111,11 @@ pub(crate) fn dispatched(
         api_base,
         api_key: deployment.api_key.as_ref(),
         custom_llm_provider: regional.slug(),
-        headers: input.headers,
+        headers: None,
         litellm_params: &litellm_params,
-        messages: input.messages,
+        messages,
         model: &deployment.model,
-        optional_params: input.optional,
+        optional_params: optional,
         provider_config: Some(regional.tag()),
         stream: Some(stream),
         timeout: Some(deployment.timeout),
@@ -271,12 +252,9 @@ fn minimax_call(
     )?);
     let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
     let mut headers = HeaderMap::new();
-    body::headers::insert_headers(&mut headers, call.headers.as_ref())?;
-    if !headers.contains_key(CONTENT_TYPE) {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if let Some(key) = &call.api_key {
-        let value = body::headers::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
+        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
         headers.insert(AUTHORIZATION, value);
     }
     Ok(PreparedChat {

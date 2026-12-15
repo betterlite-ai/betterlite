@@ -14,7 +14,7 @@ use secrecy::SecretString;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body as prepared_body;
+use crate::prepared::body::{self as prepared_body, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::self_hosted_dispatch::SelfHosted;

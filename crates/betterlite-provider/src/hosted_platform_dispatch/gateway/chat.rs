@@ -17,7 +17,7 @@ use url::Url;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::logging;
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body;
+use crate::prepared::body::{self, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -182,7 +182,7 @@ fn resolve_call(
     let headers = operation
         .request
         .supplied_headers()
-        .map_err(body::headers::supplied_error)?;
+        .map_err(supplied_error)?;
     chat_call::completion_call(
         platform,
         deployment,

@@ -26,8 +26,7 @@ use uuid::Uuid;
 use crate::openai_dispatch::error::OpenAiProviderError;
 use crate::openai_dispatch::headers::{chat_headers, present_text};
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body;
-use crate::prepared::body::convert;
+use crate::prepared::body::{self, convert, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
@@ -48,7 +47,7 @@ pub(super) async fn chat(
     operation: &ChatOperation,
     extra: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
-    let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
+    let supplied = operation.request.supplied_headers().map_err(supplied_error)?;
     match member {
         Subscription::Chatgpt => {
             let login = chatgpt_login_parts(runtime)?;

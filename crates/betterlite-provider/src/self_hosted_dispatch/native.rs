@@ -161,9 +161,9 @@ pub(super) fn header_map(
         let parsed =
             HeaderName::try_from(name.as_str()).map_err(|error| raised(None, error.to_string()))?;
         let encoded = if parsed == AUTHORIZATION {
-            body::headers::authorization_value(value)?
+            body::authorization_value(value)?
         } else {
-            body::headers::header_value(value, name)?
+            body::header_value(value, name)?
         };
         map.insert(parsed, encoded);
     }

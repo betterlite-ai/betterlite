@@ -24,7 +24,9 @@ use crate::operation::{
     OperationResult, RequestKind, success,
 };
 use crate::prepared::Upstream;
-use crate::prepared::body::{self, authorization_value, encode, parse, request_fields};
+use crate::prepared::body::{
+    self, authorization_value, encode, headers::supplied_error, parse, request_fields,
+};
 use crate::prepared::deployment::Deployment;
 
 use super::Legacy;
@@ -89,7 +91,7 @@ fn chat_call(
             },
             chat.request
                 .supplied_headers()
-                .map_err(body::headers::supplied_error)?
+                .map_err(supplied_error)?
                 .as_ref(),
         )?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,

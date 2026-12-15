@@ -3,6 +3,7 @@ use super::super::{
 };
 use super::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::supplied_error;
 use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
 use betterlite_openai::openai_base_config::CatalogCapabilities;

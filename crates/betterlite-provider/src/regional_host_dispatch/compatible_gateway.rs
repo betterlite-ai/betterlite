@@ -7,9 +7,7 @@ use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, Refus
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
-use betterlite_openai::openai_base_config::{
-    CatalogCapabilities, Headers as OpenAiHeaders, Object as OpenAiObject,
-};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenAiObject};
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
@@ -19,7 +17,7 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
-use crate::prepared::body;
+use crate::prepared::body::{self, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::logging as regional_logging;
@@ -33,7 +31,6 @@ use super::gateway::{
 
 mod params;
 mod tests;
-
 // _complete_custom_openai: get_llm_provider's base and key, then the provider's own OpenAI chat body.
 pub(super) fn prepare(
     regional: Regional,
@@ -50,10 +47,8 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
-    let supplied = operation
-        .request
-        .supplied_headers()
-        .map_err(body::headers::supplied_error)?;
+    let chat_request = &operation.request;
+    let supplied = chat_request.supplied_headers().map_err(supplied_error)?;
     let headers = authorization(deployment, supplied.as_ref())?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
@@ -263,7 +258,7 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
 fn authorization(
     deployment: &Deployment,
-    supplied: Option<&OpenAiHeaders>,
+    supplied: Option<&betterlite_openai::openai_base_config::Headers>,
 ) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
@@ -275,7 +270,7 @@ fn authorization(
     if let Some(secret) = key {
         headers.insert(
             AUTHORIZATION,
-            body::headers::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
+            body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
     body::headers::compatible_headers(&mut headers, supplied, deployment, key)?;
