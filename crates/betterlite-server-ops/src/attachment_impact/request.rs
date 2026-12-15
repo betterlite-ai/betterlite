@@ -6,11 +6,11 @@ pub type ImpactRequestError = BodyError;
 pub fn decode_impact_request(
     bytes: &[u8],
 ) -> Result<PolicyAttachmentCreateRequest, ImpactRequestError> {
-    if bytes.trim_ascii_start().starts_with(b"[") {
-        return Err(BodyError::value_error(
+    match bytes.trim_ascii_start().first() {
+        Some(b'[') => Err(BodyError::value_error(
             &["body"],
             "expected an object".to_owned(),
-        ));
+        )),
+        None | Some(_) => decode_body(bytes),
     }
-    decode_body(bytes)
 }

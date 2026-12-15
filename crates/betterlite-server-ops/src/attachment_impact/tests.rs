@@ -415,3 +415,22 @@ async fn route_logs_query_failure() {
     assert!(message.contains("ERROR"));
     assert!(message.contains("Error estimating attachment impact: No DB Connected."));
 }
+
+#[tokio::test]
+async fn estimate_combines_tag_and_team_reads() {
+    let (fixture, service) = database(8).await;
+    let mut request = decode_impact_request(br#"{"policy_name":"p","tags":["red"]}"#).unwrap();
+    let tagged = service.estimate(&request).await.unwrap();
+    assert_eq!(tagged.sample_keys, ["tag"]);
+    assert_eq!(tagged.sample_teams, ["tagged"]);
+    request.teams = Some(vec!["tagged".to_owned(), "sa*".to_owned()]);
+    let combined = service.estimate(&request).await.unwrap();
+    assert_eq!(combined.sample_keys, ["tag", "first", "first"]);
+    assert_eq!(combined.sample_teams, ["tagged", "same", "same"]);
+    assert_eq!(combined.unnamed_keys_count, 3);
+    request.tags = None;
+    let by_team = service.estimate(&request).await.unwrap();
+    assert_eq!(by_team.sample_keys, ["first", "first", "tag", "skip"]);
+    drop(service);
+    fixture.close_async().await.unwrap();
+}

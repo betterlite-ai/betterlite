@@ -91,6 +91,5 @@ async fn test_template<Runner: ContentFilterRunner>(
         })
     })
     .await;
-    let Ok(result) = answer;
-    Json(result).into_response()
+    answer.map(Json).into_response()
 }
