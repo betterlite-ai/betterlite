@@ -260,10 +260,9 @@ async fn classes_presidio_failed_update_restores_and_identical_retry_rebuilds() 
         .sync_guardrail_from_db(update.clone())
         .unwrap_err();
     assert!(matches!(failure, RegistryError::InitFailed { .. }));
-    {
-        let handler = held.handler().read().await;
-        assert_input_only(&handler);
-    }
+    let handler = held.handler().read().await;
+    assert_input_only(&handler);
+    drop(handler);
     fs::write(&path, "[]").await.unwrap();
     assert_eq!(source.callbacks().await.len(), 1);
     held.handler()

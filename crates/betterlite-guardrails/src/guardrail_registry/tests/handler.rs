@@ -551,12 +551,18 @@ struct CountBuilds(Mutex<Vec<(String, usize)>>);
 impl ClassBuilder for CountBuilds {
     fn build(
         &self,
-        row: &Guardrail,
+        guardrail: &Guardrail,
         callbacks: &[GuardrailCallback],
     ) -> Result<(), ClassBuildError> {
-        let id = row.guardrail_id.clone().unwrap();
-        self.0.lock().unwrap().push((id, callbacks.len()));
-        if row.guardrail_name == "unsupported" {
+        let id = guardrail
+            .guardrail_id
+            .clone()
+            .ok_or(ClassBuildError::MissingId)?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, callbacks.len()));
+        if guardrail.guardrail_name == "unsupported" {
             return Err(ClassBuildError::NotBuilt { kind: "bedrock" });
         }
         Ok(())

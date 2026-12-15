@@ -97,7 +97,7 @@ impl LazyRouter {
             tracing::error!(%error, "cannot build semantic route index");
             ClassBuildError::InvalidIndex
         })?;
-        let router = Self {
+        let deferred = Self {
             slot,
             model: args.embedding_model.clone(),
             index,
@@ -105,7 +105,7 @@ impl LazyRouter {
         };
         Ok(SemanticGuardrail {
             base,
-            router,
+            router: deferred,
             embedding_model: args.embedding_model.clone(),
             similarity_threshold: args.similarity_threshold,
             on_flagged_action: args.on_flagged_action.clone(),
