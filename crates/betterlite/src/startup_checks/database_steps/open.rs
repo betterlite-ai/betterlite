@@ -27,16 +27,16 @@ pub(super) async fn start(
         }
     })?;
     if let Some(reader) = &inputs.reader {
-        database.reader_connected = match &reader.pool {
+        let connected = match &reader.pool {
             Some(pool) => matches!(
                 timeout(LIFECYCLE_OPERATION_TIMEOUT, writer_select_one(pool)).await,
                 Ok(Ok(()))
             ),
             None => false,
         };
-        availability
-            .reader_unavailable
-            .store(!database.reader_connected, Ordering::SeqCst);
+        database = database.with_reader_status(connected);
+        let reader_unavailable = &availability.reader_unavailable;
+        reader_unavailable.store(!connected, Ordering::SeqCst);
     }
     let mut running = database
         .start()
@@ -48,9 +48,8 @@ pub(super) async fn start(
         running.close().await;
         return Err(DatabaseStepError::NoPool);
     };
-    availability
-        .writer_unavailable
-        .store(running.heartbeat.is_none(), Ordering::SeqCst);
+    let writer_unavailable = &availability.writer_unavailable;
+    writer_unavailable.store(running.heartbeat.is_none(), Ordering::SeqCst);
     let handle = DatabaseHandle {
         store: Arc::new(pool.store()),
         availability,

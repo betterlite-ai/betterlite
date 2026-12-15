@@ -60,7 +60,7 @@ impl StartupDatabase for NativeStartup {
 }
 
 pub struct NativeDatabase<Startup = NativeStartup> {
-    pub reader_connected: bool,
+    reader_connected: bool,
     startup: Arc<Startup>,
     settings: Arc<StartupSettings>,
     state: DatabaseState,
@@ -146,6 +146,12 @@ where
             refresh: self.refresh.clone(),
             pool: Some(pool),
         })
+    }
+
+    #[must_use]
+    pub fn with_reader_status(mut self, connected: bool) -> Self {
+        self.reader_connected = connected;
+        self
     }
 }
 
