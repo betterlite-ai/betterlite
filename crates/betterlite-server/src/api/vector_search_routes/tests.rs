@@ -6,8 +6,6 @@ mod regressions;
 mod transport;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -58,12 +56,7 @@ fn gateway(extra: &str, lookup: BTreeMap<String, String>) -> Router {
             "general_settings:\n  master_key: sk-master\n{extra}"
         ))
         .unwrap();
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 fn provider(status: &str, body: &str) -> (Router, Serving) {

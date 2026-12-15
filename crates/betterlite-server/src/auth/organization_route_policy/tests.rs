@@ -90,7 +90,6 @@ async fn run_request(
     .unwrap();
     let application = routes::router(
         state_for(&config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(TEAM_CREATE_ROUTE, post(mark_called)),
         Router::new(),
     )

@@ -135,6 +135,7 @@ mod tests;
 pub mod tracing_routes;
 pub mod usage_ai_chat_route;
 pub mod utility_routes;
+pub mod vector_retrieval_guardrails;
 pub mod vertex_passthrough_routes;
 pub mod virtual_key_auth;
 pub mod workflow_events;
