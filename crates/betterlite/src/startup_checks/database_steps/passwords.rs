@@ -14,29 +14,25 @@ pub(super) struct PostgresPasswords {
 impl PasswordStore for PostgresPasswords {
     type Error = DbError;
 
-    fn users_with_passwords(
-        &self,
-    ) -> impl Future<Output = Result<Vec<StoredPassword>, Self::Error>> + Send {
-        async move {
-            let session = self.store.session().await?;
-            let rows = session
-                .query(
-                    "SELECT \"user_id\", \"password\" FROM \"LiteLLM_UserTable\" WHERE \"password\" IS NOT NULL",
-                    &[],
-                )
-                .await
-                .map_err(backend::<Infallible>)?;
-            let mut users = Vec::with_capacity(rows.len());
-            for row in rows {
-                let user_id: String = row.try_get(0).map_err(backend::<Infallible>)?;
-                let password: String = row.try_get(1).map_err(backend::<Infallible>)?;
-                users.push(StoredPassword {
-                    user_id,
-                    password: SecretString::from(password),
-                });
-            }
-            Ok(users)
+    async fn users_with_passwords(&self) -> Result<Vec<StoredPassword>, Self::Error> {
+        let session = self.store.session().await?;
+        let rows = session
+            .query(
+                "SELECT \"user_id\", \"password\" FROM \"LiteLLM_UserTable\" WHERE \"password\" IS NOT NULL",
+                &[],
+            )
+            .await
+            .map_err(backend::<Infallible>)?;
+        let mut users = Vec::with_capacity(rows.len());
+        for row in rows {
+            let user_id: String = row.try_get(0).map_err(backend::<Infallible>)?;
+            let password: String = row.try_get(1).map_err(backend::<Infallible>)?;
+            users.push(StoredPassword {
+                user_id,
+                password: SecretString::from(password),
+            });
         }
+        Ok(users)
     }
 
     fn set_password(
