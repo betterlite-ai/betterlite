@@ -2,11 +2,10 @@
 use std::sync::{Arc, Mutex};
 
 use betterlite_policy::attachment::AttachmentRegistry;
-use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_policy::row_adapter::{
-    PolicyClause, PolicyOrder, PolicySort, PolicyTable as _, PolicyTableSource as _,
+    PolicyClause, PolicyOrder, PolicyRow, PolicySort, PolicyTable, PolicyTableSource as _,
 };
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::config_sync::publish::{PublishChange, PublishFuture};
@@ -114,6 +113,17 @@ fn entries(journal: &Mutex<Vec<String>>) -> Vec<String> {
 
 fn ordered(column: &str, sort: PolicySort) -> PolicyOrder {
     PolicyOrder::from([(column.to_owned(), sort)])
+}
+
+async fn assert_unsupported_clause(
+    policy: &impl PolicyTable<PolicyRow>,
+    clause: PolicyClause,
+    name: &str,
+) {
+    assert!(matches!(
+        policy.find_many(Some(clause), None).await,
+        Err(PostgresTableError::UnsupportedClause { clause }) if clause == name
+    ));
 }
 
 const POLICY_SEED: &str = r#"INSERT INTO "LiteLLM_PolicyTable"
