@@ -262,7 +262,7 @@ impl HeartbeatDatabase for NativePool {
     fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
         self.beat(move |db| async move { db.prune(retention_seconds).await })
     }
-    fn deregister<'d>(&'d self, worker_id: &'d str) -> HeartbeatFuture<'d, (), Self::Error> {
+    fn deregister<'db>(&'db self, worker_id: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
         self.beat(move |db| async move { db.deregister(worker_id).await })
     }
     fn count_live_workers(
