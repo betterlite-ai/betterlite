@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Included};
+use std::ops::RangeBounds as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,21 +29,19 @@ impl Trigger for CoalescingTrigger {
         now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         let mut next = self.base.next_fire_time(previous_fire_time, now)?;
-        if next > now {
-            return Some(next);
-        }
         if let Some(seconds) = self.period_seconds {
             let period = i64::from(seconds);
-            let elapsed = now.signed_duration_since(next).num_seconds();
+            let elapsed = now.signed_duration_since(next).num_seconds().max(0);
             let skipped = elapsed.checked_div(period)?.checked_mul(period)?;
             return next.checked_add_signed(TimeDelta::try_seconds(skipped)?);
         }
         // Local calendar months have variable lengths, including daylight saving transitions.
         while let Some(after) = self.base.next_fire_time(Some(next), now) {
-            if after > now {
+            if (Excluded(next), Included(now)).contains(&after) {
+                next = after;
+            } else {
                 break;
             }
-            next = after;
         }
         Some(next)
     }

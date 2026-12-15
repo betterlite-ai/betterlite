@@ -769,11 +769,11 @@ async fn coalescing_keeps_one_run_across_the_dispatch_cap() {
     );
     reports.spawn(user);
     settle().await;
-    advance(Duration::from_secs(600_001)).await;
+    advance(Duration::from_secs(600_018)).await;
     settle().await;
     assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
     assert_eq!(fixture.lock_port.calls().len(), 1);
-    advance(Duration::from_secs(59)).await;
+    advance(Duration::from_secs(42)).await;
     settle().await;
     assert_eq!(fixture.target.calls().len(), 1);
     advance(Duration::from_secs(1)).await;
