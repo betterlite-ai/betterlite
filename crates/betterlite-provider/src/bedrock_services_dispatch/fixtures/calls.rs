@@ -1,5 +1,6 @@
 use super::super::{
-    BedrockServicesRequest, Options,
+    BedrockServicesPrepared, BedrockServicesRequest, Options,
+    composition::{CreateInputs, UploadInputs},
     native::{FileAction, Native},
 };
 use super::{
@@ -7,8 +8,8 @@ use super::{
 };
 use betterlite_bedrock::{
     batch_call::{cancel::CancelBatchCall, status::JobStatusCall},
-    batch_create::{reply::OriginalBatchRequest, request::build::CreateBatchInput},
-    batch_records::{jsonl::BatchRecordContext, upload::CreateFileRequest},
+    batch_create::reply::OriginalBatchRequest,
+    batch_records::jsonl::BatchRecordContext,
     batch_status::request::RetrieveRequest,
     credentials::CredentialSource,
     request_policy::{Params, RequestValue, aws_params::raw_params},
@@ -71,11 +72,9 @@ fn params(access: &str) -> Params {
 }
 
 struct Settings {
-    model: String,
     fields: Params,
     config: BTreeMap<String, Box<RawValue>>,
     optional: Params,
-    empty: BTreeMap<String, Box<RawValue>>,
     secrets: SecretLookup,
     access: S3AccessParams,
     now: SystemTime,
@@ -116,36 +115,17 @@ impl Settings {
         }
     }
 
-    fn new(identity: &str, context: &ResolutionContext<'_>) -> Result<Self, DispatchError> {
+    fn new(identity: &str) -> Result<Self, DispatchError> {
         let fields = params(identity);
         let config = raw_params(&fields)?;
-        let prepared = BedrockServicesRequest::prepare(
-            &ResolutionRequest {
-                model: MODEL,
-                custom_llm_provider: None,
-                api_key: None,
-                api_base: None,
-            },
-            context,
-            &Options {
-                supported: &[],
-                call_type: CallType::Embeddings,
-                params: &ChatParameters::default(),
-                policy: &ParameterPolicy::default(),
-            },
-        )
-        .map_err(Box::new)?;
-
         let trusted = frozen_mapping([(
             "s3_bucket_name".to_owned(),
             TrustedValue::Text(BUCKET.to_owned()),
         )]);
         Ok(Self {
-            model: prepared.0.model.model,
             fields,
             config,
             optional: Params::new(),
-            empty: BTreeMap::new(),
             secrets: SecretLookup::environment_only(),
             access: S3AccessParams {
                 trusted,
@@ -162,54 +142,97 @@ impl Settings {
         &'call mut self,
         file: &'call FileData,
         resolution: &'call ResolutionContext<'call>,
-    ) -> Native<'call, Probe> {
-        let request = CreateFileRequest {
-            model: &self.model,
-            file: Some(file),
-            purpose: Some(CreatePurpose::Batch),
-            optional_params: &self.optional,
-            litellm_params: &mut self.fields,
-            environment: resolution.environment,
-            secrets: &self.secrets,
-            region_inputs: RegionInputs::default(),
-            id: UUID,
-            now: self.now,
-        };
-        let records = BatchRecordContext {
+    ) -> Result<Native<'call, Probe>, DispatchError> {
+        let prepared = prepare(
+            MODEL,
+            resolution,
+            &Options {
+                supported: &[],
+                call_type: CallType::Embeddings,
+                params: &ChatParameters::default(),
+                policy: &ParameterPolicy::default(),
+            },
+        )?;
+        let context = BatchRecordContext {
             aliases: resolution.environment,
             families: &Probe,
             lookup: &Probe,
             resolution,
         };
-        Native::Upload(request, records, TIME)
+        Ok(Native::Upload(
+            prepared,
+            UploadInputs {
+                file: Some(file),
+                purpose: Some(CreatePurpose::Batch),
+                litellm_params: &mut self.fields,
+                environment: resolution.environment,
+                secrets: &self.secrets,
+                region_inputs: RegionInputs::default(),
+                id: UUID,
+                now: self.now,
+                context,
+                created: TIME,
+            },
+        ))
     }
 
     fn create<'call>(
         &'call self,
         id: &'call str,
         environment: &'call BTreeMap<String, String>,
-    ) -> Native<'call, Probe> {
+        resolution: &'call ResolutionContext<'call>,
+    ) -> Result<Native<'call, Probe>, DispatchError> {
+        let prepared = prepare(
+            MODEL,
+            resolution,
+            &Options {
+                supported: &[],
+                call_type: CallType::Embeddings,
+                params: &ChatParameters::default(),
+                policy: &ParameterPolicy::default(),
+            },
+        )?;
         let original = OriginalBatchRequest {
             input_file_id: id.to_owned(),
             endpoint: "/v1/chat/completions".to_owned(),
             completion_window: "24h".to_owned(),
             metadata: Json::Object(IndexMap::new()),
         };
-        let request = CreateBatchInput {
-            model: &self.model,
-            input_file_id: Some(id),
-            completion_window: Some("24h"),
-            deployment_params: &self.config,
-            request_params: &self.empty,
-            environment,
-            secrets: &self.secrets,
-            job_prefix: None,
-            unique_id: "11111111",
-            region_inputs: RegionInputs::default(),
-            now: self.now,
-        };
-        Native::Create(request, Box::new(original), &|| TIME)
+        Ok(Native::Create(
+            prepared,
+            CreateInputs {
+                input_file_id: Some(id),
+                completion_window: Some("24h"),
+                deployment_params: &self.config,
+                environment,
+                secrets: &self.secrets,
+                job_prefix: None,
+                unique_id: "11111111",
+                region_inputs: RegionInputs::default(),
+                now: self.now,
+                original: Box::new(original),
+                clock: &|| TIME,
+            },
+        ))
     }
+}
+
+fn prepare(
+    model: &str,
+    resolution: &ResolutionContext<'_>,
+    options: &Options<'_>,
+) -> Result<BedrockServicesPrepared, DispatchError> {
+    BedrockServicesRequest::prepare(
+        &ResolutionRequest {
+            model,
+            custom_llm_provider: None,
+            api_key: None,
+            api_base: None,
+        },
+        resolution,
+        options,
+    )
+    .map_err(|error| DispatchError::Prepare(Box::new(error)))
 }
 
 pub(super) async fn run<Resolver>(
@@ -223,7 +246,8 @@ where
     Resolver: CredentialSource,
 {
     let environment = resolution.environment;
-    let mut settings = Settings::new(identity, resolution)?;
+    let mut settings = Settings::new(identity)?;
+    let headers = fixture.headers();
     let request = S3FilesRequest {
         optional_params: &settings.optional,
         litellm_params: &mut settings.fields,
@@ -238,9 +262,9 @@ where
     };
     let file;
     let call = match action {
-        Action::Content(id) => Native::Files(request, FileAction::Content(id)),
-        Action::Delete(id) => Native::Files(request, FileAction::Delete(id)),
-        Action::List => Native::Files(request, listing),
+        Action::Content(id) => Native::Files(request, FileAction::Content(id), &headers),
+        Action::Delete(id) => Native::Files(request, FileAction::Delete(id), &headers),
+        Action::List => Native::Files(request, listing, &headers),
         Action::Metadata => Native::Metadata,
         Action::Upload(data) => {
             file = FileData::Tuple3 {
@@ -249,9 +273,9 @@ where
                 content_type: Some("application/jsonl".to_owned()),
             };
 
-            settings.upload(&file, resolution)
+            settings.upload(&file, resolution)?
         }
-        Action::Create(id) => settings.create(id, environment),
+        Action::Create(id) => settings.create(id, environment, resolution)?,
         Action::Job(job) => settings.job(job),
         Action::ListBatches => Native::ListBatches,
         Action::Images { url, data, batch } => {

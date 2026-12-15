@@ -10,6 +10,7 @@ use betterlite_bedrock::{
     },
     bedrock_embedding_io::transport::TransferError,
     credentials::CredentialSource,
+    request_policy::Params,
 };
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::{
@@ -78,6 +79,7 @@ pub struct Reply {
 struct Capture {
     sent: Vec<ControlPlaneRequest>,
     replies: VecDeque<Reply>,
+    headers: Params,
 }
 
 #[derive(Clone, Default)]
@@ -97,6 +99,24 @@ impl Fixture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .sent
+            .clone()
+    }
+
+    #[must_use]
+    pub fn with_headers(self, headers: Params) -> Self {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .headers = headers;
+        self
+    }
+
+    #[must_use]
+    pub fn headers(&self) -> Params {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .headers
             .clone()
     }
 

@@ -2,6 +2,7 @@
 
 mod families;
 mod realtime;
+mod regressions;
 
 use super::fixtures::{Action, Fixture, Images, Job, Probe, Reply};
 use super::{

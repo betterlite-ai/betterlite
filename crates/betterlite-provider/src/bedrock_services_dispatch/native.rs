@@ -1,4 +1,8 @@
-use super::{BedrockServicesResult as Output, files};
+use super::{
+    BedrockServicesPrepared, BedrockServicesResult as Output,
+    composition::{CreateInputs, UploadInputs, create, upload},
+    files,
+};
 use betterlite_bedrock::{
     batch_call::{
         async_status::{AsyncStatusCall, retrieve_async_status},
@@ -10,16 +14,8 @@ use betterlite_bedrock::{
             ControlPlaneFactory, ControlPlaneReply, ControlPlaneRequest, ControlPlaneTransport,
         },
     },
-    batch_create::{
-        BatchCreateError,
-        reply::{OriginalBatchRequest, create_batch_reply},
-        request::{build::CreateBatchInput, sign::transform_create_batch_request},
-    },
-    batch_records::{
-        error::BatchRecordsError,
-        jsonl::BatchRecordContext,
-        upload::{CreateFileRequest, transform_create_file_request},
-    },
+    batch_create::BatchCreateError,
+    batch_records::error::BatchRecordsError,
     batch_status::{
         decode::decode_batch_status,
         error::BatchStatusError,
@@ -30,12 +26,11 @@ use betterlite_bedrock::{
     credentials::CredentialSource,
     embedding_jobs::{logging::StatusLogger, status::StatusServices, transport::StatusTransport},
     file_content::FileContentError,
-    s3_listing::{
-        S3ListingError,
-        requests::{S3FilesRequest, retrieve_file},
-    },
-    s3_signing::{S3SigningError, file_object::transform_create_file_response},
+    request_policy::Params,
+    s3_listing::{S3ListingError, requests::S3FilesRequest},
 };
+use betterlite_models::params::ParameterError;
+use betterlite_openai::batches::records::BatchObject;
 use futures_util::{FutureExt as _, future::BoxFuture};
 use std::{fmt, num::NonZeroUsize};
 
@@ -72,18 +67,10 @@ impl<'call> AsyncJob<'call> {
 }
 
 pub enum Native<'call, Lookup> {
-    Upload(
-        CreateFileRequest<'call>,
-        BatchRecordContext<'call, Lookup>,
-        i64,
-    ),
+    Upload(BedrockServicesPrepared, UploadInputs<'call, Lookup>),
     Metadata,
-    Files(S3FilesRequest<'call>, FileAction<'call>),
-    Create(
-        CreateBatchInput<'call>,
-        Box<OriginalBatchRequest>,
-        &'call (dyn Fn() -> i64 + Sync),
-    ),
+    Files(S3FilesRequest<'call>, FileAction<'call>, &'call Params),
+    Create(BedrockServicesPrepared, CreateInputs<'call>),
     Retrieve(RetrieveRequest<'call>, i64),
     AsyncStatus(AsyncJob<'call>),
     Status(JobStatusCall<'call>, Option<&'call mut CallLogger<'call>>),
@@ -95,16 +82,18 @@ pub enum Native<'call, Lookup> {
 pub enum NativeError {
     #[error("could not prepare the upload")]
     Upload(#[from] BatchRecordsError),
-    #[error("could not read upload metadata")]
-    Metadata(#[from] S3SigningError),
     #[error("S3 file request failed")]
     Listing(#[from] S3ListingError),
     #[error("could not retrieve the file content")]
     Content(#[from] FileContentError),
     #[error("invalid S3 signed header")]
     Header,
+    #[error("request-supplied S3 endpoint is not allowed")]
+    EndpointOverride,
     #[error("S3 page limit exceeded")]
     PageLimit,
+    #[error("invalid Bedrock parameters")]
+    Parameters(#[from] ParameterError),
     #[error("Bedrock batch creation failed")]
     Create(#[from] BatchCreateError),
     #[error("Bedrock batch retrieval failed")]
@@ -136,32 +125,21 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
         Client: ControlPlaneTransport + ControlPlaneFactory,
     {
         let batch = match self {
-            Self::Metadata => match retrieve_file()? {},
-            Self::Files(mut request, action) => {
-                return files::execute(&mut request, action, source, client)
+            Self::Metadata => {
+                return Err(NativeError::Listing(S3ListingError::RetrievalUnsupported));
+            }
+            Self::Files(mut request, action, headers) => {
+                return files::execute(&mut request, action, headers, source, client)
                     .boxed()
                     .await;
             }
-            Self::Upload(request, context, created) => {
-                return upload(request, context, created, source, client).await;
+            Self::Upload(prepared, inputs) => {
+                return upload(prepared, inputs, source, client).await;
             }
-            Self::Create(input, original, clock) => {
-                return create(input, *original, clock, source, client).await;
+            Self::Create(prepared, inputs) => {
+                return create(prepared, inputs, source, client).await;
             }
-            Self::Retrieve(input, now) => {
-                let get = retrieve_signed_request(input, |settings, region| {
-                    source.resolve(settings.clone(), region.to_owned())
-                })
-                .await?;
-                let request = ControlPlaneRequest {
-                    method: get.method,
-                    url: get.url,
-                    headers: get.headers,
-                    body: get.body,
-                };
-                let reply = transfer(client, request).await?;
-                decode_batch_status(&reply.body, reply.status, now)?
-            }
+            Self::Retrieve(input, now) => retrieve(input, now, source, client).await?,
             Self::AsyncStatus(job) => return job.0.await,
             Self::Status(call, logger) => {
                 retrieve_model_job_status(call, source, client, logger).await?
@@ -173,73 +151,26 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
     }
 }
 
-async fn create<Source, Client>(
-    input: CreateBatchInput<'_>,
-    original: OriginalBatchRequest,
-    clock: &(dyn Fn() -> i64 + Sync),
+async fn retrieve<Source, Client>(
+    input: RetrieveRequest<'_>,
+    now: i64,
     source: &Source,
     client: &Client,
-) -> Result<Output, NativeError>
+) -> Result<BatchObject, NativeError>
 where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let signed = transform_create_batch_request(input, |settings, region| {
+    let get = retrieve_signed_request(input, |settings, region| {
         source.resolve(settings.clone(), region.to_owned())
     })
     .await?;
     let request = ControlPlaneRequest {
-        method: signed.method,
-        url: signed.url,
-        headers: signed.headers.into_iter().collect(),
-        body: signed.data.into_bytes(),
+        method: get.method,
+        url: get.url,
+        headers: get.headers,
+        body: get.body,
     };
-    let raw = transfer(client, request).await?;
-    let batch = create_batch_reply(&raw.body, original, clock)?;
-    Ok(Output::Created(Box::new(batch)))
-}
-
-async fn transfer<Client>(
-    client: &Client,
-    request: ControlPlaneRequest,
-) -> Result<ControlPlaneReply, NativeError>
-where
-    Client: ControlPlaneTransport,
-{
     let reply = client.send(request).await?;
-    if !(200..300).contains(&reply.status) {
-        return Err(NativeError::Rejected(reply));
-    }
-    Ok(reply)
-}
-
-async fn upload<Lookup, Source, Client>(
-    mut request: CreateFileRequest<'_>,
-    context: BatchRecordContext<'_, Lookup>,
-    created: i64,
-    source: &Source,
-    client: &Client,
-) -> Result<Output, NativeError>
-where
-    Lookup: ModelInfoLookup,
-    Source: CredentialSource,
-    Client: ControlPlaneTransport,
-{
-    let put = transform_create_file_request(&mut request, &context, |settings, region| {
-        source.resolve(settings.clone(), region.to_owned())
-    })
-    .boxed()
-    .await?;
-    let reply = transfer(
-        client,
-        ControlPlaneRequest {
-            method: put.method,
-            url: put.url,
-            headers: put.headers,
-            body: put.data.into_bytes(),
-        },
-    )
-    .await?;
-    let file = transform_create_file_response(request.litellm_params, &reply.headers, created)?;
-    Ok(Output::Uploaded(Box::new(file)))
+    Ok(decode_batch_status(&reply.body, reply.status, now)?)
 }

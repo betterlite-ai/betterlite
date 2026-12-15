@@ -103,8 +103,23 @@ pub(super) async fn retrieve() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Rejected(raw) if raw.status==199 && raw.body==b"failure"))
+        matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Retrieve(_)))
     );
+    let missing = fixture(404, r#"{"jobArn":"native-id","message":"job not found"}"#);
+    let Output::Batch(batch) = missing
+        .execute(&Action::Job(Job::Retrieve(JOB.to_owned())))
+        .await
+        .unwrap()
+    else {
+        panic!("expected error batch")
+    };
+    let failure = batch
+        .errors
+        .and_then(|errors| errors.data)
+        .and_then(|mut data| data.drain(..).next())
+        .unwrap();
+    assert_eq!(failure.code.as_deref(), Some("404"));
+    assert_eq!(failure.message.as_deref(), Some("job not found"));
 }
 
 pub(super) async fn page_limit() {
@@ -154,10 +169,10 @@ pub(super) fn parameters() {
         )
     };
     let prepared = prepare("bedrock/amazon.nova-pro-v1:0").unwrap();
-    assert_eq!(prepared.0.model.model, "amazon.nova-pro-v1:0");
+    assert_eq!(prepared.model.model, "amazon.nova-pro-v1:0");
     assert!(format!("{prepared:?}").contains("BedrockServicesPrepared"));
-    assert!(prepared.0.parameters.standard.contains_key("max_tokens"));
-    assert_eq!(prepared.0.parameters.dropped_fields, ["temperature"]);
+    assert!(prepared.parameters.standard.contains_key("max_tokens"));
+    assert_eq!(prepared.parameters.dropped_fields, ["temperature"]);
     let wrong = prepare("openai/gpt-4o").unwrap_err();
     assert!(matches!(wrong, PrepareError::Provider));
     assert_eq!(format!("{wrong:?}"), wrong.to_string());

@@ -37,6 +37,7 @@ use futures_util::FutureExt as _;
 use native::{Native, NativeError};
 use std::{convert::Infallible, error::Error, fmt};
 
+pub mod composition;
 mod files;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
@@ -49,19 +50,14 @@ mod tests;
 pub struct BedrockServicesRequest;
 
 #[derive(Clone)]
-pub struct BedrockServicesPrepared(pub Box<ResolvedService>);
-
-#[derive(Clone)]
-pub struct ResolvedService {
-    pub model: ResolvedModel,
-    pub parameters: ParameterMapping,
+pub struct BedrockServicesPrepared {
+    pub(crate) model: ResolvedModel,
+    pub(crate) parameters: ParameterMapping,
 }
 
 impl fmt::Debug for BedrockServicesPrepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BedrockServicesPrepared")
-            .field("provider", &self.0.model.provider)
-            .finish_non_exhaustive()
+        write!(f, "BedrockServicesPrepared({:?})", self.model.provider)
     }
 }
 
@@ -104,8 +100,7 @@ impl BedrockServicesRequest {
             options.params,
             options.policy,
         )?;
-        let service = ResolvedService { model, parameters };
-        Ok(BedrockServicesPrepared(Box::new(service)))
+        Ok(BedrockServicesPrepared { model, parameters })
     }
 }
 
@@ -154,8 +149,6 @@ where
 {
     #[error("Bedrock service preparation failed")]
     Prepare(#[from] Box<PrepareError>),
-    #[error("Bedrock parameters could not be encoded")]
-    Encoding(#[from] serde_json::Error),
     #[error("Bedrock file or batch operation failed")]
     Native(#[from] Box<NativeError>),
     #[error("Bedrock agent operation failed")]
@@ -200,8 +193,7 @@ where
             return Ok(BedrockServicesResult::Agent(Box::new(result)));
         }
         Operation::Responses(call, mode, transport) => {
-            let bound = media::bind(*call, mode, fetcher);
-            Leaf::Responses(Box::pin(bound.run(transport)))
+            Leaf::Responses(Box::pin(media::bind(*call, mode, fetcher).run(transport)))
         }
         Operation::Passthrough(run) => Leaf::Passthrough(run),
         Operation::Search(run) => Leaf::Search(run),
