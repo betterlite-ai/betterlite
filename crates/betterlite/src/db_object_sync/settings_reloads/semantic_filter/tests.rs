@@ -1,6 +1,9 @@
-use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+#![cfg(test)]
 
-use super::{ContextWindowError, context_window_error};
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+use betterlite_server_ops::hooks::mcp_semantic_filter::ContextWindowError;
+
+use crate::db_object_sync::settings_reloads::semantic_filter::context_window_error;
 
 #[test]
 fn semantic_context_window_errors_are_bad_requests() {

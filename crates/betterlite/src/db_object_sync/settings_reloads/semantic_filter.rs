@@ -21,9 +21,6 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
 };
 use futures_util::future::BoxFuture;
 
-#[cfg(test)]
-mod tests;
-
 struct HeldHook {
     hook: Arc<SemanticToolFilterHook>,
     ready: bool,
@@ -172,7 +169,7 @@ impl ProxyCallback for SemanticFilterCallback {
     }
 }
 
-fn context_window_error(error: ContextWindowError) -> ProxyHookError {
+pub(super) fn context_window_error(error: ContextWindowError) -> ProxyHookError {
     let mut detail = JsonMap::new();
     detail.insert("error".to_owned(), JsonValue::String(error.message));
     ProxyHookError::Http {
