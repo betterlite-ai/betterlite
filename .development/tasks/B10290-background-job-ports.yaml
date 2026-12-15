@@ -45,6 +45,9 @@ description: >-
   the baseline with the error B8372's tests expect.
 scope:
   paths:
+    - "crates/betterlite/src/startup_checks/error.rs"
+    - "crates/betterlite/src/deployment_sync.rs"
+    - "crates/betterlite/Cargo.toml"
     - crates/betterlite/src/background_jobs/inputs.rs
     - crates/betterlite/src/background_jobs/tests/support.rs
     - crates/betterlite/src/background_jobs/adapters.rs

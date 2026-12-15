@@ -36,7 +36,8 @@ description: >-
 
   Guardrails. `boot_guardrails(...) -> Result<GuardrailBoot, GuardrailBootError>` builds B3682's
   `GuardrailFactories::new` with B8665's `StoreToolPolicies` over the one `Arc<std::sync::Mutex<ToolPolicyRegistry>>`
-  and `AuthToolNames::new()`, hands them to `InMemoryGuardrailHandler::new`, and wraps the handler and B3682's registry
+  and `AuthToolNames::new()`, adds the `Arc<ClassStore>` boot_guardrails takes (B8666's class port; B8613's
+  build_classes builds it) with `with_classes`, hands them to `InMemoryGuardrailHandler::new`, and wraps the handler and B3682's registry
   over B10286's `DatabaseGuardrailRows` in one `Arc<GuardrailRuntime<DatabaseGuardrailRows>>`. The rows get the store
   slot start made empty (the database opens after load_config) and a publish closure that reads the live usage Redis
   from `CacheRuntime.usage` at each publish, since the coordination Redis is chosen later. Add betterlite-server-guardrails
