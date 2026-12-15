@@ -54,7 +54,7 @@ pub(super) fn assignments_clause(data: &PolicyClause) -> Result<String, Postgres
     let mut parts = Vec::with_capacity(data.len());
     for column in data.keys() {
         let quoted = quoted_column(column)?;
-        parts.push(format!(r#"{quoted} = r.{quoted}"#));
+        parts.push(format!("{quoted} = r.{quoted}"));
     }
     if parts.is_empty() {
         return Err(PostgresTableError::NoColumns);

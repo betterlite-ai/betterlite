@@ -1,7 +1,7 @@
-mod attachment;
+pub mod attachment;
 mod clauses;
-mod error;
-mod policy;
+pub mod error;
+pub mod policy;
 mod sql;
 mod tests;
 
@@ -13,9 +13,9 @@ use crate::policy_persistence::attachment_row::AttachmentTableSource;
 
 use self::sql::TableStore;
 
-pub use self::attachment::PostgresAttachmentTable;
-pub use self::error::PostgresTableError;
-pub use self::policy::PostgresPolicyTable;
+pub type PostgresAttachmentTable<'db> = attachment::PostgresAttachmentTable<'db>;
+pub type PostgresTableError = error::PostgresTableError;
+pub type PostgresPolicyTable<'db> = policy::PostgresPolicyTable<'db>;
 
 pub struct PostgresPolicyTables<'db> {
     store: TableStore<'db>,

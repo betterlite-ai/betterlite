@@ -28,20 +28,20 @@ pub(super) enum WriteMode {
     Always,
 }
 
-pub(super) struct UpdateSpec<'a> {
-    table: &'a str,
-    projection: &'a str,
-    filter: &'a PolicyClause,
-    data: &'a PolicyClause,
+pub(super) struct UpdateSpec<'spec> {
+    table: &'spec str,
+    projection: &'spec str,
+    filter: &'spec PolicyClause,
+    data: &'spec PolicyClause,
 }
 
-impl<'a> UpdateSpec<'a> {
+impl<'spec> UpdateSpec<'spec> {
     #[must_use]
     pub(super) const fn new(
-        table: &'a str,
-        projection: &'a str,
-        filter: &'a PolicyClause,
-        data: &'a PolicyClause,
+        table: &'spec str,
+        projection: &'spec str,
+        filter: &'spec PolicyClause,
+        data: &'spec PolicyClause,
     ) -> Self {
         Self {
             table,
@@ -58,12 +58,11 @@ pub(super) enum UpdateScope {
     Many,
 }
 
-impl<'db> TableStore<'db> {
-    async fn session<B: TableBinding>(
-        &self,
-        binding: B,
-        write: bool,
-    ) -> Result<Client, PostgresTableError> {
+impl TableStore<'_> {
+    async fn session<B>(&self, binding: B, write: bool) -> Result<Client, PostgresTableError>
+    where
+        B: TableBinding,
+    {
         let repository =
             PrismaTableRepository::new(self.client, Arc::clone(&self.publish), binding);
         let access = repository.access().map_err(TableError::Database)?;
@@ -72,13 +71,16 @@ impl<'db> TableStore<'db> {
         Ok(client)
     }
 
-    pub(super) async fn rows<B: TableBinding>(
+    pub(super) async fn rows<B>(
         &self,
         binding: B,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
         mode: WriteMode,
-    ) -> Result<Vec<Row>, PostgresTableError> {
+    ) -> Result<Vec<Row>, PostgresTableError>
+    where
+        B: TableBinding,
+    {
         let client = match mode {
             WriteMode::Read => self.session(binding, false).await?,
             WriteMode::IfChanged | WriteMode::Always => self.session(binding, true).await?,
@@ -99,24 +101,31 @@ impl<'db> TableStore<'db> {
         Ok(rows)
     }
 
-    pub(super) async fn one<B: TableBinding, Stored: DeserializeOwned>(
+    pub(super) async fn one<B, Stored>(
         &self,
         binding: B,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
         mode: WriteMode,
-    ) -> Result<Option<Stored>, PostgresTableError> {
+    ) -> Result<Option<Stored>, PostgresTableError>
+    where
+        B: TableBinding,
+        Stored: DeserializeOwned,
+    {
         let rows = self.rows(binding, sql, params, mode).await?;
         let mut decoded = decode_rows::<Stored>(&rows)?;
         Ok(decoded.pop())
     }
 
-    pub(super) async fn update_rows<B: TableBinding>(
+    pub(super) async fn update_rows<B>(
         &self,
         binding: B,
         spec: &UpdateSpec<'_>,
         scope: UpdateScope,
-    ) -> Result<Vec<Row>, PostgresTableError> {
+    ) -> Result<Vec<Row>, PostgresTableError>
+    where
+        B: TableBinding,
+    {
         let table = spec.table;
         let projection = spec.projection;
         let (where_sql, binds) = filter_clause(spec.filter, 1)?;

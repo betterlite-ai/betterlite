@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the postgres table tests walk whole table lifecycles against one fixture"
+)]
 
 use std::sync::{Arc, Mutex};
 
@@ -143,29 +147,35 @@ async fn postgres_sources_read_seeded_rows_with_clause_filters() {
     case.seed(ATTACHMENT_SEED).await;
     let tables = case.tables();
     let policy = tables.policy_table();
-    let found = policy
+    let found_policy = policy
         .find_unique(clause(r#"{"policy_id": "p-1"}"#))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(found.policy_name, "pii");
-    assert_eq!(found.version_status.as_deref(), Some("production"));
-    assert_eq!(found.parent_version_id, None);
-    assert_eq!(found.inherit.as_deref(), Some("base"));
-    assert_eq!(found.description.as_deref(), Some("masks pii"));
-    assert_eq!(found.guardrails_add, Some(vec![String::from("presidio")]));
-    assert_eq!(found.guardrails_remove, Some(vec![String::from("legacy")]));
+    assert_eq!(found_policy.policy_name, "pii");
+    assert_eq!(found_policy.version_status.as_deref(), Some("production"));
+    assert_eq!(found_policy.parent_version_id, None);
+    assert_eq!(found_policy.inherit.as_deref(), Some("base"));
+    assert_eq!(found_policy.description.as_deref(), Some("masks pii"));
     assert_eq!(
-        found.condition,
+        found_policy.guardrails_add,
+        Some(vec![String::from("presidio")])
+    );
+    assert_eq!(
+        found_policy.guardrails_remove,
+        Some(vec![String::from("legacy")])
+    );
+    assert_eq!(
+        found_policy.condition,
         Some(JsonObject::from([(
             String::from("model"),
             JsonValue::String(String::from("gpt-4")),
         )]))
     );
-    assert_eq!(found.pipeline, None);
-    assert_eq!(found.created_at, at("2026-01-01T00:00:00Z"));
-    assert_eq!(found.published_at, Some(at("2026-01-01T00:00:00Z")));
-    assert_eq!(found.production_at, Some(at("2026-01-01T00:00:00Z")));
+    assert_eq!(found_policy.pipeline, None);
+    assert_eq!(found_policy.created_at, at("2026-01-01T00:00:00Z"));
+    assert_eq!(found_policy.published_at, Some(at("2026-01-01T00:00:00Z")));
+    assert_eq!(found_policy.production_at, Some(at("2026-01-01T00:00:00Z")));
     assert!(
         policy
             .find_unique(clause(r#"{"policy_id": "missing"}"#))
@@ -173,7 +183,7 @@ async fn postgres_sources_read_seeded_rows_with_clause_filters() {
             .unwrap()
             .is_none()
     );
-    let listed = policy
+    let policy_listed = policy
         .find_many(
             Some(clause(
                 r#"{"version_status": {"in": ["production", "draft"]}}"#,
@@ -182,8 +192,11 @@ async fn postgres_sources_read_seeded_rows_with_clause_filters() {
         )
         .await
         .unwrap();
-    let ids: Vec<&str> = listed.iter().map(|row| row.policy_id.as_str()).collect();
-    assert_eq!(ids, ["p-2", "p-1"]);
+    let policy_ids: Vec<&str> = policy_listed
+        .iter()
+        .map(|row| row.policy_id.as_str())
+        .collect();
+    assert_eq!(policy_ids, ["p-2", "p-1"]);
     let latest = policy
         .find_many(Some(clause(r#"{"is_latest": true}"#)), None)
         .await
@@ -208,29 +221,29 @@ async fn postgres_sources_read_seeded_rows_with_clause_filters() {
     assert_eq!(all.len(), 2);
     assert!(entries(&case.journal).is_empty());
     let attachment = tables.attachment_table();
-    let found = attachment
+    let found_attachment = attachment
         .find_unique(clause(r#"{"attachment_id": "a-1"}"#))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(found.policy_name, "pii");
-    assert_eq!(found.scope.as_deref(), Some("team"));
-    assert_eq!(found.teams, vec![String::from("team-a")]);
-    assert_eq!(found.keys, Vec::<String>::new());
-    assert_eq!(found.models, vec![String::from("gpt-4")]);
-    assert_eq!(found.tags, vec![String::from("prod")]);
-    assert_eq!(found.priority, Some(5));
-    assert!(found.is_default);
-    assert_eq!(found.created_at, at("2026-01-02T00:00:00Z"));
-    let listed = attachment
+    assert_eq!(found_attachment.policy_name, "pii");
+    assert_eq!(found_attachment.scope.as_deref(), Some("team"));
+    assert_eq!(found_attachment.teams, vec![String::from("team-a")]);
+    assert_eq!(found_attachment.keys, Vec::<String>::new());
+    assert_eq!(found_attachment.models, vec![String::from("gpt-4")]);
+    assert_eq!(found_attachment.tags, vec![String::from("prod")]);
+    assert_eq!(found_attachment.priority, Some(5));
+    assert!(found_attachment.is_default);
+    assert_eq!(found_attachment.created_at, at("2026-01-02T00:00:00Z"));
+    let attachment_listed = attachment
         .find_many(None, Some(ordered("created_at", PolicySort::Desc)))
         .await
         .unwrap();
-    let ids: Vec<&str> = listed
+    let attachment_ids: Vec<&str> = attachment_listed
         .iter()
         .map(|row| row.attachment_id.as_str())
         .collect();
-    assert_eq!(ids, ["a-1", "a-2"]);
+    assert_eq!(attachment_ids, ["a-1", "a-2"]);
     let defaults = attachment
         .find_many(Some(clause(r#"{"is_default": true}"#)), None)
         .await
@@ -427,17 +440,17 @@ async fn postgres_tables_report_connection_clause_and_manifest_errors() {
     let tables = PostgresPolicyTables::new(None, recording_publisher(&journal));
     let policy = tables.policy_table();
     let attachment = tables.attachment_table();
-    let error = policy.find_many(None, None).await.unwrap_err();
+    let policy_error = policy.find_many(None, None).await.unwrap_err();
     assert!(matches!(
-        error,
+        policy_error,
         PostgresTableError::Table(TableError::Database(DbError::NoDbConnected))
     ));
-    let error = attachment
+    let attachment_error = attachment
         .find_unique(clause(r#"{"attachment_id": "a-1"}"#))
         .await
         .unwrap_err();
     assert!(matches!(
-        error,
+        attachment_error,
         PostgresTableError::Table(TableError::Database(DbError::NoDbConnected))
     ));
     assert!(matches!(
@@ -531,38 +544,44 @@ async fn postgres_sources_feed_policy_and_attachment_sync() {
     case.seed(ATTACHMENT_SEED).await;
     let tables = case.tables();
     let policies = Mutex::new(PolicyRegistry::default());
-    let store = PolicyStore {
+    let policy_store = PolicyStore {
         client: &tables,
         registry: &policies,
         now: fixed_now,
     };
-    sync_policies_from_db(&store).await.unwrap();
-    let loaded = policies.lock().unwrap();
-    assert!(loaded.initialized);
-    assert_eq!(loaded.policies.len(), 1);
-    assert_eq!(
-        loaded.policies["pii"].description.as_deref(),
-        Some("masks pii")
-    );
-    assert!(loaded.policies_by_id.contains_key("p-2"));
-    drop(loaded);
+    sync_policies_from_db(&policy_store).await.unwrap();
+    {
+        let loaded_policies = policies.lock().unwrap();
+        assert!(loaded_policies.initialized);
+        assert_eq!(loaded_policies.policies.len(), 1);
+        assert_eq!(
+            loaded_policies.policies["pii"].description.as_deref(),
+            Some("masks pii")
+        );
+        assert!(loaded_policies.policies_by_id.contains_key("p-2"));
+    }
     let attachments = Mutex::new(AttachmentRegistry::default());
-    let store = AttachmentStore {
+    let attachment_store = AttachmentStore {
         client: &tables,
         registry: &attachments,
         now: fixed_now,
     };
-    sync_attachments_from_db(&store).await.unwrap();
-    let loaded = attachments.lock().unwrap();
-    assert!(loaded.initialized);
-    assert_eq!(loaded.attachments.len(), 2);
-    assert_eq!(loaded.attachments[0].policy, "pii");
-    assert_eq!(loaded.attachments[0].priority, Some(5));
-    assert!(loaded.attachments[0].default);
-    assert_eq!(loaded.attachments[0].scope.as_deref(), Some("team"));
-    assert_eq!(
-        loaded.attachments[0].teams,
-        Some(vec![String::from("team-a")])
-    );
+    sync_attachments_from_db(&attachment_store).await.unwrap();
+    {
+        let loaded_attachments = attachments.lock().unwrap();
+        assert!(loaded_attachments.initialized);
+        assert_eq!(loaded_attachments.attachments.len(), 2);
+        assert_eq!(loaded_attachments.attachments[0].policy, "pii");
+        assert_eq!(loaded_attachments.attachments[0].priority, Some(5));
+        assert!(loaded_attachments.attachments[0].default);
+        assert_eq!(
+            loaded_attachments.attachments[0].scope.as_deref(),
+            Some("team")
+        );
+        assert_eq!(
+            loaded_attachments.attachments[0].teams,
+            Some(vec![String::from("team-a")])
+        );
+    }
     case.close().await;
 }

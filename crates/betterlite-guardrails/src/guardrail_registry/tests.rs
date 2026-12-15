@@ -1,7 +1,8 @@
 #![cfg(test)]
 #![allow(
     clippy::disallowed_types,
-    reason = "the owned rows tests hold the empty store slot startup fills later"
+    clippy::too_many_lines,
+    reason = "the owned rows tests hold the empty store slot startup fills later and walk whole row lifecycles"
 )]
 
 use std::collections::BTreeMap;

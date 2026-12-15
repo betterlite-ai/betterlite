@@ -51,13 +51,13 @@ const PROMPTS_SQL: &str = concat!(
     r#"'created_at', to_char(t."created_at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), "#,
     r#"'updated_at', to_char(t."updated_at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), "#,
     r#"'litellm_params', t."litellm_params", 'prompt_info', t."prompt_info""#,
-    r#")::text FROM"#
+    ")::text FROM"
 );
 
 #[derive(Clone, Copy)]
-enum RegistrySync<'a> {
-    Policies(&'a Mutex<PolicyRegistry>),
-    Attachments(&'a Mutex<AttachmentRegistry>),
+enum RegistrySync<'registry> {
+    Policies(&'registry Mutex<PolicyRegistry>),
+    Attachments(&'registry Mutex<AttachmentRegistry>),
 }
 
 pub struct DatabaseObjectRows {
