@@ -234,7 +234,7 @@ async fn semantic_filter_callback_has_lifecycle_overrides() {
 }
 
 #[tokio::test]
-async fn semantic_filter_callback_passes_requests_and_sets_response_header() {
+async fn semantic_filter_callback_passes_requests() {
     let proxy = test_proxy_logging().expect("the proxy logging builds");
     let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
     let runtime = Arc::new(FakeRuntime::new(false));
@@ -258,6 +258,23 @@ async fn semantic_filter_callback_passes_requests_and_sets_response_header() {
             .expect("requests without tools pass through"),
         PreCallReturn::Unchanged
     );
+}
+
+#[tokio::test]
+async fn semantic_filter_callback_sets_response_header() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
     let mut metadata = RequestObject::new();
     metadata.insert(
         "litellm_semantic_filter_stats".to_owned(),
