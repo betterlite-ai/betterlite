@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Debug;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
@@ -17,27 +18,26 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
 pub(super) fn write_guard(
     registry: &RwLock<CallbackRegistry>,
 ) -> Option<RwLockWriteGuard<'_, CallbackRegistry>> {
-    match registry.try_write() {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            tracing::debug!(
-                error = ?error,
-                "the callback registry is busy; skipping the callback update"
-            );
-            None
-        }
-    }
+    try_guard(registry.try_write(), "skipping the callback update")
 }
 
 pub(super) fn read_guard(
     registry: &RwLock<CallbackRegistry>,
 ) -> Option<RwLockReadGuard<'_, CallbackRegistry>> {
-    match registry.try_read() {
+    try_guard(registry.try_read(), "answering no entries")
+}
+
+fn try_guard<Guard, Error: Debug>(
+    result: Result<Guard, Error>,
+    operation: &'static str,
+) -> Option<Guard> {
+    match result {
         Ok(guard) => Some(guard),
         Err(error) => {
             tracing::debug!(
                 error = ?error,
-                "the callback registry is busy; answering no entries"
+                operation,
+                "the callback registry is busy"
             );
             None
         }
