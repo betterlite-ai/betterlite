@@ -11,7 +11,6 @@ use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -25,7 +24,6 @@ use betterlite_server_management::team_member_budgets::ports::BudgetIdGenerator;
 use betterlite_server_management::team_member_budgets::pure::{
     create_duration, generated_budget_id,
 };
-use betterlite_server_management::team_models::store::{PostgresTeamModels, TeamModelStore as _};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -37,6 +35,7 @@ use crate::startup_checks::stores::team_budget_rows::{
     BudgetChange, BudgetRows, existing_budget_id,
 };
 use crate::startup_checks::stores::team_memberships::sync_memberships;
+use crate::startup_checks::stores::team_read::team_with_grants;
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
 pub struct DatabaseTeamBudgets {
@@ -65,18 +64,12 @@ impl DatabaseTeamBudgets {
         team_id: &str,
         purpose: TeamRead,
     ) -> Result<LiteLLMTeamTable, PortError> {
-        let models = PostgresTeamModels {
-            store: self.database.store.as_ref(),
-        };
         let operation = match purpose {
             TeamRead::Authorize => "team budget find team",
             TeamRead::Refresh => "team budget metadata reread",
         };
-        let record = within_deadline(operation, self.deadline_seconds, models.find_team(team_id))
-            .await
-            .map_err(PortError::from_error)?
-            .map_err(PortError::from_error)?;
-        let decoded = decode_team_record(record.as_ref()).map_err(PortError::from_error)?;
+        let decoded =
+            team_with_grants(&self.database, team_id, operation, self.deadline_seconds).await?;
         if matches!(purpose, TeamRead::Refresh) {
             return decoded.ok_or_else(|| PortError::new("Team doesn't exist. Got=None"));
         }

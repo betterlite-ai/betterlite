@@ -7,5 +7,6 @@ pub mod proxy_budget;
 mod team_budget_rows;
 pub mod team_budgets;
 mod team_memberships;
+mod team_read;
 
 mod tests;

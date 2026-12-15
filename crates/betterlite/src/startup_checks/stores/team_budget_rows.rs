@@ -14,7 +14,7 @@ use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use deadpool_postgres::Transaction;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -22,6 +22,9 @@ use rust_decimal::Decimal;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
 
+const INSERT_BUDGET: &str = "INSERT INTO \"LiteLLM_BudgetTable\" \
+    (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
+    VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)";
 const BUDGET_ROW_MISSING: &str = "the matched budget row is missing";
 
 pub(super) struct BudgetRows<'state> {
@@ -51,6 +54,7 @@ struct BudgetRowQuery<'write> {
     budget_id: &'write str,
     budget_text: Option<String>,
     actor: &'write str,
+    updated_at: NaiveDateTime,
     write: BudgetRowWrite,
 }
 
@@ -100,6 +104,7 @@ impl BudgetRows<'_> {
             budget_id,
             budget_text,
             actor: self.actor,
+            updated_at: self.now.naive_utc(),
             write,
         };
         let operation = "team budget submit";
@@ -127,6 +132,7 @@ async fn write_budget_query(
         budget_id,
         budget_text,
         actor,
+        updated_at,
         write,
     } = query;
     match write {
@@ -137,10 +143,14 @@ async fn write_budget_query(
         } => {
             transaction
                 .execute(
-                    "INSERT INTO \"LiteLLM_BudgetTable\" \
-                     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
-                     VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
-                    &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
+                    INSERT_BUDGET,
+                    &[
+                        &budget_id,
+                        &budget_text,
+                        &budget_duration,
+                        &reset_at,
+                        &actor,
+                    ],
                 )
                 .await
                 .map_err(backend::<Infallible>)
@@ -149,8 +159,8 @@ async fn write_budget_query(
         BudgetRowWrite::Update(_) => {
             let changed = transaction
                 .execute(
-                    "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3, \"updated_at\" = CURRENT_TIMESTAMP WHERE \"budget_id\" = $1",
-                    &[&budget_id, &budget_text, &actor],
+                    "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3, \"updated_at\" = $4 WHERE \"budget_id\" = $1",
+                    &[&budget_id, &budget_text, &actor, &updated_at],
                 )
                 .await
                 .map_err(backend::<Infallible>)
