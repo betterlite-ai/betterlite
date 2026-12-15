@@ -133,6 +133,64 @@ fn decode_rejects_bad_shapes(#[case] bytes: &[u8]) {
     decode_test_request(bytes).unwrap_err();
 }
 
+#[rstest]
+#[case::role(r#"{"role":"alien","content":"hello"}"#)]
+#[case::user(r#"{"role":"user"}"#)]
+#[case::system(r#"{"role":"system","content":null}"#)]
+#[case::developer(r#"{"role":"developer"}"#)]
+#[case::tool(r#"{"role":"tool","content":"done"}"#)]
+#[case::name(r#"{"role":"function","content":null,"tool_call_id":null}"#)]
+#[case::function_id(r#"{"role":"function","name":"read","content":"x"}"#)]
+#[case::function_content(r#"{"role":"function","name":"read","tool_call_id":null}"#)]
+#[case::part(r#"{"role":"user","content":[{"type":"bad"}]}"#)]
+#[case::text(r#"{"role":"user","content":[{"type":"text","text":false}]}"#)]
+#[case::image(r#"{"role":"user","content":[{"type":"image_url","image_url":{}}]}"#)]
+#[case::wrong_role(r#"{"role":"assistant","content":[{"type":"file","file":{}}]}"#)]
+#[case::tool_part(r#"{"role":"tool","tool_call_id":"t","content":[{"type":"thinking"}]}"#)]
+#[tokio::test]
+async fn route_rejects_invalid_messages_before_dispatch(
+    #[case] message: &str,
+    #[values("", r#""agent_id":"chat","#)] agent: &str,
+) {
+    let fixture = Fixture::default();
+    let body = format!(
+        r#"{{{agent}"guardrail_names":["append"],"inputs_list":[{{}},{{"structured_messages":[{{"role":"assistant"}},{message}]}}]}}"#
+    );
+    decode_test_request(body.as_bytes()).unwrap_err();
+    let (status, response) = send(routes(fixture.state()), &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let error = serde_json::from_slice::<Object>(&response).unwrap();
+    assert!(error.contains_key("detail"));
+    assert!(fixture.guards.seen.lock().unwrap().is_empty());
+    assert!(fixture.chat.requests.lock().unwrap().is_empty());
+    assert_eq!(fixture.ticks.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn decode_rejects_incomplete_assistant_tool_call() {
+    let request = br#"{"inputs_list":[{"structured_messages":[
+        {"role":"assistant","tool_calls":[{"id":"a","function":{"name":"read"}}]}
+    ]}]}"#;
+    decode_test_request(request).unwrap_err();
+}
+
+#[test]
+fn decode_accepts_all_six_message_roles() {
+    let request = decode_test_request(br#"{"inputs_list":[{"structured_messages":[
+        {"role":"system","content":"system"},
+        {"role":"developer","content":[]},
+        {"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"x"}},{"type":"file","file":{"file_id":"f"}}]},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"read"}]},
+        {"role":"assistant","content":null,"tool_calls":[{"id":"id","type":"function","function":{"name":"read","arguments":"{}"}}]},
+        {"role":"assistant"},
+        {"role":"tool","tool_call_id":"id","content":[{"type":"tool_reference","tool_name":"read"}]},
+        {"role":"function","name":"read","tool_call_id":null,"content":null}
+    ]}]}"#).unwrap();
+    let rows = request.inputs_list[0].structured_messages.as_ref().unwrap();
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[7].extra.get("content"), Some(&GuardrailValue::Null));
+}
+
 #[derive(Default)]
 struct Guards {
     seen: Mutex<Vec<(String, GuardrailInputType, Object)>>,
@@ -528,7 +586,7 @@ fn assert_chat_request(chat: &Chat) {
 #[tokio::test]
 async fn agent_readback_failure_keeps_answer_and_continues() {
     let fixture = Fixture::default();
-    fixture.answer(r#"{"choices":[{"message":{"content":42}}]}"#);
+    fixture.answer(r#"{"choices":[{"message":{"content":[{"type":"text","text":42}]}}]}"#);
     fixture.answer(r#"{"choices":[{"message":{"content":"yes"}}]}"#);
     fixture.sandbox_reply(r#"{"action":"allow"}"#);
     let (status, body) = send(
@@ -547,12 +605,37 @@ async fn agent_readback_failure_keeps_answer_and_continues() {
             .contains("MessageContent")
     );
     assert_eq!(
-        actual["results"][0]["agent_response"]["choices"][0]["message"]["content"],
+        actual["results"][0]["agent_response"]["choices"][0]["message"]["content"][0]["text"],
         42_i64
     );
     assert_wire(&actual["results"][1]["guardrail_errors"], "[]");
     assert_eq!(fixture.host.calls.lock().unwrap().len(), 1);
     assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn agent_preserves_nested_nulls_and_omissions() {
+    let raw = r#"{
+        "id":"a","object":"chat.completion","created":17,"model":"chat",
+        "service_tier":null,"provider_extension":{"trace":true},"usage":{"total_tokens":8},
+        "choices":[{"index":0,"finish_reason":null,"message":{
+            "role":"assistant","content":null,"tool_calls":[
+                {"type":"function","id":null,"function":{"name":null,"arguments":"{}"},"index":0},
+                {"type":"function","function":{"arguments":"[]"}}
+            ]
+        }},{"index":1,"message":{"content":"done","tool_calls":null}}]
+    }"#;
+    let answer = serde_json::from_str::<AgentResponse>(raw).unwrap();
+    assert_wire(&answer, raw);
+}
+
+#[rstest]
+#[case::model(r#"{"model":42,"choices":[]}"#)]
+#[case::choice(r#"{"choices":[{"index":"wrong"}]}"#)]
+#[case::content(r#"{"choices":[{"message":{"content":42}}]}"#)]
+#[case::tool(r#"{"choices":[{"message":{"tool_calls":[{"function":{"arguments":42}}]}}]}"#)]
+fn agent_rejects_invalid_typed_fields(#[case] source: &str) {
+    assert!(serde_json::from_str::<AgentResponse>(source).is_err());
 }
 
 #[tokio::test]

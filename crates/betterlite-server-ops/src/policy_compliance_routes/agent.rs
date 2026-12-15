@@ -23,6 +23,7 @@ use betterlite_server_guardrails::guardrails::chat_guardrail_translation::rewrit
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_with::{apply, rust::double_option};
 use tokio::sync::OnceCell;
 
 use super::apply::{ApplyPoliciesResult, GuardrailErrorEntry};
@@ -31,12 +32,24 @@ use super::routes::ComplianceState;
 
 const REJECTION: &str = "response_rejection";
 
-// Keep the router's set fields, including nulls, separate from the completed-response scan's defaults.
+pub mod response;
+use response::{Choice, Usage};
+
+// model_dump(exclude_unset=True) keeps explicit nulls at every level. B004's
+// client projection supplies usage defaults and drops some of these fields.
+#[apply(Option<Option<_>> => #[serde(default, with = "double_option", skip_serializing_if = "Option::is_none")])]
 #[derive(Deserialize, Serialize)]
 pub struct AgentResponse {
-    pub choices: Vec<JsonObject>,
+    pub id: Option<Option<String>>,
+    pub object: Option<Option<String>>,
+    pub created: Option<Option<u64>>,
+    pub model: Option<Option<String>>,
+    pub choices: Vec<Choice>,
+    pub usage: Option<Option<Usage>>,
+    pub system_fingerprint: Option<Option<String>>,
+    pub service_tier: Option<Option<String>>,
     #[serde(flatten)]
-    pub fields: JsonObject,
+    pub passthrough: JsonObject,
 }
 
 #[async_trait]
@@ -165,7 +178,7 @@ impl AgentBatch {
         item: &mut ApplyPoliciesResult,
     ) -> Result<AgentResponse, ComplianceFailure> {
         let mut answer = state.chat.complete(request, principal).await?;
-        answer.fields.shift_remove("_hidden_params");
+        answer.passthrough.shift_remove("_hidden_params");
         let guard = self
             .rejection
             .get_or_try_init(|| build_rejection(state))

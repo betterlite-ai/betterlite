@@ -1,32 +1,56 @@
+mod messages;
+
 use betterlite_core::passthrough_guardrail::wire::parse_request_data;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_openai::chat::ChatMessage;
 use betterlite_server_base::json_body::{BodyError, decode_body};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
+use serde_with::{DefaultOnNull, DeserializeAs, serde_as};
 
 use super::error::ComplianceRequestError;
 
-#[derive(Debug)]
+#[serde_as]
+#[derive(Debug, Deserialize)]
 pub struct TestPoliciesRequest {
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnNull")]
     pub policy_names: Vec<String>,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnNull")]
     pub guardrail_names: Vec<String>,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnNull<Vec<InputObject>>")]
     pub inputs_list: Vec<GuardrailApiInputs>,
+    #[serde(default, deserialize_with = "request_data")]
     pub request_data: Object,
+    #[serde(default = "default_input_type", deserialize_with = "input_type")]
     pub input_type: GuardrailInputType,
     pub agent_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct RequestFields {
-    policy_names: Option<Vec<String>>,
-    guardrail_names: Option<Vec<String>>,
-    inputs_list: Option<Vec<InputObject>>,
-    request_data: Option<Box<RawValue>>,
-    input_type: Option<GuardrailInputType>,
-    agent_id: Option<String>,
+const fn default_input_type() -> GuardrailInputType {
+    GuardrailInputType::Request
+}
+
+fn input_type<'de, D>(deserializer: D) -> Result<GuardrailInputType, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<GuardrailInputType>::deserialize(deserializer)
+        .map(|kind| kind.unwrap_or_else(default_input_type))
+}
+
+fn request_data<'de, D>(deserializer: D) -> Result<Object, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(raw) = Option::<&RawValue>::deserialize(deserializer)? else {
+        return Ok(Object::new());
+    };
+    parse_request_data(raw.get()).map_err(D::Error::custom)
 }
 
 // Flatten forces a map here, since serde also accepts positional arrays for a struct.
@@ -36,6 +60,19 @@ struct InputObject {
     inputs: GuardrailApiInputs,
 }
 
+impl<'de> DeserializeAs<'de, GuardrailApiInputs> for InputObject {
+    fn deserialize_as<D>(deserializer: D) -> Result<GuardrailApiInputs, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let Self { inputs } = Self::deserialize(deserializer)?;
+        if let Some(rows) = &inputs.structured_messages {
+            messages::validate(rows).map_err(D::Error::custom)?;
+        }
+        Ok(inputs)
+    }
+}
+
 pub fn decode_test_request(bytes: &[u8]) -> Result<TestPoliciesRequest, ComplianceRequestError> {
     if bytes.trim_ascii_start().starts_with(b"[") {
         return Err(ComplianceRequestError::from(BodyError::value_error(
@@ -43,37 +80,5 @@ pub fn decode_test_request(bytes: &[u8]) -> Result<TestPoliciesRequest, Complian
             "expected an object".to_owned(),
         )));
     }
-    let raw: RequestFields = decode_body(bytes)?;
-    let inputs_list = raw
-        .inputs_list
-        .unwrap_or_default()
-        .into_iter()
-        .map(|item| item.inputs)
-        .collect::<Vec<_>>();
-    if raw.agent_id.is_some() {
-        // Guardrail messages are open records, but chat requires typed roles and content.
-        for messages in inputs_list
-            .iter()
-            .filter_map(|input| input.structured_messages.as_ref())
-        {
-            let path = &["body", "inputs_list", "structured_messages"];
-            serde_json::to_value(messages)
-                .and_then(serde_json::from_value::<Vec<ChatMessage>>)
-                .map_err(|error| BodyError::value_error(path, error.to_string()))?;
-        }
-    }
-    let request_data = raw
-        .request_data
-        .map(|value| parse_request_data(value.get()))
-        .transpose()
-        .map_err(|error| BodyError::value_error(&["body", "request_data"], error.to_string()))?
-        .unwrap_or_default();
-    Ok(TestPoliciesRequest {
-        policy_names: raw.policy_names.unwrap_or_default(),
-        guardrail_names: raw.guardrail_names.unwrap_or_default(),
-        inputs_list,
-        request_data,
-        input_type: raw.input_type.unwrap_or(GuardrailInputType::Request),
-        agent_id: raw.agent_id,
-    })
+    Ok(decode_body(bytes)?)
 }
