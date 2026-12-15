@@ -8,4 +8,4 @@ pub mod response;
 pub mod schema;
 pub mod service;
 
-mod tests;
+pub(crate) mod tests;

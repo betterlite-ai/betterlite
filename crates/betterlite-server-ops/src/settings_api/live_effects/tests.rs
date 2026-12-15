@@ -1,0 +1,355 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::{JsonValue, Section};
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_mcp::proxy_config_state::database::ConfigStateDatabase;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_spend::cost_settings_routes::port::{
+    ConfigOverlayPort, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
+};
+use rstest::rstest;
+use tokio::sync::Mutex;
+use tower::ServiceExt as _;
+
+use super::{LiveCostInputs, LiveCostSettings, LiveSettingPublisher};
+use crate::config_overlay_port::ConfigOverlayPort as SharedOverlayPort;
+use crate::config_overlay_port::ConfigOverlayPortError as OverlayFailure;
+use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use crate::settings_api::fixtures::settings;
+use crate::settings_api::routes;
+use crate::settings_services::keys::SettingKey;
+use crate::settings_services::tests::support::{RecordingDatabase, events, parse_json, recording};
+use crate::signup_defaults_routes::testing::{Fixture, Observations};
+
+const MARGIN_KEY: &str = "cost_margin_config";
+const MARGIN_PATH: &str = "/config/cost_margin_config";
+const SWITCH_KEY: &str = "block_requests_for_models_without_pricing";
+const SWITCH_PATH: &str = "/config/block_requests_for_models_without_pricing";
+
+struct Setup {
+    overrides: Arc<RuntimeOverrides>,
+    config: Arc<Mutex<ProxyConfigState>>,
+    database: Option<Arc<dyn ConfigStateDatabase>>,
+    overlay: Arc<Fixture>,
+    environment: BTreeMap<String, String>,
+    startup: bool,
+}
+
+impl Setup {
+    fn new() -> Self {
+        Self {
+            overrides: Arc::new(RuntimeOverrides::default()),
+            config: Arc::new(Mutex::new(ProxyConfigState::new(
+                PathBuf::from("unused"),
+                true,
+            ))),
+            database: None,
+            overlay: Arc::new(Fixture::default()),
+            environment: BTreeMap::new(),
+            startup: false,
+        }
+    }
+
+    fn cost(&self) -> LiveCostSettings {
+        let overlay: Arc<dyn SharedOverlayPort> = Arc::clone(&self.overlay);
+        LiveCostSettings::new(LiveCostInputs {
+            overrides: Arc::clone(&self.overrides),
+            config: Arc::clone(&self.config),
+            database: self.database.clone(),
+            overlay,
+            environment: self.environment.clone(),
+            block_unpriced: self.startup,
+        })
+    }
+}
+
+fn fixture_with(
+    config: BTreeMap<String, JsonValue>,
+    failure: Option<OverlayFailure>,
+) -> Arc<Fixture> {
+    Arc::new(Fixture {
+        config,
+        teams: BTreeSet::new(),
+        organizations: BTreeSet::new(),
+        failed_team: None,
+        failure,
+        fail_save: false,
+        postgres: None,
+        observed: Observations::default(),
+    })
+}
+
+fn entries(raw: &str) -> BTreeMap<String, JsonValue> {
+    let JsonValue::Object(entries) = parse_json(raw) else {
+        panic!("a snapshot is a JSON object");
+    };
+    entries.into_iter().collect()
+}
+
+fn route_request(method: &str, path: &str, body: Body) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .extension(master_caller())
+        .body(body)
+        .unwrap()
+}
+
+async fn send_request(router: &Router, request: Request<Body>) -> (StatusCode, JsonValue) {
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = serde_json::from_slice::<JsonValue>(&bytes).unwrap();
+    (status, body)
+}
+
+#[test]
+fn live_effects_publish_setting_lands_in_runtime_overrides() {
+    let setup = Setup::new();
+    let live = setup.cost();
+    let value = parse_json(r#"{"openai": 1.2}"#);
+    live.publish_setting(LitellmSettingUpdate {
+        key: MARGIN_KEY,
+        value: value.clone(),
+    });
+    assert_eq!(setup.overrides.get(MARGIN_KEY), Some(value));
+}
+
+#[rstest]
+#[case::startup_off(false)]
+#[case::startup_on(true)]
+fn live_effects_block_unpriced_uses_startup_without_a_stored_value(#[case] startup: bool) {
+    let mut setup = Setup::new();
+    setup.startup = startup;
+    assert_eq!(setup.cost().block_unpriced(), startup);
+}
+
+#[test]
+fn live_effects_block_unpriced_reads_a_stored_true_flag() {
+    let mut setup = Setup::new();
+    setup.startup = false;
+    setup.overrides.set(SWITCH_KEY, JsonValue::Bool(true));
+    assert!(setup.cost().block_unpriced());
+}
+
+#[test]
+fn live_effects_block_unpriced_reads_a_stored_false_flag() {
+    let mut setup = Setup::new();
+    setup.startup = true;
+    setup.overrides.set(SWITCH_KEY, JsonValue::Bool(false));
+    assert!(!setup.cost().block_unpriced());
+}
+
+#[test]
+fn live_effects_block_unpriced_refused_value_keeps_startup_flag() {
+    let mut setup = Setup::new();
+    setup.startup = true;
+    setup
+        .overrides
+        .set(SWITCH_KEY, JsonValue::String("yes".to_owned()));
+    assert!(setup.cost().block_unpriced());
+}
+
+#[test]
+fn live_effects_block_unpriced_reads_environment_reference() {
+    let mut setup = Setup::new();
+    setup
+        .environment
+        .insert("PRICING_BLOCK".to_owned(), "true".to_owned());
+    setup.overrides.set(
+        SWITCH_KEY,
+        JsonValue::String("os.environ/PRICING_BLOCK".to_owned()),
+    );
+    assert!(setup.cost().block_unpriced());
+}
+
+#[test]
+fn live_effects_database_connected_follows_database_presence() {
+    let setup = Setup::new();
+    assert!(!setup.cost().database_connected());
+    let recorded_events = events();
+    let database: Arc<dyn ConfigStateDatabase> = Arc::new(RecordingDatabase::new(&recorded_events));
+    let mut backed = Setup::new();
+    backed.database = Some(database);
+    assert!(backed.cost().database_connected());
+}
+
+#[tokio::test]
+async fn live_effects_store_model_in_db_follows_live_state() {
+    let setup = Setup::new();
+    let live = setup.cost();
+    assert!(live.store_model_in_db().await);
+    setup.config.lock().await.store_model_in_db = false;
+    assert!(!live.store_model_in_db().await);
+    {
+        let mut state = setup.config.lock().await;
+        state
+            .general_settings
+            .insert("store_model_in_db", JsonValue::Bool(true))
+            .unwrap();
+    }
+    assert!(live.store_model_in_db().await);
+}
+
+#[tokio::test]
+async fn live_effects_save_config_writes_section_and_returns_new_baseline() {
+    let recorded_events = events();
+    let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
+    let database: Arc<dyn ConfigStateDatabase> = Arc::clone(&recorded);
+    let mut setup = Setup::new();
+    setup.database = Some(database);
+    let live = setup.cost();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
+    let mut snapshot = ConfigSnapshot {
+        values: new_values.clone(),
+        baseline: Some(old_section),
+    };
+    live.save_config(&mut snapshot).await.unwrap();
+    assert_eq!(
+        recorded.stored(Section::LitellmSettings),
+        Some(entries(r#"{"cost_margin_config": {"openai": 0.5}}"#))
+    );
+    assert_eq!(snapshot.baseline, Some(new_values));
+    assert_eq!(recording(&recorded_events), ["save"]);
+}
+
+#[tokio::test]
+async fn live_effects_save_config_maps_failure_to_save() {
+    let recorded_events = events();
+    let database: Arc<dyn ConfigStateDatabase> = Arc::new(RecordingDatabase::failing(
+        &recorded_events,
+        DbError::NoDbConnected,
+    ));
+    let mut setup = Setup::new();
+    setup.database = Some(database);
+    let live = setup.cost();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
+    let mut snapshot = ConfigSnapshot {
+        values: new_values,
+        baseline: Some(old_section),
+    };
+    let before = snapshot.clone();
+    let error = live.save_config(&mut snapshot).await.unwrap_err();
+    assert_eq!(error, ConfigOverlayPortError::Save);
+    assert_eq!(snapshot, before);
+}
+
+#[tokio::test]
+async fn live_effects_reload_config_reads_shared_overlay() {
+    let config = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let mut setup = Setup::new();
+    setup.overlay = fixture_with(config.clone(), None);
+    let snapshot = setup.cost().reload_config().await.unwrap();
+    assert_eq!(snapshot.values, config);
+    assert_eq!(snapshot.baseline, Some(config));
+}
+
+#[rstest]
+#[case::database(
+    OverlayFailure::DatabaseUnavailable,
+    ConfigOverlayPortError::DatabaseUnavailable
+)]
+#[case::reload(OverlayFailure::Reload, ConfigOverlayPortError::Reload)]
+#[case::pass_through(OverlayFailure::PassThrough, ConfigOverlayPortError::Reload)]
+#[tokio::test]
+async fn live_effects_reload_config_maps_shared_failures(
+    #[case] shared: OverlayFailure,
+    #[case] expected: ConfigOverlayPortError,
+) {
+    let mut setup = Setup::new();
+    setup.overlay = fixture_with(BTreeMap::new(), Some(shared));
+    let error = setup.cost().reload_config().await.unwrap_err();
+    assert_eq!(error, expected);
+}
+
+#[test]
+fn live_effects_publisher_stores_override_keys() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let publisher = LiveSettingPublisher {
+        overrides: Arc::clone(&overrides),
+    };
+    let team = parse_json(r#"{"max_budget": 10}"#);
+    let search = parse_json("true");
+    let user = parse_json(r#"{"max_tokens": 5}"#);
+    publisher.publish(SettingKey::DefaultTeamParams, &team);
+    publisher.publish(SettingKey::McpToolSearch, &search);
+    publisher.publish(SettingKey::DefaultInternalUserParams, &user);
+    assert_eq!(overrides.get("default_team_params"), Some(team));
+    assert_eq!(overrides.get("mcp_tool_search"), Some(search));
+    assert_eq!(overrides.get("default_internal_user_params"), Some(user));
+}
+
+#[test]
+fn live_effects_publisher_leaves_reload_only_settings_alone() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let publisher = LiveSettingPublisher {
+        overrides: Arc::clone(&overrides),
+    };
+    let value = parse_json(r#"{"enabled": true}"#);
+    publisher.publish(SettingKey::McpSemanticToolFilter, &value);
+    publisher.publish(SettingKey::WebsearchInterceptionParams, &value);
+    assert_eq!(overrides.get("mcp_semantic_tool_filter"), None);
+    assert_eq!(overrides.get("websearch_interception_params"), None);
+}
+
+#[tokio::test]
+async fn live_effects_cost_margin_patch_saves_and_publishes() {
+    let recorded_events = events();
+    let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
+    let database: Arc<dyn ConfigStateDatabase> = Arc::clone(&recorded);
+    let mut setup = Setup::new();
+    setup.database = Some(database);
+    let fake = Arc::clone(&setup.overlay);
+    let live = setup.cost();
+    let cost: Arc<dyn ConfigOverlayPort> = Arc::new(live);
+    let mut state = settings(&fake);
+    state.cost = cost;
+    let bundled = routes(state, Arc::<Fixture>::clone(&fake));
+    let request = route_request("PATCH", MARGIN_PATH, Body::from(r#"{"openai": 0.5}"#));
+    let (status, body) = send_request(&bundled.keyed, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        parse_json(
+            r#"{"message":"Cost margin configuration updated successfully","status":"success","values":{"openai":0.5}}"#
+        )
+    );
+    let stored = parse_json(r#"{"openai": 0.5}"#);
+    assert_eq!(setup.overrides.get(MARGIN_KEY), Some(stored.clone()));
+    assert_eq!(
+        recorded.stored(Section::LitellmSettings),
+        Some(BTreeMap::from([(MARGIN_KEY.to_owned(), stored)]))
+    );
+    assert_eq!(recording(&recorded_events), ["save"]);
+}
+
+#[tokio::test]
+async fn live_effects_unpriced_switch_get_reads_runtime_overrides() {
+    let setup = Setup::new();
+    let fake = Arc::clone(&setup.overlay);
+    let live = setup.cost();
+    let cost: Arc<dyn ConfigOverlayPort> = Arc::new(live);
+    let mut state = settings(&fake);
+    state.cost = cost;
+    let bundled = routes(state, Arc::<Fixture>::clone(&fake));
+    let request = route_request("GET", SWITCH_PATH, Body::empty());
+    let (status, body) = send_request(&bundled.keyed, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, parse_json(r#"{"enabled": false}"#));
+    setup.overrides.set(SWITCH_KEY, JsonValue::Bool(true));
+    let request = route_request("GET", SWITCH_PATH, Body::empty());
+    let (status, body) = send_request(&bundled.keyed, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, parse_json(r#"{"enabled": true}"#));
+}

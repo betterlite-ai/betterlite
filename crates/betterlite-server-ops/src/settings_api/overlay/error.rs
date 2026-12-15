@@ -7,7 +7,7 @@ use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_spend::cost_settings_routes::port as cost;
 
 // The bundle ports predate composition and expose different error enums for the same reload failures.
-pub(super) trait ReloadError: Sized {
+pub(crate) trait ReloadError: Sized {
     const DATABASE: Self;
     const RELOAD: Self;
     const PASS_THROUGH: Self;
@@ -37,7 +37,7 @@ impl ReloadError for cost::ConfigOverlayPortError {
     const PASS_THROUGH: Self = Self::Reload;
 }
 
-pub(super) async fn reload<Failure>(
+pub(crate) async fn reload<Failure>(
     port: &dyn ConfigOverlayPort,
 ) -> Result<ConfigWithBaseline, Failure>
 where

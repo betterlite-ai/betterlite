@@ -9,7 +9,7 @@ use betterlite_server_management::{
 use betterlite_server_spend::cost_settings_routes::port as cost;
 use std::sync::Arc;
 
-mod error;
+pub(super) mod error;
 
 pub(super) struct ReloadOverlay(pub(super) Arc<dyn ConfigOverlayPort>);
 
