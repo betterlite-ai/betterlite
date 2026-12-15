@@ -12,7 +12,6 @@ use betterlite_server_management::team_org_move::eviction::{
 };
 use betterlite_server_management::team_org_move::validate::member_user_ids;
 use betterlite_server_management::team_update::error::TeamUpdateError;
-use deadpool_postgres::Transaction;
 
 use crate::startup_checks::stores::deadline::{
     deadline_budget, statement_timeout_millis, within_deadline,
@@ -110,8 +109,22 @@ async fn backfill_memberships(
                 .batch_execute(&limits)
                 .await
                 .map_err(PortError::from_error)?;
-            insert_team_members(&transaction, team_id, &members, budget_id).await?;
-            fill_missing_member_budgets(&transaction, team_id, budget_id).await?;
+            transaction
+                .execute(
+                    "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \\
+                     SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \\
+                     ON CONFLICT (\"user_id\", \"team_id\") DO NOTHING",
+                    &[&team_id, &members, &budget_id],
+                )
+                .await
+                .map_err(PortError::from_error)?;
+            transaction
+                .execute(
+                    "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = $2 WHERE \"team_id\" = $1 AND \"budget_id\" IS NULL",
+                    &[&team_id, &budget_id],
+                )
+                .await
+                .map_err(PortError::from_error)?;
             transaction.commit().await.map_err(PortError::from_error)
         },
     )
@@ -120,38 +133,5 @@ async fn backfill_memberships(
     backfill.map_err(|error| {
         PortError::from_error(TeamUpdateFailure(TeamUpdateError::plain(&error.message)))
     })?;
-    Ok(())
-}
-
-async fn insert_team_members(
-    transaction: &Transaction<'_>,
-    team_id: &str,
-    members: &[String],
-    budget_id: &str,
-) -> Result<(), PortError> {
-    transaction
-        .execute(
-            "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \
-             SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \
-             ON CONFLICT (\"user_id\", \"team_id\") DO NOTHING",
-            &[&team_id, &members, &budget_id],
-        )
-        .await
-        .map_err(PortError::from_error)?;
-    Ok(())
-}
-
-async fn fill_missing_member_budgets(
-    transaction: &Transaction<'_>,
-    team_id: &str,
-    budget_id: &str,
-) -> Result<(), PortError> {
-    transaction
-        .execute(
-            "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = $2 WHERE \"team_id\" = $1 AND \"budget_id\" IS NULL",
-            &[&team_id, &budget_id],
-        )
-        .await
-        .map_err(PortError::from_error)?;
     Ok(())
 }
