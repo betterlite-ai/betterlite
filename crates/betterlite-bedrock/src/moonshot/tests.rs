@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod inherited;
+
 use super::reply::{Reply, ReplyError, transform_response};
 use super::{Catalog, Config, PROVIDER, extract_reasoning, model_id, transform_request};
 use crate::aws_settings::AUTHENTICATION_PARAMS;
