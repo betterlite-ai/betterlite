@@ -45,7 +45,13 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
-pub(crate) mod key_auth;
+pub(crate) mod key_auth {
+    pub(crate) use crate::auth::auth_route_patterns::key_auth::with_key_auth;
+
+    #[cfg(test)]
+    #[path = "tests.rs"]
+    mod tests;
+}
 mod key_block;
 mod key_bulk_update;
 mod key_delete;

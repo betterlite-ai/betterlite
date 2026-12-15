@@ -16,7 +16,8 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::{is_websocket_path, with_key_auth};
+use super::with_key_auth;
+use crate::auth::auth_route_patterns::key_auth::is_websocket_path;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

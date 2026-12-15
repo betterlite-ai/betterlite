@@ -13,8 +13,6 @@ use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::auth::route_match::{self, decoded_route_path};
 use crate::state::ServerState;
 
-mod tests;
-
 const WEBSOCKET_PATHS: [&str; 8] = [
     "/v1/realtime",
     "/realtime",
@@ -28,7 +26,7 @@ const WEBSOCKET_PATHS: [&str; 8] = [
 
 const KEY_PROTOCOL_PREFIX: &str = "openai-insecure-api-key.";
 
-pub(crate) fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
+pub fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
@@ -91,7 +89,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn is_websocket_path(path: &str) -> bool {
+pub(crate) fn is_websocket_path(path: &str) -> bool {
     WEBSOCKET_PATHS.contains(&path)
         || path.starts_with("/openai/")
         || path.starts_with("/openai_passthrough/")

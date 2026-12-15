@@ -31,6 +31,9 @@ use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 use crate::virtual_key_auth::authenticate as virtual_key_authenticate;
 
+#[path = "../routes/key_auth.rs"]
+pub mod key_auth;
+
 mod tests;
 
 #[derive(Clone)]
