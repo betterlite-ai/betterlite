@@ -1,6 +1,9 @@
 use betterlite_bedrock::{
-    batch_call::transport::ControlPlaneRequest, model_routes::ParamMap,
-    responses::error::ResponsesError, s3_listing::S3ListingError,
+    batch_call::{error::BatchCallError, transport::ControlPlaneRequest},
+    file_content::FileContentError,
+    model_routes::ParamMap,
+    responses::error::ResponsesError,
+    s3_listing::S3ListingError,
 };
 
 use betterlite_oracle_helper_api::{
@@ -43,7 +46,7 @@ impl Helper for Op {
         let sent = fixture.sent();
         match result {
             Ok(output) => project(output, &sent),
-            Err(error) => failure(error, sent.is_empty()),
+            Err(error) => failure(error),
         }
     }
 }
@@ -56,27 +59,25 @@ fn project(output: Output, sent: &[ControlPlaneRequest]) -> HelperResult {
     match output {
         Output::Uploaded(file) => {
             let put = first()?;
-            Ok(
-                json!({"file":file,"data":str::from_utf8(&put.body).or_value_error()?,"url":put.url}),
-            )
+            let data = str::from_utf8(&put.body).or_value_error()?;
+            Ok(json!({"file":file,"data":data,"url":put.url}))
         }
         Output::Content(content) => {
             Ok(json!({"url":content.response.request.url,"body":content.response.body}))
         }
         Output::Files(files) => {
-            let url = Url::parse(&first()?.url).or_value_error()?;
-            let query: BTreeMap<_, _> = url.query_pairs().collect();
-
-            Ok(json!({"files":files,"query":query}))
+            let queries = queries(sent)?;
+            Ok(json!({"files":files,"queries":queries}))
         }
         Output::Deleted(file) => Ok(json!(file)),
         Output::Created(job) => {
             let request: ParamMap = serde_json::from_slice(&first()?.body)?;
             Ok(json!({"request":request,"id":job.id,"status":job.status,"input":job.input_file_id}))
         }
-        Output::Batch(batch) => {
-            Ok(json!({"id":batch.id,"status":batch.status,"output":batch.output_file_id}))
-        }
+        Output::Batch(batch) => Ok(json!({
+            "id":batch.id, "status":batch.status, "output":batch.output_file_id,
+            "errors":batch.errors,
+        })),
         Output::Interactive(value) => {
             let BedrockInteractiveResult::Responses(reply) = *value else {
                 return Err(Error::other("expected Responses")).or_value_error();
@@ -88,19 +89,45 @@ fn project(output: Output, sent: &[ControlPlaneRequest]) -> HelperResult {
     }
 }
 
-fn failure(error: DispatchError, before_send: bool) -> HelperResult {
-    if !before_send {
-        return Err(error).or_value_error();
+fn queries(sent: &[ControlPlaneRequest]) -> HelperResult {
+    if sent.is_empty() {
+        return Err(Error::other("missing Bedrock request")).or_value_error();
     }
+    let mut queries = Vec::with_capacity(sent.len());
+    for request in sent {
+        let url = Url::parse(&request.url).or_value_error()?;
+        let query: BTreeMap<String, String> = url
+            .query_pairs()
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        queries.push(query);
+    }
+    Ok(json!(queries))
+}
+
+fn failure(error: DispatchError) -> HelperResult {
     if let DispatchError::Native(source) = &error {
-        if let NativeError::ListUnsupported { .. } = source.as_ref() {
+        let source = source.as_ref();
+        if let NativeError::ListUnsupported { .. } = source {
             return Ok(json!({"supported":false}));
         }
-        if let NativeError::Listing(cause) = source.as_ref() {
+        if let NativeError::Listing(cause) = source {
             if matches!(cause, S3ListingError::RetrievalUnsupported) {
                 return Ok(json!({"unsupported":true}));
             }
-            return Ok(json!({"error":cause.status_code()}));
+            return projected_error(cause.status_code(), None);
+        }
+        if let NativeError::Content(FileContentError::Bedrock { status, .. }) = source {
+            return projected_error(Some(*status), None);
+        }
+        if let NativeError::Job(cause) = source {
+            if let BatchCallError::Client { status, code, .. } = cause {
+                return projected_error(Some(*status), code.clone());
+            }
+            return projected_error(None, None);
+        }
+        if matches!(source, NativeError::Retrieve(_) | NativeError::PageLimit) {
+            return projected_error(None, None);
         }
     }
     if matches!(&error,DispatchError::Interactive(cause) if matches!(
@@ -110,4 +137,8 @@ fn failure(error: DispatchError, before_send: bool) -> HelperResult {
         return Ok(json!({"error":"fetch"}));
     }
     Err(error).or_value_error()
+}
+
+fn projected_error(status: Option<u16>, code: Option<String>) -> HelperResult {
+    Ok(json!({"error":{"status":status,"type":null,"param":null,"code":code}}))
 }
