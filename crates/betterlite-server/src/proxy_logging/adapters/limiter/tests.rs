@@ -348,7 +348,8 @@ fn limiter_request_stashes_claim_reuses_and_removes_slots() {
     assert!(Arc::ptr_eq(&first_stash, &removed_stash));
     assert!(stashes.slot(Some("call-1")).get().is_none());
     assert!(!stashes.is_empty());
-    let _ = stashes.remove(Some("call-2"));
+    let removed_other = stashes.remove(Some("call-2"));
+    assert_eq!(owner(&removed_other).as_deref(), Some("call-2"));
     assert!(stashes.is_empty());
 }
 
@@ -365,27 +366,30 @@ fn limiter_request_stashes_is_empty_tracks_claimed_slots() {
 #[test]
 fn limiter_request_stashes_finish_success_once_both_sides_run() {
     let stashes = RequestStashes::default();
-    let _ = stashes.claim(Some("call-1"));
+    assert!(stashes.claim(Some("call-1")).get().is_some());
     stashes.finish_success(Some("call-1"), true);
     assert!(!stashes.is_empty());
     stashes.finish_success(Some("call-1"), true);
+    assert!(!stashes.is_empty());
     stashes.finish_success(Some("call-1"), false);
     assert!(stashes.is_empty());
-    let _ = stashes.claim(Some("call-2"));
+    assert!(stashes.claim(Some("call-2")).get().is_some());
     stashes.finish_success(Some("call-2"), false);
     assert!(!stashes.is_empty());
     stashes.finish_success(Some("call-2"), false);
+    assert!(!stashes.is_empty());
     stashes.finish_success(Some("call-2"), true);
     assert!(stashes.is_empty());
     stashes.finish_success(Some("missing"), true);
     stashes.finish_success(Some("missing"), false);
     stashes.finish_success(None, true);
     stashes.finish_success(None, false);
-    let _ = stashes.claim(Some("call-3"));
+    assert!(stashes.claim(Some("call-3")).get().is_some());
     stashes.finish_success(None, true);
     stashes.finish_success(Some("call-3"), false);
     assert!(!stashes.is_empty());
-    let _ = stashes.remove(Some("call-3"));
+    let removed = stashes.remove(Some("call-3"));
+    assert_eq!(owner(&removed).as_deref(), Some("call-3"));
     assert!(stashes.is_empty());
 }
 
