@@ -5,6 +5,8 @@ pub mod policy;
 mod sql;
 mod tests;
 
+use std::sync::Arc;
+
 use betterlite_policy::row_adapter::PolicyTableSource;
 use betterlite_redis::config_sync::publish::PublishChange;
 
@@ -18,19 +20,8 @@ pub type PostgresTableError = error::PostgresTableError;
 pub type PostgresPolicyTable<'db> = policy::PostgresPolicyTable<'db>;
 
 pub struct PostgresPolicyTables<'db> {
-    store: TableStore<'db>,
-}
-
-impl<'db> PostgresPolicyTables<'db> {
-    #[must_use]
-    pub const fn new(
-        client: Option<PrismaClient<'db>>,
-        publish: PublishChange<TableError>,
-    ) -> Self {
-        Self {
-            store: TableStore { client, publish },
-        }
-    }
+    pub client: Option<PrismaClient<'db>>,
+    pub publish: PublishChange<TableError>,
 }
 
 impl<'db> PolicyTableSource for PostgresPolicyTables<'db> {
@@ -38,7 +29,10 @@ impl<'db> PolicyTableSource for PostgresPolicyTables<'db> {
 
     fn policy_table(&self) -> Self::Table {
         PostgresPolicyTable {
-            store: self.store.clone(),
+            store: TableStore {
+                client: self.client,
+                publish: Arc::clone(&self.publish),
+            },
         }
     }
 }
@@ -48,7 +42,10 @@ impl<'db> AttachmentTableSource for PostgresPolicyTables<'db> {
 
     fn attachment_table(&self) -> Self::Table {
         PostgresAttachmentTable {
-            store: self.store.clone(),
+            store: TableStore {
+                client: self.client,
+                publish: Arc::clone(&self.publish),
+            },
         }
     }
 }

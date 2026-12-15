@@ -99,7 +99,12 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<PolicyRow, PostgresTableError> {
-        let spec = UpdateSpec::new(PolicyBinding::TABLE, PROJECTION, &filter, &data);
+        let spec = UpdateSpec {
+            table: PolicyBinding::TABLE,
+            projection: PROJECTION,
+            filter: &filter,
+            data: &data,
+        };
         let rows = self
             .store
             .update_rows(PolicyBinding, &spec, UpdateScope::Single)
@@ -118,7 +123,12 @@ impl PolicyTable<PolicyRow> for PostgresPolicyTable<'_> {
         self.store
             .update_rows(
                 PolicyBinding,
-                &UpdateSpec::new(PolicyBinding::TABLE, PROJECTION, &filter, &data),
+                &UpdateSpec {
+                    table: PolicyBinding::TABLE,
+                    projection: PROJECTION,
+                    filter: &filter,
+                    data: &data,
+                },
                 UpdateScope::Many,
             )
             .await

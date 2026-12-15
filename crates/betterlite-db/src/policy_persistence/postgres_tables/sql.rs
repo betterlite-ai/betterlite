@@ -29,27 +29,10 @@ pub(super) enum WriteMode {
 }
 
 pub(super) struct UpdateSpec<'spec> {
-    table: &'spec str,
-    projection: &'spec str,
-    filter: &'spec PolicyClause,
-    data: &'spec PolicyClause,
-}
-
-impl<'spec> UpdateSpec<'spec> {
-    #[must_use]
-    pub(super) const fn new(
-        table: &'spec str,
-        projection: &'spec str,
-        filter: &'spec PolicyClause,
-        data: &'spec PolicyClause,
-    ) -> Self {
-        Self {
-            table,
-            projection,
-            filter,
-            data,
-        }
-    }
+    pub(super) table: &'spec str,
+    pub(super) projection: &'spec str,
+    pub(super) filter: &'spec PolicyClause,
+    pub(super) data: &'spec PolicyClause,
 }
 
 #[derive(Clone, Copy)]

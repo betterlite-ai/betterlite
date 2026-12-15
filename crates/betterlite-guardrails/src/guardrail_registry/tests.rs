@@ -1,7 +1,6 @@
 #![cfg(test)]
 #![allow(
     clippy::disallowed_types,
-    clippy::too_many_lines,
     reason = "the owned rows tests hold the empty store slot startup fills later and walk whole row lifecycles"
 )]
 

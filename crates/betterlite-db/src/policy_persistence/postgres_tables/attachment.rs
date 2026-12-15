@@ -95,7 +95,12 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> Result<AttachmentRow, PostgresTableError> {
-        let spec = UpdateSpec::new(AttachmentBinding::TABLE, PROJECTION, &filter, &data);
+        let spec = UpdateSpec {
+            table: AttachmentBinding::TABLE,
+            projection: PROJECTION,
+            filter: &filter,
+            data: &data,
+        };
         let rows = self
             .store
             .update_rows(AttachmentBinding, &spec, UpdateScope::Single)
@@ -114,7 +119,12 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
         self.store
             .update_rows(
                 AttachmentBinding,
-                &UpdateSpec::new(AttachmentBinding::TABLE, PROJECTION, &filter, &data),
+                &UpdateSpec {
+                    table: AttachmentBinding::TABLE,
+                    projection: PROJECTION,
+                    filter: &filter,
+                    data: &data,
+                },
                 UpdateScope::Many,
             )
             .await

@@ -26,9 +26,10 @@ use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::poll::poll_database;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_models::decisions::Json as StoredJson;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
-use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
+use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::agent_credentials::error::AgentCredentialsError;
 use betterlite_server_mcp::agent_credentials::kill_switch::serialize_agent_kill_switch;
@@ -37,7 +38,9 @@ use betterlite_server_mcp::agent_rows::listing::{
 };
 use betterlite_server_ops::db_settings_reload::ports::NoReconnect;
 use betterlite_server_ops::tool_policy_routes::state::STATEMENT_DEADLINE;
+use chrono::DateTime;
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{from_str, to_string};
 use tokio_postgres::NoTls;
 
@@ -53,6 +56,27 @@ const PROMPTS_SQL: &str = concat!(
     r#"'litellm_params', t."litellm_params", 'prompt_info', t."prompt_info""#,
     ")::text FROM"
 );
+
+#[derive(Deserialize)]
+struct StoredPromptRow {
+    id: String,
+    prompt_id: String,
+    version: i64,
+    environment: String,
+    created_by: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    litellm_params: StoredJson,
+    prompt_info: Option<StoredJson>,
+}
+
+fn decode_prompt_json(value: StoredJson) -> Result<PromptRowJson, serde_json::Error> {
+    match value {
+        StoredJson::Text(text) => Ok(PromptRowJson::Text(text)),
+        StoredJson::Object(fields) => Ok(PromptRowJson::Object(fields)),
+        other => Ok(PromptRowJson::Text(to_string(&other)?)),
+    }
+}
 
 #[derive(Clone, Copy)]
 enum RegistrySync<'registry> {
@@ -86,16 +110,16 @@ impl DatabaseObjectRows {
         }
     }
 
-    // ast-grep-ignore: no-one-line-functions
+    // ast-grep-ignore: no-one-line-functions - This fixed name and signature implement DbObjectStore.
     pub async fn sync_guardrails_from_db(&self) {
         poll_database(self.guardrails.as_ref()).await;
     }
 
     async fn sync_registry(&self, target: RegistrySync<'_>) -> Result<(), DbObjectStoreError> {
-        let tables = PostgresPolicyTables::new(
-            Some(self.database.client()),
-            redis_config_change_publisher(None),
-        );
+        let tables = PostgresPolicyTables {
+            client: Some(self.database.client()),
+            publish: redis_config_change_publisher(None),
+        };
         match target {
             RegistrySync::Policies(registry) => {
                 let store = PolicyStore {
@@ -185,7 +209,25 @@ impl DatabaseObjectRows {
             let text: String = row
                 .try_get(0)
                 .map_err(|source| TableError::Database(backend(source)))?;
-            prompts.push(from_str(&text).map_err(TableError::Row)?);
+            let stored: StoredPromptRow = from_str(&text).map_err(TableError::Row)?;
+            let litellm_params =
+                decode_prompt_json(stored.litellm_params).map_err(TableError::Row)?;
+            let prompt_info = stored
+                .prompt_info
+                .map(decode_prompt_json)
+                .transpose()
+                .map_err(TableError::Row)?;
+            prompts.push(PromptRow {
+                id: stored.id,
+                prompt_id: stored.prompt_id,
+                version: stored.version,
+                environment: stored.environment,
+                created_by: stored.created_by,
+                created_at: stored.created_at,
+                updated_at: stored.updated_at,
+                litellm_params,
+                prompt_info,
+            });
         }
         Ok(prompts)
     }

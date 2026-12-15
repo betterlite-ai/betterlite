@@ -12,7 +12,10 @@ use secrecy::SecretString;
 use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
-use super::*;
+use super::{
+    BEDROCK_PARAMS, ExposeSecret as _, GuardrailRegistry, GuardrailUpdate, NewGuardrailRow,
+    RegistryError, RowsError, Timestamp, handler, now, row,
+};
 use crate::guardrail_startup::poll::poll_database;
 use crate::guardrail_startup::runtime::GuardrailRuntime;
 
@@ -104,6 +107,16 @@ fn runtime_over_unfilled_slot() -> GuardrailRuntime<DatabaseGuardrailRows> {
     GuardrailRuntime::new(handler(), GuardrailRegistry::new(rows))
 }
 
+fn connected_rows(case: &Case, journal: &Arc<Mutex<Vec<String>>>) -> DatabaseGuardrailRows {
+    let slot = Arc::new(OnceLock::new());
+    assert!(slot.set(Arc::new(case.store.clone())).err().is_none());
+    DatabaseGuardrailRows::new(
+        slot,
+        Arc::new(Availability::default()),
+        recording_publisher(journal),
+    )
+}
+
 #[tokio::test]
 async fn rows_postgres_adapter_reports_the_missing_connection() {
     let rows = adapter();
@@ -190,17 +203,10 @@ async fn owned_rows_read_active_rows_once_the_slot_is_filled() {
 }
 
 #[tokio::test]
-async fn owned_rows_write_read_update_and_delete_once_the_slot_is_filled() {
+async fn owned_rows_create_and_read_after_the_slot_is_filled() {
     let case = Case::start().await;
     let journal = Arc::new(Mutex::new(Vec::new()));
-    let slot = Arc::new(OnceLock::new());
-    let availability = Arc::new(Availability::default());
-    let rows = DatabaseGuardrailRows::new(
-        Arc::clone(&slot),
-        Arc::clone(&availability),
-        recording_publisher(&journal),
-    );
-    assert!(slot.set(Arc::new(case.store.clone())).err().is_none());
+    let rows = connected_rows(&case, &journal);
     let created = rows.create(new_row()).await.unwrap();
     let empty_json = serde_json::to_string("{}").unwrap();
     assert_eq!(created.guardrail_id, "g-1");
@@ -221,6 +227,15 @@ async fn owned_rows_write_read_update_and_delete_once_the_slot_is_filled() {
     );
     assert_eq!(rows.find_active().await.unwrap(), vec![created]);
     assert_eq!(journal.lock().unwrap().len(), 1);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn owned_rows_update_and_delete_after_the_slot_is_filled() {
+    let case = Case::start().await;
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let rows = connected_rows(&case, &journal);
+    rows.create(new_row()).await.unwrap();
     let update = GuardrailUpdate {
         guardrail_name: "updated-guard".to_owned(),
         litellm_params: BEDROCK_PARAMS.to_owned(),
