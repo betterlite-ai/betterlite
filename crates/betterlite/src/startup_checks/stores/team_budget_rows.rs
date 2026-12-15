@@ -1,27 +1,22 @@
-use std::collections::BTreeMap;
-use std::str::FromStr as _;
-
 use axum::http::StatusCode;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::resource_repository::table::RowWrite;
-use betterlite_redis::config_sync::table_actions::TableActions as _;
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
 use betterlite_server_management::key_patch_fields::soft_budget::validate_budget;
 use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
-use betterlite_server_management::team_fields::tables::budget_table;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
-use serde_json::Number;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::within_deadline;
+use crate::startup_checks::stores::deadline::{
+    deadline_budget, statement_timeout_millis, within_deadline,
+};
 
 const BUDGET_ROW_MISSING: &str = "the matched budget row is missing";
 
@@ -34,9 +29,8 @@ pub(super) struct BudgetRows<'state> {
     pub(super) deadline_seconds: f64,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum BudgetChange<'state> {
-    Create(&'state str, Decimal, Option<&'state str>),
+    Create(&'state str, Decimal, Option<String>),
     Update(&'state str, Option<Decimal>),
 }
 
@@ -50,97 +44,95 @@ impl BudgetRows<'_> {
                     database: self.zones,
                 };
                 validate_amount(Some(max_budget))?;
-                validate_duration(budget_duration, &clock)?;
+                validate_duration(budget_duration.as_deref(), &clock)?;
                 let fields = BudgetFields {
                     max_budget: Some(max_budget),
                     soft_budget: None,
-                    budget_duration: budget_duration.map(str::to_owned),
+                    budget_duration,
                 };
                 let reset_at = reset_at_for(&fields, clock).map_err(PortError::from_error)?;
-                let row = create_row(self.actor, budget_id, max_budget, budget_duration, reset_at)?;
-                self.submit(None, row).await
+                self.submit_create(budget_id, max_budget, fields.budget_duration, reset_at)
+                    .await
             }
             BudgetChange::Update(budget_id, max_budget) => {
                 validate_amount(max_budget)?;
-                let amount = match max_budget {
-                    Some(value) => money(value)?,
-                    None => JsonData::Null,
-                };
-                let row = BTreeMap::from([
-                    (String::from("max_budget"), amount),
-                    (
-                        String::from("updated_by"),
-                        JsonData::String(self.actor.to_owned()),
-                    ),
-                ]);
-                self.submit(Some(budget_id.to_owned()), row).await
+                self.submit_update(budget_id, max_budget).await
             }
         }
     }
 
-    async fn submit(
+    async fn submit_create(
         &self,
-        target: Option<String>,
-        row: BTreeMap<String, JsonData>,
+        budget_id: &str,
+        max_budget: Decimal,
+        budget_duration: Option<String>,
+        reset_at: Option<String>,
     ) -> Result<(), PortError> {
-        let deadline_seconds = self.deadline_seconds;
-        within_deadline("team budget submit", deadline_seconds, async move {
-            let table = budget_table(Some(self.database.client()))
-                .table()
+        let duration = self.deadline_seconds;
+        let timeout = statement_timeout_millis(
+            deadline_budget("team budget submit", duration).map_err(PortError::from_error)?,
+        );
+        let budget_text = max_budget.normalize().to_string();
+        let actor = self.actor.to_owned();
+        let database = &self.database;
+        within_deadline("team budget submit", duration, async move {
+            let mut client = database.store.session().await.map_err(PortError::from_error)?;
+            let transaction = client.transaction().await.map_err(PortError::from_error)?;
+            let limits = format!(
+                "SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}"
+            );
+            transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
+            transaction
+                .execute(
+                    "INSERT INTO \"LiteLLM_BudgetTable\" \
+                     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
+                     VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
+                    &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
+                )
+                .await
+                .map_err(backend)
                 .map_err(PortError::from_error)?;
-            match target {
-                None => {
-                    table
-                        .create(RowWrite(row))
-                        .await
-                        .map_err(PortError::from_error)?;
-                    Ok(())
-                }
-                Some(budget_id) => {
-                    let updated = table
-                        .update(RowWrite(row), budget_id)
-                        .await
-                        .map_err(PortError::from_error)?;
-                    updated.map_or_else(|| Err(PortError::new(BUDGET_ROW_MISSING)), |_row| Ok(()))
-                }
-            }
+            transaction.commit().await.map_err(backend).map_err(PortError::from_error)
         })
         .await
         .map_err(PortError::from_error)?
     }
-}
 
-fn create_row(
-    actor: &str,
-    budget_id: &str,
-    max_budget: Decimal,
-    budget_duration: Option<&str>,
-    reset_at: Option<String>,
-) -> Result<BTreeMap<String, JsonData>, PortError> {
-    let mut row = BTreeMap::new();
-    row.insert(
-        String::from("budget_id"),
-        JsonData::String(budget_id.to_owned()),
-    );
-    row.insert(String::from("max_budget"), money(max_budget)?);
-    if let Some(duration) = budget_duration {
-        row.insert(
-            String::from("budget_duration"),
-            JsonData::String(duration.to_owned()),
+    async fn submit_update(
+        &self,
+        budget_id: &str,
+        max_budget: Option<Decimal>,
+    ) -> Result<(), PortError> {
+        let duration = self.deadline_seconds;
+        let timeout = statement_timeout_millis(
+            deadline_budget("team budget submit", duration).map_err(PortError::from_error)?,
         );
+        let budget_text = max_budget.map(|amount| amount.normalize().to_string());
+        let actor = self.actor.to_owned();
+        let database = &self.database;
+        within_deadline("team budget submit", duration, async move {
+            let mut client = database.store.session().await.map_err(PortError::from_error)?;
+            let transaction = client.transaction().await.map_err(PortError::from_error)?;
+            let limits = format!(
+                "SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}"
+            );
+            transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
+            let changed = transaction
+                .execute(
+                    "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
+                    &[&budget_id, &budget_text, &actor],
+                )
+                .await
+                .map_err(backend)
+                .map_err(PortError::from_error)?;
+            if changed == 0 {
+                return Err(PortError::new(BUDGET_ROW_MISSING));
+            }
+            transaction.commit().await.map_err(backend).map_err(PortError::from_error)
+        })
+        .await
+        .map_err(PortError::from_error)?
     }
-    if let Some(reset) = reset_at {
-        row.insert(String::from("budget_reset_at"), JsonData::String(reset));
-    }
-    row.insert(
-        String::from("created_by"),
-        JsonData::String(actor.to_owned()),
-    );
-    row.insert(
-        String::from("updated_by"),
-        JsonData::String(actor.to_owned()),
-    );
-    Ok(row)
 }
 
 fn validate_amount(max_budget: Option<Decimal>) -> Result<(), PortError> {
@@ -162,10 +154,4 @@ fn validate_duration(duration: Option<&str>, clock: &BudgetClock<'_>) -> Result<
         clock.database,
     )
     .map_err(PortError::from_error)
-}
-
-fn money(value: Decimal) -> Result<JsonData, PortError> {
-    let text = value.normalize().to_string();
-    let number = Number::from_str(&text).map_err(PortError::from_error)?;
-    Ok(JsonData::Number(number))
 }

@@ -289,3 +289,48 @@ async fn proxy_budget_deadline_rolls_back_a_row_locked_write() {
     drop(holder);
     case.close().await;
 }
+
+#[tokio::test]
+async fn proxy_budget_keeps_a_shorter_configured_lock_timeout() {
+    let case = Case::new().await;
+    case.execute(SEED_SCHEDULED_PROXY_ROW_SQL).await;
+    let proxy_store = case.separate_store(1);
+    proxy_store
+        .session()
+        .await
+        .unwrap()
+        .batch_execute("SET lock_timeout = '10ms'")
+        .await
+        .unwrap();
+    let holder = case.store.session().await.unwrap();
+    holder.batch_execute("BEGIN").await.unwrap();
+    holder
+        .query_one(
+            r#"SELECT "user_id" FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget' FOR UPDATE"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut database = case.handle();
+    database.store = Arc::clone(&proxy_store);
+    let store = DatabaseProxyBudget {
+        database,
+        reset: proxy_reset(),
+        deadline_seconds: 2.0_f64,
+    };
+    let started = tokio::time::Instant::now();
+    let error = store
+        .upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(90, 0), "30d")
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(error.message, "db error");
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(
+        query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
+        Some(Decimal::new(25, 0))
+    );
+    proxy_store.pool.as_ref().unwrap().close();
+    drop(holder);
+    case.close().await;
+}

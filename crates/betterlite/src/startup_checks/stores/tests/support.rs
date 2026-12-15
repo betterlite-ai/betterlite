@@ -76,6 +76,13 @@ impl Case {
         }
     }
 
+    pub(super) fn separate_store(&self, max_size: usize) -> Arc<PostgresStore> {
+        let config = self.fixture.options.url.expose_secret().parse().unwrap();
+        let manager = Manager::new(config, NoTls);
+        let pool = Pool::builder(manager).max_size(max_size).build().unwrap();
+        Arc::new(PostgresStore { pool: Some(pool) })
+    }
+
     pub(super) async fn execute(&self, sql: &str) {
         self.store
             .session()

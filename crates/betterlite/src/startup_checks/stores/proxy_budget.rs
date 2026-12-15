@@ -69,11 +69,20 @@ async fn run_transaction(
 ) -> Result<(), PortError> {
     let mut client = store.session().await.map_err(PortError::from_error)?;
     let transaction = client.transaction().await.map_err(PortError::from_error)?;
-    let limits = format!(
-        "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
-    );
+    let timeout = format!("{timeout_ms}ms");
     transaction
-        .batch_execute(&limits)
+        .query_one(
+            "SELECT \
+                set_config('statement_timeout', CASE \
+                    WHEN current_setting('statement_timeout')::interval = interval '0' \
+                      OR current_setting('statement_timeout')::interval > $1::interval \
+                    THEN $1 ELSE current_setting('statement_timeout') END, true), \
+                set_config('lock_timeout', CASE \
+                    WHEN current_setting('lock_timeout')::interval = interval '0' \
+                      OR current_setting('lock_timeout')::interval > $1::interval \
+                    THEN $1 ELSE current_setting('lock_timeout') END, true)",
+            &[&timeout],
+        )
         .await
         .map_err(PortError::from_error)?;
     match write {

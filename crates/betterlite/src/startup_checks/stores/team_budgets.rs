@@ -12,8 +12,6 @@ use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::key_repository::table::TokenValue;
-use betterlite_db::table_ops::columns::TeamColumn;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::member::Member;
@@ -22,7 +20,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_server_base::team_access::access::{TeamAccess, TeamRole};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
-use betterlite_server_management::team_limits::write::write_team_update;
+use betterlite_server_management::access_group_sync::team::sync_team_access_groups;
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use betterlite_server_management::team_member_budgets::ports::BudgetIdGenerator;
 use betterlite_server_management::team_member_budgets::pure::{
@@ -35,13 +33,14 @@ use betterlite_server_management::team_org_move::eviction::{
 };
 use betterlite_server_management::team_org_move::validate::member_user_ids;
 use betterlite_server_management::team_update::error::TeamUpdateError;
-use betterlite_server_management::team_update::steps::backfill_member_budget_rows;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::within_deadline;
+use crate::startup_checks::stores::deadline::{
+    deadline_budget, statement_timeout_millis, within_deadline,
+};
 use crate::startup_checks::stores::team_budget_rows::{BudgetChange, BudgetRows};
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
@@ -162,16 +161,49 @@ impl DatabaseTeamBudgets {
             return Ok(());
         }
         let deadline_seconds = self.deadline_seconds;
-        within_deadline(
+        let user_ids = member_user_ids(roster);
+        let members = user_ids.clone();
+        let backfill = within_deadline(
             "team budget backfill memberships",
             deadline_seconds,
-            backfill_member_budget_rows(&self.database.store, team_id, roster, budget_id),
+            async {
+                let mut client = self.database.store.session().await.map_err(PortError::from_error)?;
+                let transaction = client.transaction().await.map_err(PortError::from_error)?;
+                let timeout_ms = statement_timeout_millis(
+                    deadline_budget(
+                        "team budget backfill memberships",
+                        deadline_seconds,
+                    )
+                    .map_err(PortError::from_error)?,
+                );
+                let limits = format!(
+                    "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
+                );
+                transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
+                transaction
+                    .execute(
+                        "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \
+                         SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \
+                         ON CONFLICT (\"user_id\", \"team_id\") DO NOTHING",
+                        &[&team_id, &members, &budget_id],
+                    )
+                    .await
+                    .map_err(PortError::from_error)?;
+                transaction
+                    .execute(
+                        "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = $2 WHERE \"team_id\" = $1 AND \"budget_id\" IS NULL",
+                        &[&team_id, &budget_id],
+                    )
+                    .await
+                    .map_err(PortError::from_error)?;
+                transaction.commit().await.map_err(PortError::from_error)
+            },
         )
         .await
-        .map_err(PortError::from_error)?
-        .map_err(TeamUpdateFailure)
         .map_err(PortError::from_error)?;
-        let user_ids = member_user_ids(roster);
+        backfill.map_err(|error| {
+            PortError::from_error(TeamUpdateFailure(TeamUpdateError::plain(&error.message)))
+        })?;
         if user_ids.is_empty() {
             return Ok(());
         }
@@ -195,25 +227,72 @@ impl DatabaseTeamBudgets {
         team_id: &str,
         metadata: BTreeMap<String, JsonData>,
     ) -> Result<(), PortError> {
-        let mut data = BTreeMap::new();
-        data.insert(
-            TeamColumn::Metadata,
-            TokenValue::Json(JsonData::Object(metadata)),
-        );
-        let store = self.database.store.as_ref();
         let now = self.clock.now();
         let deadline_seconds = self.deadline_seconds;
-        let written = within_deadline(
+        let metadata_text =
+            serde_json::to_string(&JsonData::Object(metadata)).map_err(PortError::from_error)?;
+        let updated_team_id = within_deadline(
             "team budget metadata write",
             deadline_seconds,
-            write_team_update(store, team_id, &data, None, now),
+            async {
+                let mut client = self.database.store.session().await.map_err(PortError::from_error)?;
+                let transaction = client.transaction().await.map_err(PortError::from_error)?;
+                let timeout_ms = statement_timeout_millis(
+                    deadline_budget("team budget metadata write", deadline_seconds)
+                        .map_err(PortError::from_error)?,
+                );
+                let limits = format!(
+                    "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
+                );
+                transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
+                let row = transaction
+                    .query_opt(
+                        "UPDATE \"LiteLLM_TeamTable\" SET \"metadata\" = $2::text::jsonb, \"updated_at\" = $3 WHERE \"team_id\" = $1 RETURNING \"team_id\"",
+                        &[&team_id, &metadata_text, &now.naive_utc()],
+                    )
+                    .await
+                    .map_err(PortError::from_error)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let updated: String = row.try_get(0).map_err(PortError::from_error)?;
+                transaction.commit().await.map_err(PortError::from_error)?;
+                Ok(Some(updated))
+            },
+        )
+        .await
+        .map_err(PortError::from_error)??;
+        let Some(updated_team_id) = updated_team_id.filter(|updated| updated == team_id) else {
+            return Err(PortError::new("Team doesn't exist. Got=None"));
+        };
+        let repository = TeamRepository {
+            database: TeamDatabase {
+                db: self.database.store.as_ref(),
+                writer_db: self.database.store.as_ref(),
+            },
+            use_writer: true,
+        };
+        let team = within_deadline(
+            "team budget metadata reread",
+            deadline_seconds,
+            repository.find_by_id(&updated_team_id),
+        )
+        .await
+        .map_err(PortError::from_error)??
+        .ok_or_else(|| PortError::new("Team doesn't exist. Got=None"))?;
+        let synced = within_deadline(
+            "team budget access group sync",
+            deadline_seconds,
+            sync_team_access_groups(
+                self.database.store.as_ref(),
+                self.invalidation.as_ref(),
+                team_id,
+            ),
         )
         .await
         .map_err(PortError::from_error)?
-        .map_err(PortError::from_error)?;
-        let Some(team) = written else {
-            return Err(PortError::new("Team doesn't exist. Got=None"));
-        };
+        .map_err(PortError::from_error);
+        synced?;
         let mut cached = LiteLLMTeamTableCachedObj {
             team,
             last_refreshed_at: None,
@@ -247,7 +326,13 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
             let Some(budget_id) = existing else {
                 return Ok(());
             };
-            return rows.apply(BudgetChange::Update(budget_id, None)).await;
+            rows.apply(BudgetChange::Update(budget_id, None)).await?;
+            if !budget_id.is_empty() {
+                self.sync_memberships(team_id, &team.fields.base.members_with_roles, budget_id)
+                    .await?;
+            }
+            let metadata = team.fields.base.metadata.take().unwrap_or_default();
+            return self.publish_budget(team_id, metadata).await;
         };
         if let Some(budget_id) = existing_budget_id(team.fields.base.metadata.as_ref()) {
             rows.apply(BudgetChange::Update(budget_id, Some(amount)))
@@ -262,7 +347,7 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
         let hex = self.ids.hex();
         let created = generated_budget_id(team.fields.base.team_alias.as_deref(), &hex);
         let duration = create_duration(team.fields.base.budget_duration.as_deref(), None, false);
-        rows.apply(BudgetChange::Create(&created, amount, duration.as_deref()))
+        rows.apply(BudgetChange::Create(&created, amount, duration))
             .await?;
         let roster = &team.fields.base.members_with_roles;
         self.sync_memberships(team_id, roster, &created).await?;
