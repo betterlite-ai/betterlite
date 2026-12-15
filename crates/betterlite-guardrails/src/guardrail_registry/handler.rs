@@ -1,24 +1,22 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use super::build::GuardrailFactories;
 use super::callback::{CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::classes::ClassBuildError;
+use super::env::resolve_env;
 use super::error::RegistryError;
 use super::integrations::compression_kind;
 use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
-
-const MISSING_ENV: &str = "None";
-const ENVIRONMENT_PREFIX: &str = "os.environ/";
+use crate::hook_registry::wire::SEMANTIC_GUARD;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HandlerSettings {
@@ -62,13 +60,12 @@ impl InMemoryGuardrailHandler {
         mut guardrail: Guardrail,
         source: GuardrailDefinitionLocation,
     ) -> Result<Guardrail, RegistryError> {
-        let name = guardrail.guardrail_name.clone();
         let guardrail_id = guardrail
             .guardrail_id
             .clone()
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| {
-                stable_guardrail_id(&name, &|candidate: &str| {
+                stable_guardrail_id(&guardrail.guardrail_name, &|candidate: &str| {
                     self.guardrails.contains_key(candidate)
                 })
             });
@@ -78,9 +75,37 @@ impl InMemoryGuardrailHandler {
             self.sources.insert(guardrail_id, source);
             return Ok(held);
         }
+        self.build_guardrail(guardrail, source)
+    }
+
+    fn build_guardrail(
+        &mut self,
+        mut guardrail: Guardrail,
+        source: GuardrailDefinitionLocation,
+    ) -> Result<Guardrail, RegistryError> {
+        let guardrail_id = guardrail.guardrail_id.take().unwrap_or_default();
         resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
-        let callbacks = self.build_callbacks(&guardrail)?;
-        let parsed = parsed_guardrail(&guardrail_id, &guardrail);
+        let mut callbacks = self.build_callbacks(&guardrail, source)?;
+        let parsed = Guardrail {
+            guardrail_id: Some(guardrail_id.clone()),
+            policy_template: None,
+            created_at: None,
+            updated_at: None,
+            team_id: None,
+            ..guardrail
+        };
+        if let Some(classes) = &self.factories.classes {
+            classes.build(&parsed, &callbacks).map_err(|error| {
+                tracing::error!(
+                    guardrail = %parsed.guardrail_name,
+                    %error,
+                    "guardrail initialization failed"
+                );
+                RegistryError::Class(Box::new(error))
+            })?;
+        }
+        // Class construction needs the original TypeSafe arguments before the registry stores its marker.
+        mark_compression(&mut callbacks, parsed.litellm_params.guardrail.as_str());
         self.remember(guardrail_id, callbacks, parsed.clone(), source);
         Ok(parsed)
     }
@@ -112,10 +137,9 @@ impl InMemoryGuardrailHandler {
             tracing::error!("Cannot reinitialize guardrail without guardrail_id");
             return Ok(None);
         };
-        let previous = self.guardrails.get(&held_id).cloned();
         let previous_source = self.sources.get(&held_id).copied().unwrap_or(source);
-        self.delete_in_memory_guardrail(&held_id);
-        match self.initialize_guardrail(guardrail.clone(), source) {
+        let previous = self.guardrails.get(&held_id).cloned();
+        match self.build_guardrail(guardrail.clone(), source) {
             Ok(initialized) => Ok(Some(initialized)),
             Err(error) => {
                 self.restore_guardrail(&held_id, previous, previous_source, &error);
@@ -127,9 +151,12 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn delete_in_memory_guardrail(&mut self, guardrail_id: &str) {
-        drop(self.guardrails.shift_remove(guardrail_id));
         self.sources.shift_remove(guardrail_id);
         drop(self.callbacks.shift_remove(guardrail_id));
+        drop(self.guardrails.shift_remove(guardrail_id));
+        if let Some(classes) = &self.factories.classes {
+            classes.remove(guardrail_id);
+        }
     }
 
     #[must_use]
@@ -169,6 +196,12 @@ impl InMemoryGuardrailHandler {
         self.guardrails.get(guardrail_id)
     }
 
+    pub fn guardrail_ids(&self) -> impl Iterator<Item = &str> {
+        self.guardrails
+            .values()
+            .filter_map(|row| row.guardrail_id.as_deref())
+    }
+
     pub fn all_callbacks(&self) -> impl Iterator<Item = &GuardrailCallback> {
         self.primary_callbacks()
             .chain(self.sibling_callbacks())
@@ -189,16 +222,21 @@ impl InMemoryGuardrailHandler {
     fn build_callbacks(
         &self,
         guardrail: &Guardrail,
+        source: GuardrailDefinitionLocation,
     ) -> Result<Vec<GuardrailCallback>, RegistryError> {
         let params = &guardrail.litellm_params;
         let kind = params.guardrail.as_str();
+        // Only startup supplies llm_router, even when the process already has an embedder.
+        if source == GuardrailDefinitionLocation::Db && kind == SEMANTIC_GUARD {
+            let error = ClassBuildError::Semantic(SemanticGuardInitError::MissingRouter);
+            return Err(RegistryError::Class(Box::new(error)));
+        }
         let mut callbacks = self.factories.build(
             kind,
             params,
             &guardrail.guardrail_name,
             self.settings.strict_modes,
         )?;
-        mark_compression(&mut callbacks, kind);
         for callback in &mut callbacks {
             configure_scoping(
                 callback,
@@ -222,6 +260,9 @@ impl InMemoryGuardrailHandler {
             primary: remaining.next(),
             siblings: remaining.collect(),
         };
+        drop(self.guardrails.shift_remove(&guardrail_id));
+        drop(self.callbacks.shift_remove(&guardrail_id));
+        self.sources.shift_remove(&guardrail_id);
         self.guardrails.insert(guardrail_id.clone(), guardrail);
         self.callbacks.insert(guardrail_id.clone(), slots);
         self.sources.insert(guardrail_id, source);
@@ -242,22 +283,9 @@ impl InMemoryGuardrailHandler {
             %error,
             "Reinitializing guardrail with updated params failed; restoring the previous configuration"
         );
-        if let Err(restore) = self.initialize_guardrail(previous_guardrail, previous_source) {
+        if let Err(restore) = self.build_guardrail(previous_guardrail, previous_source) {
             tracing::error!(%guardrail_id, %restore, "Restoring previous guardrail also failed");
         }
-    }
-}
-
-fn parsed_guardrail(guardrail_id: &str, guardrail: &Guardrail) -> Guardrail {
-    Guardrail {
-        guardrail_id: Some(guardrail_id.to_owned()),
-        guardrail_name: guardrail.guardrail_name.clone(),
-        litellm_params: guardrail.litellm_params.clone(),
-        guardrail_info: guardrail.guardrail_info.clone(),
-        policy_template: None,
-        created_at: None,
-        updated_at: None,
-        team_id: None,
     }
 }
 
@@ -269,32 +297,4 @@ pub(super) fn mark_compression(callbacks: &mut [GuardrailCallback], provider: &s
     for callback in callbacks {
         callback.spec = CallbackSpec::Compression(kind);
     }
-}
-
-fn resolve_env(params: &mut LitellmParams, env: &dyn EnvironmentLookup) {
-    let fields = &mut params.base.fields;
-    if let Some(current) = fields
-        .api_key
-        .as_ref()
-        .map(|key| key.expose_secret().to_owned())
-        && let Cow::Owned(secret) = resolved_value(&current, env)
-    {
-        fields.api_key = Some(SecretString::from(secret));
-    }
-    if let Some(current) = fields.api_base.clone()
-        && let Cow::Owned(base) = resolved_value(&current, env)
-    {
-        fields.api_base = Some(base);
-    }
-}
-
-fn resolved_value<'reference>(
-    value: &'reference str,
-    env: &dyn EnvironmentLookup,
-) -> Cow<'reference, str> {
-    let Some(name) = value.strip_prefix(ENVIRONMENT_PREFIX) else {
-        return Cow::Borrowed(value);
-    };
-    let resolved = env.lookup(name).unwrap_or_else(|| MISSING_ENV.to_owned());
-    Cow::Owned(resolved)
 }

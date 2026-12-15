@@ -1,0 +1,167 @@
+use std::sync::{Arc, Mutex};
+
+use super::live::{ClassPorts, LiveGuardrail};
+use super::semantic::LazyRouter;
+use super::vigil::VigilPost;
+use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
+use betterlite_guardrails::presidio_runtime::{
+    PresidioDefaults, PresidioGuard, PresidioGuardParams,
+};
+use betterlite_guardrails::third_party_hooks_a::conduct;
+use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
+use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
+use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
+use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
+use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
+use secrecy::{ExposeSecret as _, SecretString};
+
+// Fail at startup for a registered spec without a runtime, before accepting requests.
+macro_rules! vendor_dispatch {
+    ($($variant:ident => $wire:ident),+ $(,)?) => {
+        pub(super) fn vendor(
+            &self, kind: &HookKind, base: &GuardrailBase
+        ) -> Result<LiveGuardrail, ClassBuildError> {
+            match kind {
+                HookKind::SemanticGuard(args) => {
+                    let guard = LazyRouter::load(args, base.clone(), Arc::clone(&self.embedder))?;
+                    Ok(LiveGuardrail::SemanticGuard(Box::new((guard, Arc::clone(&self.tool_cache)))))
+                }
+                HookKind::VigilGuard(args) => self.vigil((**args).clone()),
+                HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
+                HookKind::Xecguard(args) => {
+                    let guard = XecGuardGuard::new(
+                        args,
+                        &self.xecguard,
+                        base.clone(),
+                        self.client.client.clone(),
+                    )?;
+                    Ok(LiveGuardrail::Xecguard(Box::new(guard)))
+                }
+                HookKind::Conduct(args) => {
+                    conduct::build(args)?;
+                    Err(ClassBuildError::NotBuilt { kind: wire::CONDUCT })
+                }
+                HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
+                $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
+            }
+        }
+    };
+}
+impl ClassPorts {
+    vendor_dispatch! {
+        Aim => AIM,
+        Akto => AKTO,
+        Aporia => APORIA,
+        CiscoAiDefense => CISCO_AI_DEFENSE,
+        CrowdstrikeAidr => CROWDSTRIKE_AIDR,
+        Deepkeep => DEEP_KEEP,
+        GenericGuardrailApi => GENERIC_GUARDRAIL_API,
+        Grayswan => GRAYSWAN,
+        GuardrailsAi => GUARDRAILS_AI,
+        Lasso => LASSO,
+        PanwPrismaAirs => PANW_PRISMA_AIRS,
+        Pillar => PILLAR,
+        Rubrik => RUBRIK,
+        Straiker => STRAIKER,
+        Agent365 => AGENT_365,
+        AzurePromptShield => AZURE_PROMPT_SHIELD,
+        AzureTextModerations => AZURE_TEXT_MODERATIONS,
+        IbmGuardrails => IBM_GUARDRAILS,
+        MicrosoftPurview => MICROSOFT_PURVIEW,
+        ModelArmor => MODEL_ARMOR,
+        OpenaiModeration => OPENAI_MODERATION,
+        LitellmContentFilter => LITELLM_CONTENT_FILTER,
+        McpJwtSigner => MCP_JWT_SIGNER,
+        Promptguard => PROMPTGUARD,
+        QostodianNexus => QOSTODIAN_NEXUS,
+        Qualifire => QUALIFIRE,
+        Singulr => SINGULR,
+        ZscalerAiGuard => ZSCALER_AI_GUARD,
+        BlockCodeExecution => BLOCK_CODE_EXECUTION,
+        CustomCode => CUSTOM_CODE,
+        Hiddenlayer => HIDDENLAYER,
+        Javelin => JAVELIN,
+        LlmAsAJudge => LLM_AS_A_JUDGE,
+        Noma => NOMA,
+        NomaV2 => NOMA_V2,
+        Onyx => ONYX,
+        Ovalix => OVALIX,
+        Pangea => PANGEA,
+        Repelloai => REPELLOAI,
+        Alice => ALICE,
+        CatoNetworks => CATO_NETWORKS,
+        Dynamoai => DYNAMOAI,
+        Enkryptai => ENKRYPTAI,
+    }
+    fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
+        if present {
+            return None;
+        }
+        self.secrets.get_secret_str(key)
+    }
+    fn fallback_text(&self, present: bool, key: &str) -> Option<String> {
+        self.fallback_secret(present, key)
+            .map(|value| value.expose_secret().to_owned())
+    }
+    fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, ClassBuildError> {
+        let defaults = Settings {
+            api_base: self.fallback_text(args.api_base.is_some(), URL_VARIABLE),
+            api_key: self.fallback_secret(args.api_key.is_some(), API_KEY_VARIABLE),
+        };
+        let guard = VigilGuard::new(VigilGuardParams {
+            args,
+            defaults,
+            supported_event_hooks: None,
+            strict_modes: false,
+            handler: Arc::new(VigilPost {
+                base: self.client.clone(),
+                tls: self.tls.clone(),
+                cached: Mutex::new(None),
+            }),
+        })?;
+        Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
+    }
+    fn typesafe(
+        &self,
+        args: &TypeSafeArgs,
+        base: GuardrailBase,
+    ) -> Result<LiveGuardrail, ClassBuildError> {
+        Ok(LiveGuardrail::Typesafe(Box::new(TypeSafeGuard::new(
+            args,
+            TypeSafeDefaults {
+                api_base: self.fallback_text(args.api_base.is_some(), "TYPESAFE_API_BASE"),
+                api_key: self.fallback_secret(args.api_key.is_some(), "TYPESAFE_API_KEY"),
+            },
+            base,
+            self.client.client.clone(),
+        )?)))
+    }
+    pub(super) fn presidio(
+        &self,
+        args: &PresidioArgs,
+        base: GuardrailBase,
+    ) -> Result<LiveGuardrail, ClassBuildError> {
+        let defaults = PresidioDefaults {
+            analyzer_api_base: self.fallback_text(
+                args.presidio_analyzer_api_base.is_some(),
+                "PRESIDIO_ANALYZER_API_BASE",
+            ),
+            anonymizer_api_base: self.fallback_text(
+                args.presidio_anonymizer_api_base.is_some(),
+                "PRESIDIO_ANONYMIZER_API_BASE",
+            ),
+        };
+        let params = PresidioGuardParams {
+            defaults,
+            settings: &self.presidio,
+            logging_only: false,
+            callback_role: Some(args.role),
+        };
+        let guard = PresidioGuard::new(args, &params, base, self.client.client.clone())?;
+        Ok(LiveGuardrail::Presidio(Box::new(guard)))
+    }
+}

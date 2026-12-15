@@ -1,0 +1,111 @@
+use std::io;
+use std::path::PathBuf;
+
+use betterlite_config::sections::guardrail_params::records::Guardrail;
+use thiserror::Error;
+
+use super::callback::GuardrailCallback;
+use crate::presidio_actions::error::PresidioActionsError;
+use crate::presidio_runtime::error::PresidioRuntimeError;
+use crate::semantic_guard::semantic_guard_route_loading::error::RouteLoadError;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
+use crate::third_party_hooks_a::error::ThirdPartyHookError;
+use crate::tool_permission::error::ToolPermissionError;
+use crate::typesafe_runtime::error::TypeSafeRuntimeError;
+use crate::vigil_runtime::error::VigilRuntimeError;
+use crate::xecguard_runtime::error::XecGuardRuntimeError;
+
+pub trait ClassBuilder: Send + Sync {
+    fn build(
+        &self,
+        guardrail: &Guardrail,
+        callbacks: &[GuardrailCallback],
+    ) -> Result<(), ClassBuildError>;
+
+    fn remove(&self, guardrail_id: &str);
+}
+
+#[derive(Debug, Error)]
+pub enum ClassBuildError {
+    #[error("guardrail {kind} has no runtime")]
+    NotBuilt { kind: &'static str },
+    #[error("missing guardrail id")]
+    MissingId,
+    #[error("invalid tool permission rules")]
+    Permission(#[from] ToolPermissionError),
+    #[error("invalid Presidio configuration")]
+    Presidio(#[from] PresidioRuntimeError),
+    #[error("invalid semantic guard configuration")]
+    Routes(#[from] RouteLoadError),
+    #[error("SemanticGuardrail: no routes configured. Provide route_templates or custom_routes.")]
+    NoRoutes,
+    #[error("invalid semantic route index")]
+    InvalidIndex(#[from] SemanticIndexError),
+    #[error(transparent)]
+    Semantic(#[from] SemanticGuardInitError),
+    #[error(transparent)]
+    Conduct(#[from] ThirdPartyHookError),
+    #[error("invalid TypeSafe configuration")]
+    TypeSafe(#[from] TypeSafeRuntimeError),
+    #[error("invalid XecGuard configuration")]
+    Xec(#[from] XecGuardRuntimeError),
+    #[error("invalid Vigil configuration")]
+    Vigil(#[from] VigilRuntimeError),
+}
+
+impl ClassBuildError {
+    #[must_use]
+    pub const fn skips_startup(&self) -> bool {
+        match self {
+            Self::NotBuilt { .. }
+            | Self::Conduct(_)
+            | Self::MissingId
+            | Self::Xec(XecGuardRuntimeError::MissingApiKey)
+            | Self::Presidio(
+                PresidioRuntimeError::FileNotFound { .. }
+                | PresidioRuntimeError::Read { .. }
+                | PresidioRuntimeError::Decode { .. }
+                | PresidioRuntimeError::Actions(
+                    PresidioActionsError::MissingAnalyzerApiBase
+                    | PresidioActionsError::MissingAnonymizerApiBase,
+                ),
+            ) => false,
+            Self::Permission(_)
+            | Self::Presidio(_)
+            | Self::Routes(_)
+            | Self::NoRoutes
+            | Self::InvalidIndex(_)
+            | Self::Semantic(_)
+            | Self::TypeSafe(_)
+            | Self::Xec(_)
+            | Self::Vigil(_) => true,
+        }
+    }
+}
+
+// The registry cannot depend on the router, so its port carries each index failure and its underlying cause.
+#[derive(Debug, Error)]
+pub enum SemanticIndexError {
+    #[error("semantic guard threshold must be finite")]
+    Threshold,
+    #[error("cannot encode semantic guard routes")]
+    Encode(#[from] serde_json::Error),
+    #[error("semantic index exceeds {limit} bytes")]
+    TooLarge { limit: usize },
+    #[error("cannot read semantic index")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("unsupported semantic index extension")]
+    UnsupportedExtension { path: PathBuf },
+    #[error("cannot decode semantic index JSON")]
+    Json(#[source] serde_json::Error),
+    #[error("cannot decode semantic index YAML")]
+    Yaml(#[source] Box<serde_saphyr::Error>),
+    #[error("missing semantic index configuration")]
+    MissingConfig,
+    #[error("semantic route threshold must be finite")]
+    NonFiniteThreshold { name: String },
+}

@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 
 use super::errors::{GuardrailGateError, HttpException, ProxyHookError};
 
@@ -167,4 +170,11 @@ pub trait GuardrailCallback: Send + Sync {
         event: GuardrailEvent,
     ) -> Result<bool, GuardrailGateError>;
     fn mark_pre_call_hook_ran(&self, data: &mut JsonMap);
+    fn skip_flags(&self) -> GuardrailSkipFlags {
+        GuardrailSkipFlags::default()
+    }
+}
+
+pub trait ProxyCallbackSource: Send + Sync {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>>;
 }
