@@ -13,7 +13,6 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tower::ServiceExt as _;
 
 use super::router;
@@ -44,12 +43,7 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
 #[tokio::test]
 async fn stub_routes_answer_not_found() {
     let config = empty_config();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let health = application
         .clone()
         .oneshot(
@@ -74,17 +68,46 @@ async fn stub_routes_answer_not_found() {
 }
 
 #[rstest]
-#[case::liveliness("/health/liveliness")]
-#[case::readiness("/health/readiness")]
+#[case::liveliness("/health/liveliness", r#""I'm alive!""#)]
+#[case::liveness("/health/liveness", r#""I'm alive!""#)]
+#[case::readiness("/health/readiness", r#"{"status":"healthy"}"#)]
 #[tokio::test]
-async fn health_answers_shutting_down_once_sigterm_arrived(#[case] path: &str) {
+async fn health_area_answers_without_a_key(#[case] path: &str, #[case] expected: &str) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let health = application
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, expected.as_bytes());
+}
+
+#[rstest]
+#[case::liveliness("/health/liveliness", r#""I'm alive!""#)]
+#[case::liveness("/health/liveness", r#""I'm alive!""#)]
+#[case::readiness("/health/readiness", r#"{"status":"healthy"}"#)]
+#[tokio::test]
+async fn health_area_started_shutdown_answers_503(#[case] path: &str, #[case] healthy: &str) {
     let config = empty_config();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(true)),
-        Router::new(),
-        Router::new(),
-    );
+    let state = state_for(&config);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let healthy_response = application
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(healthy_response.status(), StatusCode::OK);
+    let healthy_body = to_bytes(healthy_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&*healthy_body, healthy.as_bytes());
+    state.shared.shutdown.start_shutdown();
     let health = application
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
@@ -92,4 +115,21 @@ async fn health_answers_shutting_down_once_sigterm_arrived(#[case] path: &str) {
     assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"status":"shutting_down"}"#);
+}
+
+#[tokio::test]
+async fn health_area_unknown_path_answers_not_found() {
+    let config = empty_config();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let health = application
+        .oneshot(
+            Request::get("/health/unlisted")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
 }

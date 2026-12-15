@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -41,12 +41,7 @@ fn configured_router(calls: Arc<AtomicUsize>, public_routes: &str) -> Router {
         .route("/v1/chat/completions", get(downstream))
         .route("/v1/completions", get(downstream))
         .with_state(calls);
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    router(state_for(&config), chat, Router::new())
 }
 
 #[tokio::test]

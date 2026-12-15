@@ -104,7 +104,6 @@ fn application(scene: &Scenario, seen: &Arc<AtomicBool>) -> (Router, Arc<Members
     };
     let application = routes::router(
         Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(&scene.request.route, post(downstream)),
         Router::new(),
     )

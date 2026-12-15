@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -30,7 +29,6 @@ async fn echo_token(Extension(token): Extension<UserAPIKeyAuth>) -> String {
 fn application(state: Arc<ServerState>) -> Router {
     routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo_token)),
         Router::new(),
     )

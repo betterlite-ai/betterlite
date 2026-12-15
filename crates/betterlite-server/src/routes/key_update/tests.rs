@@ -3,6 +3,7 @@
 use super::wrapper::UpdateCache;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use crate::server::{ServerError, application, run};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::{Composed, Slot};
@@ -23,7 +24,6 @@ use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -129,15 +129,10 @@ async fn production_routes_are_mounted() {
     .load("model_list: []\ngeneral_settings:\n  master_key: sk-master")
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    let app = application(
-        &config,
-        chat,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, chat, shared, &TaskTracker::new())
+        .await
+        .unwrap();
     assert_health(app.clone()).await;
     let response = app
         .oneshot(

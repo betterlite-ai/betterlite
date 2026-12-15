@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -35,6 +34,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::server::application;
+use crate::server::shared_state::shared_from_process;
 
 use super::{ChatSetupError, chat_executor};
 
@@ -701,15 +701,11 @@ async fn chat_application(source: &str, environment: &BTreeMap<String, String>) 
     .load(source)
     .unwrap();
     let chat = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    application(
-        &config,
-        chat,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap()
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, chat, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    app
 }
 
 // The local beta-header switch keeps the adapter on plain Messages headers, as LiteLLM's local mode does.
