@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
 use betterlite_config::sections::provider_url_destination::Settings as ProviderUrlPolicy;
@@ -33,12 +34,21 @@ const SAFE_KEYS: [&str; 23] = [
     "aws_sqs_callback_params",
 ];
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[error("the {field} setting must be a list of host strings")]
 pub struct UrlHostListError {
     field: &'static str,
     #[source]
     source: serde_json::Error,
+}
+
+impl fmt::Debug for UrlHostListError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UrlHostListError")
+            .field("field", &self.field)
+            .field("source", &"REDACTED")
+            .finish()
+    }
 }
 
 #[derive(Default)]

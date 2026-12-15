@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::error::Error as _;
+
 use betterlite_config::sections::provider_url_destination::pattern::{AllowedDestination, Scheme};
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
@@ -213,6 +215,20 @@ fn an_invalid_user_host_list_is_rejected_and_keeps_the_stored_one(#[case] raw: &
         policy.user_url_allowed_hosts,
         vec!["allowed.example".to_owned()]
     );
+}
+
+#[test]
+fn a_token_bearing_string_in_place_of_the_host_list_is_redacted_in_debug() {
+    let overrides = RuntimeOverrides::default();
+    let leaked = "https://allowed.example?token=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let error = overrides
+        .set_user_url_allowed_hosts(JsonValue::String(leaked.to_owned()))
+        .unwrap_err();
+    let debug = format!("{error:?}");
+    assert!(debug.contains("user_url_allowed_hosts"));
+    assert!(!debug.contains("sk-aaaaaaaa"));
+    assert!(!debug.contains("allowed.example"));
+    assert!(error.source().is_some());
 }
 
 #[test]
