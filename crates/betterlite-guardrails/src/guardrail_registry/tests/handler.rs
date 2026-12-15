@@ -18,6 +18,29 @@ fn handler_init_assigns_the_stable_id_and_records_the_source() {
 }
 
 #[test]
+fn handler_init_clears_lifecycle_fields_from_the_parsed_guardrail() {
+    let mut handler = handler();
+    let mut incoming = guardrail(Some("kept-id"), "pii-guard", BEDROCK_PARAMS);
+    incoming.policy_template = Some("template".to_owned());
+    incoming.created_at = Some(now());
+    incoming.updated_at = Some(now());
+    incoming.team_id = Some("team-9".to_owned());
+    let initialized = handler
+        .initialize_guardrail(incoming, GuardrailDefinitionLocation::Config)
+        .unwrap();
+    assert_eq!(initialized.guardrail_id.as_deref(), Some("kept-id"));
+    assert_eq!(initialized.policy_template, None);
+    assert_eq!(initialized.created_at, None);
+    assert_eq!(initialized.updated_at, None);
+    assert_eq!(initialized.team_id, None);
+    let held = handler.get_guardrail_by_id("kept-id").unwrap();
+    assert_eq!(held.policy_template, None);
+    assert_eq!(held.created_at, None);
+    assert_eq!(held.updated_at, None);
+    assert_eq!(held.team_id, None);
+}
+
+#[test]
 fn handler_init_uses_the_next_seed_for_a_second_guardrail_of_the_same_name() {
     let mut handler = handler();
     let first = handler
