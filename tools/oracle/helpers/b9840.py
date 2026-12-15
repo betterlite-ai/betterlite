@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Final, Literal, NotRequired, Protocol, TypedDict, cast
+from typing import Final, Literal, NotRequired, Protocol, cast
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -15,9 +15,10 @@ from litellm.types.llms.openai import (
 )
 from litellm.types.utils import ModelResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from typing_extensions import TypedDict
 
 NOW: Final = datetime(2026, 1, 1, tzinfo=UTC)
-JSON: Final = TypeAdapter(JsonValue)
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
 class Upstream(TypedDict):
@@ -43,7 +44,7 @@ class Shape(TypedDict, total=False):
     object: str | None
 
 
-SHAPE: Final = TypeAdapter(Shape)
+SHAPE: Final[TypeAdapter[Shape]] = TypeAdapter(Shape)
 EVENTS: Final[dict[str, type[BaseModel]]] = {
     "response.completed": ResponseCompletedEvent,
     "response.incomplete": ResponseIncompleteEvent,
