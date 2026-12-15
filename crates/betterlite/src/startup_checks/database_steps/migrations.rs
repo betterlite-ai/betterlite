@@ -15,7 +15,6 @@ use deadpool_postgres::Client;
 use futures_util::future::{Either, select};
 use secrecy::SecretString;
 use std::future::pending;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{Sender, channel};
 use tokio::time::{error::Elapsed, timeout};
@@ -109,14 +108,10 @@ pub(super) async fn execute(
         Err(deadline) => return timed_out(deadline),
     };
     let client = session.0.as_ref().ok_or(DatabaseStepError::NoPool)?;
-    let (deadlines, mut expired) = channel(1);
-    let storage = RotationStorage {
-        client,
-        expired: AtomicBool::new(false),
-        deadlines,
-    };
+    let (deadlines, mut deadline_rx) = channel(1);
+    let storage = RotationStorage { client, deadlines };
     let run = Box::pin(migrate(&storage, request, tolerated));
-    match select(run, Box::pin(expired.recv())).await {
+    match select(run, Box::pin(deadline_rx.recv())).await {
         Either::Left((result, _)) => result,
         Either::Right((deadline, _)) => timed_out(deadline.ok_or(DatabaseStepError::NoPool)?),
     }
@@ -130,13 +125,8 @@ async fn migrate(
         tracing::warn!("{line}");
         Ok(())
     };
-    let policy = |mut failure: MigrationFailure| {
-        let expired = storage.expired.load(Ordering::Relaxed);
-        if expired {
-            failure.message.push_str(" (operation timed out)");
-            tracing::warn!("{}", failure.message);
-        }
-        if tolerated && (expired || Migration(&failure.cause).is_transport_error()) {
+    let policy = |failure: MigrationFailure| {
+        if tolerated && Migration(&failure.cause).is_transport_error() {
             Ok(failure)
         } else {
             Err(failure)
@@ -151,7 +141,6 @@ async fn migrate(
 }
 struct RotationStorage<'db> {
     client: &'db Client,
-    expired: AtomicBool,
     deadlines: Sender<Deadline>,
 }
 impl RotationStorage<'_> {
@@ -171,7 +160,6 @@ impl RotationStorage<'_> {
             let result = match timeout(Duration::from_secs(8), query).await {
                 Ok(result) => result,
                 Err(source) => {
-                    self.expired.store(true, Ordering::Relaxed);
                     let deadline = Deadline {
                         operation,
                         limit: Duration::from_secs(8),
@@ -179,7 +167,7 @@ impl RotationStorage<'_> {
                     };
                     // SecretStorage only accepts driver failures. Wake the outer select to discard this session.
                     let _sent = self.deadlines.try_send(deadline);
-                    pending::<Result<T, MigrationError>>().await
+                    pending().await
                 }
             };
             let value = result?;

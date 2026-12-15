@@ -8,7 +8,6 @@ use tokio::time::{Instant, advance, error::Elapsed, sleep};
 use super::{Operation, RotationStorage, bounded};
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
 use betterlite_db::database_reencryption::storage::SecretStorage as _;
-use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc::channel;
 
 #[tokio::test(start_paused = true)]
@@ -42,7 +41,6 @@ async fn rotation_restores_the_session_timeout_between_storage_operations() {
     let (deadlines, _receiver) = channel(1);
     let storage = RotationStorage {
         client: &client,
-        expired: AtomicBool::new(false),
         deadlines,
     };
     storage.secret_columns().await.unwrap();

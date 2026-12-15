@@ -545,8 +545,12 @@ async fn view_setup_publishes_the_spend_logs_estimate_through_lifecycle_state() 
     ])
     .await;
     let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
+    let config = load_config(
+        "general_settings:\n  disable_prisma_schema_update: true\n",
+        &[],
+    );
     let opened = open_database(
-        &load_config("", &[]),
+        &config,
         &environment,
         None,
         Arc::new(Availability::default()),

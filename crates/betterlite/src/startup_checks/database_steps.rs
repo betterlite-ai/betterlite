@@ -227,9 +227,7 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
     } else {
         client.reader
     };
-    let settings = RedisSettingsStore {
-        store: store.clone(),
-    };
+    let settings = RedisSettingsStore { store };
     let persisted = persisted_settings(Some(&settings));
     match timeout(LIFECYCLE_OPERATION_TIMEOUT, persisted).await {
         Ok(Ok(Some(value))) => Some(CoordinationRedisBlock { value }),
