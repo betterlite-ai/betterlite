@@ -166,6 +166,32 @@ async fn classes_duplicate_replacements_keep_their_own_revisions() {
     assert_eq!(listed[3].class_name(), "_OPTIONAL_PresidioPIIMasking");
 }
 
+#[tokio::test]
+async fn classes_reinitialize_appends_rebuilt_guardrail_behind_shared_name() {
+    let (held, store) = runtime(ports());
+    install_named(&held, "first", "shared", PERMISSION).await;
+    install_named(&held, "second", "shared", POLICY).await;
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
+    let before = classes.by_name("shared").await.unwrap();
+    assert!(matches!(before.as_ref(), LiveGuardrail::ToolPermission(_)));
+    held.handler()
+        .write()
+        .await
+        .reinitialize_guardrail(
+            &row_named(
+                "first",
+                "shared",
+                r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
+            ),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap();
+    let rebuilt = classes.live("first").await.unwrap();
+    assert!(matches!(rebuilt.as_ref(), LiveGuardrail::Presidio(_)));
+    let after = classes.by_name("shared").await.unwrap();
+    assert!(matches!(after.as_ref(), LiveGuardrail::ToolPolicy(_)));
+}
+
 #[rstest]
 #[case::add_key("", r#","api_key":"key-a""#)]
 #[case::rotate_key(r#","api_key":"key-a""#, r#","api_key":"key-b""#)]

@@ -83,23 +83,21 @@ impl InMemoryGuardrailHandler {
         mut guardrail: Guardrail,
         source: GuardrailDefinitionLocation,
     ) -> Result<Guardrail, RegistryError> {
-        let guardrail_id = guardrail.guardrail_id.clone().unwrap_or_default();
+        let guardrail_id = guardrail.guardrail_id.take().unwrap_or_default();
         resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
         let mut callbacks = self.build_callbacks(&guardrail, source)?;
         let parsed = Guardrail {
             guardrail_id: Some(guardrail_id.clone()),
-            guardrail_name: guardrail.guardrail_name.clone(),
-            litellm_params: guardrail.litellm_params.clone(),
-            guardrail_info: guardrail.guardrail_info.clone(),
             policy_template: None,
             created_at: None,
             updated_at: None,
             team_id: None,
+            ..guardrail
         };
         if let Some(classes) = &self.factories.classes {
             classes.build(&parsed, &callbacks).map_err(|error| {
                 tracing::error!(
-                    guardrail = %guardrail.guardrail_name,
+                    guardrail = %parsed.guardrail_name,
                     %error,
                     "guardrail initialization failed"
                 );
@@ -262,6 +260,9 @@ impl InMemoryGuardrailHandler {
             primary: remaining.next(),
             siblings: remaining.collect(),
         };
+        drop(self.guardrails.shift_remove(&guardrail_id));
+        drop(self.callbacks.shift_remove(&guardrail_id));
+        self.sources.shift_remove(&guardrail_id);
         self.guardrails.insert(guardrail_id.clone(), guardrail);
         self.callbacks.insert(guardrail_id.clone(), slots);
         self.sources.insert(guardrail_id, source);

@@ -408,6 +408,92 @@ fn handler_update_rebuilds_when_the_name_changes() {
     assert_eq!(handler.list_in_memory_guardrails().len(), 1);
 }
 
+fn shared_name_handler() -> InMemoryGuardrailHandler {
+    let mut handler = handler();
+    for (id, params_json) in [
+        ("first", BEDROCK_PARAMS),
+        ("second", r#"{"guardrail":"bedrock","mode":"post_call"}"#),
+    ] {
+        handler
+            .initialize_guardrail(
+                guardrail(Some(id), "shared", params_json),
+                GuardrailDefinitionLocation::Config,
+            )
+            .unwrap();
+    }
+    handler
+}
+
+fn callback_modes(handler: &InMemoryGuardrailHandler) -> Vec<Option<LitellmParamsMode>> {
+    let mut modes = Vec::new();
+    for callback in handler.all_callbacks() {
+        modes.push(callback.base.settings.event_hook.clone());
+    }
+    modes
+}
+
+#[test]
+fn handler_reinitialize_appends_rebuilt_guardrail_at_shared_name() {
+    let mut handler = shared_name_handler();
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+        ]
+    );
+    handler
+        .reinitialize_guardrail(
+            &guardrail(
+                Some("first"),
+                "shared",
+                r#"{"guardrail":"bedrock","mode":"pre_call","timeout":5}"#,
+            ),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap();
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+        ]
+    );
+    let callbacks: Vec<_> = handler.all_callbacks().collect();
+    assert_eq!(callbacks[1].base.settings.timeout, Some(5.0_f64));
+    assert_eq!(
+        handler.guardrail_ids().collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
+#[test]
+fn handler_restoration_appends_failed_guardrail_behind_shared_name() {
+    let mut handler = shared_name_handler();
+    let error = handler
+        .reinitialize_guardrail(
+            &guardrail(
+                Some("first"),
+                "shared",
+                r#"{"guardrail":"bedrock","mode":"logging_only"}"#,
+            ),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::InitFailed { .. }));
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+        ]
+    );
+    assert_eq!(
+        handler.guardrail_ids().collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
 #[test]
 fn handler_update_restores_the_previous_guardrail_when_the_new_one_fails() {
     let mut handler = handler();
