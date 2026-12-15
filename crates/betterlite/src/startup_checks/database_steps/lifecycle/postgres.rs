@@ -1,5 +1,4 @@
 use super::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleDatabaseError, ProbeGeneration};
-use betterlite_db::auth_reconnect::lock::ReconnectLock as _;
 use betterlite_db::auth_reconnect::probe::{
     WriterProbeError, writer_is_read_only as read_only_probe, writer_select_one,
 };
@@ -64,14 +63,14 @@ pub(super) struct ServingPoolGeneration {
 impl ProbeGeneration for ServingPoolGeneration {
     fn snapshot(&self) -> Observation<NativePool> {
         Observation {
-            generation: self.pool.generation.load(Ordering::SeqCst),
+            generation: self.pool.current_generation(),
             handle: Some(Arc::clone(&self.pool)),
             connected: self.pool.is_connected(),
         }
     }
 
     fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool> {
-        if Some(self.pool.generation.load(Ordering::SeqCst)) == expected {
+        if Some(self.pool.current_generation()) == expected {
             self.pool.store().pool
         } else {
             None
@@ -80,7 +79,7 @@ impl ProbeGeneration for ServingPoolGeneration {
 
     fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()> {
         Box::pin(async move {
-            drop(self.pool.recreate_gate.acquire(Some(wait)).await);
+            drop(self.pool.acquire_recreate_gate(Some(wait)).await);
         })
     }
 }
@@ -259,8 +258,7 @@ impl PostgresLifecycle {
         &self,
         expected_generation: Option<u64>,
     ) -> Result<bool, LifecycleDatabaseError> {
-        let acquired = self.serving_pool.recreate_gate.acquire(None).await;
-        let Ok(Some(hold)) = acquired else {
+        let Some(hold) = self.serving_pool.acquire_recreate_gate(None).await else {
             return Ok(false);
         };
         let recreated = self

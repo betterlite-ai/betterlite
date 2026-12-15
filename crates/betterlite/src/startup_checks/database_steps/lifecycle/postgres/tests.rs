@@ -10,7 +10,6 @@ use crate::startup_checks::database_steps::tests::{
     lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
 };
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine as _};
-use betterlite_db::auth_reconnect::lock::ReconnectLock as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
 use betterlite_db::database_views::definitions::RUNTIME_VIEWS;
@@ -396,10 +395,8 @@ async fn serving_pool_generation_reaches_the_health_target() {
     let settle = Duration::from_millis(200);
     let hold = database
         .serving
-        .recreate_gate
-        .acquire(None)
+        .acquire_recreate_gate(None)
         .await
-        .unwrap()
         .expect("the recreate gate is free");
     let started = Instant::now();
     target.wait_for_replacement(settle).await;

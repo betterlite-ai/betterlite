@@ -1,4 +1,5 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
+use std::error::Error as StdError;
 use std::io::{Error as IoError, ErrorKind as Kind};
 use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,17 +7,18 @@ use std::time::Duration;
 
 use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, timeout as time_limit, timeout_at as time_limit_at};
 
-use crate::auth_reconnect::lock::TokioLock;
+use crate::auth_reconnect::lock::{ReconnectLock as _, TokioLock};
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
 use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
-pub use super::native_recreate::recovery_pool;
 use super::native_recreate::{RetirementMark, retirement_hook};
+use super::{access::RefreshTrigger, generation::PoolGeneration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NativePoolError {
@@ -133,8 +135,8 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
 pub struct NativePool {
     pub(crate) pool: Pool,
     pub(crate) connected: AtomicBool,
-    pub recreate_gate: TokioLock,
-    pub generation: AtomicU64,
+    pub(crate) recreate_gate: TokioLock,
+    pub(crate) generation: AtomicU64,
     pub(crate) retired_at: RetirementMark,
 }
 
@@ -170,6 +172,16 @@ impl NativePool {
             guard.0 = None;
             Ok(outcome)
         })
+    }
+    #[must_use]
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+    pub async fn acquire_recreate_gate(
+        &self,
+        wait: Option<Duration>,
+    ) -> Option<OwnedSemaphorePermit> {
+        self.recreate_gate.acquire(wait).await.ok().flatten()
     }
     #[must_use]
     pub fn store(&self) -> PostgresStore {
@@ -292,4 +304,19 @@ impl HeartbeatDatabase for NativePool {
     fn count_live_workers(&self, window_seconds: f64) -> BeatFuture<'_, Vec<Option<i32>>> {
         self.beat(Beat::Count(window_seconds))
     }
+}
+
+#[must_use]
+pub fn recovery_pool<T, C>(
+    generation: &PoolGeneration<NativePoolProvider, T, C>,
+    expected: Option<u64>,
+) -> Option<Pool>
+where
+    T: RefreshTrigger,
+    C: StdError + Send + Sync + 'static,
+{
+    let _guard = generation.replacement_lock.try_lock().ok()?;
+    let observed = generation.observe();
+    let pool = observed.handle?;
+    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }

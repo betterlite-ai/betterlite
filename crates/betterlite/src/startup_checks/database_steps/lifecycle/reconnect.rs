@@ -48,7 +48,7 @@ impl ReconnectEngine for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
     fn writer(&self) -> Observation<Self::Handle> {
         Observation {
-            generation: self.serving_pool.generation.load(Ordering::SeqCst),
+            generation: self.serving_pool.current_generation(),
             handle: Some(Arc::clone(&self.store)),
             connected: !self.writer_unavailable(),
         }

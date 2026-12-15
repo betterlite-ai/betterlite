@@ -1,14 +1,11 @@
-use std::error::Error as StdError;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant as StdInstant;
 
-use deadpool_postgres::{Hook, HookError, Pool};
+use deadpool_postgres::{Hook, HookError};
 use tracing::info;
 
-use super::access::RefreshTrigger;
-use super::generation::PoolGeneration;
-use super::native::{NativePool, NativePoolError, NativePoolProvider};
+use super::native::{NativePool, NativePoolError};
 
 pub(crate) type RetirementMark = Arc<Mutex<Option<StdInstant>>>;
 
@@ -57,19 +54,4 @@ impl NativePool {
             .store(generation.saturating_add(1_u64), Ordering::SeqCst);
         Ok(true)
     }
-}
-
-#[must_use]
-pub fn recovery_pool<T, C>(
-    generation: &PoolGeneration<NativePoolProvider, T, C>,
-    expected: Option<u64>,
-) -> Option<Pool>
-where
-    T: RefreshTrigger,
-    C: StdError + Send + Sync + 'static,
-{
-    let _guard = generation.replacement_lock.try_lock().ok()?;
-    let observed = generation.observe();
-    let pool = observed.handle?;
-    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }
