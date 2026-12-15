@@ -1,9 +1,9 @@
 use betterlite_bedrock::{
     batch_call::{error::BatchCallError, transport::ControlPlaneRequest},
-    file_content::FileContentError,
+    file_content::FileContentError::{self, Bedrock, Header as ContentHeader},
     model_routes::ParamMap,
     responses::error::ResponsesError,
-    s3_listing::S3ListingError,
+    s3_listing::S3ListingError::{self, RetrievalUnsupported},
 };
 
 use betterlite_oracle_helper_api::{
@@ -17,7 +17,10 @@ use betterlite_provider::{
     bedrock_services_dispatch::{
         BedrockServicesResult as Output, DispatchError,
         fixtures::{Action, Fixture, Reply},
-        native::NativeError,
+        native::NativeError::{
+            self, Content, Create, EndpointOverride, Header, Job, ListUnsupported, Listing,
+            PageLimit, Parameters, Rejected, Retrieve, Transport, Upload,
+        },
     },
 };
 use serde::Deserialize;
@@ -108,28 +111,14 @@ fn queries(sent: &[ControlPlaneRequest]) -> HelperResult {
 fn failure(error: DispatchError) -> HelperResult {
     if let DispatchError::Native(native) = &error {
         let row = match native.as_ref() {
-            NativeError::ListUnsupported { .. } => return Ok(json!({"supported":false})),
-            NativeError::Listing(S3ListingError::RetrievalUnsupported) => {
-                return Ok(json!({"unsupported":true}));
-            }
-            NativeError::Listing(cause) => Some((cause.status_code(), None)),
-            NativeError::Content(FileContentError::Bedrock { status, .. }) => {
-                Some((Some(*status), None))
-            }
-            NativeError::Job(BatchCallError::Client { status, code, .. }) => {
-                Some((Some(*status), code.clone()))
-            }
-            NativeError::Content(FileContentError::Header(_))
-            | NativeError::Job(_)
-            | NativeError::Retrieve(_)
-            | NativeError::PageLimit => Some((None, None)),
-            NativeError::Upload(_)
-            | NativeError::Header
-            | NativeError::EndpointOverride
-            | NativeError::Parameters(_)
-            | NativeError::Create(_)
-            | NativeError::Transport(_)
-            | NativeError::Rejected(_) => None,
+            ListUnsupported { .. } => return Ok(json!({"supported":false})),
+            Listing(RetrievalUnsupported) => return Ok(json!({"unsupported":true})),
+            Listing(cause) => Some((cause.status_code(), None)),
+            Content(Bedrock { status, .. }) => Some((Some(*status), None)),
+            Job(BatchCallError::Client { status, code, .. }) => Some((Some(*status), code.clone())),
+            Content(ContentHeader(_)) | Job(_) | Retrieve(_) | PageLimit => Some((None, None)),
+            Upload(_) | Header | EndpointOverride | Parameters(_) | Create(_) | Transport(_)
+            | Rejected(_) => None,
         };
         if let Some((status, code)) = row {
             return Ok(json!({
