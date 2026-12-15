@@ -13,7 +13,7 @@ description: >-
   State. B3686 is shaped like B3685: build its state from `routes.mutation` (the same runtime and database handle) and
   its own submission rows over `state.shared.db`, None without a database, which gives the no-database answers its
   cases check. B3687 takes `routes.read_through` and B10285's `RuntimeGuardrailLookup` over `routes.runtime`; do not build
-  a second read-through. B6670 takes what its `routes()` asks for from the same runtime and config. Build everything
+  a second read-through. B6670's `routes()` takes a `SandboxedCode { host, timeout: run::EXECUTION_TIMEOUT }` (custom_code_test/route.rs) whose host is `state.shared.guardrails.classes.custom_code().sandbox`, the Python host B10331 builds. Build everything
   once in mount, never per request.
 
 

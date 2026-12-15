@@ -78,6 +78,13 @@ description: >-
   its own runtime with in-memory ports.
 
 
+  Policy runtime. After B9320 the config load step holds one PolicyRuntime (crates/betterlite-server-ops/src/policy_runtime.rs)
+  over the live policy and attachment handles. Keep it as `Started.policies: Arc<PolicyRuntime>`, taken from the config load
+  output in lifespan.rs, add `policies` to StartupOutputs and to `Started::outputs`, and add `policies: Arc<PolicyRuntime>` to
+  Shared (state/shared.rs), cloned from it, so B10345's deferral port reads the policy handle there.
+  `StartupOutputs::in_memory` builds one over empty registries and no database.
+
+
   Add betterlite-context to the [dependencies] of crates/betterlite/Cargo.toml for DualLocalCache.
 
 
@@ -85,7 +92,7 @@ description: >-
   client and the Started secret lookup; a guardrail added to the runtime after start is answered by the callback
   source ProxyLogging holds; a config naming a NotBuilt guardrail kind stops startup with its name; and
   Started.guardrail_classes is the Arc ProxyLogging's source reads. In state/shared/tests.rs (names start with
-  `shared_classes_`): Shared.guardrails.classes is Arc::ptr_eq with the StartupOutputs value. No oracle case: the order is not visible to a client.
+  `shared_classes_`): Shared.guardrails.classes is Arc::ptr_eq with the StartupOutputs value. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
 scope:
   paths:
     - crates/betterlite/Cargo.toml
@@ -109,6 +116,8 @@ dod:
     proof: [handoff-tests]
   - text: Shared.guardrails.classes is the one GuardrailClasses Started holds.
     proof: [shared-classes]
+  - text: Shared.policies is the one PolicyRuntime the config load built, so B10345 reads the live policy registry.
+    proof: [shared-policies]
 checks:
   optional: []
   commands:
@@ -118,12 +127,15 @@ checks:
     - id: shared-classes
       why: Shared builds its own GuardrailClasses or lacks the field
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_classes_/)'
+    - id: shared-policies
+      why: Shared lacks the policy runtime or builds a second one
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_policies_/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "Every startup and shutdown step, the shared values and their order: B10286 to B10299. The other Shared fields, the hand-off and running the binaries through the lifespan: B8610."
   - "The vendor guardrail kinds, their hook ports and the MCP JWT signer initializer that fills Started.jwt_signer: B10300 to B10303. Filling the embedder slot: B8790."
-  - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320. McpRegistry and VectorStores: B9997 and B9998."
+  - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:
   - "GuardrailClasses::new plans every callback the handler holds, so building it before start_configured sees an empty handler and lets a NotBuilt kind through."

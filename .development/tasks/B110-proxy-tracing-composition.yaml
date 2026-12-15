@@ -103,8 +103,8 @@ description: >-
   architect's call site where B8742's Slot::new
   builds the catalog calls it and hands the runtime to B8746's LoggerCatalog::with_runtime before the catalog resolves
   any name, so V2 configs stop failing startup once this lands; the slot keeps the same Arc for start, the auth adapters
-  and B8870's adapter. A build error stops startup with its message. Boot test tracing::messages_stream_root_output streams POST /v1/messages through
-  langfuse_otel with content capture on and asserts that the root observation output is the assembled assistant message
+  and B8870's adapter. A build error stops startup with its message. Boot test tracing::messages_stream_root_output streams POST /v1/messages to an anthropic/ deployment (the native path
+  B10348 logs) through langfuse_otel with content capture on and asserts that the root observation output is the assembled assistant message
   as LiteLLM's stream_output renders it; a raw stream without message_start stamps no output.
 
   Native boot tests in telemetry/tests/ assert the exported spans, since the existing HTTP
