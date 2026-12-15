@@ -70,7 +70,7 @@ pub(super) fn prepare(
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     let named = stream.unwrap_or(false);
-    let supplied = body::headers::supplied_headers(&operation.request)?;
+    let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
     let call = dispatched(Regional::NlpCloud, DispatchedInput { messages: &messages, optional: &optional, headers: supplied.as_ref() }, deployment, named)?;
     let built = completion_request(&CompletionInput {
         model: &call.model,
@@ -110,7 +110,7 @@ fn chat_call(
         let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
             failure(format!("the header name {name} cannot be sent: {source}"))
         })?;
-        headers.insert(header_name, body::header_value(value, name)?);
+        headers.insert(header_name, body::headers::header_value(value, name)?);
     }
     let encoded =
         serde_json::to_vec(&built.body).map_err(|source| OperationError::Encode { source })?;

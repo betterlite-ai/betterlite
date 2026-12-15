@@ -48,7 +48,7 @@ pub(super) async fn chat(
     operation: &ChatOperation,
     extra: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
-    let supplied = body::headers::supplied_headers(&operation.request)?;
+    let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
     match member {
         Subscription::Chatgpt => {
             let login = chatgpt_login_parts(runtime)?;

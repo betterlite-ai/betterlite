@@ -81,7 +81,10 @@ fn prepare_http(
     listed.call_drop |= deployment.global_drop_params;
     let mut optional = parameters.map(&listed)?;
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    let supplied = body::headers::supplied_headers(&chat.request)?;
+    let supplied = chat
+        .request
+        .supplied_headers()
+        .map_err(body::headers::supplied_error)?;
     let headers = super::wire::headers(provider, chat, deployment, supplied)?;
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;

@@ -87,7 +87,10 @@ fn chat_call(
             } else {
                 "application/json"
             },
-            body::headers::supplied_headers(&chat.request)?.as_ref(),
+            chat.request
+                .supplied_headers()
+                .map_err(body::headers::supplied_error)?
+                .as_ref(),
         )?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
         timeout: deployment.timeout,

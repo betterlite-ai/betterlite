@@ -14,7 +14,6 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_paths::paths::delete::remove;
 use betterlite_paths::paths::{Document, PathLimits};
-use http::HeaderValue;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -285,17 +284,4 @@ where
     let checked = success(response)?;
     serde_json::from_slice(&checked.body)
         .map_err(|source| OperationError::Decode { operation, source })
-}
-pub(crate) fn header_value(text: &str, name: &str) -> Result<HeaderValue, OperationError> {
-    HeaderValue::try_from(text).map_err(|source| OperationError::InvalidHeader {
-        name: name.to_owned(),
-        source,
-    })
-}
-
-// The credential is marked sensitive so the Debug text of a prepared request never prints it
-pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationError> {
-    let mut value = header_value(text, "authorization")?;
-    value.set_sensitive(true);
-    Ok(value)
 }

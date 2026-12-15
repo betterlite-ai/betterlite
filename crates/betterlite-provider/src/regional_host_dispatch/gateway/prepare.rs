@@ -276,7 +276,7 @@ fn minimax_call(
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
     if let Some(key) = &call.api_key {
-        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
+        let value = body::headers::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
         headers.insert(AUTHORIZATION, value);
     }
     Ok(PreparedChat {

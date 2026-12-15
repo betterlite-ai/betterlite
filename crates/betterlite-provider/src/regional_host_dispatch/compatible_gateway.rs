@@ -50,7 +50,10 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
-    let supplied = body::headers::supplied_headers(&operation.request)?;
+    let supplied = operation
+        .request
+        .supplied_headers()
+        .map_err(body::headers::supplied_error)?;
     let headers = authorization(deployment, supplied.as_ref())?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
@@ -272,7 +275,7 @@ fn authorization(
     if let Some(secret) = key {
         headers.insert(
             AUTHORIZATION,
-            body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
+            body::headers::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
     body::headers::compatible_headers(&mut headers, supplied, deployment, key)?;

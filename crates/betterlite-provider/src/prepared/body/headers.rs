@@ -1,14 +1,26 @@
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value};
 use crate::prepared::deployment::Deployment;
 use betterlite_models::params::ParameterError;
-use betterlite_openai::{chat::ChatRequest, openai_base_config::Headers};
+use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
 use std::{collections::HashSet, error::Error as StdError, io::Error as IoError};
 use thiserror::Error;
+
+pub(crate) fn header_value(text: &str, name: &str) -> Result<HeaderValue, OperationError> {
+    HeaderValue::try_from(text).map_err(|source| OperationError::InvalidHeader {
+        name: name.to_owned(),
+        source,
+    })
+}
+// The credential is marked sensitive so the Debug text of a prepared request never prints it
+pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationError> {
+    let mut value = header_value(text, "authorization")?;
+    value.set_sensitive(true);
+    Ok(value)
+}
 #[rustfmt::skip]
 const SECRETS: [&str; 4] = ["authorization", "proxy-authorization", "x-api-key", "api-key"];
 #[derive(Debug, Error)]
@@ -56,9 +68,6 @@ pub(crate) fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
-}
-pub(crate) fn supplied_headers(request: &ChatRequest) -> Result<Option<Headers>, OperationError> {
-    request.supplied_headers().map_err(supplied_error)
 }
 fn is_experimental(deployment: &Deployment) -> bool {
     deployment

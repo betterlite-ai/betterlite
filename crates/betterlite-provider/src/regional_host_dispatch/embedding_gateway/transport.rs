@@ -38,7 +38,7 @@ where
         let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
             failure(format!("the header name {name} cannot be sent: {source}"))
         })?;
-        map.insert(header_name, body::header_value(value, name)?);
+        map.insert(header_name, body::headers::header_value(value, name)?);
     }
     let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
     let chat = PreparedChat {

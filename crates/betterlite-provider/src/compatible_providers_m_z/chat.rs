@@ -87,7 +87,10 @@ pub(super) fn prepare<'chat>(
     };
     let explicit = match supplied {
         Some(headers) => Some(headers),
-        None => body::headers::supplied_headers(&chat.request)?,
+        None => chat
+            .request
+            .supplied_headers()
+            .map_err(body::headers::supplied_error)?,
     };
     let headers = context_headers(&context, explicit);
     let request = build(&context, headers.clone(), stream)?;

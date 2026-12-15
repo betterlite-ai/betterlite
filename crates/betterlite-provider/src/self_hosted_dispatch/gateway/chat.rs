@@ -70,7 +70,10 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let headers = prepared_body::headers::supplied_headers(&operation.request)?;
+    let headers = prepared_operation
+        .request
+        .supplied_headers()
+        .map_err(body::headers::supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, headers.as_ref())?;
     if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(

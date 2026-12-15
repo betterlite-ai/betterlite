@@ -18,7 +18,7 @@ use url::Url;
 use super::embedding;
 use crate::hosted_platform_dispatch::call::EmbeddingCall;
 use crate::operation::{EmbeddingOperation, OperationError, OperationResult, success};
-use crate::prepared::body::authorization_value;
+use crate::prepared::body::headers::authorization_value;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
