@@ -88,26 +88,22 @@ fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
     };
     let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
     let amount = Decimal::from_str(&text)?;
-    if (Decimal::from(i64::MIN)..=Decimal::from(i64::MAX)).contains(&amount) {
+    if number.as_i64().is_some() {
         return Ok(Json::Number(number));
     }
 
     // Exponent notation lets the cache store wide totals without decoding them as integers.
-    let scientific = Number::from_str(&format!("{amount:e}")).map_err(FetcherCacheError::Number)?;
-    let stored = cache_from_json(&Json::Number(scientific)).map_err(AuthCacheError::from)?;
+    let scientific = format!("{amount:e}");
+    let candidate = Number::from_str(&scientific).map_err(FetcherCacheError::Number)?;
+    let stored = cache_from_json(&Json::Number(candidate)).map_err(AuthCacheError::from)?;
     let encoded = payload::encode(&stored).map_err(AuthCacheError::from)?;
     if let Json::Number(cached) = &encoded
         && amount_from_text(&cached.to_string()) == Some(amount)
     {
         return Ok(encoded);
     }
-    // A leading plus or an extra zero keeps lossless decimal text out of the memory tier's JSON parser.
-    let exact = if amount.is_sign_negative() {
-        format!("-0{}", amount.abs())
-    } else {
-        format!("+{amount}")
-    };
-    Ok(Json::Text(exact))
+    // The memory tier decodes this JSON token as an arbitrary-precision number on each read.
+    Ok(Json::Text(scientific))
 }
 
 fn prepare_spend(value: CacheValue, ttl: Ttl) -> Result<(Json, WriteOptions), FetcherCacheError> {
