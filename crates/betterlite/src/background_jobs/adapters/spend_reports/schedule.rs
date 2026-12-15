@@ -1,47 +1,50 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use betterlite_server::alerting::spend_report_jobs::SpendJobSettings;
 use chrono::{DateTime, TimeDelta, Utc};
-use tokio::task::yield_now;
-use tokio::time::{Instant, sleep};
-use tokio_util::task::TaskTracker;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::sleep;
 
-use super::SpendReportsParts;
-use super::run_report;
-use crate::scheduled_job_stagger::Trigger;
+use super::{SpendReportsParts, run_report};
+use crate::job_scheduler::runner::{Inner, JobRecord};
+use crate::job_scheduler::{JobFn, SchedulerState};
+use crate::scheduled_job_stagger::{NextRunTime, Trigger};
 
 const WAIT_STEP: Duration = Duration::from_secs(1);
-const MAX_DUE_RUNS: usize = 10_000;
 
-#[derive(Clone, Copy)]
-struct ScheduleClock {
-    started: Instant,
-    origin: DateTime<Utc>,
+// The shared dispatcher caps each due list at 10,000. Jump to the last due fire before that cap can split a coalesced batch.
+pub(super) struct CoalescingTrigger {
+    pub(super) base: Box<dyn Trigger>,
+    pub(super) period_seconds: Option<u32>,
 }
 
-impl ScheduleClock {
-    fn now(&self) -> DateTime<Utc> {
-        let delta = match TimeDelta::from_std(self.started.elapsed()) {
-            Ok(elapsed) => elapsed,
-            Err(_out_of_range) => TimeDelta::zero(),
-        };
-        self.origin.checked_add_signed(delta).unwrap_or(self.origin)
+impl Trigger for CoalescingTrigger {
+    fn next_fire_time(
+        &self,
+        previous_fire_time: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let mut next = self.base.next_fire_time(previous_fire_time, now)?;
+        if next > now {
+            return Some(next);
+        }
+        if let Some(seconds) = self.period_seconds {
+            let period = i64::from(seconds);
+            let elapsed = now.signed_duration_since(next).num_seconds();
+            let skipped = elapsed.checked_div(period)?.checked_mul(period)?;
+            return next.checked_add_signed(TimeDelta::try_seconds(skipped)?);
+        }
+        // Local calendar months have variable lengths, including daylight saving transitions.
+        while let Some(after) = self.base.next_fire_time(Some(next), now) {
+            if after > now {
+                break;
+            }
+            next = after;
+        }
+        Some(next)
     }
-
-    fn deadline(&self, scheduled: DateTime<Utc>) -> Instant {
-        let delta = scheduled
-            .signed_duration_since(self.origin)
-            .to_std()
-            .unwrap_or(Duration::ZERO);
-        self.started.checked_add(delta).unwrap_or(self.started)
-    }
-}
-
-struct DueWindow {
-    run_times: Vec<DateTime<Utc>>,
-    next: Option<DateTime<Utc>>,
 }
 
 fn first_fire(
@@ -54,52 +57,47 @@ fn first_fire(
         |seconds| {
             let delta = i64::try_from(seconds)
                 .ok()
-                .and_then(TimeDelta::try_seconds)
-                .unwrap_or(TimeDelta::zero());
-            Some(origin.checked_add_signed(delta).unwrap_or(origin))
+                .and_then(TimeDelta::try_seconds)?;
+            origin.checked_add_signed(delta)
         },
     )
 }
 
-fn due_window(
-    trigger: &dyn Trigger,
-    first: DateTime<Utc>,
-    now: DateTime<Utc>,
-    coalesce: bool,
-) -> Option<DueWindow> {
-    let mut run_times = Vec::new();
-    let mut current = first;
-    let mut next = None;
-    while current <= now {
-        if run_times.len() >= MAX_DUE_RUNS {
-            tracing::warn!(
-                "scheduled job reached the {MAX_DUE_RUNS} due-run cap; dropping the rest"
-            );
-            next = Some(current);
-            break;
-        }
-        run_times.push(current);
-        let Some(after) = trigger.next_fire_time(Some(current), now) else {
-            next = None;
-            break;
-        };
-        if after <= current {
-            tracing::warn!(next = %after, "the scheduled trigger did not advance; stopping its due runs");
-            next = None;
-            break;
-        }
-        current = after;
-        next = Some(current);
+fn report_runner(
+    parts: &SpendReportsParts,
+    job: SpendJobSettings,
+    trigger: Box<dyn Trigger>,
+) -> Inner {
+    let next_fire = first_fire(
+        job.first_run_delay_seconds,
+        trigger.as_ref(),
+        parts.clock.now(),
+    );
+    let batch = parts.clone();
+    let run: JobFn = Arc::new(move || {
+        let report = batch.clone();
+        Box::pin(batch.tasks.track_future(async move {
+            run_report(&report, job).await;
+        }))
+    });
+    let record = JobRecord {
+        trigger: Arc::from(trigger),
+        run,
+        origin: NextRunTime::Explicit(next_fire),
+        next_fire,
+        period_seconds: None,
+        misfire_grace_seconds: None,
+        max_instances: None,
+    };
+    Inner {
+        state: SchedulerState::Running,
+        jobs: BTreeMap::from([(job.id.to_owned(), record)]),
+        tasks: JoinSet::new(),
+        task_runs: BTreeMap::new(),
+        runs: BTreeMap::new(),
+        next_run_id: 0,
+        listeners: Vec::new(),
     }
-    if run_times.is_empty() {
-        return None;
-    }
-    if coalesce {
-        let latest = run_times.pop()?;
-        run_times.clear();
-        run_times.push(latest);
-    }
-    Some(DueWindow { run_times, next })
 }
 
 pub(super) async fn run_spend_job(
@@ -107,95 +105,24 @@ pub(super) async fn run_spend_job(
     job: SpendJobSettings,
     trigger: Box<dyn Trigger>,
 ) {
-    let schedule = ScheduleClock {
-        started: Instant::now(),
-        origin: parts.clock.now(),
-    };
-    let active = Arc::new(AtomicU32::new(0));
-    let Some(mut scheduled) = first_fire(
-        job.first_run_delay_seconds,
-        trigger.as_ref(),
-        schedule.origin,
-    ) else {
-        return;
-    };
-    loop {
-        if !wait_until(&parts.tasks, schedule.deadline(scheduled)).await {
-            return;
-        }
-        let Some(window) = due_window(
-            trigger.as_ref(),
-            scheduled,
-            schedule.now(),
-            parts.defaults.coalesce,
-        ) else {
-            return;
+    let mut runner = report_runner(&parts, job, trigger);
+    while !parts.tasks.is_closed() {
+        runner.reap();
+        let Some(next) = runner.jobs.get(job.id).and_then(|record| record.next_fire) else {
+            break;
         };
-        dispatch_due(&parts, job, window.run_times, &schedule, &active);
-        let Some(next) = window.next else {
-            return;
-        };
-        scheduled = next;
-        yield_now().await;
-    }
-}
-
-fn dispatch_due(
-    parts: &SpendReportsParts,
-    job: SpendJobSettings,
-    run_times: Vec<DateTime<Utc>>,
-    schedule: &ScheduleClock,
-    active: &Arc<AtomicU32>,
-) {
-    if active.load(Ordering::SeqCst) >= parts.defaults.max_instances {
-        tracing::warn!(
-            "Execution of job {} skipped: maximum number of running instances reached ({})",
-            job.id,
-            parts.defaults.max_instances
-        );
-        return;
-    }
-    let _before_start = active.fetch_add(1, Ordering::SeqCst);
-    let batch = parts.clone();
-    let clock = *schedule;
-    let counter = Arc::clone(active);
-    let _handle = parts.tasks.spawn(async move {
-        run_due(&batch, job, &run_times, &clock).await;
-        let _before_finish = counter.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-async fn run_due(
-    parts: &SpendReportsParts,
-    job: SpendJobSettings,
-    run_times: &[DateTime<Utc>],
-    schedule: &ScheduleClock,
-) {
-    let grace = i64::try_from(parts.defaults.misfire_grace_seconds)
-        .ok()
-        .and_then(TimeDelta::try_seconds);
-    for run_time in run_times {
-        let overdue = schedule.now().signed_duration_since(*run_time);
-        let missed = matches!(grace, Some(limit) if overdue > limit);
-        if missed {
-            tracing::warn!("Run time of job {} was missed by {overdue}", job.id);
-            continue;
+        let remaining = next.signed_duration_since(parts.clock.now());
+        if remaining > TimeDelta::zero() {
+            sleep(remaining.to_std().unwrap_or(WAIT_STEP).min(WAIT_STEP)).await;
+        } else {
+            runner.dispatch_due(&parts.clock, parts.defaults);
+            yield_now().await;
         }
-        tracing::info!("Running job {} (scheduled at {run_time})", job.id);
-        run_report(parts, job).await;
     }
-}
-
-async fn wait_until(tasks: &TaskTracker, deadline: Instant) -> bool {
-    loop {
-        if tasks.is_closed() {
-            return false;
+    // ProxyScheduler::shutdown aborts its JoinSet. The tracker must drain reports already being sent.
+    while let Some(result) = runner.tasks.join_next().await {
+        if let Err(error) = result {
+            tracing::error!(job_id = job.id, %error, "spend report failed during shutdown");
         }
-        let now = Instant::now();
-        if now >= deadline {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(now);
-        sleep(remaining.min(WAIT_STEP)).await;
     }
 }

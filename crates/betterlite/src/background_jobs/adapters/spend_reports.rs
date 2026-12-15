@@ -7,7 +7,7 @@ use betterlite_server::alerting::spend_report_jobs::{
 };
 use tokio_util::task::TaskTracker;
 
-use self::schedule::run_spend_job;
+use self::schedule::{CoalescingTrigger, run_spend_job};
 use super::super::ports::{SpendLockManager, SpendReportSpawner};
 use crate::job_scheduler::Clock;
 use crate::job_scheduler::env::JobDefaults;
@@ -76,20 +76,23 @@ fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<Box<d
                     return None;
                 }
             };
-            let monthly: Box<dyn Trigger> = Box::new(trigger);
-            (monthly, None)
+            (Box::new(trigger), None)
         }
     };
-    if parts.stagger.enabled {
-        Some(stagger_trigger(
-            job.id,
-            base,
-            period_seconds,
-            &parts.stagger,
-            &parts.identity,
-        ))
+    let stagger = &parts.stagger;
+    let identity = &parts.identity;
+    let trigger = if stagger.enabled {
+        stagger_trigger(job.id, base, period_seconds, stagger, identity)
     } else {
-        Some(base)
+        base
+    };
+    if parts.defaults.coalesce {
+        Some(Box::new(CoalescingTrigger {
+            base: trigger,
+            period_seconds,
+        }))
+    } else {
+        Some(trigger)
     }
 }
 

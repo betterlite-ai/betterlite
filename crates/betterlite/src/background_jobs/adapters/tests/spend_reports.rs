@@ -8,16 +8,17 @@ use betterlite_server::alerting::spend_report_jobs::{
     MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, SpendJobSettings, SpendJobTarget,
     USER_SPEND_ALERTS_JOB_ID, WEEKLY_SPEND_REPORT_JOB_ID,
 };
-use chrono::{Local, TimeDelta, TimeZone as _};
+use chrono::{DateTime, Local, TimeDelta, TimeZone as _, Utc};
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::{Instant, advance, sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::super::spend_reports::{SpendReports, SpendReportsParts};
-use super::support::{LockCall, RecordingSpendLock, fixed_clock, lock};
+use super::support::{LockCall, RecordingSpendLock, lock, utc};
 use crate::background_jobs::ports::{SpendLockManager, SpendReportSpawner};
 use crate::config_boot::test_support::capture_logs;
+use crate::job_scheduler::Clock;
 use crate::job_scheduler::env::JobDefaults;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +95,25 @@ impl SpendJobTarget for RecordingTarget {
     }
 }
 
+struct ReportClock {
+    origin: DateTime<Utc>,
+    started: Instant,
+    correction: Arc<Mutex<TimeDelta>>,
+}
+
+impl Clock for ReportClock {
+    fn now(&self) -> DateTime<Utc> {
+        let elapsed = TimeDelta::from_std(self.started.elapsed()).unwrap();
+        self.origin
+            .checked_add_signed(elapsed)
+            .unwrap()
+            .checked_add_signed(*lock(&self.correction))
+            .unwrap()
+    }
+}
+
 struct Fixture {
+    correction: Arc<Mutex<TimeDelta>>,
     tasks: TaskTracker,
     target: Arc<RecordingTarget>,
     lock_port: Arc<RecordingSpendLock>,
@@ -125,6 +144,7 @@ impl Fixture {
         gate: Option<Arc<Gate>>,
     ) -> Self {
         Self {
+            correction: Arc::new(Mutex::new(TimeDelta::zero())),
             tasks: TaskTracker::new(),
             target: Arc::new(target),
             lock_port: Arc::new(RecordingSpendLock::new(lock_answer)),
@@ -156,7 +176,11 @@ impl Fixture {
             lock: lock_manager,
             target,
             has_database,
-            clock: fixed_clock(now),
+            clock: Arc::new(ReportClock {
+                origin: utc(now),
+                started: Instant::now(),
+                correction: Arc::clone(&self.correction),
+            }),
             stagger,
             identity: String::from("b10290-test-pod"),
             defaults,
@@ -678,4 +702,102 @@ async fn a_closed_tracker_stops_the_wait_before_the_job_fires() {
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(fixture.target.calls().is_empty());
     assert!(fixture.lock_port.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forward_wall_clock_correction_can_expire_the_grace_period() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: true,
+        misfire_grace_seconds: 30,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let weekly = job(
+        WEEKLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::EveryDays(7),
+        601_200,
+        Some(1),
+    );
+    reports.spawn(weekly);
+    settle().await;
+    *lock(&fixture.correction) = TimeDelta::seconds(31);
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert!(fixture.target.calls().is_empty());
+    assert!(
+        logs.contents()
+            .contains("Run time of job weekly_spend_report_job was missed by")
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_jump_wakes_a_report_before_the_original_timer() {
+    let fixture = Fixture::new(Some(true));
+    let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        None,
+    );
+    reports.spawn(user);
+    settle().await;
+    *lock(&fixture.correction) = TimeDelta::seconds(59);
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn coalescing_keeps_one_run_across_the_dispatch_cap() {
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: true,
+        misfire_grace_seconds: 3600,
+        max_instances: 2,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    advance(Duration::from_secs(600_001)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    assert_eq!(fixture.lock_port.calls().len(), 1);
+    advance(Duration::from_secs(59)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls().len(), 1);
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls().len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn coalescing_a_monthly_backlog_uses_the_latest_local_midnight() {
+    let fixture = Fixture::new(Some(true));
+    let origin = Local.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).unwrap();
+    let midnight = Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+    let reports = fixture.reports(true, &origin.to_rfc3339());
+    let monthly = job(
+        MONTHLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::MonthlyOnFirstDay,
+        3600,
+        None,
+    );
+    reports.spawn(monthly);
+    settle().await;
+    advance(midnight.signed_duration_since(origin).to_std().unwrap()).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::Monthly]);
+    fixture.shutdown().await;
 }
