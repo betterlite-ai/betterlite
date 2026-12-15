@@ -35,6 +35,7 @@ use betterlite_server_guardrails::failure_hook::ports::{CallInfo, Clock};
 use betterlite_server_ops::coord_redis_boot::build::build_from_env;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_spend::spend_cache_update::alerts::SpendBudgetAlerts;
+use betterlite_server_spend::spend_cache_update::cache::SpendCache as _;
 use betterlite_server_spend::spend_cache_update::{UpdateDeps, UpdateInput, update_spend_cache};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
@@ -212,6 +213,13 @@ async fn cold_request_reuses_spend_outside_signed_integer_bounds(#[case] digits:
         .await
         .unwrap();
     assert_eq!(spend, Some(total));
+    let memory = store
+        .cache
+        .in_memory_cache_for(GLOBAL_PROXY_SPEND_CACHE_KEY);
+    assert!(matches!(
+        memory.get_cache(GLOBAL_PROXY_SPEND_CACHE_KEY).unwrap(),
+        Some(CacheValue::Float(_))
+    ));
     assert!(matches!(
         store
             .cache
@@ -257,6 +265,31 @@ async fn apply_response_cost(store: &DatabaseGlobalSpend, cost: Decimal) {
 }
 
 #[tokio::test]
+async fn postgres_wide_spend_keeps_its_digits_and_accepts_response_costs() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 1e23)"#,
+    )
+    .await;
+    let store = database_global_spend(&case);
+    store.fetch_global_spend().await.unwrap();
+    let budget = Decimal::from_scientific("1e23").unwrap();
+    let original = Decimal::from_scientific("9.999999999999999e22").unwrap();
+    let source = Some(store.fetcher.as_ref());
+    let before = get_global_proxy_spend(budget, source, "admin", "token")
+        .await
+        .unwrap();
+    assert_eq!(before, Some(original));
+    apply_response_cost(&store, Decimal::from_str("1000000000.00").unwrap()).await;
+    let after = get_global_proxy_spend(budget, source, "admin", "token")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after > budget);
+    case.close().await;
+}
+
+#[tokio::test]
 async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
     let case = Case::new().await;
     case.execute(
@@ -286,6 +319,8 @@ async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
 #[case::unsigned_max(Decimal::from(u64::MAX))]
 #[case::decimal_max(Decimal::MAX)]
 #[case::decimal_min(Decimal::MIN)]
+#[case::postgres_float_boundary(Decimal::from_scientific("9.999999999999999e22").unwrap())]
+#[case::fractional(Decimal::from_str("123456789012345.6789").unwrap())]
 #[tokio::test]
 async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
     let rows = Arc::new(StalledRows {
@@ -306,6 +341,12 @@ async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Deci
             .await
             .unwrap();
     assert_eq!(spend, Some(total));
+    let keys = [GLOBAL_PROXY_SPEND_CACHE_KEY.to_owned()];
+    let batch = store.cache.read(&keys, false).await.unwrap();
+    let [Some(Json::Number(number))] = batch.as_slice() else {
+        panic!("the spend updater needs a JSON number");
+    };
+    assert_eq!(Decimal::from_str(&number.to_string()).unwrap(), total);
 }
 
 #[rstest]
