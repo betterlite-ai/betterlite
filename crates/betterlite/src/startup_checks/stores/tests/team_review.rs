@@ -249,9 +249,9 @@ async fn complete_inflight_negative_membership(
     })
     .await
     .expect("the update reaches the membership eviction");
-    let cached = caches.cache.async_get(reservation_key, true).await;
+    let stored = caches.cache.async_get(reservation_key, true).await;
     assert!(
-        matches!(cached, Some(Json::Text(ref text)) if text.as_str() == NO_TEAM_MEMBERSHIP),
+        matches!(stored, Some(Json::Text(ref text)) if text.as_str() == NO_TEAM_MEMBERSHIP),
         "the negative membership sentinel stays cached while the lookup is in flight"
     );
     let previous = completion.send_replace(Some(MembershipLoad::Absent));
@@ -272,7 +272,8 @@ async fn team_budget_update_waits_for_inflight_negative_membership() {
     let (in_flight, completion) =
         install_negative_membership(&caches, &tasks, &reservation_key).await;
     let budgets = team_budgets(&case, &caches);
-    let update = budgets.update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token());
+    let token = admin_token();
+    let update = budgets.update_member_budget("team-1", Some(Decimal::new(25, 0)), &token);
     let driver = complete_inflight_negative_membership(&caches, &reservation_key, &completion);
     let joined = async move { tokio::join!(update, driver) };
     let (result, _) = timeout(Duration::from_secs(3), joined)

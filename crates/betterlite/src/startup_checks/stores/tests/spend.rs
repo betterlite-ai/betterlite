@@ -109,7 +109,8 @@ fn database_global_spend(
     cache: Arc<dyn CacheBackend>,
     deadline_seconds: f64,
 ) -> DatabaseGlobalSpend {
-    let rows: Arc<dyn ProxyBudgetRows> = Arc::clone(&case.store);
+    let concrete = Arc::clone(&case.store);
+    let rows: Arc<dyn ProxyBudgetRows> = concrete;
     DatabaseGlobalSpend {
         fetcher: global_spend(rows, cache, deadline_seconds),
     }

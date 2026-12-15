@@ -418,10 +418,10 @@ async fn failed_membership_backfill_leaves_team_metadata_intact() {
         .unwrap_err();
     // tokio-postgres prints a database error as its kind only; the typed adapter is retained as the cause
     assert_eq!(error.message, "db error");
-    let cause = error
+    let source = error
         .source()
-        .expect("the backfill failure is retained as the cause");
-    let failure = cause
+        .expect("the backfill failure is retained as the source");
+    let failure = source
         .downcast_ref::<TeamUpdateFailure>()
         .expect("the cause keeps the typed team update failure");
     assert_eq!(failure.to_string(), "db error");
