@@ -131,11 +131,7 @@ fn gated_setup() -> (Setup, Arc<Notify>, Arc<Notify>) {
     (setup, reached, release)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct EnvironmentCall {
-    sealed: BTreeMap<String, JsonValue>,
-    deleted: BTreeSet<String>,
-}
+type EnvironmentCall = (BTreeMap<String, JsonValue>, BTreeSet<String>);
 
 #[derive(Default)]
 struct ProbeDatabase {
@@ -169,10 +165,10 @@ impl ConfigStateDatabase for ProbeDatabase {
         sealed: &BTreeMap<String, JsonValue>,
         deleted: &BTreeSet<String>,
     ) -> Result<(), ConfigStateError> {
-        self.environment.lock().unwrap().push(EnvironmentCall {
-            sealed: sealed.clone(),
-            deleted: deleted.clone(),
-        });
+        self.environment
+            .lock()
+            .unwrap()
+            .push((sealed.clone(), deleted.clone()));
         Ok(())
     }
 }
@@ -398,10 +394,7 @@ async fn live_effects_capturing_database_forwards_and_records_persisted_rows() {
         .unwrap();
     assert_eq!(
         *probe.environment.lock().unwrap(),
-        vec![EnvironmentCall {
-            sealed: values.clone(),
-            deleted,
-        }]
+        vec![(values.clone(), deleted)]
     );
 }
 
