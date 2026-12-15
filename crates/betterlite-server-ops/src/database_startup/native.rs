@@ -149,7 +149,7 @@ where
     }
 
     #[must_use]
-    pub fn with_reader_status(mut self, connected: bool) -> Self {
+    pub const fn with_reader_status(mut self, connected: bool) -> Self {
         self.reader_connected = connected;
         self
     }
