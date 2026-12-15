@@ -177,7 +177,10 @@ async fn exhausted_rotation_pool_obeys_the_outage_policy() {
 
 #[tokio::test]
 async fn independently_cancelled_rotation_is_fatal_even_with_outage_tolerance() {
-    let database = failing_migration_database("57014", "admin cancellation").await;
+    let database = ConfigDatabase::open(vec![
+        String::from("CREATE FUNCTION interrupt_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(1); RETURN NULL; END $$"),
+        String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, interrupt_read() AS param_value"#),
+    ]).await;
     let error = run_migrations(
         &database.handle,
         &migration_config(true),
@@ -192,5 +195,25 @@ async fn independently_cancelled_rotation_is_fatal_even_with_outage_tolerance() 
         panic!("expected a database read failure");
     };
     assert_eq!(driver.code().unwrap().code(), "57014");
+    database.close().await;
+}
+
+#[tokio::test]
+async fn raised_timeout_text_is_not_a_migration_deadline() {
+    let database = ConfigDatabase::open(vec![
+        String::from("CREATE FUNCTION fail_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014'; END $$"),
+        String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, fail_read() AS param_value"#),
+    ]).await;
+    let error = run_migrations(
+        &database.handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap_err();
+    let DatabaseStepError::StoredValues { source } = error else {
+        panic!("expected a database read failure");
+    };
+    assert_eq!(source.0.message, "the database read failed");
     database.close().await;
 }

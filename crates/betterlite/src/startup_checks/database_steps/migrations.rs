@@ -137,25 +137,22 @@ impl RotationStorage<'_> {
     where
         F: Future<Output = Result<T, MigrationError>> + Send,
     {
-        match timeout(Duration::from_secs(10), operation).await {
-            Err(_elapsed) => {
+        let result = timeout(Duration::from_secs(10), operation)
+            .await
+            .map_err(|_elapsed| {
                 self.expired.store(true, Ordering::Relaxed);
                 // SecretStorage carries a driver error for reads and writes, including client timeouts.
-                Err(cause(tokio_postgres::Error::__private_api_timeout()))
-            }
-            Ok(Err(error)) => {
-                if let MigrationError::Read(source) | MigrationError::Write(source) = &error
-                    && source.code() == Some(&SqlState::QUERY_CANCELED)
-                    && source.as_db_error().is_some_and(|db| {
-                        db.message() == "canceling statement due to statement timeout"
-                    })
-                {
-                    self.expired.store(true, Ordering::Relaxed);
-                }
-                Err(error)
-            }
-            Ok(Ok(value)) => Ok(value),
+                cause(tokio_postgres::Error::__private_api_timeout())
+            })?;
+        if let Err(MigrationError::Read(source) | MigrationError::Write(source)) = &result
+            && let Some(db) = source.as_db_error()
+            && *db.code() == SqlState::QUERY_CANCELED
+            && db.routine() == Some("ProcessInterrupts")
+            && db.message() == "canceling statement due to statement timeout"
+        {
+            self.expired.store(true, Ordering::Relaxed);
         }
+        result
     }
 }
 
@@ -193,3 +190,5 @@ impl SecretStorage for RotationStorage<'_> {
         .await
     }
 }
+
+mod tests;

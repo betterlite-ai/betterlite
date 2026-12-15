@@ -428,16 +428,13 @@ async fn locked_rotation_row_times_out_and_never_commits() {
     let Some(MigrationOutcome::Failed(failure)) = result else {
         panic!("expected a database statement timeout");
     };
-    assert!(
-        failure
-            .message
-            .contains("write failed (operation timed out)")
-    );
+    let reason = "the database write failed (operation timed out)";
+    assert_eq!(failure.message, reason);
     let MigrationError::Write(source) = failure.cause else {
         panic!("expected a timed-out update");
     };
     assert_eq!(source.code(), Some(&SqlState::QUERY_CANCELED));
-    // Only the blocker should remain. A cancelled transaction cannot return to this pool.
+    // A failed rotation discards its modified session, leaving only the blocker.
     assert_eq!(database.pool.status().size, 1);
     tx.rollback().await.unwrap();
     drop(blocker);
