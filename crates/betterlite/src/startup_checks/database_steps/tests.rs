@@ -192,7 +192,7 @@ async fn install_skip_update_trigger(store: &PostgresStore) {
     let session = store.session().await.unwrap();
     session
         .batch_execute(
-            r"CREATE OR REPLACE FUNCTION skip_p2_update() RETURNS trigger AS $$
+            "CREATE OR REPLACE FUNCTION skip_p2_update() RETURNS trigger AS $$
 BEGIN
     IF OLD.object_permission_id = 'p2' THEN
         RETURN NULL;
@@ -294,7 +294,8 @@ async fn open_database_handle_reads_seeded_row() {
 #[tokio::test]
 async fn running_stops_heartbeat_refresh_pool_once() {
     let refresh_impl = Arc::new(CountingRefresh::default());
-    let refresh: Arc<dyn CredentialRefresh> = Arc::clone(&refresh_impl);
+    let cloned_refresh = Arc::clone(&refresh_impl);
+    let refresh: Arc<dyn CredentialRefresh> = cloned_refresh;
     let (fixture, opened) = open_fixture(Some(refresh)).await;
     let OpenDatabase {
         mut running,
@@ -332,7 +333,8 @@ async fn running_stops_heartbeat_refresh_pool_once() {
 #[tokio::test]
 async fn shutdown_calls_the_stop_steps_once() {
     let refresh_impl = Arc::new(CountingRefresh::default());
-    let refresh: Arc<dyn CredentialRefresh> = Arc::clone(&refresh_impl);
+    let cloned_refresh = Arc::clone(&refresh_impl);
+    let refresh: Arc<dyn CredentialRefresh> = cloned_refresh;
     let mut tasks = JoinSet::new();
     tasks.spawn(async {});
     let running = Running {
@@ -601,7 +603,7 @@ async fn build_buffer_redis_uses_the_given_factory() {
 
     let usage_config = load_config("", &[]);
     let empty_environment = BTreeMap::new();
-    let reused = build_buffer_redis(
+    let buffer_cache = build_buffer_redis(
         &usage_config,
         Some(&built),
         &empty_environment,
@@ -610,5 +612,5 @@ async fn build_buffer_redis_uses_the_given_factory() {
     .await
     .unwrap()
     .expect("the usage Redis is reused as the buffer");
-    assert!(Arc::ptr_eq(&reused, &built));
+    assert!(Arc::ptr_eq(&buffer_cache, &built));
 }

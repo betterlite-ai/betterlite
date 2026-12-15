@@ -18,7 +18,7 @@ impl PasswordStore for PostgresPasswords {
         &self,
     ) -> impl Future<Output = Result<Vec<StoredPassword>, Self::Error>> + Send {
         async move {
-            let session = self.store.session()?;
+            let session = self.store.session().await?;
             let rows = session
                 .query(
                     "SELECT \"user_id\", \"password\" FROM \"LiteLLM_UserTable\" WHERE \"password\" IS NOT NULL",
@@ -48,7 +48,7 @@ impl PasswordStore for PostgresPasswords {
         let user = user_id.to_owned();
         let hash = stored_hash.to_owned();
         async move {
-            let session = store.session()?;
+            let session = store.session().await?;
             session
                 .execute(
                     "UPDATE \"LiteLLM_UserTable\" SET \"password\" = $2 WHERE \"user_id\" = $1",

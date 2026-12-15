@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use betterlite_config::types::Config;
@@ -39,14 +39,18 @@ pub(super) async fn persisted_redis_block(
     handle: &DatabaseHandle,
 ) -> Option<CoordinationRedisBlock> {
     let availability = Availability {
-        reader_unavailable: handle
-            .availability
-            .reader_unavailable
-            .load(Ordering::Relaxed),
-        writer_unavailable: handle
-            .availability
-            .writer_unavailable
-            .load(Ordering::Relaxed),
+        reader_unavailable: AtomicBool::new(
+            handle
+                .availability
+                .reader_unavailable
+                .load(Ordering::Relaxed),
+        ),
+        writer_unavailable: AtomicBool::new(
+            handle
+                .availability
+                .writer_unavailable
+                .load(Ordering::Relaxed),
+        ),
     };
     let settings = DatabaseGeneralSettingsStore {
         store: Arc::clone(&handle.store),
