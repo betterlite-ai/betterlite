@@ -267,13 +267,12 @@ impl ProxyLogging {
         if self.limiter.set(set).is_err() {
             return Err(ProxyLoggingError::LimiterAlreadyInstalled);
         }
-        let pre_call_hook = {
+        let installed_pre_call_hook = {
             let pre_call_guard = self.pre_call.read().unwrap_or_else(PoisonError::into_inner);
             pre_call_guard.as_ref().map(Arc::clone)
         };
-        if let (Some(installed), Some(pre_call_hook)) = (self.limiter.get(), pre_call_hook) {
-            pre_call_hook
-                .set_endpoint_pre_call_hook(Arc::clone(&installed.callbacks.endpoint_hook));
+        if let (Some(installed), Some(pre_call)) = (self.limiter.get(), installed_pre_call_hook) {
+            pre_call.set_endpoint_pre_call_hook(Arc::clone(&installed.callbacks.endpoint_hook));
         }
         Ok(())
     }

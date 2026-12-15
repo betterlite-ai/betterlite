@@ -13,6 +13,7 @@ use betterlite_rate_limit::rate_limit_window_store::WindowStore;
 use betterlite_rate_limit::token_adjustments::store::TokenAdjustments;
 use betterlite_rate_limit::windowed_admission::{SlotIdGenerator, WindowedAdmission};
 use std::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use crate::proxy_logging::adapters::limiter::testing_fakes::{FakeCache, NoBatchStore, NoPorts};
@@ -51,7 +52,7 @@ pub(crate) fn fake_limiter() -> FakeLimiter {
         rate_limiter_script: None,
         counter_read_script: None,
         request_batch: None,
-        check_and_increment_lock: Mutex::new(()),
+        check_and_increment_lock: AsyncMutex::new(()),
     });
     let gauges = Arc::new(ConcurrencyGauges {
         cache: cache.clone(),
