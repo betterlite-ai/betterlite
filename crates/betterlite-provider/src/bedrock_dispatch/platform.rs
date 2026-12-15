@@ -5,7 +5,6 @@ use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::claude_invoke::request::ClaudeInvokeRequest;
 use betterlite_bedrock::claude_platform::{WorkspaceSources, chat, native};
 use betterlite_bedrock::claude_platform_inputs::{
@@ -13,9 +12,14 @@ use betterlite_bedrock::claude_platform_inputs::{
 };
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
+use std::collections::BTreeMap;
 
-#[rustfmt::skip]
-async fn validate<'env>( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<AnthropicHeaders, OperationError> {
+async fn chat_request<'call, 'env>(
+    input: &Inputs<'_>,
+    template: ClaudeInvokeRequest<'call>,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+) -> Result<chat::ChatRequest<'call>, OperationError> {
     let workspace = workspace(input)?;
     let request = chat::ChatHeadersRequest {
         model: template.model,
@@ -25,7 +29,7 @@ async fn validate<'env>( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>,
         api_key: input.call.api_key.as_ref(),
         workspace,
     };
-    chat::validate_environment(
+    let headers = chat::validate_environment(
         &request,
         &mut chat::HeaderSources {
             environment: env,
@@ -33,8 +37,21 @@ async fn validate<'env>( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>,
         },
     )
     .await
-    .map_err(|error| classified(error.status_code(), error))
+    .map_err(|error| classified(error.status_code(), error))?;
+    Ok(chat::ChatRequest {
+        model: template.model,
+        messages: template.messages,
+        optional_params: template.optional_params,
+        litellm_params: template.litellm_params,
+        headers,
+        defaults: template.defaults,
+        catalog: template.catalog,
+        default_chat_max_tokens: template.default_chat_max_tokens,
+        modify_params: template.modify_params,
+        global_drop_params: template.global_drop_params,
+    })
 }
+
 fn workspace<'call>(input: &Inputs<'call>) -> Result<WorkspaceSources<'call>, OperationError> {
     let platform = &input.runtime.platform;
     Ok(WorkspaceSources {
@@ -46,6 +63,7 @@ fn workspace<'call>(input: &Inputs<'call>) -> Result<WorkspaceSources<'call>, Op
         environment: &platform.environment,
     })
 }
+
 fn platform_template<'call>(
     input: &'call Inputs<'_>,
     shared: &'call AnthropicRuntime,
@@ -68,45 +86,11 @@ fn platform_template<'call>(
     Ok(template)
 }
 
-#[rustfmt::skip]
-pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<chat::ChatPrepared, OperationError> {
-    let template = platform_template(input, shared)?;
-    let validated = validate(input, &template, env, catalogs).await?;
-    let transform = chat::ChatRequest {
-        model: template.model,
-        messages: template.messages,
-        optional_params: template.optional_params,
-        litellm_params: template.litellm_params,
-        headers: validated,
-        defaults: template.defaults,
-        catalog: template.catalog,
-        default_chat_max_tokens: template.default_chat_max_tokens,
-        modify_params: template.modify_params,
-        global_drop_params: template.global_drop_params,
-    };
-    let prompts = PromptDeps {
-        fetcher: &shared.fetcher,
-        blocks: &RemoteFileBlocks {
-            fetcher: &shared.fetcher,
-        },
-        new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
-    };
-    let mut sources = chat::ChatSources {
-        environment: env,
-        catalogs,
-        prompts: &prompts,
-    };
-    chat::transform_request(&transform, &mut sources)
-        .await
-        .map_err(|error| classified(error.status_code(), error))
-}
-
 fn native_request<'call>(
-    input: &'call Inputs<'_>,
-    shared: &'call AnthropicRuntime,
+    input: &Inputs<'_>,
+    template: ClaudeInvokeRequest<'call>,
     validate_headers: NativeValidation,
-) -> Result<(native::NativeRequest<'call>, native::NativeHeaders), OperationError> {
-    let template = platform_template(input, shared)?;
+) -> Result<(native::NativeRequest<'call>, BTreeMap<String, String>), OperationError> {
     let request = native::NativeRequest {
         model: template.model,
         messages: convert(template.messages)?,
@@ -124,30 +108,54 @@ fn native_request<'call>(
         workspace: workspace(input)?,
     })
     .map_err(|error| classified(error.status_code(), error))?;
-    Ok((request, headers))
+    Ok((request, headers.headers.into_iter().collect()))
 }
 
-pub(super) async fn native<'env>(
+pub(super) async fn platform<'env>(
     input: &Inputs<'_>,
     shared: &AnthropicRuntime,
     env: &mut Environment<'env>,
     catalogs: &CatalogSources<'env>,
-    validate_headers: NativeValidation,
+    fake_stream: bool,
 ) -> Result<Body, OperationError> {
-    let (request, headers) = native_request(input, shared, validate_headers)?;
-    let mut sources = native::PlatformSources {
-        environment: env,
-        catalogs,
-        budgets: &shared.budgets,
+    let template = platform_template(input, shared)?;
+    let (data, headers, warnings, json_mode) = if let Some(validate) = input.call.native {
+        let (request, headers) = native_request(input, template, validate)?;
+        let mut sources = native::PlatformSources {
+            environment: env,
+            catalogs,
+            budgets: &shared.budgets,
+        };
+        let result = native::transform_request(&request, &mut sources)
+            .await
+            .map_err(|error| classified(error.status_code(), error))?;
+        (convert(result.body)?, headers, result.warnings, None)
+    } else {
+        let request = chat_request(input, template, env, catalogs).await?;
+        let fetcher = &shared.fetcher;
+        let prompts = PromptDeps {
+            fetcher,
+            blocks: &RemoteFileBlocks { fetcher },
+            new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
+        };
+        let mut sources = chat::ChatSources {
+            environment: env,
+            catalogs,
+            prompts: &prompts,
+        };
+        let chat::ChatPrepared { prepared, warnings } =
+            chat::transform_request(&request, &mut sources)
+                .await
+                .map_err(|error| classified(error.status_code(), error))?;
+        let mut headers = input.call.headers.clone();
+        headers.extend(prepared.headers.values);
+        (prepared.body, headers, warnings, input.call.json_mode)
     };
-    let prepared = native::transform_request(&request, &mut sources)
-        .await
-        .map_err(|error| classified(error.status_code(), error))?;
     Ok(Body {
-        data: convert(prepared.body)?,
-        headers: headers.headers.into_iter().collect(),
-        json_mode: None,
-        fake_stream: false,
-        warnings: prepared.warnings,
+        data,
+        headers,
+        warnings,
+        json_mode,
+        fake_stream,
     })
 }
