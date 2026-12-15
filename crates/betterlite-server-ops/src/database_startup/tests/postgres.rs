@@ -267,22 +267,8 @@ async fn heartbeat_pid(
     session_backend_pid(pool).await
 }
 
-async fn heartbeat_workers_present(database: &SchemaDatabase) -> i64 {
-    scalar(
-        database,
-        r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id IN ('worker-a', 'worker-b')"#,
-        &[],
-    )
-    .await
-}
-
-async fn heartbeat_total(database: &SchemaDatabase) -> i64 {
-    scalar(
-        database,
-        r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#,
-        &[],
-    )
-    .await
+async fn heartbeat_count(database: &SchemaDatabase, statement: &str) -> i64 {
+    scalar(database, statement, &[]).await
 }
 
 #[tokio::test]
@@ -291,14 +277,15 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
         create_heartbeat_table(&database).await;
         let (pool, heartbeat) = heartbeat_pool(&database);
         let first_pid = heartbeat_pid(&heartbeat, &pool, "worker-a", "host-a").await;
-        assert!(
-            pool.recreate_locked(None)
-                .await
-                .expect("the recreate succeeds")
-        );
+        assert!(pool.recreate_locked(None).await.unwrap());
         let second_pid = heartbeat_pid(&heartbeat, &pool, "worker-b", "host-b").await;
         assert_ne!(first_pid, second_pid);
-        assert_eq!(heartbeat_workers_present(&database).await, 2);
+        let present = heartbeat_count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id IN ('worker-a', 'worker-b')"#,
+        )
+        .await;
+        assert_eq!(present, 2);
         heartbeat
             .prune(3600.0)
             .await
@@ -312,7 +299,12 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
             .deregister("worker-a")
             .await
             .expect("the worker deregisters");
-        assert_eq!(heartbeat_total(&database).await, 1);
+        let remaining = heartbeat_count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#,
+        )
+        .await;
+        assert_eq!(remaining, 1);
         drop(heartbeat);
         pool.close();
     })
