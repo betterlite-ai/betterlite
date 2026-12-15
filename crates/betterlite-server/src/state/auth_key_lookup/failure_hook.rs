@@ -8,7 +8,7 @@ use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
-// The failure handle the key read and the database health check share, forwarded to the proxy's alerting handler as LiteLLM's ProxyLogging does.
+// The lifespan creates the handle before alerting is configured, so both callers read the shared slot on every failure.
 #[derive(Default)]
 pub struct DbFailureAlerts {
     pub(crate) alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>,

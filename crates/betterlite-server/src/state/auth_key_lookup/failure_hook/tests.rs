@@ -4,12 +4,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_key_lookup::KeyAuthenticator as _;
 use betterlite_db::combined_key_read::error::KeyReadError;
 use betterlite_db::combined_key_read::ports::{FailureHook, KeyFailureHook as _};
 use betterlite_db::db_lifecycle::HealthFailureReporter as _;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
+use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
 use super::DbFailureAlerts;
@@ -18,6 +20,9 @@ use crate::failure_hook::ports::{
     AlertType, BudgetAlertKind, CallInfo, Clock, FailureService, ServiceLogging, SlackAlert,
     SlackAlerting, UsageCache,
 };
+use crate::routes::tests::state_for;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::config as lookup_config;
 
 #[derive(Clone)]
 struct ServiceCall {
@@ -135,18 +140,67 @@ fn key_failure_hook() -> FailureHook {
     }
 }
 
-fn assert_db_call(call: &ServiceCall, call_type: &str, error: &str) {
+struct ExpectedCall {
+    error: String,
+    duration: Duration,
+}
+
+struct ExpectedPair {
+    key: ExpectedCall,
+    health: ExpectedCall,
+}
+
+fn assert_db_call(call: &ServiceCall, call_type: &str, expected: &ExpectedCall) {
     assert_eq!(call.service, FailureService::Db);
     assert_eq!(call.call_type.as_str(), call_type);
-    assert_eq!(call.error, error);
+    assert_eq!(call.error, expected.error);
+    assert_eq!(call.duration, expected.duration);
+}
+
+fn assert_pair(service: &RecordingService, expected: &ExpectedPair) {
+    let calls = service.calls();
+    assert_eq!(calls.len(), 2);
+    assert_db_call(&calls[0], "get_data", &expected.key);
+    assert_db_call(&calls[1], "health_check", &expected.health);
+}
+
+async fn exchange_pair(
+    key_handle: &DbFailureAlerts,
+    health_handle: &DbFailureAlerts,
+) -> ExpectedPair {
+    let hook = key_failure_hook();
+    let key_duration = hook.duration;
+    let key_error = format!("{}{}", hook.failure, hook.traceback);
+    key_handle.schedule(hook).await;
+    let message = "the connection dropped".to_owned();
+    let traceback =
+        "LiteLLM Prisma Client Exception health_check(): the connection dropped".to_owned();
+    let health_error = format!("{message}{traceback}");
+    let health_duration = Duration::from_secs(4);
+    health_handle
+        .report(HealthFailure {
+            message,
+            duration: health_duration,
+            traceback,
+        })
+        .await;
+    ExpectedPair {
+        key: ExpectedCall {
+            error: key_error,
+            duration: key_duration,
+        },
+        health: ExpectedCall {
+            error: health_error,
+            duration: health_duration,
+        },
+    }
 }
 
 #[tokio::test]
 async fn db_failure_alerts_report_health_failure_with_health_check_call_type() {
     let harness = alerts_with(vec![AlertType::DbExceptions]);
     let handle = DbFailureAlerts::default();
-    *handle.alerts.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(Arc::clone(&harness.alerts));
+    *handle.alerts.lock().unwrap_or_else(PoisonError::into_inner) = Some(harness.alerts);
     let message = "the connection dropped".to_owned();
     let traceback =
         "LiteLLM Prisma Client Exception health_check(): the connection dropped\nCaused by: the pool timed out"
@@ -194,8 +248,7 @@ async fn db_failure_alerts_report_with_empty_slot_completes_without_sending() {
 async fn db_failure_alerts_proxy_without_db_exceptions_records_nothing() {
     let harness = alerts_with(vec![AlertType::LlmExceptions]);
     let handle = DbFailureAlerts::default();
-    *handle.alerts.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(Arc::clone(&harness.alerts));
+    *handle.alerts.lock().unwrap_or_else(PoisonError::into_inner) = Some(harness.alerts);
     handle
         .report(HealthFailure {
             message: "the connection dropped".to_owned(),
@@ -212,35 +265,62 @@ async fn db_failure_alerts_proxy_without_db_exceptions_records_nothing() {
 
 #[tokio::test]
 async fn db_failure_alerts_key_read_and_health_failures_share_the_slot() {
-    let harness = alerts_with(vec![AlertType::DbExceptions]);
-    let slot = Arc::new(Mutex::new(None::<Arc<ProxyAlerts>>));
+    let first = alerts_with(vec![AlertType::DbExceptions]);
+    let slot = Arc::new(Mutex::new(None));
     let key_handle = DbFailureAlerts {
         alerts: Arc::clone(&slot),
     };
     let health_handle = DbFailureAlerts {
         alerts: Arc::clone(&slot),
     };
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&harness.alerts));
-    let hook = key_failure_hook();
-    let key_traceback = hook.traceback.clone();
-    let key_message = hook.failure.to_string();
-    let expected_key = format!("{key_message}{key_traceback}");
-    key_handle.schedule(hook).await;
-    let health_message = "the connection dropped".to_owned();
-    let health_traceback =
-        "LiteLLM Prisma Client Exception health_check(): the connection dropped".to_owned();
-    let expected_health = format!("{health_message}{health_traceback}");
-    health_handle
-        .report(HealthFailure {
-            message: health_message,
-            duration: Duration::from_secs(4),
-            traceback: health_traceback,
-        })
-        .await;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(first.alerts);
+    let first_expected = exchange_pair(&key_handle, &health_handle).await;
+    first.tasks.close();
+    first.tasks.wait().await;
+    assert_pair(&first.service, &first_expected);
+    let second = alerts_with(vec![AlertType::DbExceptions]);
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(second.alerts);
+    let second_expected = exchange_pair(&key_handle, &health_handle).await;
+    second.tasks.close();
+    second.tasks.wait().await;
+    assert_pair(&second.service, &second_expected);
+    assert_eq!(first.service.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn db_failure_alerts_composed_key_reader_reports_get_data_failure() {
+    let harness = alerts_with(vec![AlertType::DbExceptions]);
+    let settings = lookup_config(Some(&SecretString::from(
+        "postgresql://betterlite:betterlite@127.0.0.1:1/betterlite",
+    )));
+    let state = state_for(&settings);
+    let authenticator = Slot::install(&state)
+        .await
+        .expect("the key lookup installs");
+    *state
+        .virtual_key_auth
+        .central_ports
+        .alerts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(harness.alerts);
+    let failed = authenticator
+        .authenticate("sk-not-a-real-key")
+        .await
+        .is_err();
+    assert!(failed, "the unreachable database fails the key read");
+    state.auth_key_lookup.tasks.close();
+    state.auth_key_lookup.tasks.wait().await;
     harness.tasks.close();
     harness.tasks.wait().await;
     let calls = harness.service.calls();
-    assert_eq!(calls.len(), 2);
-    assert_db_call(&calls[0], "get_data", &expected_key);
-    assert_db_call(&calls[1], "health_check", &expected_health);
+    assert!(
+        !calls.is_empty(),
+        "the composed key reader reports its failure"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.service == FailureService::Db && call.call_type == "get_data"),
+        "unexpected key read calls"
+    );
 }
