@@ -7,6 +7,7 @@ use betterlite_config::loader::startup::process_environment;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::types::Config;
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
@@ -84,7 +85,9 @@ pub(crate) fn shared_from_process(
         client: executor.client.clone(),
         environment: process_environment(),
         python_hooks,
-        stream_assembler: Arc::new(ChatStreamAssembler),
+        stream_assembler: Arc::new(LoggedStreamAssembler {
+            chat: ChatStreamAssembler,
+        }),
         graceful_timeout: config.sections.health_readiness.graceful_shutdown_timeout,
     };
     Ok(Arc::new(assemble(values)?))
