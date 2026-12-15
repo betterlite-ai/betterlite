@@ -65,9 +65,9 @@ fn project(output: Output, sent: &[ControlPlaneRequest]) -> HelperResult {
         Output::Content(content) => {
             Ok(json!({"url":content.response.request.url,"body":content.response.body}))
         }
-        Output::Files(files) => {
+        Output::Files(entries) => {
             let queries = queries(sent)?;
-            Ok(json!({"files":files,"queries":queries}))
+            Ok(json!({"files":entries,"queries":queries}))
         }
         Output::Deleted(file) => Ok(json!(file)),
         Output::Created(job) => {
@@ -106,12 +106,12 @@ fn queries(sent: &[ControlPlaneRequest]) -> HelperResult {
 }
 
 fn failure(error: DispatchError) -> HelperResult {
-    if let DispatchError::Native(source) = &error {
-        let source = source.as_ref();
-        if let NativeError::ListUnsupported { .. } = source {
+    if let DispatchError::Native(boxed) = &error {
+        let native = boxed.as_ref();
+        if let NativeError::ListUnsupported { .. } = native {
             return Ok(json!({"supported":false}));
         }
-        if let NativeError::Listing(cause) = source {
+        if let NativeError::Listing(cause) = native {
             if matches!(cause, S3ListingError::RetrievalUnsupported) {
                 return Ok(json!({"unsupported":true}));
             }
@@ -119,12 +119,12 @@ fn failure(error: DispatchError) -> HelperResult {
                 json!({"error":{"status":cause.status_code(),"type":null,"param":null,"code":null}}),
             );
         }
-        if let NativeError::Content(FileContentError::Bedrock { status, .. }) = source {
+        if let NativeError::Content(FileContentError::Bedrock { status, .. }) = native {
             return Ok(
                 json!({"error":{"status":Some(*status),"type":null,"param":null,"code":null}}),
             );
         }
-        if let NativeError::Job(cause) = source {
+        if let NativeError::Job(cause) = native {
             if let BatchCallError::Client { status, code, .. } = cause {
                 return Ok(
                     json!({"error":{"status":Some(*status),"type":null,"param":null,"code":code.clone()}}),
@@ -132,7 +132,7 @@ fn failure(error: DispatchError) -> HelperResult {
             }
             return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
         }
-        if matches!(source, NativeError::Retrieve(_) | NativeError::PageLimit) {
+        if matches!(native, NativeError::Retrieve(_) | NativeError::PageLimit) {
             return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
         }
     }

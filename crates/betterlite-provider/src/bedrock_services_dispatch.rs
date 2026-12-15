@@ -40,6 +40,7 @@ use std::{convert::Infallible, error::Error, fmt};
 pub mod composition;
 mod files;
 #[cfg(any(test, feature = "testing"))]
+#[path = "bedrock_services_dispatch/fixtures/root.rs"]
 pub mod fixtures;
 mod media;
 pub mod native;

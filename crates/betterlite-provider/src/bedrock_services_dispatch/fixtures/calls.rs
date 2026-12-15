@@ -1,3 +1,4 @@
+use super::super::PrepareError;
 use super::super::{
     BedrockServicesPrepared, BedrockServicesRequest, Options,
     composition::{CreateInputs, UploadInputs},
@@ -19,7 +20,7 @@ use betterlite_bedrock::{
 };
 use betterlite_models::{
     decisions::Json,
-    params::{CallType, ChatParameters, ParameterPolicy},
+    params::{CallType, ChatParameters, ParameterError, ParameterPolicy},
     resolution::{ResolutionContext, ResolutionRequest},
 };
 use betterlite_openai::files::records::CreatePurpose;
@@ -117,7 +118,11 @@ impl Settings {
 
     fn new(identity: &str) -> Result<Self, DispatchError> {
         let fields = params(identity);
-        let config = raw_params(&fields)?;
+        let config = raw_params(&fields).map_err(|source| {
+            DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
+                source,
+            })))
+        })?;
         let trusted = frozen_mapping([(
             "s3_bucket_name".to_owned(),
             TrustedValue::Text(BUCKET.to_owned()),

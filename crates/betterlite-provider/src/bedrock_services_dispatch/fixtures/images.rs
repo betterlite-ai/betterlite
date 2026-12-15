@@ -1,3 +1,4 @@
+use super::super::PrepareError;
 use super::{DispatchError, Fixture, Images, Operation, Output, Probe, dispatch};
 use crate::{
     bedrock_interactive_dispatch::responses, bedrock_other_dispatch::test_support::source::Source,
@@ -5,6 +6,7 @@ use crate::{
 use betterlite_bedrock::{
     model_routes::ParamMap, responses::request::FetchMode, signing::target::RegionInputs,
 };
+use betterlite_models::params::ParameterError;
 use betterlite_openai::{
     reasoning_models::DropParams,
     response_input::{ResponsesInput, ResponsesItem},
@@ -82,10 +84,19 @@ pub(super) async fn run(
         ("content".to_owned(), Json::List(vec![image])),
     ]));
     let input = ResponsesInput::Items(vec![ResponsesItem(message)]);
-    let params = serde_json::from_str(r#"{"background":true}"#)?;
+    let params = serde_json::from_str(r#"{"background":true}"#).map_err(|source| {
+        DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
+            source,
+        })))
+    })?;
     let model_cost = serde_json::from_str(
         r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#,
-    )?;
+    )
+    .map_err(|source| {
+        DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
+            source,
+        })))
+    })?;
     let (fetcher, mode) = Images::mapped(url, data, batch);
     let body = responses::BodyRequest {
         input: &input,

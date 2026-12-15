@@ -20,7 +20,6 @@ use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_openai::files::records::CreatePurpose;
 use betterlite_prompts::media_metadata::FileData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use futures_util::FutureExt as _;
 use serde_json::value::RawValue;
 use std::{collections::BTreeMap, time::SystemTime};
 use uuid::Uuid;

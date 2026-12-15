@@ -232,7 +232,7 @@ fn xml_page(start: usize, count: usize, continuation: Option<&str>) -> String {
 }
 
 fn limit_pages(last_count: usize) -> Vec<Reply> {
-    let mut replies: Vec<Reply> = (0..9)
+    let mut replies: Vec<Reply> = (0_usize..9)
         .map(|index| {
             response(
                 200,
@@ -287,7 +287,7 @@ async fn temporary_credentials_stay_out_of_caller_params_on_page_limit() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, DispatchError::Native(cause) if matches!(cause.as_ref(), NativeError::PageLimit))
+        matches!(&error, DispatchError::Native(inner) if matches!(inner.as_ref(), NativeError::PageLimit))
     );
     let sent = fixture.sent();
     assert_eq!(sent.len(), 2);
@@ -334,7 +334,7 @@ async fn assert_endpoint_override_rejected(action: FileAction<'static>, reply: R
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, DispatchError::Native(cause) if matches!(cause.as_ref(), NativeError::EndpointOverride))
+        matches!(&error, DispatchError::Native(inner) if matches!(inner.as_ref(), NativeError::EndpointOverride))
     );
     assert!(fixture.sent().is_empty());
 }
@@ -488,7 +488,8 @@ async fn create_composition_uses_resolved_model_and_mapped_parameters() {
         panic!("expected created batch")
     };
     assert_eq!(batch.id, "prefixed-model");
-    let body = str::from_utf8(&only(&fixture).body).unwrap();
+    let sent = only(&fixture);
+    let body = str::from_utf8(&sent.body).unwrap();
     assert!(body.contains(r#""modelId": "amazon.titan-embed-text-v2:0""#));
     assert!(!body.contains("bedrock/amazon"));
     assert!(body.contains(r#""tags": [{"key": "env", "value": "prod"}]"#));
@@ -592,7 +593,7 @@ async fn upload_rejects_request_supplied_endpoint_override() {
     let fixture = fixture(200, "");
     let error = native_result(native, &fixture).await.unwrap_err();
     assert!(
-        matches!(&error, DispatchError::Native(cause) if matches!(cause.as_ref(), NativeError::EndpointOverride))
+        matches!(&error, DispatchError::Native(inner) if matches!(inner.as_ref(), NativeError::EndpointOverride))
     );
     assert!(fixture.sent().is_empty());
 }
