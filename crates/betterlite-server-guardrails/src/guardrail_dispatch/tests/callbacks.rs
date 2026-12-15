@@ -52,12 +52,13 @@ impl DeploymentHookTarget for Probe {
     }
     fn post_call_success(
         &self,
-        _target: HookTarget,
-        _key: &StampedKeyFields,
-        _data: &mut BTreeMap<String, GuardrailValue>,
-        _response: GuardrailValue,
+        _: HookTarget,
+        _: &StampedKeyFields,
+        _: &mut BTreeMap<String, GuardrailValue>,
+        _: GuardrailValue,
     ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
-        ready(Ok(None))
+        let outcome: Option<GuardrailValue> = None;
+        ready(Ok(outcome))
     }
 }
 
