@@ -1,0 +1,98 @@
+kind: http_scenario
+name: databricks-responses-aliases
+config: |-
+  model_list:
+    - model_name: cloud-gpt
+      litellm_params:
+        model: databricks/databricks-gpt-5-nano
+        api_base: "{{upstream}}/serving-endpoints/"
+        api_key: sk-databricks-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+    DATABRICKS_API_BASE: "{{upstream}}/serving-endpoints/"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: v1-responses-alias
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-cloud-gpt-v1
+      body:
+        model: cloud-gpt
+        input: hello
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: &completed
+          id: resp_databricks
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: cloud-gpt
+          output:
+            - type: message
+              id: msg_databricks
+              status: completed
+              role: assistant
+              content:
+                - type: output_text
+                  text: hello
+                  annotations: []
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage:
+            input_tokens: 2
+            output_tokens: 3
+            total_tokens: 5
+    compare: &completed_compare
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, accept]
+      ignore:
+        - pointer: /id
+          why: Response ID encryption uses a fresh random nonce.
+  - name: root-responses-alias
+    request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-cloud-gpt-root
+      body:
+        model: cloud-gpt
+        input: hello
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: *completed
+    compare: *completed_compare
+  - name: openai-prefixed-responses-alias
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-cloud-gpt-openai
+      body:
+        model: cloud-gpt
+        input: hello
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: *completed
+    compare: *completed_compare
