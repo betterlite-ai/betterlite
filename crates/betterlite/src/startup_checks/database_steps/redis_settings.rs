@@ -17,31 +17,27 @@ pub(super) struct RedisSettingsStore {
     pub(super) store: PostgresStore,
 }
 impl RedisSettingsStore {
-    fn fail(source: tokio_postgres::Error) -> ConfigError {
-        ConfigError::Database(backend(source))
-    }
     async fn guarded_row(&self) -> Result<Option<String>, ConfigError> {
         let session = self.store.session().await.map_err(ConfigError::Database)?;
         let mut guard = MigrationSession(Some(session));
+        let fail = |source: tokio_postgres::Error| ConfigError::Database(backend(source));
         let row = {
             let client = guard
                 .0
                 .as_mut()
                 .ok_or(ConfigError::Database(DbError::NoDbConnected))?;
-            let tx = client.transaction().await.map_err(Self::fail)?;
-            tx.batch_execute(STATEMENT_LIMIT)
-                .await
-                .map_err(Self::fail)?;
+            let tx = client.transaction().await.map_err(fail)?;
+            tx.batch_execute(STATEMENT_LIMIT).await.map_err(fail)?;
             let param = GENERAL_SETTINGS;
-            let record = tx.query_opt(QUERY, &[&param]).await.map_err(Self::fail)?;
-            tx.rollback().await.map_err(Self::fail)?;
+            let record = tx.query_opt(QUERY, &[&param]).await.map_err(fail)?;
+            tx.rollback().await.map_err(fail)?;
             record
         };
         drop(guard.0.take());
         let Some(found) = row else {
             return Ok(None);
         };
-        let text: String = found.try_get(0).map_err(Self::fail)?;
+        let text: String = found.try_get(0).map_err(fail)?;
         Ok(Some(text))
     }
 }
