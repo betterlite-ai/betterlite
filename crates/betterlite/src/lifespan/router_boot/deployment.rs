@@ -23,7 +23,7 @@ const FLOAT_PARAMS: [&str; 2] = ["timeout", "stream_timeout"];
 #[derive(Clone, Copy)]
 pub(super) enum Context {
     Plain,
-    ParamsRoot,
+    NumericParams,
     Params,
     Secret,
     Root,
@@ -125,7 +125,7 @@ impl<'secrets> Resolver<'secrets> {
         let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
             let child = self.resolve(value, self.child_context(context, key))?;
-            let mapped = if matches!(context, Context::ParamsRoot) {
+            let mapped = if matches!(context, Context::NumericParams) {
                 numeric_param(key, value, child)?
             } else {
                 child
@@ -141,12 +141,12 @@ impl<'secrets> Resolver<'secrets> {
             Context::Secret => Context::Secret,
             Context::Root => {
                 if key == LITELLM_PARAMS {
-                    Context::ParamsRoot
+                    Context::NumericParams
                 } else {
                     Context::Plain
                 }
             }
-            Context::ParamsRoot | Context::Params => {
+            Context::NumericParams | Context::Params => {
                 if self.masker.is_sensitive_key(key, &[]) {
                     Context::Secret
                 } else {
