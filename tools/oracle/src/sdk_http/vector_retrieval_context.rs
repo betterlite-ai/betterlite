@@ -33,7 +33,8 @@ use betterlite_server::vector_retrieval_guardrails::{ScanError, Scanner};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use self::masks::{Mode, Script, project};
+use self::fixtures::{Mode, Script};
+use self::projection::project;
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
 use super::result::Failure;
@@ -41,7 +42,8 @@ use super::result::kinds::SdkResult;
 use betterlite_core::api::vector_stores::SEARCH_FAILURES;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchFailure;
 
-mod masks;
+mod fixtures;
+mod projection;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,7 +213,8 @@ impl Runtime {
             .as_ref()
             .map(|stores| registry_for(stores, api_base))
             .transpose()?;
-        let mut scanner = Scanner(Script::new(run.guardrails)?);
+        let script = Script::new(run.guardrails)?;
+        let mut scanner = Scanner(&script);
         let mut hook = Hook {
             registry: registry.as_mut(),
             database: None::<&PrismaVectorStoreSelection<'_>>,
@@ -226,7 +229,7 @@ impl Runtime {
         let answer = hook
             .prompt(run.prompt.clone(), &mut options, &mut log)
             .await;
-        observation(answer, log, options.tools, router.seen, &scanner.0)
+        observation(answer, log, options.tools, router.seen, &script)
     }
 }
 

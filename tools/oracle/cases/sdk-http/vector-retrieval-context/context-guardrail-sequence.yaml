@@ -9,6 +9,9 @@ call:
       - prompt: {model: gpt-4o, messages: [{role: user, content: q}], non_default_params: {vector_store_ids: [vs_a, vs_b], keep: true}}
         stores: [{vector_store_id: vs_a, custom_llm_provider: openai}, {vector_store_id: vs_b, custom_llm_provider: openai}]
         guardrails: block
+      - prompt: {model: gpt-4o, messages: [{role: user, content: q}], non_default_params: {vector_store_ids: [vs_a], metadata: {team: retrieval}}}
+        stores: [{vector_store_id: vs_a, custom_llm_provider: openai}]
+        guardrails: own_block
 upstream:
   - status: 200
     headers: {content-type: application/json}
@@ -22,6 +25,9 @@ upstream:
   - status: 200
     headers: {content-type: application/json}
     body: {object: vector_store.search_results.page, search_query: q, data: [{content: [{type: text, text: b}]}]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: vector_store.search_results.page, search_query: q, data: [{content: [{type: text, text: own}]}]}
 compare:
   headers: []
   headers_present: []

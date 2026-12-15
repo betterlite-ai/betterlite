@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
-use std::future::Future;
+use std::future::{Future, ready};
+use std::mem;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_core::api::vector_retrieval_context::Guardrails;
-use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
+use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_deployment::hook_target::metadata_bucket;
+use betterlite_guardrails::guardrail_deployment::hook_target::{
+    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields,
+};
+use betterlite_guardrails::guardrail_deployment::messages_hook::{MessagesHook as _, MessagesHookError};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, ScopeFlags};
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
@@ -17,40 +20,42 @@ use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
-use betterlite_server_guardrails::guardrails::chat_guardrail_translation::rewrites::{
-    error::InputError,
-    process_input::{InputScope, process_input_messages},
+use betterlite_server_guardrails::guardrail_message_scope::exception::{
+    FastapiInstall, GuardrailCallback, HttpException, RaisedError, add_guardrail_context, pre_call_rejection,
 };
+use betterlite_server_guardrails::guardrails::chat_guardrail_translation::rewrites::process_input::{InputScope, process_input_messages};
 use betterlite_server_guardrails::guardrails::pipeline_executor::hooks::{
-    RegisteredEntry, RegisteredGuardrails,
+    OwnGuardrailHooks, OwnPreCall, RegisteredEntry, RegisteredGuardrails, StepGuardrail,
 };
+use betterlite_server_guardrails::guardrails::unified_chat::chat::ChatTranslationError;
+use betterlite_server_guardrails::guardrails::unified_guardrail::failures::AdapterFailure as _;
 use thiserror::Error;
 
 mod tests;
 
-pub trait Callbacks: Sync {
+pub trait Callbacks: OwnGuardrailHooks {
     fn callbacks(&self) -> impl Future<Output = RegisteredGuardrails> + Send;
 }
 
-impl<R: GuardrailRows + 'static> Callbacks for &GuardrailClasses<R> {
+impl<R: GuardrailRows + 'static> Callbacks for GuardrailClasses<R> {
     async fn callbacks(&self) -> RegisteredGuardrails {
         self.pipeline().await
     }
 }
 
-pub struct Scanner<S>(pub S);
+pub struct Scanner<'hooks, S>(pub &'hooks S);
 
 #[derive(Debug, Error)]
 pub enum ScanError {
     #[error(transparent)]
     Selection(#[from] GuardrailSelectionError),
     #[error(transparent)]
-    Apply(Box<InputError>),
+    Apply(Box<GuardrailFailure>),
     #[error("invalid guardrail request or messages")]
     Format(#[from] serde_json::Error),
 }
 
-impl<S: Callbacks + Send> Guardrails for Scanner<S> {
+impl<S: Callbacks> Guardrails for Scanner<'_, S> {
     type Callback = RegisteredEntry;
     type Error = ScanError;
 
@@ -76,56 +81,151 @@ impl<S: Callbacks + Send> Guardrails for Scanner<S> {
         data: &JsonObject,
         messages: Vec<ChatMessage>,
     ) -> Result<Vec<ChatMessage>, ScanError> {
-        let mut fields: Object = serde_json::from_value(serde_json::to_value(data)?)?;
-        for key in [
-            "input",
-            "prompt",
-            "system",
-            "instructions",
-            "tools",
-            "functions",
-            "function_call",
-            "tool_choice",
-        ] {
-            fields.remove(key);
-        }
-        if let Some(bucket @ GuardrailValue::Object(_)) = metadata_bucket(&fields) {
-            fields.insert("litellm_metadata".to_owned(), bucket.clone());
-        }
-        fields.insert(
-            "messages".to_owned(),
-            serde_json::from_value(serde_json::to_value(&messages)?)?,
-        );
-        let scope = InputScope {
-            flags: ScopeFlags::resolve(&callback.0.skip_flags(), &GlobalSkipFlags::default()),
-            guardrail_name: callback.0.guardrail_name(),
-        };
-        let _skip = process_input_messages(&mut fields, &Applied(callback), &scope, None)
-            .await
-            .map_err(|error| ScanError::Apply(Box::new(error)))?;
-        let Some(scanned @ GuardrailValue::Array(_)) = fields.remove("messages") else {
-            return Ok(messages);
-        };
+        let fields = serde_json::from_value(serde_json::to_value(data)?)?;
+        let context: Vec<GuardrailValue> = serde_json::from_value(serde_json::to_value(messages)?)?;
+        let handle = callback.0.as_ref();
+        let hooks = Retrieval(StepGuardrail {
+            handle,
+            own_hooks: self.0,
+            name: handle.guardrail_name().unwrap_or_default(),
+        });
+        let scanned = handle
+            .guardrail_base()
+            .pre_call_hook_on_messages(&hooks, &fields, &context)
+            .await?;
         Ok(serde_json::from_value(serde_json::to_value(scanned)?)?)
     }
 }
 
-struct Applied<'call>(&'call RegisteredEntry);
+struct Retrieval<'hook>(StepGuardrail<'hook>);
 
-impl GuardrailContract for Applied<'_> {
-    async fn apply_guardrail(
+impl DeploymentHookTarget for Retrieval<'_> {
+    async fn pre_call(
         &self,
-        inputs: GuardrailApiInputs,
-        request_data: &mut Object,
-        input_type: GuardrailInputType,
-        logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        self.0
-            .0
-            .apply_guardrail(inputs, request_data, input_type, logging_obj)
-            .await
+        target: HookTarget,
+        key: &StampedKeyFields,
+        data: &mut Object,
+        _call_type: CallType,
+    ) -> Result<PreCallOutcome, GuardrailFailure> {
+        let step = &self.0;
+        match target {
+            HookTarget::Own => {
+                let key_fields = auth_fields(key);
+                step.own_hooks
+                    .pre_call(OwnPreCall {
+                        guardrail_name: step.name,
+                        callback: Some(step.handle),
+                        data,
+                        user_api_key_dict: &key_fields,
+                        call_type: "acompletion",
+                    })
+                    .await
+            }
+            HookTarget::Unified => {
+                let scope = InputScope {
+                    flags: ScopeFlags::resolve(
+                        &step.handle.skip_flags(),
+                        &GlobalSkipFlags::default(),
+                    ),
+                    guardrail_name: step.handle.guardrail_name(),
+                };
+                let _skip = process_input_messages(data, step, &scope, None)
+                    .await
+                    .map_err(|error| ChatTranslationError::Input(error).into_failure())?;
+                Ok(PreCallOutcome::Data(mem::take(data)))
+            }
+        }
     }
-    fn messages_cover_full_request(&self) -> bool {
-        self.0.0.messages_cover_full_request()
+
+    fn post_call_success(
+        &self,
+        _target: HookTarget,
+        _key: &StampedKeyFields,
+        _data: &mut Object,
+        _response: GuardrailValue,
+    ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
+        ready(Ok(None))
     }
+}
+
+fn auth_fields(key: &StampedKeyFields) -> Object {
+    let mut fields = Object::new();
+    for (name, value) in [
+        ("user_id", &key.user_id),
+        ("team_id", &key.team_id),
+        ("end_user_id", &key.end_user_id),
+        ("api_key", &key.api_key_hash),
+        ("request_route", &key.request_route),
+    ] {
+        if let Some(text) = value {
+            fields.insert(name.to_owned(), GuardrailValue::Text(text.clone()));
+        }
+    }
+    fields
+}
+
+impl From<MessagesHookError> for ScanError {
+    fn from(error: MessagesHookError) -> Self {
+        let (raised, guardrail_name, mode) = match error {
+            MessagesHookError::Rejected {
+                message,
+                guardrail_name,
+                event_hook,
+            } => (
+                pre_call_rejection(
+                    &message,
+                    guardrail_name.as_deref(),
+                    FastapiInstall::Installed,
+                ),
+                guardrail_name,
+                event_hook,
+            ),
+            MessagesHookError::Failed {
+                failure,
+                guardrail_name,
+                event_hook,
+            } => {
+                let GuardrailFailure::HttpObject { status, detail } = *failure else {
+                    return Self::Apply(failure);
+                };
+                let http = HttpException {
+                    status_code: status,
+                    detail: GuardrailValue::Object(detail.into_iter().collect()),
+                };
+                (RaisedError::Http(http), guardrail_name, event_hook)
+            }
+        };
+        enrich(raised, guardrail_name, mode)
+    }
+}
+
+fn enrich(
+    mut raised: RaisedError,
+    guardrail_name: Option<String>,
+    mode: Option<LitellmParamsMode>,
+) -> ScanError {
+    let converted = mode
+        .map(|value| serde_json::to_value(value).and_then(serde_json::from_value))
+        .transpose();
+    let context = match converted {
+        Ok(event_hook) => GuardrailCallback {
+            guardrail_name,
+            event_hook,
+        },
+        Err(source) => return ScanError::Format(source),
+    };
+    add_guardrail_context(&mut raised, &context, FastapiInstall::Installed);
+    let RaisedError::Http(HttpException {
+        status_code,
+        detail: GuardrailValue::Object(detail),
+    }) = raised
+    else {
+        return ScanError::Apply(Box::new(GuardrailFailure::Other(
+            "invalid guardrail rejection".to_owned(),
+        )));
+    };
+    ScanError::Apply(Box::new(GuardrailFailure::HttpObject {
+        status: status_code,
+        detail: detail.into_iter().collect(),
+    }))
 }

@@ -75,7 +75,7 @@ class Run(Strict):
     litellm_params: JsonValue = None
     mode: str | None = None
     router: bool = False
-    guardrails: Literal["off", "mask", "block"] = "off"
+    guardrails: Literal["off", "mask", "block", "own_block"] = "off"
 
 
 class Call(Strict):
@@ -121,7 +121,7 @@ class Mask(
         )
         self.label = name
         self.seen = seen
-        self.block = mode == "block"
+        self.block = mode in {"block", "own_block"}
 
     @override
     async def async_pre_call_hook(
