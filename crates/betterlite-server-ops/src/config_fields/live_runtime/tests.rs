@@ -377,13 +377,7 @@ fn runtime_with_environment(
     prompt_caching: Option<&str>,
     prompt_caching_ttl: Option<&str>,
 ) -> LiveFieldRuntime {
-    temp_env::with_vars(
-        [
-            (PROMPT_CACHING_ENV, prompt_caching),
-            (PROMPT_CACHING_TTL_ENV, prompt_caching_ttl),
-        ],
-        || LiveFieldRuntime::new(Arc::new(RuntimeOverrides::default()), loaded),
-    )
+    environment_test_env(loaded, prompt_caching, prompt_caching_ttl).runtime
 }
 
 #[test]
