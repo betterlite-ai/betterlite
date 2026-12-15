@@ -23,12 +23,12 @@ pub(super) struct PostgresReconnect {
 }
 
 impl PostgresReconnect {
-    async fn attempt(&self, reason: &str, timeout: Option<Duration>, force: bool) -> bool {
+    async fn attempt(&self, reason: &str, timeout: Option<Duration>, force_recreate: bool) -> bool {
         let request = ReconnectRequest {
             reason,
             timeout,
-            force,
-            force_recreate: force,
+            force: false,
+            force_recreate,
             lock_timeout: timeout,
             database_url: self.url.as_ref(),
         };
