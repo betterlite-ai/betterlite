@@ -54,32 +54,32 @@ impl NativePoolError {
     }
 }
 
-#[must_use]
-pub fn session_is_transport_error(error: &DbError) -> bool {
-    match error {
-        DbError::Pool { source } => pool_transport(&source.driver),
-        DbError::Backend { source } => postgres_transport(&source.driver),
-        DbError::NoDbConnected | DbError::SqlState { .. } => is_native_transport_error(error),
-        DbError::InvalidRecord { .. } | DbError::CreateNull | DbError::UniqueViolation { .. } => {
-            false
+pub enum DatabaseFailureRef<'failure> {
+    Session(&'failure DbError),
+    Migration(&'failure MigrationError),
+}
+
+impl DatabaseFailureRef<'_> {
+    #[must_use]
+    pub fn is_transport_error(&self) -> bool {
+        // The shared driver classifier also accepts certificate rejection as a connection failure.
+        match self {
+            Self::Session(DbError::Pool { source })
+            | Self::Migration(MigrationError::Connect(source)) => pool_transport(&source.driver),
+            Self::Session(DbError::Backend { source }) => postgres_transport(&source.driver),
+            Self::Session(error) => is_native_transport_error(error),
+            Self::Migration(error) => {
+                // Reads, writes and invalid rows expose the driver directly as their source.
+                let driver = error.source().and_then(|cause| cause.downcast_ref());
+                driver.is_some_and(postgres_transport)
+            }
         }
     }
 }
 
-#[must_use]
-pub fn migration_is_transport_error(error: &MigrationError) -> bool {
-    if let MigrationError::Connect(failure) = error {
-        return pool_transport(&failure.driver);
-    }
-    error
-        .source()
-        .and_then(|source| source.downcast_ref())
-        .is_some_and(postgres_transport)
-}
-
 // Reuses the session-acquisition failure as a migration cause when it is a transport error.
 pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, DbError> {
-    if !session_is_transport_error(&error) {
+    if !DatabaseFailureRef::Session(&error).is_transport_error() {
         return Err(error);
     }
     let driver = match error {

@@ -1,6 +1,7 @@
 use betterlite_auth::auth_cached_sessions::master::is_valid as same_key;
+use betterlite_db::database_reencryption::MigrationError;
+use betterlite_db::database_reencryption::registry::SecretColumn;
 use betterlite_db::database_reencryption::storage::{SecretRow, SecretStorage};
-use betterlite_db::database_reencryption::{MigrationError, registry::SecretColumn};
 use deadpool_postgres::Client;
 use futures_util::future::{Either, select};
 use std::future::pending;
@@ -14,9 +15,8 @@ use betterlite_db::database_reencryption::outcome::{
     MigrationFailure, MigrationOutcome, NothingToMigrate, describe_outcome,
 };
 use betterlite_db::database_reencryption::runner::{MigrationRequest, migrate_if_requested};
-use betterlite_db::database_refresh::native::{
-    migration_from_session_error, migration_is_transport_error,
-};
+use betterlite_db::database_refresh::native::DatabaseFailureRef::Migration;
+use betterlite_db::database_refresh::native::migration_from_session_error;
 use betterlite_db::postgres_store::errors::DbError;
 use secrecy::SecretString;
 
@@ -144,7 +144,7 @@ async fn migrate(
             failure.message.push_str(" (operation timed out)");
             tracing::warn!("{}", failure.message);
         }
-        if tolerated && (expired || migration_is_transport_error(&failure.cause)) {
+        if tolerated && (expired || Migration(&failure.cause).is_transport_error()) {
             Ok(failure)
         } else {
             Err(failure)

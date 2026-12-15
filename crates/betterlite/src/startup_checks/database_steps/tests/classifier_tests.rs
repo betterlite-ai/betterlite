@@ -5,7 +5,7 @@ use tokio_postgres::tls::{NoTlsStream, TlsConnect};
 
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_refresh::native::{
-    NativePoolError, migration_from_session_error, migration_is_transport_error,
+    DatabaseFailureRef, NativePoolError, migration_from_session_error,
 };
 use betterlite_db::database_tls::options::ConnectionOptionsError;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
@@ -124,7 +124,7 @@ async fn native_pool_errors_detect_database_transport_failures() {
 }
 
 fn assert_migration_policy(error: &MigrationError, expected: bool) {
-    let actual = migration_is_transport_error(error);
+    let actual = DatabaseFailureRef::Migration(error).is_transport_error();
     assert_eq!(actual, expected, "{error:?}");
 }
 
@@ -339,4 +339,11 @@ async fn certificate_rejection_is_permanent_but_refusal_is_transient() {
     let refused = db_pool_error(PoolError::Backend(refused_port_error().await));
     assert_session_transport(refused);
     assert_connect_pool(PoolError::Backend(certificate_error().await), false);
+    let backend = DbError::Backend {
+        source: DriverError {
+            driver: certificate_error().await,
+        },
+    };
+    assert!(!DatabaseFailureRef::Session(&backend).is_transport_error());
+    assert_migration_policy(&MigrationError::Read(certificate_error().await), false);
 }

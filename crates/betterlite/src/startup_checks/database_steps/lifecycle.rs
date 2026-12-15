@@ -10,7 +10,7 @@ use betterlite_db::auth_reconnect::request::ReconnectHistory;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
 use betterlite_db::database_refresh::native::{
-    NativePool, NativePoolProvider, recovery_pool, session_is_transport_error,
+    DatabaseFailureRef, NativePool, NativePoolProvider, recovery_pool,
 };
 use betterlite_db::database_refresh::replacement::wait_for_pool_replacement;
 use betterlite_db::db_lifecycle::health::{HealthChecker, HealthFailure};
@@ -64,7 +64,7 @@ pub enum LifecycleDatabaseError {
 impl DatabaseFailure for LifecycleDatabaseError {
     fn is_connection_failure(&self) -> bool {
         match self {
-            Self::Database { source } => session_is_transport_error(source),
+            Self::Database { source } => DatabaseFailureRef::Session(source).is_transport_error(),
             Self::Timeout => true,
             Self::MissingRelation(_) | Self::DuplicateRelation(_) | Self::ReadOnly => false,
         }
