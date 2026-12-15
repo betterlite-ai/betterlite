@@ -1,0 +1,108 @@
+id: B10308
+title: AIM, Aporia, Cato Networks, DynamoAI, EnkryptAI and Javelin guardrails run as held guardrails
+description: >-
+  Aim, Aporia, CatoNetworks, Dynamoai, Enkryptai and Javelin form B10300's first NotBuilt group and the last one this
+  chain builds. Each class is ported in betterlite-guardrails, and each defines hooks besides apply_guardrail: AIM,
+  Cato and DynamoAI run on pre_call, moderation, post_call_success and the streaming iterator, Aporia on moderation
+  and post_call_success, Javelin on pre_call only, and EnkryptAI on all four plus apply_guardrail. The Rust EnkryptAI
+  port has apply_guardrail and its transport but none of the four hooks, so this task ports those too. Short paths
+  start at crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  Where. prompt_vendors.rs holds `pub mod error;`, one `mod` per file in prompt_vendors/ (aim.rs, aporia.rs, cato.rs,
+  dynamoai.rs, enkryptai.rs, javelin.rs) and `#[cfg(test)] mod tests;`. Declare `mod prompt_vendors;` in
+  guardrail_dispatch.rs, add `#[error(transparent)] PromptVendor(#[from] prompt_vendors::error::PromptVendorError)` to
+  DispatchError, and give the six kinds arms in vendors.rs calling `prompt_vendors::<vendor>::build(self, args,
+  base)`. AIM and Cato read the caller's key_alias (and Cato its user_email) from B10300's key arguments and send them
+  as their classes do.
+
+
+  Per vendor:
+  AIM: `AimGuardrail::new(params, &SharedEnvironment, poster, connector, timeout)` (aim/settings.rs) with aim/transport.rs's
+  HttpPoster over the client and AimWebSocketConnector; pre_call and moderation through aim/request.rs, post_call_success
+  through aim/output.rs and the streaming iterator through aim/stream.rs's inspect_output_stream over the VendorStream
+  channels.
+  Aporia: the class from AporiaArgs with the client and timeout, its async_moderation_hook and
+  async_post_call_success_hook.
+  Cato: `CatoGuardrail::new(params, &SharedEnvironment)`; pre_call and moderation through the hooks
+  cato/inspection/hooks.rs generates, post_call_success through cato/inspection/output.rs and the streaming iterator
+  through its streaming_iterator_hook.
+  DynamoAI: the class from DynamoAiArgs and the client, with the four hooks in dynamoai/guardrail.rs; LiteLLM's
+  streaming iterator (dynamoai.py L447-L462) only collects the stream and runs the post-call check, so build it from
+  the same call.
+  EnkryptAI: `EnkryptAIGuardrails::new(configured, client, clock, Box::new(Arc::clone(&ports.spans)),
+  ports.strict_modes)`. Port async_pre_call_hook, async_moderation_hook, async_post_call_success_hook and
+  async_post_call_streaming_iterator_hook (enkryptai.py L270-L483) into a new enkryptai/hooks.rs in betterlite-guardrails
+  over the existing transport and process; apply_guardrail stays the GuardrailContract impl.
+  Javelin: `javelin::initialize_guardrail` with the client, timeout and B10304's `Collected<T>`, after its
+  `get_secret_str: fn(&str) -> String` parameter becomes `secrets: &dyn SecretLookup` the way B10305 changed Alice's,
+  so the key comes from ClassPorts.secrets; javelin.rs's internal constructor and javelin/tests.rs follow the new
+  parameter. pre_call only.
+
+
+  Tests in prompt_vendors/tests.rs, prefixed `prompt_`, with test_ports.rs and a local HTTP fixture per vendor (AIM
+  and Cato also through a fake socket connector where their stream path needs one): each kind builds through
+  LiveGuardrail::build with its class name and overrides and blocks and allows in each hook it overrides; AIM and Cato
+  send the key alias; the four streaming iterators block a flagged stream; Javelin reads its key through the secret
+  port. EnkryptAI's new hooks get unit tests in enkryptai/tests.rs beside the existing ones. The booted-proxy cases
+  are B107's.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/prompt_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/prompt_vendors/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-guardrails/src/enkryptai.rs
+    - crates/betterlite-guardrails/src/enkryptai/hooks.rs
+    - crates/betterlite-guardrails/src/enkryptai/tests.rs
+    - crates/betterlite-guardrails/src/javelin.rs
+    - crates/betterlite-guardrails/src/javelin/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/aim/aim.py#L105-L464
+    why: AimGuardrail, its four hooks and the key alias it sends.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/aporia_ai/aporia_ai.py#L39-L227
+    why: AporiaGuardrail and its two hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cato_networks/cato_networks.py#L95-L687
+    why: CatoNetworksGuardrail, its hooks and the key fields it sends.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/dynamoai/dynamoai.py#L36-L477
+    why: DynamoAIGuardrails and its four hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/enkryptai/enkryptai.py#L270-L483
+    why: The four EnkryptAI hooks the Rust port lacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/javelin/javelin.py#L27-L282
+    why: JavelinGuardrail and its pre_call hook.
+dod:
+  - text: The six kinds build from a held guardrail over VendorHook with their LiteLLM class names and overrides, and answer each hook they override as their classes do.
+    proof: [prompt-tests]
+  - text: EnkryptAI's pre_call, moderation, post_call_success and streaming iterator hooks exist in betterlite-guardrails and match LiteLLM's.
+    proof: [enkrypt-tests, prompt-tests]
+  - text: Javelin reads its secrets through the secret port, and its own tests still pass.
+    proof: [javelin-tests]
+checks:
+  optional: []
+  commands:
+    - id: prompt-tests
+      why: a kind still answers NotBuilt, a hook is not forwarded, or a vendor answers differently from its LiteLLM class
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::prompt_vendors::/)'
+    - id: enkrypt-tests
+      why: the ported EnkryptAI hooks are missing or wrong
+      run: test -f crates/betterlite-guardrails/src/enkryptai/hooks.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^enkryptai::/)'
+    - id: javelin-tests
+      why: the secret port changed what Javelin resolves
+      run: grep -q 'dyn SecretLookup' crates/betterlite-guardrails/src/javelin.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^javelin::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Running the four iterators here on real streams: B10309."
+  - "The legacy aporia callback built from callbacks: [aporia]: B107."
+  - "CustomCode, the one kind left in the NotBuilt list after this task: B10330 and B10331."
+pitfalls:
+  - "AIM's moderation hook calls the same endpoint as pre_call with hook \"moderation\"; keep the hook name LiteLLM sends."
+  - "Cato's pre_call returns the data it rewrote, so write it back through PreCallOutcome as LiveCallback expects."
+  - "EnkryptAI's hooks skip when should_run_guardrail answers false; read it through the base gate as the other vendors do."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,104 @@
+id: B10352
+title: Bridged /v1/messages calls log the inner chat reply on the request's state, and the compaction summary call logs its own success
+description: >-
+  A /v1/messages call to a non-Anthropic deployment goes through LiteLLM's chat bridge, which hands the request's
+  logging object to the inner acompletion (pass_through/adapters/handler.py L571-L574 and L667). The inner @client
+  wrapper logs the chat ModelResponse on that object first, so the outer anthropic_messages exit finds the log
+  already claimed. A bridged stream is an AnthropicStreamWrapper over the inner CustomStreamWrapper, which assembles
+  the chat chunks and logs them when the stream ends, or parks the assembled response and cache hit when deferred
+  logging is armed, for the Native closure to dispatch later (common_request_processing.py L3428-L3515). The
+  compaction editor's summary call is a router acompletion of its own with the parent's propagated litellm_metadata
+  (context_management/editors/compact.py L1024-L1081), so it logs its own success row and the limiter charges its
+  tokens to the caller's key. Here the bridge passes `logging: None` to core's MessagesChatCall
+  (routes/anthropic_messages/gateway/bridge.rs, message_call), GatewayChatCompletion (gateway/chat.rs) logs nothing,
+  ChatSseStream only relays frames, and both summary entry points, GatewayCompletion (gateway/standins.rs) and
+  bridge.rs's summary_completion, call ExecutorCompletion with no logging state. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The request's state. gateway/service.rs's dispatch_with gets the request's Arc from B10282; pass it on to
+  chat_entry. Take the state out of the Arc for core's messages_handler, hand it in as MessagesChatCall.logging, and
+  put it back when the handler returns, success or not, the way B10349's Pipeline::create does around
+  provider.invoke.
+
+
+  Full replies. GatewayChatCompletion keeps the chat response its complete() answered. After messages_handler returns
+  and the state is back in its Arc, chat_entry runs B10346's full-reply exit with `SuccessResult::Chat` of that
+  response, so it claims the log before B10347's outer exit in pipeline.rs, which then logs nothing. When the state's
+  defer flag is set (post-call guardrails, B10346), LiteLLM's inner wrapper claims the log and parks the chat
+  response until after the post-call hook (utils.py L1347-L1432). The bridge cannot reach past the hook, so it logs
+  nothing then and leaves the log to B10347's deferred exit, which logs the Anthropic body that B9840 turns back into
+  a chat response.
+
+
+  Streams. GatewayChunkSource (gateway/chunk_source.rs) records each chat chunk in B8633's ChunkLog. When the inner
+  source ends without an error, assemble the response with B8633's ChatRequestLogging assembly and call B10334's
+  LoggingState::park_assembled on the request's state; when that answers false, dispatch through B10346's shared
+  spawn. An upstream error logs no success.
+
+
+  Summary call. One wrapper over ExecutorCompletion serves both summary entry points. It builds a fresh LoggingState
+  through the server's function_setup step (pre_call_step/logging.rs) with call type acompletion, the summary model,
+  and the SummaryCall's metadata as litellm_metadata. When complete() answers, it runs B10346's full-reply exit on that
+  state with the summary's chat response. GatewayParts gets the SuccessExit once, built from the server values B10348
+  puts there.
+
+
+  Tests. In routes/anthropic_messages/gateway/tests/ (names start with `gateway_bridge_log_`), with a recording
+  success logger and a local OpenAI-compatible mock: a bridged full reply reaches the logger once with the chat
+  response and the request's litellm_call_id; a bridged stream reaches it once at its end with the assembled chat
+  response; on an armed state the stream parks and dispatches nothing; with the defer flag set, a full reply logs
+  nothing from the bridge; a compaction run logs the summary call as a row of its own with call type acompletion and
+  the parent's user_api_key in its metadata.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/chunk_source.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/standins.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L571-L574
+    why: The bridge hands the request's logging object to the inner acompletion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
+    why: The innermost wrapper claims the success log, and parks it while the proxy defers logging.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3428-L3515
+    why: Bridged streams park the assembled response and cache hit for the Native closure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L1024-L1081
+    why: The summary call is a separate acompletion that carries the parent's attribution metadata.
+dod:
+  - text: A bridged /v1/messages call logs the inner chat reply once on the request's own state, for full replies and at the end of a stream.
+    proof: [bridge-log-tests]
+  - text: An armed bridged stream parks its assembled response instead of logging it.
+    proof: [bridge-log-tests]
+  - text: The compaction summary call logs a success row of its own with the parent's attribution.
+    proof: [bridge-log-tests]
+checks:
+  optional: []
+  commands:
+    - id: bridge-log-tests
+      why: a bridged call logs the Anthropic body, logs twice, a bridged stream never logs, or the summary call logs nothing
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::.*gateway_bridge_log_/)'
+oracle_cases: []
+deviations:
+  - what: A bridged /v1/messages full reply with post-call guardrails set logs the Anthropic body turned back into a chat response, not the inner chat response LiteLLM parks.
+    why: The bridge cannot hold the inner chat response past the post-call hook, so B10347's deferred exit logs it; the content matches and only the response object's shape differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
+out_of_scope:
+  - "Failures on bridged calls and streams, and a failed summary call: B10355."
+  - "Arming and the deferred fire: B10351 and B8632. The chunk log and its assembly: B8633."
+  - "The HTTP case that reads the summary charge: B072."
+pitfalls:
+  - "Put the state back on the error path too, or the failure logging loses it."
+  - "The inner exit must run before pipeline.rs's outer exit, since both claim the same log."
+  - "Call B8633's assembly and B10346's exit; do not write second copies."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

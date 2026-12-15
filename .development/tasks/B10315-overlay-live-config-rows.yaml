@@ -1,0 +1,94 @@
+id: B10315
+title: The overlay's live config sits behind one shared lock, the LiteLLM_Config row read exists once, and the config database gets an owned form
+description: >-
+  This is a part of B8610, before its hand-off. B10314 puts the one ProxySettingsStore in Shared after B8610 hands
+  over the lifespan values. Three of the store's inputs need nothing from that hand-off, so they are made here and
+  B10314 only carries and wires them: the live ProxyConfigState behind a shared lock, a ConfigFieldRows over the
+  LiteLLM_Config table, and a ConfigStateDatabase that can sit in an Arc.
+
+
+  Live config. The overlay keeps the live ProxyConfigState inside `OverlayState` (crates/betterlite/src/db_config_overlay/state.rs,
+  a bare `config: ProxyConfigState`) and changes it on every database reload, while Started.proxy_config is the file
+  as loaded. Make that field an `Arc<tokio::sync::Mutex<ProxyConfigState>>` and add `OverlayState::live_config(&self)`
+  answering a clone of that Arc. Move every reader to the lock: db_config_overlay's general.rs, reload.rs, rows.rs,
+  pass_through.rs and port.rs, db_object_sync.rs and deployment_sync/database.rs. Update the places that build an
+  OverlayState: B10299's build_overlay in crates/betterlite/src/lifespan/sync_wiring.rs (the one production place) and
+  the test supports of db_config_overlay, db_object_sync, deployment_sync and model_read_through. build_overlay keeps
+  its signature, so B10298's start does not change. The overlay takes its own lock first and the config lock second;
+  keep that order everywhere, and never hold the config lock across an await on the database.
+
+
+  Rows. Implement betterlite-server-ops' ConfigFieldRows (config_fields/ports.rs) over `TableConfigParamStore`
+  (config_param_cache/store.rs) in config_fields/rows.rs (the skeleton declares `pub mod rows;` in config_fields.rs):
+  a `TableConfigFieldRows` holding the Arc<PostgresStore>, building the borrowed TableOps and TableConfigParamStore per
+  call and decoding the stored param_value as LiteLLM's ConfigRepository.find_first does. Make B10289's
+  `DatabaseConfigRows` (db_config_overlay/runtime_sink.rs) call it, so the one LiteLLM_Config row read exists once.
+
+
+  Owned config database. betterlite-server-mcp's `DatabaseConfigState<'db>` borrows its store, cipher and invalidator,
+  so it cannot sit in an Arc. Add `OwnedConfigDatabase` in config_fields/rows.rs (betterlite-server-ops depends on
+  betterlite-server-mcp, so it names both types) holding Arc<PostgresStore>, Arc<DbCipher> and the
+  Arc<ConfigParamCache> B10299's sync_values makes, plus a `RedisParamChangePublisher { cache: Option<Arc<RedisCache>> }` (also in rows.rs; no production
+  implementation of config_param_cache's ConfigChangePublisher exists yet) that calls betterlite-redis
+  `config_sync::publish_config_param_change`, which publishes nothing without a Redis, as LiteLLM's does. It implements
+  ConfigStateDatabase by building the borrowed DatabaseConfigState over a ConfigParamCacheInvalidator per call and
+  delegating, as key_info's OwnedDurations delegates to ZoneDurations, so the trait's logic exists once and
+  DatabaseConfigState's other constructors stay as they are.
+
+
+  Tests. In crates/betterlite db_config_overlay tests (names start with `live_config_`): a reload that changes a
+  general_settings value is visible through the Arc live_config() answers, and a write through that Arc is what the
+  next reload starts from. In config_fields/rows/tests.rs (names start with `rows_`, PostgresFixture as the other
+  config_fields database tests use it): TableConfigFieldRows answers a stored row and None for a missing one, and
+  OwnedConfigDatabase writes a sealed section and evicts the cached param, matching DatabaseConfigState over the same
+  store. No oracle case: B8675 mounts the config routes with their cases.
+scope:
+  paths:
+    - crates/betterlite/src/db_config_overlay.rs
+    - crates/betterlite/src/db_config_overlay/**
+    - crates/betterlite/src/db_object_sync.rs
+    - crates/betterlite/src/db_object_sync/tests/support.rs
+    - crates/betterlite/src/deployment_sync/database.rs
+    - crates/betterlite/src/deployment_sync/tests/support.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/**
+    - crates/betterlite-server-ops/src/config_fields/rows.rs
+    - crates/betterlite-server-ops/src/config_fields/rows/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
+    why: The one proxy_config that reloads and saves change, the state the shared lock stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18699-L18725
+    why: The UI field persist over the config row, what the rows and the owned database serve.
+dod:
+  - text: The overlay's live ProxyConfigState is one Arc behind a lock, and a reload is visible through live_config().
+    proof: [live-config-tests, overlay-regression]
+  - text: The LiteLLM_Config row read exists once, and the config database has an owned form that delegates to DatabaseConfigState.
+    proof: [rows-tests]
+checks:
+  optional: []
+  commands:
+    - id: live-config-tests
+      why: the overlay still keeps a private ProxyConfigState, or a reload does not reach the shared Arc
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::.*live_config_/)'
+    - id: rows-tests
+      why: the row read or the owned database differs from the overlay's read or from DatabaseConfigState
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_fields::rows::/)'
+    - id: overlay-regression
+      why: moving the readers to the lock broke a reload, the object sync, the deployment sync or the sync wiring
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::/) | test(/^db_object_sync::/) | test(/^deployment_sync::/) | test(/^model_read_through::/) | test(/^lifespan::sync_wiring::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Carrying the live config, the cipher and the cache through Started and StartupOutputs, and the Shared field: B10314."
+  - "The overlay's reload logic: B8379 and B10289. The sync values themselves: B10299."
+pitfalls:
+  - "A second LiteLLM_Config read in config_fields would drift from the overlay's decoding; DatabaseConfigRows calls the one in rows.rs."
+  - "Copying ConfigStateDatabase's logic into the owned form would leave two seal and merge paths; build the borrowed state and delegate."
+  - "The overlay's lock and the config lock must always be taken in the same order, or a reload and a config save deadlock."
+  - "The publisher wraps betterlite-redis publish_config_param_change; writing the channel name or the message again would drift from the config sync subscriber."
+review_level: security
+budget:
+  max_changed_lines: 900
+  max_new_expects: 0

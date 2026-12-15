@@ -10,11 +10,17 @@ description: >-
   Runtime overrides. crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs (declared with
   `pub mod runtime_overrides;` in config_overlay_port.rs, beside the ConfigOverlayPort the reloads go through) holds
   `RuntimeOverrides`: the latest value of each LITELLM_SETTINGS_SAFE_DB_OVERRIDES key a stored row set (the 23 keys of
-  db_config_overlay/rows.rs, keyed by the same `&'static str`), plus the user URL policy (user_url_allowed_hosts,
-  user_url_validation) and provider_url_allowed_hosts as betterlite-config's `user_url_policy::Settings` fields. Each
-  value sits behind a `std::sync::RwLock`; `get(key)` answers the stored JSON or None, and `url_policy()` answers the
-  overridden policy or None when no row set it. betterlite-server depends on betterlite-server-ops, so B8610 can carry
-  the one `Arc<RuntimeOverrides>` in Shared and a reader can prefer it over its startup config value.
+  db_config_overlay/rows.rs, keyed by the same `&'static str`), plus user_url_allowed_hosts, user_url_validation and
+  provider_url_destination_allowed_hosts, each held on its own: LiteLLM sets each of the three only when the row has
+  it (_apply_ssrf_general_settings, proxy_server.py L4847-L4858), so a row that sets only user_url_validation keeps the
+  host list the config or an earlier row gave. Each value sits behind a `std::sync::RwLock`; `get(key)` answers the
+  stored JSON or None, `user_url_allowed_hosts()` and `provider_url_allowed_hosts()` answer the stored list JSON or
+  None, and `user_url_validation()` answers the stored bool or None. Writes go through `set(key, value)` for the 23 keys and
+  `set_user_url_allowed_hosts`, `set_user_url_validation` and `set_provider_url_allowed_hosts` for the other three, all
+  pub: the sink below calls them, and B10324 and B10325's make_public routes call `set`, so a runtime write and a
+  stored row land in the same value. A row without a key leaves its stored value as it
+  is, as LiteLLM's module attribute keeps its last value. B10322 adds the one `Arc<RuntimeOverrides>` to Shared and
+  the readers that prefer it over their startup config value.
 
 
   Sink. crates/betterlite/src/db_config_overlay/runtime_sink.rs (skeleton module) holds `LiveRuntimeSink`
@@ -42,6 +48,8 @@ description: >-
   nextest Postgres server).
 scope:
   paths:
+    - "crates/betterlite/src/db_config_overlay/tests/port.rs"
+    - "crates/betterlite/src/db_config_overlay/port.rs"
     - crates/betterlite-server-ops/src/config_overlay_port.rs
     - crates/betterlite-server-ops/src/config_overlay_port/**
     - crates/betterlite/src/db_config_overlay/runtime_sink.rs
@@ -69,7 +77,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Moving each reader of the 23 override keys and the URL policy from its startup config value to RuntimeOverrides: the architect's open decision in B8613's notes."
+  - "Moving each reader of the 23 override keys and the URL policy from its startup config value to RuntimeOverrides, and the Shared field: B10322 to B10325."
   - "Building OverlayState and OverlayPortAdapter: B10298."
 pitfalls:
   - "UserUrlValidation carries a bool while the host lists carry JSON; store them as the policy's typed fields, not as raw JSON, or a reader has to parse at request time."
