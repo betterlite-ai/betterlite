@@ -528,16 +528,15 @@ async fn postgres_policy_sync_loads_seeded_rows() {
         now: fixed_now,
     };
     sync_policies_from_db(&store).await.unwrap();
-    {
-        let loaded = policies.lock().unwrap();
-        assert!(loaded.initialized);
-        assert_eq!(loaded.policies.len(), 1);
-        assert_eq!(
-            loaded.policies["pii"].description.as_deref(),
-            Some("masks pii")
-        );
-        assert!(loaded.policies_by_id.contains_key("p-2"));
-    }
+    let loaded = policies.lock().unwrap();
+    assert!(loaded.initialized);
+    assert_eq!(loaded.policies.len(), 1);
+    assert_eq!(
+        loaded.policies["pii"].description.as_deref(),
+        Some("masks pii")
+    );
+    assert!(loaded.policies_by_id.contains_key("p-2"));
+    drop(loaded);
     case.close().await;
 }
 
@@ -552,14 +551,13 @@ async fn postgres_attachment_sync_loads_seeded_rows() {
         now: fixed_now,
     };
     sync_attachments_from_db(&store).await.unwrap();
-    {
-        let loaded = attachments.lock().unwrap();
-        assert!(loaded.initialized);
-        assert_eq!(loaded.attachments.len(), 2);
-        assert_eq!(loaded.attachments[0].policy, "pii");
-        assert_eq!(loaded.attachments[0].priority, Some(5_i32));
-        assert!(loaded.attachments[0].default);
-        assert_eq!(loaded.attachments[0].scope.as_deref(), Some("team"));
-    }
+    let loaded = attachments.lock().unwrap();
+    assert!(loaded.initialized);
+    assert_eq!(loaded.attachments.len(), 2);
+    assert_eq!(loaded.attachments[0].policy, "pii");
+    assert_eq!(loaded.attachments[0].priority, Some(5_i32));
+    assert!(loaded.attachments[0].default);
+    assert_eq!(loaded.attachments[0].scope.as_deref(), Some("team"));
+    drop(loaded);
     case.close().await;
 }
