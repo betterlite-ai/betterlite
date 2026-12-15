@@ -687,17 +687,22 @@ fn host_uses_top_level_builtins_and_dunder_builtins_dict() {
     items = list((1, 2))
     mapping = dict(first="x")
     pair = tuple(items)
-    builtins_items = __builtins__["list"]((3, 4))
-    return modify(texts=[str(len(items)), mapping["first"], str(pair), str(__builtins__["len"](builtins_items))])
+    return modify(texts=[str(len(items)), mapping["first"], str(pair)])
 "#;
     let module = load(&host, source).expect("load builtins");
+    module.runtime.host.attach(|py| {
+        let function = module.apply_guardrail.bind(py);
+        let namespace = function.getattr("__globals__").unwrap();
+        let builtins = namespace.get_item("__builtins__").unwrap();
+        assert!(namespace.get_item("dict").unwrap().is_callable());
+        assert!(builtins.get_item("list").unwrap().is_callable());
+        assert!(builtins.get_item("len").unwrap().is_callable());
+        assert!(!builtins.contains("__import__").unwrap());
+    });
     let value = returned_value(call_module(&module, "request").expect("call builtins"));
     assert_eq!(
         value,
-        expected_action(
-            "modify",
-            Some(("texts", text_array(&["2", "x", "(1, 2)", "2"])))
-        )
+        expected_action("modify", Some(("texts", text_array(&["2", "x", "(1, 2)"]))))
     );
 }
 
