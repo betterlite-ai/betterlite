@@ -382,6 +382,7 @@ fn assert_prompt_json_shapes(prompts: &[PromptRow]) {
         .iter()
         .find(|row| row.prompt_id == "greeting")
         .unwrap();
+    assert_eq!(first.id, "prompt-row-1");
     assert_eq!(first.version, 2);
     assert_eq!(first.environment, "staging");
     assert_eq!(

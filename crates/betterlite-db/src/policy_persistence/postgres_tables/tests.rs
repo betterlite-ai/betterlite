@@ -328,7 +328,7 @@ async fn postgres_policy_update_and_bulk_delete_return_rows_and_counts() {
     let case = Case::start().await;
     let policy = case.tables().policy_table();
     policy.create(clause(r#"{"policy_id":"p-1","policy_name":"pii","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:00:00Z"}"#)).await.unwrap();
-    policy.create(clause(r#"{"policy_id":"p-2","policy_name":"pii","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:00:00Z"}"#)).await.unwrap();
+    policy.create(clause(r#"{"policy_id":"p-2","policy_name":"pii","version_number":2,"created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:00:00Z"}"#)).await.unwrap();
     let updated = policy
         .update(
             clause(r#"{"policy_id":"p-1"}"#),
