@@ -37,7 +37,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 
 use super::alerts::{RecordedAlerts, proxy_alerts};
-use super::support::{FakeRuntime, dual_cache};
+use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::beta_headers::ReloadPorts;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
@@ -47,6 +47,18 @@ use crate::db_object_sync::settings_reloads::secret_manager::{
 };
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
+
+#[tokio::test]
+async fn retains_the_deployment_cipher_and_warning_memory() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let reloader = reloads.reloader.lock().await;
+    assert!(Arc::ptr_eq(&harness.cipher, &reloader.cipher));
+    assert!(Arc::ptr_eq(&harness.warnings, &reloader.warnings));
+    assert!(harness.warnings.first_stdio_flag());
+    assert!(!reloader.warnings.first_stdio_flag());
+}
 
 #[tokio::test]
 async fn table_ports_use_the_noop_retry_helpers() {

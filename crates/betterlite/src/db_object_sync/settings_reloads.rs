@@ -5,9 +5,6 @@ use std::time::Duration;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
-use betterlite_secrets::secret_codec::OsNonces;
-use betterlite_secrets::secret_codec::StoredCipher;
-use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
@@ -66,7 +63,6 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     reload_sources: ReloadSources,
     cache_settings: Arc<CacheSettingsManager>,
     cache_reinit: Arc<dyn CacheReinit>,
-    cipher: Arc<DbCipher>,
     config_cache: Arc<ConfigParamCache<'cache, Memory>>,
     semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
     websearch: Arc<WebsearchCallbacks>,
@@ -78,14 +74,10 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     #[must_use]
     pub fn new(parts: DatabaseSettingsReloadsParts<'cache, Memory>) -> Self {
         let reloader: SettingsReloader<PoolReconnect> = SettingsReloader {
-            cipher: StoredCipher {
-                settings: parts.cipher.settings.clone(),
-                nonces: OsNonces,
-                diagnostics: TracingDiagnostics,
-            },
+            cipher: parts.cipher,
             environment: RuntimeEnvironment::default(),
             control: Box::new(parts.selection),
-            warnings: Arc::try_unwrap(parts.warnings).unwrap_or_default(),
+            warnings: parts.warnings,
             state: OverrideRuntimeState::default(),
             reconnect: Some(PoolReconnect {
                 store: Arc::clone(&parts.handle.store),
@@ -104,7 +96,6 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             reload_sources: parts.reload_sources,
             cache_settings: parts.cache_settings,
             cache_reinit: parts.cache_reinit,
-            cipher: parts.cipher,
             config_cache: parts.config_cache,
             semantic_filter_router: parts.semantic_filter_router,
             websearch: parts.websearch,
@@ -133,7 +124,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_cache_settings(&self) {
-        let mut reloader = self.reloader.lock().await;
+        let reloader = &mut *self.reloader.lock().await;
         let store = DatabaseCacheConfigStore {
             store: Arc::clone(&self.handle.store),
             availability: availability_snapshot(&self.handle.availability),
@@ -141,7 +132,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         self.cache_settings
             .init_from_db(
                 &store,
-                self.cipher.as_ref(),
+                reloader.cipher.as_ref(),
                 self.cache_reinit.as_ref(),
                 reloader.reconnect.as_mut(),
             )
