@@ -86,7 +86,7 @@ fn bounded_while<'py>(
     let test = visited.getattr("test")?;
     let budget = budget_check(py, ast)?;
     let and_operator = ast.getattr("And")?.call0()?;
-    let values = PyList::new(py, [budget, test.clone()])?;
+    let values = PyList::new(py, [&budget, &test])?;
     let bool_op = ast.getattr("BoolOp")?.call1((and_operator, values))?;
     drop(copy_locations.call1((&bool_op, &test))?);
     let kwargs = PyDict::new(py);

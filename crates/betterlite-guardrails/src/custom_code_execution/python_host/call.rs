@@ -99,6 +99,6 @@ pub(crate) fn guardrail_from_object(
     object: &Bound<'_, PyAny>,
 ) -> Result<GuardrailValue, DecodeFailure> {
     let encoded = json_values::from_object(object)?;
-    let value: GuardrailValue = serde_json::from_value(encoded)?;
+    let value = serde_json::from_value(encoded)?;
     Ok(value)
 }
