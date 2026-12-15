@@ -7,6 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde_json::Number;
 
@@ -18,6 +19,7 @@ const MODEL_NAME: &str = "model_name";
 const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
 const INTEGER_PARAMS: [&str; 4] = ["max_retries", "rpm", "tpm", "weight"];
+const IO_LIMIT_PARAMS: [&str; 2] = ["itpm", "otpm"];
 const FLOAT_PARAMS: [&str; 2] = ["timeout", "stream_timeout"];
 
 #[derive(Clone, Copy)]
@@ -32,6 +34,7 @@ pub(super) enum Context {
 pub(super) struct Deployment {
     pub(super) entry: ResolvedValue,
     pub(super) pinned_id: Option<String>,
+    pub(super) implicit_id: Option<String>,
 }
 
 // The deployment keeps secrets in SecretString fields; its debug view renders them redacted.
@@ -66,6 +69,8 @@ impl Deployment {
         };
         if let Some(id) = self.pinned_id {
             info.insert("id".to_owned(), Json::Text(id));
+        } else if let Some(id) = self.implicit_id {
+            info.insert("id".to_owned(), Json::Text(id));
         }
         ModelEntry {
             model_name,
@@ -83,6 +88,27 @@ pub(super) struct Resolver<'secrets> {
 }
 
 impl Resolver<'_> {
+    pub(super) fn implicit_id(
+        &self,
+        source: &ConfigObject,
+    ) -> Result<Option<String>, RouterBootError> {
+        if matches!(source.get(MODEL_INFO), Some(ConfigValue::Object(info)) if matches!(info.get("id"), Some(ConfigValue::Text(_))))
+        {
+            return Ok(None);
+        }
+        let Some(ConfigValue::Text(model_name)) = source.get(MODEL_NAME) else {
+            return Ok(None);
+        };
+        let Some(ConfigValue::Object(params)) = source.get(LITELLM_PARAMS) else {
+            return Ok(None);
+        };
+        let resolved = self.resolve_object(params, Context::Params)?;
+        let Json::Object(resolved_params) = resolved.render(Secrets::Visible) else {
+            return Ok(None);
+        };
+        Ok(Some(generate_model_id(model_name, &resolved_params)))
+    }
+
     fn resolve(
         &self,
         value: &ConfigValue,
@@ -162,7 +188,9 @@ fn numeric_param(
     source: &ConfigValue,
     resolved: ResolvedValue,
 ) -> Result<ResolvedValue, RouterBootError> {
-    let numeric = INTEGER_PARAMS.contains(&key) || FLOAT_PARAMS.contains(&key);
+    let numeric = INTEGER_PARAMS.contains(&key)
+        || IO_LIMIT_PARAMS.contains(&key)
+        || FLOAT_PARAMS.contains(&key);
     if !numeric {
         return Ok(resolved);
     }
@@ -176,6 +204,12 @@ fn numeric_param(
         | ResolvedValue::Object(_)) => return Ok(other),
     };
     let name = raw::source_name(key, source);
+    if IO_LIMIT_PARAMS.contains(&key) {
+        let Some(integer) = number::<i64>(name, &text)? else {
+            return Ok(ResolvedValue::Null);
+        };
+        return Ok(ResolvedValue::Number(Number::from(integer)));
+    }
     if INTEGER_PARAMS.contains(&key) {
         let Some(integer) = number::<u32>(name, &text)? else {
             return Ok(ResolvedValue::Null);

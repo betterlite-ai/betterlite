@@ -5,7 +5,8 @@ use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_router::model_rate_limits::deployment::{ModelLimits, model_limits};
+use betterlite_router::io_token_reservations::limits::IoLimits;
+use betterlite_router::model_rate_limits::deployment::{ModelLimits, io_limits, model_limits};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use jiff::tz::TimeZoneDatabase;
@@ -181,6 +182,7 @@ fn resolved_secret_deployment() -> Deployment {
     Deployment {
         entry,
         pinned_id: None,
+        implicit_id: None,
     }
 }
 
@@ -378,14 +380,70 @@ fn environment_backed_numeric_deployment_params_reach_rate_limits() {
 }
 
 #[test]
+fn environment_backed_io_limits_reach_the_installed_deployment() {
+    let source = "model_list:\n  - model_name: io-limits\n    litellm_params:\n      model: openai/gpt-4o\n      itpm: os.environ/ITPM\n      otpm: os.environ/OTPM\n";
+    let pairs = [("ITPM", "250"), ("OTPM", "500")];
+    let env = BootEnv::new(environment(&pairs));
+    let mut config = config_with_lookup(source, &pairs);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let deployment = snapshot.models.first().expect("the model is installed");
+    assert_eq!(
+        deployment.litellm_params["itpm"],
+        Json::Number(Number::from(250_i64))
+    );
+    assert_eq!(
+        deployment.litellm_params["otpm"],
+        Json::Number(Number::from(500_i64))
+    );
+    assert_eq!(
+        io_limits(deployment).expect("the io limits parse"),
+        IoLimits {
+            itpm: Some(250),
+            otpm: Some(500),
+        }
+    );
+}
+
+#[test]
+fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
+    let source = "model_list:\n  - model_name: timeout-model\n    litellm_params:\n      model: openai/gpt-4o\n      timeout: os.environ/TIMEOUT\n";
+    let vars = [("TIMEOUT", "30")];
+    let env = BootEnv::new(environment(&vars));
+    let mut config = config_with_lookup(source, &vars);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let deployment = snapshot.models.first().expect("the model is installed");
+    let mut resolved_params = JsonObject::new();
+    resolved_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    resolved_params.insert("timeout".to_owned(), Json::Text("30".to_owned()));
+    let reconciliation_id = generate_model_id("timeout-model", &resolved_params);
+    assert_eq!(
+        deployment.model_info.get("id"),
+        Some(&Json::Text(reconciliation_id))
+    );
+    assert_eq!(
+        deployment.litellm_params.get("timeout"),
+        Some(&Json::Number(Number::from_f64(30.0_f64).expect("finite")))
+    );
+}
+
+#[test]
 fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[
         ("AZURE_TOKEN", "azure-cache-token"),
         ("S3_TOKEN", "s3-session-token"),
+        (
+            "REDIS_URL",
+            "redis://cache-user:cache-pass@redis.example:6379/0",
+        ),
     ]);
     let entries = config_object(vec![
         ("type", text("redis")),
+        ("url", text("os.environ/REDIS_URL")),
         ("azure_redis_ad_token", text("os.environ/AZURE_TOKEN")),
         ("s3_aws_session_token", text("os.environ/S3_TOKEN")),
         ("s3_aws_secret_access_key", text("literal-s3-secret")),
@@ -398,6 +456,8 @@ fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     assert!(!shown.contains("azure-cache-token"), "{shown}");
     assert!(!shown.contains("s3-session-token"), "{shown}");
     assert!(!shown.contains("literal-s3-secret"), "{shown}");
+    assert!(!shown.contains("cache-user"), "{shown}");
+    assert!(!shown.contains("cache-pass"), "{shown}");
     let params = resolved.into_params();
     assert_eq!(
         params["azure_redis_ad_token"],
@@ -410,6 +470,10 @@ fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     assert_eq!(
         params["s3_aws_secret_access_key"],
         Json::Text("literal-s3-secret".to_owned())
+    );
+    assert_eq!(
+        params["url"],
+        Json::Text("redis://cache-user:cache-pass@redis.example:6379/0".to_owned())
     );
     assert_eq!(params["type"], Json::Text("redis".to_owned()));
 }

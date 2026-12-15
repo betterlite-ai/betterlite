@@ -124,7 +124,7 @@ pub(super) fn resolve_cache_entries(
     let masker = SensitiveDataMasker::default();
     let mut resolved = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        let sensitive = masker.is_sensitive_key(key, &[]);
+        let sensitive = key == "url" || masker.is_sensitive_key(key, &[]);
         let Some(item) = resolve_cache_entry(key, value, sensitive, secrets, environment)? else {
             continue;
         };

@@ -42,9 +42,11 @@ pub(super) fn run(
     };
     let mut deployments = Vec::with_capacity(models.len());
     for entry in models {
+        let implicit_id = resolver.implicit_id(entry)?;
         deployments.push(Deployment {
             entry: resolver.resolve_object(entry, Context::Root)?,
             pinned_id: None,
+            implicit_id,
         });
     }
     let checked: Vec<JsonObject> = deployments
