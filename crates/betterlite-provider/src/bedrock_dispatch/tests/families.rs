@@ -105,11 +105,31 @@ async fn invoke_reply(model: &str, body: &[u8]) -> Result<Vec<u8>, OperationErro
     reply::decode(&inputs, shared, &raw, data, &Carried::default()).await
 }
 
+#[rstest]
+#[case::status_fallback(429, "busy", 429, "throttling_error")]
+#[case::timeout(400, "Request timed out", 408, "invalid_request_error")]
+#[case::context_window(400, "prompt is too long", 400, "invalid_request_error")]
+#[case::throttling(400, "ThrottlingException", 429, "throttling_error")]
 #[tokio::test]
-async fn moonshot_response_error() {
-    let body = br#"{"error":{"code":429,"message":"busy"},"choices":[]}"#;
-    let error = invoke_reply("invoke/moonshot.foo", body).await.unwrap_err();
-    assert_eq!(service_failure(&error).unwrap().response().status, 429);
+async fn moonshot_response_error(
+    #[case] code: u16,
+    #[case] message: &str,
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
+    let body = format!(r#"{{"error":{{"code":{code},"message":"{message}"}},"choices":[]}}"#);
+    let error = invoke_reply("invoke/moonshot.foo", body.as_bytes())
+        .await
+        .unwrap_err();
+    let failure = service_failure(&error).unwrap();
+    assert!(failure.cause.to_string().contains(message));
+    let response = failure.response();
+    assert_eq!(response.status, status);
+    let text = String::from_utf8(response.body).unwrap();
+    assert!(text.contains(&format!(r#""type":"{kind}""#)), "{text}");
+    assert!(text.contains(&format!(r#""code":"{status}""#)), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
+    assert!(!text.contains(message), "{text}");
 }
 
 #[rstest]

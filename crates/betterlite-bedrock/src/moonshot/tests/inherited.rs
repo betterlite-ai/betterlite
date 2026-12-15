@@ -140,8 +140,11 @@ fn legacy_function_calls(#[case] input: &str, #[case] expected: &str) {
     let body = format!(r#"{{"choices":[{{"message":{input}}}]}}"#);
     let response = decode(body.as_bytes()).unwrap();
     assert_eq!(response.choices.len(), 1);
-    let wire = serde_json::to_string(&response.choices[0].message).unwrap();
+    let converted = response.choices[0].message.as_ref().unwrap();
+    assert!(!converted.metadata.contains_key("function_call"));
+    let wire = serde_json::to_string(converted).unwrap();
     let message: Object = serde_json::from_str(&wire).unwrap();
+    assert!(message.contains_key("function_call"));
     assert_eq!(
         message["function_call"],
         serde_json::from_str::<Json>(expected).unwrap()
