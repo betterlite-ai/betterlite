@@ -62,7 +62,7 @@ pub(super) struct ReloadPorts {
 }
 
 impl ReloadPorts {
-    pub(super) fn table_ports(&self) -> TablePorts<'_, Infallible> {
+    pub(super) const fn table_ports(&self) -> TablePorts<'_, Infallible> {
         TablePorts {
             clock: &self.clock,
             jitter: &self.jitter,
