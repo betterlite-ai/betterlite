@@ -64,9 +64,9 @@ impl ConfigParamInvalidator for NoopInvalidator {
     }
 }
 
-struct SilentFailures;
+pub(super) struct SilentFailures;
 
-static SILENT_FAILURES: SilentFailures = SilentFailures;
+pub(super) static SILENT_FAILURES: SilentFailures = SilentFailures;
 
 impl FailureSink<Infallible> for SilentFailures {
     fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
@@ -82,12 +82,15 @@ pub(super) fn config_client(handle: &DatabaseHandle) -> StoreTableClient<'_> {
 }
 
 impl ReloadPorts {
-    pub(super) fn table_ports(&self) -> TablePorts<'_, Infallible> {
+    pub(super) fn table_ports<'view>(
+        &'view self,
+        sink: &'view dyn FailureSink<Infallible>,
+    ) -> TablePorts<'view, Infallible> {
         TablePorts {
             clock: self.clock.as_ref(),
             jitter: &ZeroJitter,
             pause: self.pause.as_ref(),
-            sink: self.failures.as_ref(),
+            sink,
             invalidator: &NoopInvalidator,
         }
     }
@@ -95,28 +98,11 @@ impl ReloadPorts {
     pub(super) fn operations<'view, 'store>(
         &'view self,
         client: &'view StoreTableClient<'store>,
+        sink: &'view dyn FailureSink<Infallible>,
     ) -> TableOps<'view, StoreTableClient<'store>> {
         TableOps {
             database: Some(WriterPinnedClient::Writer(client)),
-            ports: self.table_ports(),
-            settings: self.settings,
-        }
-    }
-
-    // LiteLLM reads override rows through ConfigOverridesRepository, never through the generic-data failure handler.
-    pub(super) fn override_operations<'view, 'store>(
-        &'view self,
-        client: &'view StoreTableClient<'store>,
-    ) -> TableOps<'view, StoreTableClient<'store>> {
-        TableOps {
-            database: Some(WriterPinnedClient::Writer(client)),
-            ports: TablePorts {
-                clock: self.clock.as_ref(),
-                jitter: &ZeroJitter,
-                pause: self.pause.as_ref(),
-                sink: &SILENT_FAILURES,
-                invalidator: &NoopInvalidator,
-            },
+            ports: self.table_ports(sink),
             settings: self.settings,
         }
     }
@@ -126,7 +112,9 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
     pub async fn reload_beta_headers(&self) {
         let _guard = self.reloader.lock().await;
         let table_client = config_client(&self.handle);
-        let operations = self.ports.operations(&table_client);
+        let operations = self
+            .ports
+            .operations(&table_client, self.ports.failures.as_ref());
         let cache = self.config_cache.as_ref();
         let evictor = CacheEvictor { cache };
         let store = TableConfigParamStore {

@@ -86,7 +86,7 @@ async fn table_ports_use_the_noop_retry_helpers() {
     let harness = Harness::unconnected(None);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let table = reloads.ports.table_ports();
+    let table = reloads.ports.table_ports(reloads.ports.failures.as_ref());
     assert_eq!(table.jitter.uniform_nanos(500), 0);
     let error: TableOpsError<Infallible> = TableOpsError::NoDbConnected;
     let event = TableFailureEvent {

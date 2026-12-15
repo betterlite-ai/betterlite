@@ -299,8 +299,13 @@ async fn messages_intercept_native_bedrock_web_search_after_deployment_selection
     harness.close().await;
 }
 
+#[rstest]
+#[case::unresolved(None)]
+#[case::disabled(Some("anthropic"))]
 #[tokio::test]
-async fn messages_pre_request_hook_skips_unresolved_or_disabled_providers() {
+async fn messages_pre_request_hook_skips_unresolved_or_disabled_providers(
+    #[case] provider: Option<&'static str>,
+) {
     let harness = Harness::start(None).await;
     harness.database().seed_litellm(WEBSEARCH_ENABLED).await;
     let dual = dual_cache();
@@ -310,44 +315,42 @@ async fn messages_pre_request_hook_skips_unresolved_or_disabled_providers() {
     let hooks = [hook];
     let cache = MessagesCache;
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    for provider in [None, Some("anthropic")] {
-        let resolver = FixedResolver { provider };
-        let seams = MessagesEntrySeams {
-            cache: &cache,
-            provider_resolution: &resolver,
-            pre_request_hooks: &hooks,
-            search_short_circuits: &[],
-            interceptors: &[],
-            redactor: Arc::clone(&redactor),
-        };
-        let outcome = execute(messages_request("claude-search"), &seams)
-            .await
-            .unwrap();
-        let MessagesEntryOutcome::Dispatch(continuation) = outcome else {
-            panic!("the request did not reach dispatch");
-        };
-        assert_eq!(
-            continuation.dispatch.custom_llm_provider.as_deref(),
-            provider
-        );
-        assert_eq!(continuation.dispatch.stream, Some(true));
-        let tools = continuation.dispatch.tools.expect("tools remain");
-        let tool = serde_json::to_value(&tools[0]).unwrap();
-        assert_eq!(
-            tool.pointer("/name").and_then(|value| value.as_str()),
-            Some("web_search")
-        );
-        assert_eq!(
-            tool.pointer("/type").and_then(|value| value.as_str()),
-            Some("web_search_20250305")
-        );
-        assert!(
-            !continuation
-                .dispatch
-                .kwargs
-                .contains_key("_websearch_interception_converted_stream")
-        );
-    }
+    let resolver = FixedResolver { provider };
+    let seams = MessagesEntrySeams {
+        cache: &cache,
+        provider_resolution: &resolver,
+        pre_request_hooks: &hooks,
+        search_short_circuits: &[],
+        interceptors: &[],
+        redactor,
+    };
+    let outcome = execute(messages_request("claude-search"), &seams)
+        .await
+        .unwrap();
+    let MessagesEntryOutcome::Dispatch(continuation) = outcome else {
+        panic!("the request did not reach dispatch");
+    };
+    assert_eq!(
+        continuation.dispatch.custom_llm_provider.as_deref(),
+        provider
+    );
+    assert_eq!(continuation.dispatch.stream, Some(true));
+    let tools = continuation.dispatch.tools.expect("tools remain");
+    let tool = serde_json::to_value(&tools[0]).unwrap();
+    assert_eq!(
+        tool.pointer("/name").and_then(|value| value.as_str()),
+        Some("web_search")
+    );
+    assert_eq!(
+        tool.pointer("/type").and_then(|value| value.as_str()),
+        Some("web_search_20250305")
+    );
+    assert!(
+        !continuation
+            .dispatch
+            .kwargs
+            .contains_key("_websearch_interception_converted_stream")
+    );
     harness.close().await;
 }
 

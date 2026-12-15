@@ -508,7 +508,9 @@ async fn both_search_loaders_respect_a_prefetched_miss() {
 
 async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>) {
     let client = config_client(&reloads.handle);
-    let operations = reloads.ports.operations(&client);
+    let operations = reloads
+        .ports
+        .operations(&client, reloads.ports.failures.as_ref());
     let store = TableConfigParamStore {
         operations: &operations,
     };
@@ -759,7 +761,9 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     let client = config_client(&reloads.handle);
-    let operations = reloads.ports.operations(&client);
+    let operations = reloads
+        .ports
+        .operations(&client, reloads.ports.failures.as_ref());
     let cache = reloads.config_cache.as_ref();
     let rows = BoundedBetaRows {
         rows: DatabaseReloadConfigRows {

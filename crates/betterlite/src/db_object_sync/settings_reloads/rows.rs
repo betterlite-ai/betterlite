@@ -24,7 +24,7 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 use super::DatabaseSettingsReloads;
-use super::beta_headers::config_client;
+use super::beta_headers::{SILENT_FAILURES, config_client};
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const LITELLM_SETTINGS_PARAM: &str = "litellm_settings";
@@ -95,7 +95,7 @@ impl RowDecoder for OverrideRow {
 impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory> {
     async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         let client = config_client(&self.handle);
-        let operations = self.ports.operations(&client);
+        let operations = self.ports.operations(&client, self.ports.failures.as_ref());
         let store = TableConfigParamStore {
             operations: &operations,
         };
@@ -116,7 +116,8 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
         kind: OverrideKind,
     ) -> Result<Option<JsonValue>, OverrideReadError> {
         let client = config_client(&self.handle);
-        let operations = self.ports.override_operations(&client);
+        // LiteLLM reads override rows through ConfigOverridesRepository, never through generic-data failure alerts.
+        let operations = self.ports.operations(&client, &SILENT_FAILURES);
         let row = operations
             .generic_row(OverrideFilter(kind))
             .await
