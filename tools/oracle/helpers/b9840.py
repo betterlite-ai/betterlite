@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Final, Literal, NotRequired, Protocol, cast
+from typing import Final, Literal, NotRequired, Protocol, cast, runtime_checkable
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 from typing_extensions import TypedDict
 
 NOW: Final = datetime(2026, 1, 1, tzinfo=UTC)
+CHAT: Final[TypeAdapter[ModelResponse]] = TypeAdapter(ModelResponse)
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
@@ -62,6 +63,11 @@ class Details(Protocol):
     model_call_details: dict[str, JsonValue | httpx.Response]
 
 
+@runtime_checkable
+class Dumpable(Protocol):
+    def model_dump(self, *, mode: Literal["json"]) -> dict[str, JsonValue]: ...
+
+
 class Success(Protocol):
     def __call__(
         self,
@@ -76,7 +82,7 @@ class Success(Protocol):
 def result_for(case: Input) -> BaseModel | JsonValue:
     raw = case["result"]
     if case.get("result_kind") == "chat":
-        return ModelResponse.model_validate(raw)
+        return CHAT.validate_python(raw)
     try:
         shape = SHAPE.validate_python(raw)
     except ValidationError:
@@ -96,15 +102,15 @@ def result_for(case: Input) -> BaseModel | JsonValue:
     return model.model_validate(raw)
 
 
-def rendered(result: BaseModel | JsonValue) -> JsonValue:
+def rendered(result: Dumpable | JsonValue) -> JsonValue:
     match result:
-        case ModelResponse():
-            response = JSON.validate_json(result.model_dump_json(exclude_unset=True))
-        case BaseModel():
-            response = JSON.validate_json(result.model_dump_json())
+        case Dumpable():
+            return {
+                "response": JSON.validate_python(result.model_dump(mode="json")),
+                "hidden_params": Hidden.model_validate(result).params,
+            }
         case str() | bool() | int() | float() | list() | dict() | None:
             return {"response": result, "hidden_params": {}}
-    return {"response": response, "hidden_params": Hidden.model_validate(result).params}
 
 
 class Subject(Logging):
@@ -138,8 +144,10 @@ def run(input_value: Input) -> JsonValue:
         litellm_call_id="oracle",
         function_id="oracle",
     )
-    params = input_value.get("optional_params")
-    subject.optional_params = {} if params is None else params
+    params: dict[str, JsonValue] = {}
+    if "optional_params" in input_value:
+        params = input_value["optional_params"]
+    subject.optional_params = params
     details: Details = subject
     upstream = input_value.get("httpx_response")
     if upstream is not None:
