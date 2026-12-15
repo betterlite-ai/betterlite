@@ -79,7 +79,7 @@ async fn invoke() {
     let settings = inputs("agent/ID/ALIAS");
     let media = "application/vnd.amazon.eventstream";
     let frames = hex::decode(include_str!("fixtures/trace.hex").trim()).unwrap();
-    let (sent, result) = send(&settings, source, Surface::Chat, media, frames.clone()).await;
+    let (sent, result) = send(&settings, source, Surface::Chat, media, frames).await;
     let request = sent.unwrap();
     assert_eq!(
         request.url.as_str(),
@@ -97,7 +97,8 @@ async fn invoke() {
     let reply = answer(result.unwrap());
     assert_eq!(reply.model.as_deref(), Some("m1"));
     assert_eq!(reply.usage.unwrap().total_tokens, 3);
-    let (fake, streamed) = send(&settings, source, Surface::Stream, media, frames).await;
+    let untraced = hex::decode(include_str!("fixtures/chunk.hex").trim()).unwrap();
+    let (fake, streamed) = send(&settings, source, Surface::Stream, media, untraced).await;
     let upstream = fake.unwrap();
     assert!(!upstream.stream);
     assert_eq!(upstream.body, request.body);
@@ -106,6 +107,7 @@ async fn invoke() {
     };
     let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
     assert!(text.contains("answer"));
+    assert!(text.contains("agent/ID/ALIAS"));
     invalid_agent(source, media).await;
 }
 async fn invalid_agent(source: &str, media: &'static str) {

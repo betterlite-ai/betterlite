@@ -140,7 +140,8 @@ fn opening_error(error: HttpStreamError, model: &str) -> OperationError {
 #[derive(Deserialize, Serialize)]
 struct Buffered {
     id: String,
-    model: String,
+    // InvokeAgent only reports a model when an orchestration trace names one.
+    model: Option<String>,
     created: i64,
     choices: Vec<Choice>,
     usage: Option<Usage>,
