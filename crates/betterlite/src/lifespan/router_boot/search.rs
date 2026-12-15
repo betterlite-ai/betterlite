@@ -14,7 +14,7 @@ pub(super) fn entries(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
 ) -> Result<Vec<SearchToolEntry>, RouterBootError> {
-    let values = raw::config_map_to_json_value(&config.document.values);
+    let values = raw::config_map_to_json_value(&config.document.values)?;
     let tools = parse_search_tools(&values, secrets, environment)?.unwrap_or_default();
     let merged = merge_search_tools(&tools, &[]);
     Ok(router_entries(merged))

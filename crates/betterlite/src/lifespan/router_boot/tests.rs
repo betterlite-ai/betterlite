@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 pub(crate) mod support;
 
 use std::sync::Arc;

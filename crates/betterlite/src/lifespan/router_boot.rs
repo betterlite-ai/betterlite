@@ -3,7 +3,6 @@ mod models;
 mod plugins;
 mod raw;
 mod search;
-#[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
@@ -77,6 +76,8 @@ pub enum RouterBootError {
     ModelEntryShape { index: usize },
     #[error("no routing plugin support is installed for '{key}'")]
     RoutingPluginUnsupported { key: &'static str },
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
 }
 
 pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {

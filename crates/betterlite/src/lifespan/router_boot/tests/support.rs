@@ -98,15 +98,7 @@ pub(crate) fn inject_models(config: &mut Config, models: Vec<ConfigValue>) {
 }
 
 pub(crate) fn raw_model_id(config: &Config) -> Option<String> {
-    let ConfigValue::List(entries) = config.document.values.get("model_list")? else {
-        return None;
-    };
-    let ConfigValue::Object(entry) = entries.first()? else {
-        return None;
-    };
-    let ConfigValue::Object(info) = entry.get("model_info")? else {
-        return None;
-    };
+    let info = raw_model_info(config)?;
     match info.get("id") {
         Some(ConfigValue::Text(id)) => Some(id.clone()),
         Some(
@@ -355,8 +347,8 @@ impl BootEnv {
         self
     }
 
-    pub(crate) fn boot(&self, config: &Config) -> Result<CacheBoot, RouterBootError> {
-        boot_cache(CacheBootInputs {
+    fn cache_inputs<'boot>(&'boot self, config: &'boot Config) -> CacheBootInputs<'boot> {
+        CacheBootInputs {
             config,
             secrets: &self.secrets,
             environment: &self.environment,
@@ -365,7 +357,11 @@ impl BootEnv {
             wiring: Arc::clone(&self.wiring),
             router: Arc::clone(&self.router),
             clock: Arc::clone(&self.clock),
-        })
+        }
+    }
+
+    pub(crate) fn boot(&self, config: &Config) -> Result<CacheBoot, RouterBootError> {
+        boot_cache(self.cache_inputs(config))
     }
 
     pub(crate) fn run(

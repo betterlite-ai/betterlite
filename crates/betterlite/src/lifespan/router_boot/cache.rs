@@ -80,13 +80,10 @@ pub(super) fn resolve_params(
 ) -> Result<CacheParams, RouterBootError> {
     let mut params = CacheParams::new();
     for (key, value) in object {
-        let resolved = match value {
-            ConfigValue::Text(text) => raw::resolve_secret_text(text, secrets, environment)?,
-            ConfigValue::Null
-            | ConfigValue::Bool(_)
-            | ConfigValue::Number(_)
-            | ConfigValue::List(_)
-            | ConfigValue::Object(_) => raw::config_to_json(value),
+        let resolved = if let ConfigValue::Text(text) = value {
+            raw::resolve_secret_text(text, secrets, environment)?
+        } else {
+            raw::config_to_json(value)
         };
         params.insert(key.clone(), resolved);
     }

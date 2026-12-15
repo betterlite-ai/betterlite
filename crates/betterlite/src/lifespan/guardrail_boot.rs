@@ -4,7 +4,6 @@
 )]
 
 mod rows;
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;

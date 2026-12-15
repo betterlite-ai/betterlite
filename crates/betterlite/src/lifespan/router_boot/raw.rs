@@ -25,37 +25,20 @@ pub(super) fn config_to_json(value: &ConfigValue) -> Json {
 }
 
 pub(super) fn config_to_json_object(object: &ConfigObject) -> JsonObject {
-    let mut converted = JsonObject::with_capacity(object.len());
-    for (key, value) in object {
-        converted.insert(key.clone(), config_to_json(value));
-    }
-    converted
+    object
+        .iter()
+        .map(|(key, value)| (key.clone(), config_to_json(value)))
+        .collect()
 }
 
-fn config_to_json_value(value: &ConfigValue) -> JsonValue {
-    match value {
-        ConfigValue::Null => JsonValue::Null,
-        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
-        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
-        ConfigValue::Text(text) => JsonValue::String(text.clone()),
-        ConfigValue::List(items) => {
-            JsonValue::Array(items.iter().map(config_to_json_value).collect())
-        }
-        ConfigValue::Object(entries) => JsonValue::Object(
-            entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), config_to_json_value(entry)))
-                .collect(),
-        ),
-    }
-}
-
-pub(super) fn config_map_to_json_value(object: &ConfigObject) -> BTreeMap<String, JsonValue> {
+pub(super) fn config_map_to_json_value(
+    object: &ConfigObject,
+) -> Result<BTreeMap<String, JsonValue>, RouterBootError> {
     let mut converted = BTreeMap::new();
     for (key, value) in object {
-        converted.insert(key.clone(), config_to_json_value(value));
+        converted.insert(key.clone(), serde_json::to_value(config_to_json(value))?);
     }
-    converted
+    Ok(converted)
 }
 
 pub(super) fn resolve_secret_text(
