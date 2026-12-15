@@ -11,6 +11,7 @@ use betterlite_auth::auth_model_budgets::global_spend::{
     ProxyBudgetAlertSink, ProxyBudgetRows, get_global_proxy_spend,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
+use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::backend::{CacheBackend, CacheResult, Ttl};
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -24,7 +25,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::spend::GlobalSpendFetch as _;
 use crate::startup_checks::stores::global_spend::{DatabaseGlobalSpend, SharedAuthCacheBackend};
-use crate::startup_checks::stores::tests::support::{Caches, Case, memory_caches};
+use crate::startup_checks::stores::tests::support::{
+    Caches, Case, FIXED_EPOCH_SECONDS, memory_caches,
+};
 
 struct GatedRows {
     spend: Option<Decimal>,
@@ -117,6 +120,39 @@ fn memory_cache() -> Arc<dyn CacheBackend> {
 
 fn shared_caches() -> Caches {
     memory_caches()
+}
+
+#[test]
+fn shared_auth_cache_backend_uses_the_gateway_default_ttl() {
+    let caches = shared_caches();
+    let backend = SharedAuthCacheBackend::new(Arc::clone(&caches.cache));
+    assert_eq!(backend.default_ttl(), 60_i64);
+}
+
+#[tokio::test]
+async fn shared_auth_cache_backend_preserves_an_explicit_ttl() {
+    let caches = shared_caches();
+    let backend = SharedAuthCacheBackend::new(Arc::clone(&caches.cache));
+    backend
+        .async_set_cache(
+            GLOBAL_PROXY_SPEND_CACHE_KEY,
+            CacheValue::Text("12.5".to_owned()),
+            Some(12.0_f64),
+        )
+        .await
+        .unwrap();
+    let entries = caches
+        .cache
+        .in_memory_cache_for(GLOBAL_PROXY_SPEND_CACHE_KEY)
+        .ttl_entries()
+        .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .find(|(key, _expiry)| key == GLOBAL_PROXY_SPEND_CACHE_KEY)
+            .map(|(_key, expiry)| *expiry),
+        Some(FIXED_EPOCH_SECONDS + 12.0_f64)
+    );
 }
 
 fn global_spend(
