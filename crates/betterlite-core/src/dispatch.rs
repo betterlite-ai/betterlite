@@ -30,10 +30,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use betterlite_context::call_context::CallContext;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 
 use crate::operation::call_types;
 use crate::operation::{CallResult, Entry, Operation};
+use crate::xai_mistral::dispatch as native_dispatch;
 
 use self::error::DispatchError;
 use self::log::CallLog;
@@ -117,6 +118,7 @@ impl Dispatch {
             Operation::VideoExtension(request) => Box::pin(async move { video_extension::execute(request, context).await.map(CallResult::VideoExtension) }),
             Operation::LlmPassthrough(request) => Box::pin(async move { llm_passthrough::execute(request, context).await.map(CallResult::LlmPassthrough) }),
             Operation::ContainerCall(request) => Box::pin(async move { container_call::execute(request, context).await.map(CallResult::ContainerCall) }),
+            Operation::XaiMistralNative(request) => Box::pin(async move { native_dispatch::execute(self, *request, context).await.map(CallResult::XaiMistralNative).map_err(DispatchError::from) }),
         }
     }
 
@@ -160,10 +162,17 @@ impl Dispatch {
         call_id: &str,
         context: &CallContext<'_, Metadata, Client>,
     ) -> Result<ChatDeployment, DispatchError> {
-        let deployment = self.deployment(model_id)?;
+        let mut bounded = self.deployment(model_id)?.clone();
+        // from_chat strips the adapter prefix, leaving the shared adapter a qualified model.
+        if let Provider::Unsupported { model } = &mut bounded.provider
+            && let Some((slug, _)) = model.split_once('/')
+            && matches!(slug, "xai" | "mistral" | "codestral")
+        {
+            *model = format!("{slug}/{model}");
+        }
         let state = context.view().state;
         let Some(deadline) = state.deadline else {
-            return Ok(deployment.clone());
+            return Ok(bounded);
         };
         let remaining = deadline
             .duration_since(state.billing_time)
@@ -175,7 +184,6 @@ impl Dispatch {
                 call_id: call_id.to_owned(),
             });
         }
-        let mut bounded = deployment.clone();
         bounded.timeout = bounded.timeout.min(remaining);
         Ok(bounded)
     }

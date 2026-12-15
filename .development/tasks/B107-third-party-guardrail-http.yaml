@@ -4,7 +4,11 @@ description: >-
   B107 is the last part of the A to L guardrail family. Its parts built every class (AIM, Akto, Alice,
   Aporia, Cato, Cisco AI Defense, CrowdStrike AIDR, DeepKeep, DynamoAI, EnkryptAI, the Generic Guardrail
   API, Gray Swan, Guardrails AI, HiddenLayer, Javelin, Lakera v1 and v2, Lasso), B8217 and B8521 turn a
-  configured guardrail into a class, and B8666 runs the held classes from ProxyLogging. Three things are
+  configured guardrail into a class, and B8666 runs the held classes from ProxyLogging, with Lakera v1
+  and v2 built by B10302 and Akto, CrowdStrike AIDR, DeepKeep, the Generic Guardrail API, Gray Swan and
+  HiddenLayer by B10303, AIM, Aporia, Cato, DynamoAI, EnkryptAI and Javelin by B10308, Lasso and
+  Guardrails AI by B10307, Cisco by B10306 and Alice by B10305. cisco-stream-block needs the chat stream to run the
+  guardrail stream wrapper: B8633 does that over B8632 and B10309's callback set. Three things are
   left: the two legacy callback names of initialize_callbacks_on_proxy that build an A to L class
   (lakera_prompt_injection and aporia_prompt_injection), a check that LiteLLM's Generic Guardrail API
   example config means what it says, and HTTP oracle cases through the booted proxy for the family,
@@ -22,17 +26,18 @@ description: >-
   stubs. No shared name table, hooks.rs, app/callbacks.rs or parent module is in this task's scope.
 
 
-  lakera::build(state: &ServerState) reads config.sections.lakera_callback (below) and builds B3777's
-  LegacyLakeraModeration from moderation_check, category_thresholds, api_base and api_key (its
-  constructor applies LAKERA_API_KEY, LAKERA_API_BASE and the https://api.lakera.ai default), then
-  B9451's LegacyLakeraHooks with config.sections.legacy_guardrails (B3683) and add_function_to_prompt.
+  lakera::build(state: &ServerState) reads config.sections.lakera_callback (below) and builds B10302's
+  LegacyLakeraVendor (guardrail_dispatch::builtin_kinds::lakera, the hook the held lakera_prompt_injection
+  guardrail runs) from moderation_check, category_thresholds, api_base and api_key, the server's environment
+  and client, config.sections.legacy_guardrails (B3683) and add_function_to_prompt; B3777's constructor
+  under it applies LAKERA_API_KEY, LAKERA_API_BASE and the https://api.lakera.ai default.
   The callback reports class_name lakeraAI_Moderation, guardrail_name from the params (none when absent),
   and HookOverrides with pre_call and moderation true and the rest false. LiteLLM's class is a
   CustomGuardrail without its own apply_guardrail, so implement B8390's GuardrailCallback as well as
-  ProxyCallback and let B8392 call the class hooks directly. Without an event_hook in the params both hooks
-  call B9451 with LakeraGate::Legacy; with one they ask B3665's should_run_guardrail for pre_call and
-  during_call and pass Checked(answer). Map ThirdPartyHookError's rejection to ProxyHookError::Http with
-  its status and detail and a plain failure to a 500.
+  ProxyCallback and let B8392 call the class hooks directly. pre_call and moderation forward to
+  LegacyLakeraVendor's VendorHook methods with the caller's key, as B10300's hooks take it. They pick LakeraGate::Legacy or Checked the way LiteLLM does; map
+  a failure through guardrail_dispatch::hook_errors::proxy_error (status and detail kept, a plain
+  failure a 500), so this module writes neither again.
 
 
   aporia::build(state) builds B3753's AporiaGuardrail the way LiteLLM's AporiaGuardrail() does: no
@@ -182,7 +187,7 @@ oracle_cases:
   - tools/oracle/cases/guardrails/third-party-a-l-http/no-auth.yaml
 deviations: []
 out_of_scope:
-  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613."
+  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613; the Lakera variants B10302, the apply-only vendor variants B10303, the other variants B10305 to B10308. The stream wrapper on the chat stream: B8633."
   - "Headroom and Compresr get no HTTP case here: B8666 runs no hook for the Compression variant, and B3546 owns those requests."
   - "Conduct gets no HTTP case: LiteLLM does not start with a Conduct guardrail unless a separate package is installed (B9451)."
   - "callback_utils.py: the other initialize_callbacks_on_proxy arms stay with B189 and B8850 (detect_prompt_injection); add_guardrail_to_applied_guardrails_header is B3680; the helpers B8850's out_of_scope lists keep their owners."

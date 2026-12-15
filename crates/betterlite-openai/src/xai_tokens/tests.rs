@@ -5,7 +5,7 @@ use std::error::Error as _;
 use std::mem;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -18,7 +18,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::TempDir;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::yield_now;
 
 use super::codec::{
@@ -89,6 +89,13 @@ impl Transport for Script {
             }),
             Reply::Fail => Err(TransportError::BodyTooLarge { limit: 1 }),
         }
+    }
+}
+
+// two token services that share a transport record every attempt the lock let through
+impl Transport for Arc<Script> {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        self.as_ref().send(request).await
     }
 }
 
@@ -215,6 +222,80 @@ async fn two_callers_observe_one_refresh() {
             .all(|read| read.as_slice() == STALE.as_bytes()
                 || read.as_slice() == stored.as_bytes())
     );
+}
+
+struct LockedServices {
+    _dir: TempDir,
+    script: Arc<Script>,
+    first: XaiOauth<LocalFiles, Fixed, Arc<Script>>,
+    second: XaiOauth<LocalFiles, Fixed, Arc<Script>>,
+}
+
+fn locked_service(
+    settings: &Settings,
+    script: &Arc<Script>,
+    lock: Arc<AsyncMutex<()>>,
+) -> XaiOauth<LocalFiles, Fixed, Arc<Script>> {
+    XaiOauth::new(
+        settings.clone(),
+        LocalFiles,
+        Fixed,
+        Arc::clone(script),
+        Duration::from_secs(5),
+    )
+    .with_refresh_lock(lock)
+}
+
+fn services_under_one_lock() -> LockedServices {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        token_dir: dir.path().join("xai").to_str().unwrap().to_owned(),
+        auth_file: "auth.json".to_owned(),
+        api_base: String::new(),
+        deployments: Vec::new(),
+    };
+    let auth_file = dir.path().join("xai").join("auth.json");
+    fs::create_dir_all(auth_file.parent().unwrap()).unwrap();
+    fs::write(&auth_file, STALE).unwrap();
+    let script = Arc::new(Script {
+        replies: Mutex::new(VecDeque::from([
+            Reply::Body(200, FRESH_REPLY),
+            Reply::Body(200, FRESH_REPLY),
+        ])),
+        seen: Mutex::new(Vec::new()),
+    });
+    let lock = Arc::new(AsyncMutex::new(()));
+    let first = locked_service(&settings, &script, Arc::clone(&lock));
+    let second = locked_service(&settings, &script, lock);
+    LockedServices {
+        _dir: dir,
+        script,
+        first,
+        second,
+    }
+}
+
+#[tokio::test]
+async fn services_sharing_the_runtime_lock_refresh_once() {
+    let services = services_under_one_lock();
+    let (first, second) = tokio::join!(
+        services.first.get_access_token(),
+        services.second.get_access_token()
+    );
+    assert_eq!(first.unwrap().expose_secret(), "new-access");
+    assert_eq!(second.unwrap().expose_secret(), "new-access");
+}
+
+#[tokio::test]
+async fn services_sharing_the_runtime_lock_exchange_once() {
+    let services = services_under_one_lock();
+    let (first, second) = tokio::join!(
+        services.first.get_access_token(),
+        services.second.get_access_token()
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(services.script.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

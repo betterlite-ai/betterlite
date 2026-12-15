@@ -11,6 +11,7 @@ use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::Azure;
 use crate::azure_dispatch::call::{AdapterComposition, Composition};
+use crate::bedrock_dispatch::BedrockChat;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
@@ -44,6 +45,7 @@ pub enum Provider {
     AzureAi(AzureAi),
     Anthropic(Anthropic),
     Bedrock(Bedrock),
+    BedrockChat(BedrockChat),
     VertexAi(VertexAi),
     Gemini(Gemini),
     XaiMistral(XaiMistral),
@@ -152,6 +154,17 @@ macro_rules! dispatch_to_adapters {
 }
 
 impl Provider {
+    // The slug the resolver read: an OpenAI deployment is openai, and every other one is the prefix custom_llm_provider put on the model.
+    #[must_use]
+    pub fn slug(deployment: &ChatDeployment) -> &str {
+        match &deployment.provider {
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { model } => model
+                .split_once('/')
+                .map_or(model.as_str(), |(slug, _model)| slug),
+        }
+    }
+
     // The model the resolver keeps carries the slug that picks aiohttp or a stub; OpenAI is named by the resolver itself
     pub fn from_deployment(
         deployment: &ChatDeployment,
@@ -159,12 +172,9 @@ impl Provider {
     ) -> Result<Self, OperationError> {
         match &deployment.provider {
             DeploymentProvider::OpenAi { .. } => Ok(Self::OpenAi(OpenAi)),
-            DeploymentProvider::Unsupported { model } => Self::from_slug(
-                model
-                    .split_once('/')
-                    .map_or(model.as_str(), |(slug, _model)| slug),
-                composition,
-            ),
+            DeploymentProvider::Unsupported { .. } => {
+                Self::from_slug(Self::slug(deployment), composition)
+            }
         }
     }
 
@@ -188,7 +198,9 @@ impl Provider {
             "anthropic_text" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Legacy,
             })),
-            "bedrock" => Ok(Self::Bedrock(Bedrock)),
+            "bedrock" => Ok(Self::BedrockChat(BedrockChat::Runtime)),
+            "bedrock_mantle" => Ok(Self::BedrockChat(BedrockChat::Mantle)),
+            "amazon_nova" => Ok(Self::BedrockChat(BedrockChat::Nova)),
             "vertex_ai" | "vertex_ai_beta" => Ok(Self::VertexAi(VertexAi)),
             "gemini" => Ok(Self::Gemini(Gemini)),
             "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
@@ -218,6 +230,7 @@ dispatch_to_adapters!(
     AzureAi,
     Anthropic,
     Bedrock,
+    BedrockChat,
     VertexAi,
     Gemini,
     XaiMistral,

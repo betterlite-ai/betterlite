@@ -1,0 +1,88 @@
+id: B10289
+title: Config overlay runtime sink, the alerting port, the runtime override store and the config row reader
+description: >-
+  B8379's config overlay (crates/betterlite/src/db_config_overlay) applies stored LiteLLM_Config rows to the running
+  proxy through `RuntimeSink` and reads single rows through `ConfigRowReader` (db_config_overlay/state.rs). Neither has a
+  production impl, so OverlayState cannot be built outside tests. This task writes both and the one store the
+  non-alerting effects land in.
+
+
+  Runtime overrides. crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs (declared with
+  `pub mod runtime_overrides;` in config_overlay_port.rs, beside the ConfigOverlayPort the reloads go through) holds
+  `RuntimeOverrides`: the latest value of each LITELLM_SETTINGS_SAFE_DB_OVERRIDES key a stored row set (the 23 keys of
+  db_config_overlay/rows.rs, keyed by the same `&'static str`), plus user_url_allowed_hosts, user_url_validation and
+  provider_url_destination_allowed_hosts, each held on its own: LiteLLM sets each of the three only when the row has
+  it (_apply_ssrf_general_settings, proxy_server.py L4847-L4858), so a row that sets only user_url_validation keeps the
+  host list the config or an earlier row gave. Each value sits behind a `std::sync::RwLock`; `get(key)` answers the
+  stored JSON or None, `user_url_allowed_hosts()` and `provider_url_allowed_hosts()` answer the stored list JSON or
+  None, and `user_url_validation()` answers the stored bool or None. Writes go through `set(key, value)` for the 23 keys and
+  `set_user_url_allowed_hosts`, `set_user_url_validation` and `set_provider_url_allowed_hosts` for the other three, all
+  pub: the sink below calls them, and B10324 and B10325's make_public routes call `set`, so a runtime write and a
+  stored row land in the same value. A row without a key leaves its stored value as it
+  is, as LiteLLM's module attribute keeps its last value. B10322 adds the one `Arc<RuntimeOverrides>` to Shared and
+  the readers that prefer it over their startup config value.
+
+
+  Sink. crates/betterlite/src/db_config_overlay/runtime_sink.rs (skeleton module) holds `LiveRuntimeSink`
+  implementing `RuntimeSink` over the one `Arc<ProxyLogging>` (B8399) and the one `Arc<RuntimeOverrides>`:
+  `Alerting`, `AlertingArgs`, `AlertTypes` and `AlertToWebhookUrl` go to betterlite-server's
+  `proxy_logging::state::values::update_values` as one ProxyLoggingUpdate each, logging its error the way LiteLLM's
+  update_values call does; `LitellmSetting`, `UserUrlAllowedHosts`, `UserUrlValidation` and `ProviderUrlAllowedHosts`
+  are stored in RuntimeOverrides.
+
+
+  Row reader. In the same module, `DatabaseConfigRows` implements `ConfigRowReader` over betterlite-server-ops'
+  `TableConfigParamStore` (config_param_cache/store.rs), the uncached store under B10288's cached read, so no new SQL
+  is written: one `LiteLLM_Config` row by param_name, its param_value or None when the row is missing.
+
+
+  Alerting port. Also in runtime_sink.rs, `ProxyLoggingAlerts` implements B8590's `AlertingPort`
+  (config_boot/alerting.rs: update_alerting and add_alerting_logger) over the same ProxyLogging. The sink's alerting
+  effects and this port build their ProxyLoggingUpdate through one conversion in this module, and B10295's apply_alerting
+  uses this port, so there is one alerting adapter.
+
+
+  Tests: config_overlay_port/runtime_overrides/tests.rs (set and read back each key kind, an unknown key stays None);
+  runtime_sink/tests.rs (an Alerting effect changes what ProxyLogging's slack alerting reports, a LitellmSetting effect
+  is readable from RuntimeOverrides, an alerting block through ProxyLoggingAlerts reaches ProxyLogging, and the row reader answers a seeded row and None for a missing one against the
+  nextest Postgres server).
+scope:
+  paths:
+    - "crates/betterlite/src/db_config_overlay/tests/port.rs"
+    - "crates/betterlite/src/db_config_overlay/port.rs"
+    - crates/betterlite-server-ops/src/config_overlay_port.rs
+    - crates/betterlite-server-ops/src/config_overlay_port/**
+    - crates/betterlite/src/db_config_overlay/runtime_sink.rs
+    - crates/betterlite/src/db_config_overlay/runtime_sink/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7545-L7560
+    why: _add_callbacks_from_db_config, one of the paths that writes runtime settings from a stored row.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7833-L7848
+    why: _update_general_settings, where stored alerting settings reach proxy_logging_obj.
+dod:
+  - text: RuntimeOverrides stores the safe override keys and the URL policy and answers them back.
+    proof: [runtime-overrides]
+  - text: LiveRuntimeSink sends alerting effects to ProxyLogging and the rest to RuntimeOverrides, ProxyLoggingAlerts backs the alerting port, and DatabaseConfigRows reads one config row.
+    proof: [runtime-sink]
+checks:
+  optional: []
+  commands:
+    - id: runtime-overrides
+      why: a stored override is lost, read back under the wrong key, or an unset key answers a value
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_overlay_port::runtime_overrides::/)'
+    - id: runtime-sink
+      why: an alerting effect never reaches ProxyLogging, a setting effect is dropped, or the row reader misses a row
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::runtime_sink::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Moving each reader of the 23 override keys and the URL policy from its startup config value to RuntimeOverrides, and the Shared field: B10322 to B10325."
+  - "Building OverlayState and OverlayPortAdapter: B10298."
+pitfalls:
+  - "UserUrlValidation carries a bool while the host lists carry JSON; store them as the policy's typed fields, not as raw JSON, or a reader has to parse at request time."
+  - "update_values replaces only the fields the update names; an AlertTypes effect must not clear the alerting list set by an earlier Alerting effect."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

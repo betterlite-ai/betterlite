@@ -1,0 +1,27 @@
+task: B9731
+deviations:
+  - what: Team creation exposes secret manager settings and logging integrations without a subscription. Global guardrail overrides and pass-through routes remain restricted to proxy admins.
+    why: The retained dashboard has no paid tier. Role and capability checks still apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Teams.tsx#L944-L1254
+  - what: Team editing removes subscription checks for pass-through routes and secret manager settings while preserving proxy-admin and server-reported edit restrictions.
+    why: The same permissions apply to creation and editing regardless of subscription claims.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/team/TeamInfo.tsx#L2020-L2165
+  - what: The archived teams page omits the Enterprise notice.
+    why: Deleted team auditing has no paid tier in betterlite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx#L21-L29
+  - what: A team update response carries litellm_model_table.model_aliases as null even when the request set model aliases; LiteLLM returns the stored map.
+    why: The B806 update reread selects the model table's raw aliases column instead of Prisma's model_aliases mapping, so the response leaves empty a field the dashboard shows. The create-edit-info-and-delete case pins the difference until B806 returns the stored map.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L170
+  - what: Bulk member add results carry the submitted user_email and null when the request sends only a user_id; LiteLLM fills the email from the stored user row.
+    why: The B810 bulk add builds each result from the request member instead of the resolved user, so a caller that identifies a member by user_id gets no email back. The member-add-edit-delete case pins the difference until B810 fills the result from the updated user.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3343
+  - what: The /team/update response omits the litellm_organization_table and projects relation keys that LiteLLM serializes from the Prisma team row.
+    why: B806 returns betterlite's LiteLLMTeamTable, which models only the reread relation columns litellm_model_table and object_permission, so the unloaded relations stay unrepresented until B806 adds them. The create-edit-info-and-delete case ignores those two pointers until then.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2563
+  - what: The /team/update response's object_permission object omits the Prisma relation keys agents_table, end_users, organizations, projects, teams, users and verification_tokens that LiteLLM serializes as null.
+    why: B806 serializes the included object_permission row through betterlite's LiteLLMObjectPermissionTable, which models the permission columns only, so the unloaded relations stay unrepresented until that type carries them. The create-edit-info-and-delete case ignores those pointers until then.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L337
+kept_bugs:
+  - what: A member edit failure without a proxy detail falls back to the add-member error text.
+    why: The retained networking helper exposes this message to existing callers when it cannot parse the response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L2913

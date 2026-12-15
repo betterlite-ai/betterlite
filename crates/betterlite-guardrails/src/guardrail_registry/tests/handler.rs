@@ -18,6 +18,29 @@ fn handler_init_assigns_the_stable_id_and_records_the_source() {
 }
 
 #[test]
+fn handler_init_clears_lifecycle_fields_from_the_parsed_guardrail() {
+    let mut handler = handler();
+    let mut incoming = guardrail(Some("kept-id"), "pii-guard", BEDROCK_PARAMS);
+    incoming.policy_template = Some("template".to_owned());
+    incoming.created_at = Some(now());
+    incoming.updated_at = Some(now());
+    incoming.team_id = Some("team-9".to_owned());
+    let initialized = handler
+        .initialize_guardrail(incoming, GuardrailDefinitionLocation::Config)
+        .unwrap();
+    assert_eq!(initialized.guardrail_id.as_deref(), Some("kept-id"));
+    assert_eq!(initialized.policy_template, None);
+    assert_eq!(initialized.created_at, None);
+    assert_eq!(initialized.updated_at, None);
+    assert_eq!(initialized.team_id, None);
+    let held = handler.get_guardrail_by_id("kept-id").unwrap();
+    assert_eq!(held.policy_template, None);
+    assert_eq!(held.created_at, None);
+    assert_eq!(held.updated_at, None);
+    assert_eq!(held.team_id, None);
+}
+
+#[test]
 fn handler_init_uses_the_next_seed_for_a_second_guardrail_of_the_same_name() {
     let mut handler = handler();
     let first = handler
@@ -186,6 +209,41 @@ fn handler_init_rejects_an_unknown_kind_without_storing_it() {
     assert_eq!(error.to_string(), "Unsupported guardrail: grayswan");
     assert_eq!(handler.list_in_memory_guardrails().len(), 0);
     assert_eq!(handler.all_callbacks().count(), 0);
+}
+
+#[test]
+fn handler_callback_iterators_return_the_stored_arcs() {
+    let mut handler = handler();
+    handler
+        .initialize_guardrail(
+            guardrail(None, "pii-guard", PRESIDIO_PARAMS),
+            GuardrailDefinitionLocation::Config,
+        )
+        .unwrap();
+    let first = handler.primary_callbacks().next().unwrap();
+    let second = handler.primary_callbacks().next().unwrap();
+    assert!(Arc::ptr_eq(first, second));
+    assert!(matches!(
+        &first.spec,
+        CallbackSpec::Presidio(args) if args.role == PresidioRole::Scan && !args.apply_to_output
+    ));
+    assert_eq!(handler.sibling_callbacks().count(), 2);
+    assert!(
+        handler.primary_callbacks().all(|callback| callback
+            .base
+            .settings
+            .guardrail_name
+            .as_deref()
+            == Some("pii-guard"))
+    );
+    assert!(
+        handler.sibling_callbacks().all(|callback| callback
+            .base
+            .settings
+            .guardrail_name
+            .as_deref()
+            == Some("pii-guard"))
+    );
 }
 
 #[test]
@@ -373,6 +431,92 @@ fn handler_update_rebuilds_when_the_name_changes() {
     assert_eq!(handler.list_in_memory_guardrails().len(), 1);
 }
 
+fn shared_name_handler() -> InMemoryGuardrailHandler {
+    let mut handler = handler();
+    for (id, params_json) in [
+        ("first", BEDROCK_PARAMS),
+        ("second", r#"{"guardrail":"bedrock","mode":"post_call"}"#),
+    ] {
+        handler
+            .initialize_guardrail(
+                guardrail(Some(id), "shared", params_json),
+                GuardrailDefinitionLocation::Config,
+            )
+            .unwrap();
+    }
+    handler
+}
+
+fn callback_modes(handler: &InMemoryGuardrailHandler) -> Vec<Option<LitellmParamsMode>> {
+    let mut modes = Vec::new();
+    for callback in handler.all_callbacks() {
+        modes.push(callback.base.settings.event_hook.clone());
+    }
+    modes
+}
+
+#[test]
+fn handler_reinitialize_appends_rebuilt_guardrail_at_shared_name() {
+    let mut handler = shared_name_handler();
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+        ]
+    );
+    handler
+        .reinitialize_guardrail(
+            &guardrail(
+                Some("first"),
+                "shared",
+                r#"{"guardrail":"bedrock","mode":"pre_call","timeout":5}"#,
+            ),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap();
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+        ]
+    );
+    let callbacks: Vec<_> = handler.all_callbacks().collect();
+    assert_eq!(callbacks[1].base.settings.timeout, Some(5.0_f64));
+    assert_eq!(
+        handler.guardrail_ids().collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
+#[test]
+fn handler_restoration_appends_failed_guardrail_behind_shared_name() {
+    let mut handler = shared_name_handler();
+    let error = handler
+        .reinitialize_guardrail(
+            &guardrail(
+                Some("first"),
+                "shared",
+                r#"{"guardrail":"bedrock","mode":"logging_only"}"#,
+            ),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::InitFailed { .. }));
+    assert_eq!(
+        callback_modes(&handler),
+        [
+            Some(LitellmParamsMode::One("post_call".to_owned())),
+            Some(LitellmParamsMode::One("pre_call".to_owned())),
+        ]
+    );
+    assert_eq!(
+        handler.guardrail_ids().collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
 #[test]
 fn handler_update_restores_the_previous_guardrail_when_the_new_one_fails() {
     let mut handler = handler();
@@ -508,4 +652,137 @@ fn handler_update_config_readers_hide_db_entries() {
     assert_eq!(listed, ["config-guard"]);
     assert!(handler.get_config_guardrail_by_id(&config_id).is_some());
     assert!(handler.get_config_guardrail_by_id(&db_id).is_none());
+}
+
+#[derive(Default)]
+struct CountBuilds(Mutex<Vec<(String, usize)>>);
+
+impl ClassBuilder for CountBuilds {
+    fn remove(&self, guardrail_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((guardrail_id.to_owned(), 0));
+    }
+
+    fn build(
+        &self,
+        guardrail: &Guardrail,
+        callbacks: &[GuardrailCallback],
+    ) -> Result<(), ClassBuildError> {
+        let id = guardrail
+            .guardrail_id
+            .clone()
+            .ok_or(ClassBuildError::MissingId)?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, callbacks.len()));
+        if guardrail.guardrail_name == "unsupported" {
+            return Err(ClassBuildError::NotBuilt { kind: "bedrock" });
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn handler_calls_class_builder_once_per_initialize() {
+    let calls = Arc::new(CountBuilds::default());
+    let mut registry = InMemoryGuardrailHandler::new(
+        factories().with_classes(Arc::<CountBuilds>::clone(&calls)),
+        Box::new(BTreeMap::<String, String>::new()),
+        HandlerSettings::default(),
+    );
+    let source = GuardrailDefinitionLocation::Config;
+    let initial = guardrail(Some("first"), "pii", PRESIDIO_PARAMS);
+    registry
+        .initialize_guardrail(initial.clone(), source)
+        .unwrap();
+    registry
+        .initialize_guardrail(initial.clone(), source)
+        .unwrap();
+    registry
+        .update_in_memory_guardrail("first", initial, source)
+        .unwrap();
+    assert_eq!(*calls.0.lock().unwrap(), [("first".to_owned(), 3)]);
+    let rejected = guardrail(Some("first"), "unsupported", BEDROCK_PARAMS);
+    let error = registry
+        .reinitialize_guardrail(&rejected, GuardrailDefinitionLocation::Db)
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::InitFailed { .. }));
+    assert_restored_row(&registry);
+    let other = guardrail(Some("second"), "bedrock", BEDROCK_PARAMS);
+    registry.initialize_guardrail(other, source).unwrap();
+    assert_eq!(
+        registry.guardrail_ids().collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    assert_eq!(
+        *calls.0.lock().unwrap(),
+        [
+            ("first".to_owned(), 3),
+            ("first".to_owned(), 1),
+            ("first".to_owned(), 3),
+            ("second".to_owned(), 1)
+        ]
+    );
+}
+
+fn assert_restored_row(registry: &InMemoryGuardrailHandler) {
+    assert_eq!(
+        registry.get_source("first"),
+        Some(GuardrailDefinitionLocation::Config)
+    );
+    assert_eq!(
+        registry
+            .get_guardrail_by_id("first")
+            .unwrap()
+            .guardrail_name,
+        "pii"
+    );
+}
+
+#[test]
+fn handler_only_skips_invalid_class_configuration() {
+    assert!(ClassBuildError::NoRoutes.skips_startup());
+    assert!(!ClassBuildError::NotBuilt { kind: "bedrock" }.skips_startup());
+}
+
+#[test]
+fn handler_deletion_notifies_the_class_builder_immediately() {
+    let calls = Arc::new(CountBuilds::default());
+    let mut registry = InMemoryGuardrailHandler::new(
+        factories().with_classes(Arc::<CountBuilds>::clone(&calls)),
+        Box::new(BTreeMap::<String, String>::new()),
+        HandlerSettings::default(),
+    );
+    let entry = guardrail(Some("first"), "pii", PRESIDIO_PARAMS);
+    registry
+        .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
+        .unwrap();
+    registry.delete_in_memory_guardrail("first");
+    assert_eq!(
+        *calls.0.lock().unwrap(),
+        [("first".to_owned(), 3), ("first".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn handler_db_semantic_requires_the_startup_router() {
+    let mut registry = handler();
+    let configured = guardrail(
+        Some("one"),
+        "semantic",
+        r#"{"guardrail":"semantic_guard","mode":"pre_call"}"#,
+    );
+    let error = registry
+        .initialize_guardrail(configured, GuardrailDefinitionLocation::Db)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RegistryError::Class(cause) if matches!(
+            *cause, ClassBuildError::Semantic(SemanticGuardInitError::MissingRouter)
+        )
+    ));
+    assert!(registry.get_guardrail_by_id("one").is_none());
 }

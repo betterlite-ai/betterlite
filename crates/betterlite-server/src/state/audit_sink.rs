@@ -18,10 +18,15 @@ use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::key_events::audit::{
     KeyAuditScheduler, KeyEventAudit, SinkScheduler,
 };
+use chrono::DateTime;
+use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
+use crate::routing::budget_windows::PeriodParser;
+use crate::routing::routing_budgets;
+use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -179,6 +184,23 @@ impl Slot {
     // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {
+        let now = i64::try_from((state.executor.clock)())
+            .ok()
+            .and_then(DateTime::from_timestamp_secs)
+            .unwrap_or(DateTime::UNIX_EPOCH);
+        let database = state.cost_service.service.as_ref().map_or_else(
+            |_error| TimeZoneDatabase::none(),
+            |service| service.database.clone(),
+        );
+        let parser = PeriodParser {
+            now,
+            timezone: None,
+            database: &database,
+        };
+        routing_budgets::install(state, tasks, parser, wall_clock()).await;
+        if let Some(runtime) = &state.token_limits {
+            runtime.start(tasks, Arc::downgrade(state));
+        }
         *state
             .audit_sink
             .tasks

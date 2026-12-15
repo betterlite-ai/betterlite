@@ -21,6 +21,7 @@ use crate::tool_policy::error::ToolPolicyError;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup, initialize_tool_policy};
 
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
+use super::classes::ClassBuilder;
 use super::error::RegistryError;
 use super::integrations;
 
@@ -60,6 +61,7 @@ pub struct GuardrailFactories {
     policies: Arc<dyn ToolPolicyLookup + Send + Sync>,
     names: Arc<dyn RequestToolNames + Send + Sync>,
     hooks: Option<HookPorts>,
+    pub(super) classes: Option<Arc<dyn ClassBuilder>>,
 }
 
 // What each args struct adds to the base settings, as LiteLLM's constructors do with setdefault
@@ -138,12 +140,19 @@ impl GuardrailFactories {
             policies,
             names,
             hooks: None,
+            classes: None,
         }
     }
 
     #[must_use]
     pub fn with_hooks(mut self, ports: HookPorts) -> Self {
         self.hooks = Some(ports);
+        self
+    }
+
+    #[must_use]
+    pub fn with_classes(mut self, classes: Arc<dyn ClassBuilder>) -> Self {
+        self.classes = Some(classes);
         self
     }
 

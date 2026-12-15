@@ -1,0 +1,13 @@
+id: B10288
+milestone: M8 platform
+title: Deployment sync ports over the router handle, config params, callback lists and pass-through routes
+status: done
+depends_on: [B8381, B8611, B10248, B8384, B8614, B3616, B8379]
+file: tasks/B10288-deployment-sync-ports.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4086

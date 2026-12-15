@@ -1,0 +1,13 @@
+id: B10289
+milestone: M8 platform
+title: Config overlay runtime sink, the alerting port, the runtime override store and the config row reader
+status: done
+depends_on: [B8379, B8399, B8381, B8590]
+file: tasks/B10289-overlay-runtime-sink.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4072

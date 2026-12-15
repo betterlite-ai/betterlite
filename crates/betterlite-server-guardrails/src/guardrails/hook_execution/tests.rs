@@ -252,9 +252,16 @@ fn a_text_answer_rejects_the_request(
 
 #[test]
 fn a_map_answer_replaces_the_data_and_unchanged_keeps_it() {
-    let mut data = map(r#"{"model": "gpt"}"#);
+    let mut data = map(
+        r#"{"model": "gpt", "metadata": {"standard_logging_guardrail_information": [{"id": "recorded"}]}}"#,
+    );
     process_pre_call_response(PreCallReturn::Unchanged, &mut data, CallType::Completion).unwrap();
-    assert_eq!(data, map(r#"{"model": "gpt"}"#));
+    assert_eq!(
+        data,
+        map(
+            r#"{"model": "gpt", "metadata": {"standard_logging_guardrail_information": [{"id": "recorded"}]}}"#
+        )
+    );
     let replacement = map(r#"{"model": "other"}"#);
     process_pre_call_response(
         PreCallReturn::Data(replacement),
@@ -262,7 +269,12 @@ fn a_map_answer_replaces_the_data_and_unchanged_keeps_it() {
         CallType::Completion,
     )
     .unwrap();
-    assert_eq!(data, map(r#"{"model": "other"}"#));
+    assert_eq!(
+        data,
+        map(
+            r#"{"model": "other", "metadata": {"standard_logging_guardrail_information": [{"id": "recorded"}]}}"#
+        )
+    );
 }
 
 fn deployment(guardrail_name: &str, id: Option<&str>) -> RouterGuardrail {

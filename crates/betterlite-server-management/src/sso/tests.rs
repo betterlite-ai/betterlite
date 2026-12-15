@@ -9,8 +9,10 @@ use crate::config_override_support::environment::{EnvironmentBatch, RuntimeEnvir
 use crate::key_create_caller::CreateCaller;
 use crate::python_hooks::PythonHooks;
 use crate::scim_access_reconciliation::membership::proxy_admin;
+use crate::sso_login_entry::verifier::VerifierStore as _;
 use crate::sso_pkce::verifier_cache::{PkceCacheKind, VerifierCache as _};
 use crate::sso_settings_routes::state::{SharedRuntimeEnvironment, SsoEnvironment as _};
+use crate::sso_user_sync::service::SsoUserLookup;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -20,6 +22,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::microsoft_group_sync::load_graph_settings;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_server_base::auth_context::master_key_context;
@@ -27,6 +31,7 @@ use futures_util::poll;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::pin::pin;
@@ -40,11 +45,11 @@ const CONFIG: &str = "general_settings: {master_key: test-master}";
 const LOGIN: &str = "/sso/key/generate";
 const CALLBACK: &str = "/sso/callback?state=xyz&code=ok";
 
-struct App {
-    services: Services,
+pub(crate) struct App {
+    pub(crate) services: Services,
     data: Arc<Data>,
     settings: watch::Sender<Arc<Generation>>,
-    env: Arc<SharedRuntimeEnvironment>,
+    pub(crate) env: Arc<SharedRuntimeEnvironment>,
 }
 
 async fn generation(
@@ -68,35 +73,33 @@ async fn generation(
         .unwrap()
 }
 
-async fn setup(connected: bool) -> App {
-    setup_cache(connected, None).await
+pub(crate) async fn setup(connected: bool) -> App {
+    setup_cache(connected, None, None).await
 }
 
-async fn setup_cache(connected: bool, redis: Option<Arc<Data>>) -> App {
+pub(crate) async fn setup_cli(store: PostgresStore, lookup: Arc<dyn SsoUserLookup>) -> App {
+    let app = setup_cache(true, None, Some((store, lookup))).await;
+    publish(&app.env, &[("CLI_SSO_CLAIM_MAP", Some("id->org.login"))]);
+    app
+}
+
+async fn setup_cache(
+    connected: bool,
+    redis: Option<Arc<Data>>,
+    cli: Option<(PostgresStore, Arc<dyn SsoUserLookup>)>,
+) -> App {
     let general = SettingsStore::from(Section::GeneralSettings);
     let (boot, env) = generation(CONFIG, general, &PythonHooks::new(None)).await;
     let data = Arc::new(Data::default());
-    let database = connected.then(|| {
-        let auth = proxy_admin().unwrap();
-        Arc::new(Database {
-            rows: Arc::<Data>::clone(&data),
-            effects: Arc::clone(&data),
-            lookup: Arc::<Data>::clone(&data),
-            writes: Arc::<Data>::clone(&data),
-            cache: Arc::<Data>::clone(&data),
-            duplicates: Arc::<Data>::clone(&data),
-            team_rows: Arc::<Data>::clone(&data),
-            team_adder: Arc::<Data>::clone(&data),
-            org_adder: Arc::<Data>::clone(&data),
-            enroller: Arc::clone(&data),
-            keys: Arc::<Data>::clone(&data),
-            experimental: Arc::<Data>::clone(&data),
-            zones: TimeZoneDatabase::from_env(),
-            caller: CreateCaller::from_auth(&auth).unwrap(),
-            auth,
-        })
-    });
-    let dependencies = ports(&boot.config, &data, redis, database);
+    let database = connected.then(|| test_database(&data));
+    let mut dependencies = ports(&boot.config, &data, redis, database);
+    if let Some((store, lookup)) = cli {
+        Arc::get_mut(&mut dependencies.assertions).unwrap().rows =
+            Some(PostgresAssertionRows { store });
+        Arc::get_mut(dependencies.database.as_mut().unwrap())
+            .unwrap()
+            .lookup = lookup;
+    }
     let (settings, current) = watch::channel(boot);
     App {
         services: dependencies.services(current),
@@ -104,6 +107,27 @@ async fn setup_cache(connected: bool, redis: Option<Arc<Data>>) -> App {
         settings,
         env,
     }
+}
+
+fn test_database(data: &Arc<Data>) -> Arc<Database<Data, Data>> {
+    let auth = proxy_admin().unwrap();
+    Arc::new(Database {
+        rows: Arc::<Data>::clone(data),
+        effects: Arc::clone(data),
+        lookup: Arc::<Data>::clone(data),
+        writes: Arc::<Data>::clone(data),
+        cache: Arc::<Data>::clone(data),
+        duplicates: Arc::<Data>::clone(data),
+        team_rows: Arc::<Data>::clone(data),
+        team_adder: Arc::<Data>::clone(data),
+        org_adder: Arc::<Data>::clone(data),
+        enroller: Arc::clone(data),
+        keys: Arc::<Data>::clone(data),
+        experimental: Arc::<Data>::clone(data),
+        zones: TimeZoneDatabase::from_env(),
+        caller: CreateCaller::from_auth(&auth).unwrap(),
+        auth,
+    })
 }
 
 async fn send(router: &Router, method: Method, path: &str, authenticated: bool) -> Response {
@@ -127,7 +151,7 @@ async fn text(response: Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-fn publish(env: &SharedRuntimeEnvironment, values: &[(&str, Option<&str>)]) {
+pub(crate) fn publish(env: &SharedRuntimeEnvironment, values: &[(&str, Option<&str>)]) {
     let changes = values
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.map(str::to_owned)))
@@ -137,6 +161,7 @@ fn publish(env: &SharedRuntimeEnvironment, values: &[(&str, Option<&str>)]) {
 
 #[rstest]
 #[case::entry(LOGIN, 200)]
+#[case::poll("/sso/cli/poll/handle", 400)]
 #[case::callback("/sso/callback?error=denied", 401)]
 #[case::database("/sso/callback", 500)]
 #[case::saml("/sso/saml/login", 501)]
@@ -190,10 +215,38 @@ async fn status_and_debug_gates(#[case] path: &str, #[case] initial: u16, #[case
     );
 }
 
+#[derive(Deserialize)]
+struct Started {
+    login_id: String,
+}
+
+#[tokio::test]
+async fn public_cli_login() {
+    let app = setup(true).await;
+    let public = public_routes(&app.services).unwrap();
+    let response = send(&public, Method::POST, "/sso/cli/start", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let started: Started = serde_json::from_str(&text(response).await).unwrap();
+    let path = format!("/sso/cli/complete/{}", started.login_id);
+    let pending = send(&public, Method::POST, &path, false).await;
+    assert_eq!(pending.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(pending).await,
+        r#"{"detail":"CLI login is not ready"}"#
+    );
+    let invalid = send(&public, Method::POST, "/sso/cli/complete/handle", false).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(invalid).await,
+        r#"{"detail":"Invalid CLI login session id"}"#
+    );
+    let entry = format!("{LOGIN}?source=litellm-cli&key={}", started.login_id);
+    let form = send(&public, Method::GET, &entry, false).await;
+    assert_eq!(form.status(), StatusCode::OK);
+    assert!(text(form).await.contains("<form"));
+}
+
 #[rstest]
-#[case::start(Method::POST, "/sso/cli/start")]
-#[case::complete(Method::POST, "/sso/cli/complete/handle")]
-#[case::poll(Method::GET, "/sso/cli/poll/handle")]
 #[case::acs(Method::POST, "/sso/saml/callback")]
 #[case::alias(Method::GET, "/google-login/key/generate")]
 #[tokio::test]
@@ -296,9 +349,9 @@ async fn rejects_invalid_overlay() {
     );
 }
 
-struct Provider {
-    token: Serving,
-    profile: Serving,
+pub(crate) struct Provider {
+    pub(crate) token: Serving,
+    pub(crate) profile: Serving,
 }
 
 fn endpoint(document: &str) -> Serving {
@@ -306,7 +359,7 @@ fn endpoint(document: &str) -> Serving {
     serve(answer, Duration::ZERO).unwrap()
 }
 
-fn provider(env: &SharedRuntimeEnvironment, name: &str) -> Provider {
+pub(crate) fn provider(env: &SharedRuntimeEnvironment, name: &str) -> Provider {
     let token = endpoint(&format!(r#"{{"access_token":"bearer-{name}"}}"#));
     let profile = endpoint(&format!(
         r#"{{"preferred_username":"{name}","email":"{name}@example.org"}}"#
@@ -477,7 +530,8 @@ async fn saml_endpoints(public: &Router) {
 #[tokio::test]
 async fn shared_cache_login_code() {
     let redis = Arc::new(Data::default());
-    let app = setup_cache(true, Some(Arc::clone(&redis))).await;
+    assert!(redis.shared_cache().is_none());
+    let app = setup_cache(true, Some(Arc::clone(&redis)), None).await;
     let general = SettingsStore::from(Section::GeneralSettings);
     let source =
         "general_settings: {master_key: test-master, control_plane_url: 'https://control.example'}";

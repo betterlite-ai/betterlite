@@ -10,12 +10,23 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
+use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
+// completion() turns these five kwargs into one custom prompt template and never forwards them to a provider
+pub const CUSTOM_PROMPT_PARAMS: [&str; 5] = [
+    "bos_token",
+    "eos_token",
+    "final_prompt_value",
+    "initial_prompt_value",
+    "roles",
+];
+
 // main.py's text_completion reads these off the request and never forwards them to a provider
-const CONTROL_PARAMS: [&str; 10] = [
+const CONTROL_PARAMS: [&str; 11] = [
     "api_base",
     "api_version",
+    "base_url",
     "engine",
     "litellm_params",
     "metadata",
@@ -247,7 +258,10 @@ impl CompletionRequest {
     // every key the provider request would carry must be one the text config supports; controls never reach it
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
-            if CONTROL_PARAMS.contains(&name.as_str()) || SUPPORTED_PARAMS.contains(&name.as_str())
+            if CONTROL_PARAMS.contains(&name.as_str())
+                || SUPPORTED_PARAMS.contains(&name.as_str())
+                || FIM_PARAMS.contains(&name.as_str())
+                || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
             {
                 continue;
             }

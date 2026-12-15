@@ -12,8 +12,8 @@ description: >-
 
   State. B3686 is shaped like B3685: build its state from `routes.mutation` (the same runtime and database handle) and
   its own submission rows over `state.shared.db`, None without a database, which gives the no-database answers its
-  cases check. B3687 takes `routes.read_through` and B8665's `RuntimeGuardrailLookup` over `routes.runtime`; do not build
-  a second read-through. B6670 takes what its `routes()` asks for from the same runtime and config. Build everything
+  cases check. B3687 takes `routes.read_through` and B10285's `RuntimeGuardrailLookup` over `routes.runtime`; do not build
+  a second read-through. B6670's `routes()` takes a `SandboxedCode { host, timeout: run::EXECUTION_TIMEOUT }` (custom_code_test/route.rs) whose host is `state.shared.guardrails.classes.custom_code().sandbox`, the Python host B10331 builds. Build everything
   once in mount, never per request.
 
 
@@ -53,7 +53,7 @@ checks:
 deviations: []
 out_of_scope:
   - "The handlers and their unit tests: B3686, B3687 and B6670."
-  - "The shared route state and the area file: B8667. The read-through adapters: B8665."
+  - "The shared route state and the area file: B8667. The read-through adapters: B10285."
 pitfalls:
   - "B3687's apply route answers on both /guardrails/apply_guardrail and /apply_guardrail; mount both paths from its routes() and add neither by hand."
   - "A second RegistryReadThrough would keep its own miss cache, so a guardrail that one replica just missed could be retried past the budget."

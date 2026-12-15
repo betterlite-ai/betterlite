@@ -1,0 +1,96 @@
+id: B10288
+title: Deployment sync ports over the router handle, config params, callback lists and pass-through routes
+description: >-
+  B8381's `DeploymentSync` (crates/betterlite/src/deployment_sync.rs) takes its collaborators through
+  `DeploymentSyncPorts` and `ReconcileData` (deployment_sync/ports.rs). ModelRows, UiSettingsSync, CredentialRows and
+  NonLlmSync have impls in deployment_sync/database.rs; the router, the config params, the callback lists and the
+  pass-through installer have none, so nothing can build a DeploymentSync. This task writes those four, plus the
+  pass-through half of B8384's `DbObjectStore`, each in its own module the skeleton declares.
+
+
+  deployment_sync/router_port.rs: `HandleRouter` over one `Arc<RouterHandle>` (betterlite-server proxy_router::handle)
+  implements `DeploymentRouter`. `exists` and `model_ids` read `RouterHandle::get` and the router's `catalog_snapshot`;
+  `db_model` answers whether the deployment's model_info.db_model is set. `build` runs B10248's
+  `ProxyRouter::build(RouterParts)` (betterlite-router-ports; move it from [dev-dependencies] to [dependencies] in
+  crates/betterlite/Cargo.toml unless B10296 already did) over the `RouterBuild` deployments and search tools and installs it with
+  `RouterHandle::install`, keeping the router-level settings, alias map and cache flag of the router it replaces.
+  `set_search_tools` replaces the router's `SearchToolList` with B8384's `merge::router_entries` of the tools.
+  `upsert_deployment` and `delete_deployment` go through betterlite-router's `CatalogUpdater`; the port is sync and the
+  updater async, so run it to completion inline the way construction.rs does with `now_or_never`, and answer false
+  when it would wait. `with_settings_target` applies to the live router's settings; `RouterSettingsTarget` has no impl,
+  so write it over RouterRuntimeSettings.
+
+  deployment_sync/config_params.rs: `CachedConfigParams` implements `ConfigParams` over one
+  `Arc<ConfigParamCache>` (betterlite-server-ops config_param_cache) and `TableConfigParamStore`: prefetch warms the
+  names, read answers the stored param_value. It also has the `get_config_param` method of DbObjectStore with its
+  exact signature, the same cached read, so B10299's store delegates to it and no second reader exists. The cache is the
+  one `Arc<ConfigParamCache>` B10299 makes; B10287's evictor clears the same one.
+
+  deployment_sync/callback_lists.rs: `RegistryCallbackLists` implements `CallbackLists` over the one
+  `Arc<tokio::sync::RwLock<CallbackRegistry>>` (betterlite-logging registry; the type server-ops settings_api already
+  shares). The registry stores logger identities and its own list enum: map the port's CallbackList and CallbackEntry
+  onto `register`, `register_configured`, `remove_from_list` and `list_identities` in this file, without a converter
+  function.
+
+  db_config_overlay/route_installer.rs: `RouteInstaller` over the one `PassThroughState` (B8614) implements B8379's
+  `PassThroughInstaller`: install calls B3616's `initialize_pass_through_endpoints` (betterlite-server-passthrough
+  route_registration) with that state's routes handle, logs B3616's error with its cause and returns
+  `EndpointInstallError`. Beside it, `PassThroughLoad` has the `initialize_pass_through` method of DbObjectStore with
+  its exact signature: `initialize_pass_through_endpoints_in_db` (betterlite-server endpoints/passthrough_config_writes)
+  with a `GeneralSettingsReader` over the store and a `ConfigEndpointsSource` over the config file entries; neither
+  has a production impl, so write both here.
+
+
+  Add betterlite-server-passthrough to the [dependencies] of crates/betterlite/Cargo.toml for the route registration.
+
+
+  Each `new` takes the shared Arcs it uses and makes none. Tests in each module's tests.rs: the router port builds a
+  router a later `get` returns, adds and deletes a deployment, and keeps the cache flag across a rebuild; config params
+  answer a stored row once and from cache after; the callback lists add a name once and restore a displaced entry; the
+  installer registers a route the routes handle then serves.
+scope:
+  paths:
+    - crates/betterlite/src/deployment_sync/router_port.rs
+    - crates/betterlite/src/deployment_sync/router_port/**
+    - crates/betterlite/src/deployment_sync/config_params.rs
+    - crates/betterlite/src/deployment_sync/config_params/**
+    - crates/betterlite/src/deployment_sync/callback_lists.rs
+    - crates/betterlite/src/deployment_sync/callback_lists/**
+    - crates/betterlite/src/db_config_overlay/route_installer.rs
+    - crates/betterlite/src/db_config_overlay/route_installer/**
+    - deny.toml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7443-L7544
+    why: _update_llm_router, which builds or changes the live router from the database rows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8000-L8242
+    why: _update_config_from_db, add_deployment and the callback list changes they make.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3345-L3413
+    why: initialize_pass_through_endpoints, the call RouteInstaller makes.
+dod:
+  - text: HandleRouter backs DeploymentRouter over the one RouterHandle and builds, extends and trims the live router.
+    proof: [router-port]
+  - text: CachedConfigParams, RegistryCallbackLists, RouteInstaller and PassThroughLoad back their ports over the shared values.
+    proof: [sync-ports]
+checks:
+  optional: []
+  commands:
+    - id: router-port
+      why: the router port builds no router, loses the cache flag on a rebuild, or an upsert never reaches the catalog
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::/)'
+    - id: sync-ports
+      why: a config param skips the cache, a callback name is added twice, or the installer registers no route
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::(config_params|callback_lists)::/) | test(/^db_config_overlay::route_installer::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building DeploymentSync and the one value of each shared Arc: B10298."
+  - "The object and settings halves of DbObjectStore: B10286 and B10287."
+pitfalls:
+  - "The CallbackLists methods are sync while the shared registry sits behind tokio's RwLock; never call blocking_read from inside the runtime, it panics."
+  - "LiteLLM's _update_llm_router builds a new Router only when llm_router is None; with a router already installed it adds deployments, so `build` must not run on a live router."
+  - "B10248 left betterlite-router-ports as a dev-dependency of crates/betterlite; production code needs it under [dependencies]."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

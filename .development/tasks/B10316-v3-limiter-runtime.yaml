@@ -1,0 +1,91 @@
+id: B10316
+title: The v3 parallel request limiter built over the internal usage cache and its Redis
+description: >-
+  No production code builds the default limiter. B3031 to B3055 and B5660 wrote RateLimiterAssembly,
+  RateLimitPreCallHook and the post-call settlement behind ports, and nothing outside tests implements GaugeCache,
+  CounterCache, CounterScript, UsageIncrements, LimiterClock or BatchEnqueuedTokenStore, so the gateway takes no slot,
+  reserves no tokens and counts no TPM. LiteLLM builds `_PROXY_MaxParallelRequestsHandler_v3` once in
+  `_add_proxy_hooks` over the proxy's internal usage cache, after startup_event attached the usage Redis
+  (utils.py L1234-L1250 and L1349-L1371). This task builds that one limiter. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Ports, in proxy_logging/v3_limiter/caches.rs over the one `Arc<DualCache<LocalMemoryOps>>` ProxyLogging holds
+  (`ProxyLogging::internal_usage_cache`): betterlite-rate-limit's GaugeCache (concurrency_gauges/cache.rs), the window store's CounterCache
+  (rate_limit_window_store.rs; redis_cache_kind answers the attached Redis's kind, None without one), UsageIncrements
+  (token_adjustments/store.rs) and BatchEnqueuedTokenStore (post_call_settlement/batch_enqueued.rs), each passing
+  local_only through to the dual cache as LiteLLM's calls do. proxy_logging/v3_limiter/scripts.rs: one CounterScript per
+  LiteLLM script over betterlite-redis `RedisCounters::async_register_script` (redis_counters/api.rs L88) and its
+  `RegisteredScript::run`, with source() answering the script text. LimiterClock answers SystemTime::now.
+
+
+  Build, in proxy_logging/v3_limiter.rs: `pub struct HookPorts` with the request-side ports RateLimitPreCallHook takes
+  (agents, health, tags, translation, responses, input_tokens, native, router, model_groups; B10318 builds the
+  production value), `pub struct V3LimiterInputs { settings, usage_cache, tasks, ports }` with betterlite-config's
+  rate_limiter_settings Settings (fail_closed, window_size, tpm_reservation_enabled), and `pub fn v3_limiter(inputs) ->
+  V3Limiter` where `V3Limiter { hook: Arc<RateLimitPreCallHook>, batch_store: Arc<dyn BatchEnqueuedTokenStore> }`.
+  It builds the WindowStore, ConcurrencyGauges, WindowedAdmission, TokenAdjustments and RateLimiterAssembly once and
+  shares one clock and one fail-closed policy between them. The eight scripts are Some only when the usage cache has
+  a Redis at build time and None otherwise, as the handler's __init__ decides (parallel_request_limiter_v3.py
+  L761-L808); request_batch and post_call_batch stay None.
+
+
+  Tests in proxy_logging/v3_limiter/tests.rs (names start with `v3_limiter_`) over a dual cache with no Redis and one with a
+  per-test Redis: the scripts are None without Redis and Some with it; a gauge written through the adapter reads back
+  with local_only kept; a usage increment shows in the window store's counter read; the batch store saves, pops and
+  refunds one reservation; and the assembly, the gauges and the adjustments share one clock (Arc::ptr_eq).
+scope:
+  paths:
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/tests/**"
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/caches.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/scripts.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/tests.rs
+    - crates/betterlite-rate-limit/src/token_adjustments/store.rs
+    - crates/betterlite-rate-limit/src/dynamic_admission/limiter_port/tests.rs
+    - crates/betterlite-rate-limit/src/dynamic_callbacks/tests/support.rs
+    - crates/betterlite-rate-limit/src/limiter_assembly/tests/support.rs
+    - crates/betterlite-rate-limit/src/post_call_settlement/tests/support.rs
+    - crates/betterlite-rate-limit/src/pre_call_hook/tests/support.rs
+    - crates/betterlite-rate-limit/src/project_admission/tests/support.rs
+    - crates/betterlite-rate-limit/src/token_adjustments/tests/support.rs
+    - crates/betterlite-rate-limit/src/token_reservations/tests/support.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/tests.rs
+    - tools/oracle/src/helpers/rate_limit/b3042.rs
+    - tools/oracle/src/helpers/rate_limit/b3043.rs
+    - tools/oracle/src/helpers/rate_limit/b3046/fixtures.rs
+    - tools/oracle/src/helpers/rate_limit/b3053/answers.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L751-L838
+    why: The handler's __init__, its scripts, window size, reservation flag and batch token store.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1234-L1250
+    why: startup_event attaches the usage Redis before the hooks are built.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1371
+    why: _add_proxy_hooks builds each hook once over the internal usage cache.
+dod:
+  - text: v3_limiter builds one RateLimitPreCallHook over the internal usage cache, with the Redis scripts present exactly when the cache has a Redis.
+    proof: [runtime-tests]
+  - text: The cache, script, clock and batch store ports read and write the dual cache LiteLLM's limiter uses, keeping local_only.
+    proof: [runtime-tests]
+checks:
+  optional: []
+  commands:
+    - id: runtime-tests
+      why: the limiter is built over a second cache, or registers its scripts without Redis
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The request-side ports (agents, deployment health, tags, translation, responses input, input tokens, native provider, router snapshot, model groups): B10318. The batch limiter set through set_batch_limiter: B10319."
+  - "The proxy hook, the success and failure loggers and the per-request stash map: B10317. Building the limiter at startup and installing it in ProxyLogging: B10298."
+  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: B10339."
+pitfalls:
+  - "Build the ports over ProxyLogging's own usage cache, never a new DualCache, or the usage Redis startup_event attaches never reaches the limiter."
+  - "Decide the scripts once at build time from the attached Redis, as __init__ does; a script that looks Redis up per call changes which code path B3032 and B3037 take."
+  - "The window store, the admission and the adjustments must share one WindowStore lock and one clock, or two passes of one request read different windows."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -2,7 +2,7 @@ id: B108
 milestone: M6 guardrails
 title: Third-party guardrails, M to Z, custom code and model judges
 status: todo
-depends_on: [B8210, B8211, B8212, B8213, B8215, B8216, B8521, B8666, B8613, B8399, B3683, B3680, B3515, B524, B004, B9850]
+depends_on: [B10303, B8210, B8211, B8212, B8213, B8215, B8216, B8521, B8666, B8613, B8399, B3683, B3680, B3515, B524, B004, B9850, B10341, B8803]
 file: tasks/B108-m-z-guardrail-http.yaml
 covers: []
 parent: null
