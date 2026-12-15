@@ -7,7 +7,7 @@ use betterlite_config::loader::startup::process_environment;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::types::Config;
-use betterlite_core::stream_log_assembly::{LoggedStreamAssembler, gemini};
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
@@ -16,13 +16,11 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_vertex::gemini_response::logging::transform;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::state::shared::Shared;
-
-#[path = "../../../betterlite-core/src/stream_log_assembly/vertex.rs"]
-mod vertex;
 
 struct SharedValues {
     catalog: Arc<ModelCatalog>,
@@ -90,7 +88,7 @@ pub(crate) fn shared_from_process(
         python_hooks,
         stream_assembler: Arc::new(LoggedStreamAssembler {
             chat: ChatStreamAssembler,
-            gemini: vertex::transform,
+            gemini: transform,
         }),
         graceful_timeout: config.sections.health_readiness.graceful_shutdown_timeout,
     };

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_core::stream_log_assembly::{LoggedStreamAssembler, gemini};
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
@@ -14,12 +14,10 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_vertex::gemini_response::logging::transform;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-#[path = "../../../../../crates/betterlite-core/src/stream_log_assembly/vertex.rs"]
-mod vertex;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,7 +84,7 @@ impl Helper for Op {
         let mut logging = logging_state(input)?;
         let assembler = LoggedStreamAssembler {
             chat: ChatStreamAssembler,
-            gemini: vertex::transform,
+            gemini: transform,
         };
         let result = match input.result_kind {
             ResultKind::Chat => SuccessResult::Chat(input.result.clone()),

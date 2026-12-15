@@ -9,7 +9,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler as _;
-use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
+use betterlite_logging::logging_success::types::{SuccessError, SuccessMode, SuccessResult};
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::{HeaderMap, HeaderValue};
@@ -17,18 +17,16 @@ use rstest::rstest;
 use serde::Deserialize as _;
 use serde_json::{from_str, json, to_value};
 
-use super::{LoggedStreamAssembler, gemini};
-
-#[path = "vertex.rs"]
-mod vertex;
+use super::LoggedStreamAssembler;
 
 const ASSEMBLER: LoggedStreamAssembler = LoggedStreamAssembler {
     chat: ChatStreamAssembler,
-    gemini: vertex::transform,
+    gemini: |request| {
+        serde_json::from_slice(request.body).map_err(|source| SuccessError::PayloadJson { source })
+    },
 };
 const ANTHROPIC: &str = "anthropic_messages";
 const BODY: &str = r#"{"id":"msg_body","type":"message","role":"assistant","stop_sequence":null,"model":"claude","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}"#;
-const GOOGLE: &str = r#"{"responseId":"genai","candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5,"trafficType":"ON_DEMAND"}}"#;
 
 fn state(call_type: &str, stream: Option<bool>) -> LoggingState {
     let mut init: LoggingInit = from_str(&format!(
@@ -397,30 +395,15 @@ fn logged_genai_body(#[case] call: &str) {
         missing.to_string(),
         "Google GenAI Generate Content: httpx_response is None"
     );
-    logging.httpx_response = Some(upstream(r#"{"candidates":"private data"}"#));
-    let invalid = ASSEMBLER
-        .logged_result(&mut logging, SuccessResult::Other(Json::Null))
-        .unwrap_err();
-    assert!(!invalid.to_string().contains("private data"));
     logging.httpx_response = Some(upstream("broken"));
     ASSEMBLER
         .logged_result(&mut logging, SuccessResult::Other(Json::Null))
         .unwrap_err();
-    logging.httpx_response = Some(upstream(GOOGLE));
-    let value = to_value(logged(&mut logging, BODY)).unwrap();
-    assert_eq!(value["id"], "genai");
-    assert_eq!(value["model"], "requested");
-    assert_eq!(value["choices"][0]["message"]["content"], "answer");
-    assert_eq!(value["usage"]["total_tokens"], 5_i64);
+    logging.httpx_response = Some(upstream(r#"{"id":"stored"}"#));
     assert_eq!(
-        value["_hidden_params"]["provider_specific_fields"]["traffic_type"],
-        "ON_DEMAND"
+        logged(&mut logging, BODY),
+        from_str::<Json>(r#"{"id":"stored"}"#).unwrap()
     );
-    assert_eq!(
-        value["_hidden_params"]["vertex_ai_safety_results"],
-        json!([])
-    );
-    assert!(value.get("service_tier").is_none());
 }
 
 #[rstest]
@@ -485,68 +468,6 @@ fn logged_reasoning_estimate_and_call_slots() {
     assert_eq!(
         Json::deserialize(&value["usage"]["completion_tokens_details"]).unwrap(),
         from_str::<Json>(r#"{"reasoning_tokens":2,"text_tokens":1}"#).unwrap()
-    );
-}
-
-#[test]
-fn logged_genai_details_and_choices() {
-    let mut logging = state("generate_content", Some(true));
-    logging.httpx_response = Some(upstream(GOOGLE));
-    let value = to_value(logged(&mut logging, "null")).unwrap();
-    let choice = &value["choices"][0];
-    assert!(choice.get("logprobs").is_none());
-    assert_eq!(
-        choice["provider_specific_fields"]["native_finish_reason"],
-        "STOP"
-    );
-    assert_eq!(choice["message"].get("tool_calls"), Some(&json!(null)));
-    assert!(choice["message"].get("audio").is_none());
-    assert_eq!(
-        Json::deserialize(&value["usage"]["completion_tokens_details"]).unwrap(),
-        from_str::<Json>(r#"{"text_tokens":3}"#).unwrap()
-    );
-    assert_eq!(
-        Json::deserialize(&value["usage"]["prompt_tokens_details"]).unwrap(),
-        from_str::<Json>(
-            r#"{
-                "audio_tokens":null,"cached_tokens":null,"image_tokens":null,
-                "text_tokens":null,"video_tokens":null
-            }"#
-        )
-        .unwrap()
-    );
-}
-
-#[test]
-fn logged_genai_cached_prompt() {
-    let mut logging = state("generate_content", None);
-    logging.httpx_response = Some(upstream(
-        r#"{"usageMetadata":{"promptTokenCount":4,"cachedContentTokenCount":2,"totalTokenCount":4}}"#,
-    ));
-    let value = to_value(logged(&mut logging, "null")).unwrap();
-    assert_eq!(value["usage"]["cache_read_input_tokens"], 2_i64);
-    assert_eq!(
-        value["usage"]["prompt_tokens_details"]["cached_tokens"],
-        2_i64
-    );
-}
-
-#[test]
-fn logged_genai_blocked_prompt() {
-    let mut logging = state("generate_content", None);
-    logging.httpx_response = Some(upstream(
-        r#"{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}"#,
-    ));
-    let value = to_value(logged(&mut logging, "null")).unwrap();
-    assert_eq!(
-        Json::deserialize(&value["usage"]).unwrap(),
-        from_str::<Json>(
-            r#"{
-                "prompt_tokens":4, "completion_tokens":0, "total_tokens":4,
-                "prompt_tokens_details":null, "completion_tokens_details":null
-            }"#
-        )
-        .unwrap()
     );
 }
 

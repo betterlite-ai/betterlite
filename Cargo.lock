@@ -1744,7 +1744,6 @@ dependencies = [
  "betterlite-streaming",
  "betterlite-test-ports",
  "betterlite-tokenizer",
- "betterlite-vertex",
  "bytes",
  "caseless",
  "chrono",

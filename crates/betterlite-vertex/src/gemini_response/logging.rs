@@ -1,16 +1,15 @@
+use betterlite_core::stream_log_assembly::gemini;
 use betterlite_logging::logging_success::types::SuccessError;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_vertex::gemini_response::complete::{
-    CompleteRequest, CompleteResponse, RawResponse, transform_response,
-};
-use betterlite_vertex::gemini_response_parts::projection::CallMode;
 use http::HeaderMap;
 use uuid::Uuid;
 
-use super::gemini;
+use super::complete::{CompleteRequest, CompleteResponse, RawResponse, transform_response};
+use crate::gemini_response_parts::projection::CallMode;
 
-// Vertex depends on core. Only the server, oracle and core tests compile this adapter.
-pub(super) fn transform(input: &gemini::Request<'_>) -> Result<Json, SuccessError> {
+mod tests;
+
+pub fn transform(input: &gemini::Request<'_>) -> Result<Json, SuccessError> {
     let request = CompleteRequest {
         model: input.model,
         now: input.now,
