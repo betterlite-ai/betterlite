@@ -117,16 +117,6 @@ pub(super) struct OwnedResponsesInput {
     pub(super) limits: ApiLimits,
 }
 
-impl OwnedResponsesInput {
-    #[must_use]
-    pub(super) fn new(cache: Arc<DualLocalCache>) -> Self {
-        Self {
-            cache,
-            limits: ApiLimits::default(),
-        }
-    }
-}
-
 impl ResponsesInput for OwnedResponsesInput {
     fn transform_responses_api_input(&self, request: &ResponsesInputRequest<'_>) -> Vec<Json> {
         let cached = CachedResponsesInput {

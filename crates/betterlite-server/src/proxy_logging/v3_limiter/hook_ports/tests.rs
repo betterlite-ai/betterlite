@@ -289,9 +289,9 @@ fn base_inputs(
     }
 }
 
-fn empty_router_ports() -> HookPorts {
+fn installed_ports(handle: &Arc<RouterHandle>) -> HookPorts {
     hook_ports(base_inputs(
-        Arc::new(RouterHandle::default()),
+        Arc::clone(handle),
         None,
         Arc::new(RecordingTagCache::new()),
         failure_counters(&empty_config()),
@@ -381,12 +381,7 @@ async fn hook_ports_without_router_answers_empty_router_ports() {
 #[tokio::test]
 async fn hook_ports_follow_the_router_installed_on_the_same_handle() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
     let deployments = ports
@@ -449,12 +444,7 @@ async fn hook_ports_health_counts_failures_per_deployment() {
 #[tokio::test]
 async fn hook_ports_router_snapshot_and_native_resolution_read_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
     let deployment_port = ports.router.as_ref().expect("the router port is installed");
@@ -483,12 +473,7 @@ async fn hook_ports_router_snapshot_and_native_resolution_read_the_installed_rou
 #[tokio::test]
 async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
     let deployment_port = ports.router.as_ref().expect("the router port is installed");
@@ -518,12 +503,7 @@ async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
 #[tokio::test]
 async fn hook_ports_translation_reads_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
     let contents = json(r#"[{"parts":[{"text":"hi"}]}]"#);
@@ -540,12 +520,7 @@ async fn hook_ports_translation_reads_the_installed_router() {
 #[tokio::test]
 async fn hook_ports_model_groups_read_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let mut router = router_from_config(&router_config(), bool::default());
     router.aliases.insert(
         String::from("unsupported-alias"),
@@ -580,12 +555,7 @@ async fn hook_ports_model_groups_read_the_installed_router() {
 #[tokio::test]
 async fn hook_ports_health_reports_a_malformed_alias_error() {
     let handle = Arc::new(RouterHandle::default());
-    let ports = hook_ports(base_inputs(
-        Arc::clone(&handle),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    ));
+    let ports = installed_ports(&handle);
     let mut router = router_from_config(&router_config(), bool::default());
     router.aliases.insert(
         String::from("broken-alias"),
@@ -738,11 +708,15 @@ async fn hook_ports_store_rows_report_missing_database() {
 }
 
 #[tokio::test]
-async fn hook_ports_tags_fail_open_when_pool_checkout_stalls() {
+async fn hook_ports_tags_preserve_cached_limits_when_pool_exhausted() {
     let (fixture, pool) = database().await;
-    run_sql(&pool, SEED_SQL).await;
     let held = pool.get().await.expect("the held fixture client");
     let cache = Arc::new(RecordingTagCache::new());
+    let tag: TagTable = serde_json::from_str(
+        r#"{"tag_name":"tag-a","models":[],"spend":0.0,"litellm_budget_table":{"budget_id":"budget-1","rpm_limit":10,"tpm_limit":20}}"#,
+    )
+    .expect("the tag fixture parses");
+    cache.seed("tag:tag-a", tag);
     let mut inputs = base_inputs(
         Arc::new(RouterHandle::default()),
         Some(Arc::new(PostgresStore {
@@ -753,14 +727,13 @@ async fn hook_ports_tags_fail_open_when_pool_checkout_stalls() {
     );
     inputs.deadline_seconds = 0.2_f64;
     let ports = hook_ports(inputs);
-    let resolved = timeout(
-        Duration::from_secs(5),
-        ports.tags.resolve(&[String::from("tag-a")]),
-    )
-    .await
-    .expect("the tag lookup finishes within the configured deadline");
-    assert!(resolved.is_empty());
+    let names = [String::from("tag-a"), String::from("tag-b")];
+    let resolved = timeout(Duration::from_secs(5), ports.tags.resolve(&names))
+        .await
+        .expect("the tag lookup finishes within the configured deadline");
+    assert_eq!(resolved, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
+    assert!(cache.reads().contains(&String::from("tag:tag-b")));
     drop(held);
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
@@ -798,7 +771,7 @@ fn hook_ports_agents_answer_registered_policy() {
 
 #[test]
 fn hook_ports_translation_wraps_generate_content() {
-    let ports = empty_router_ports();
+    let ports = installed_ports(&Arc::new(RouterHandle::default()));
     let contents = json(r#"[{"parts":[{"text":"hi"}]}]"#);
     let translated = ports
         .translation
@@ -821,7 +794,7 @@ fn hook_ports_translation_wraps_generate_content() {
 
 #[test]
 fn hook_ports_responses_wrap_cached_input() {
-    let ports = empty_router_ports();
+    let ports = installed_ports(&Arc::new(RouterHandle::default()));
     let input = json(r#""hi""#);
     let messages = ports
         .responses
@@ -860,7 +833,7 @@ async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
         Arc::new(RecordingTagCache::new()),
         failure_counters(&empty_config()),
     );
-    inputs.responses_cache = Arc::clone(&cache);
+    inputs.responses_cache = cache;
     let ports = hook_ports(inputs);
     let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
     let messages = ports
@@ -896,7 +869,7 @@ async fn count_messages(ports: &HookPorts, messages: &[Json]) -> i64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hook_ports_input_tokens_count_through_counter() {
-    let ports = empty_router_ports();
+    let ports = installed_ports(&Arc::new(RouterHandle::default()));
     let text = json(r#""hello world""#);
     let counted = ports
         .input_tokens

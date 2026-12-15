@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -53,7 +54,10 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
             deadline,
         }),
         translation: Arc::new(OwnedTranslation::new(Arc::clone(&inputs.router))),
-        responses: Arc::new(OwnedResponsesInput::new(inputs.responses_cache)),
+        responses: Arc::new(OwnedResponsesInput {
+            cache: inputs.responses_cache,
+            limits: ApiLimits::default(),
+        }),
         input_tokens: inputs.tokenizer,
         native: Arc::new(HandleProviderResolution {
             router: Arc::clone(&inputs.router),
