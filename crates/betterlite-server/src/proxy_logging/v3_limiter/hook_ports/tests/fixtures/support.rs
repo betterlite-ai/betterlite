@@ -380,13 +380,13 @@ pub(super) fn lock_tag_names() -> Vec<String> {
 
 pub(super) fn tag_ports(
     store: Option<Arc<PostgresStore>>,
-    cache: Arc<RecordingTagCache>,
+    cache: &Arc<RecordingTagCache>,
     deadline_seconds: f64,
 ) -> HookPorts {
     let mut inputs = base_inputs(
         Arc::new(RouterHandle::default()),
         store,
-        Arc::<RecordingTagCache>::clone(&cache),
+        Arc::<RecordingTagCache>::clone(cache),
         failure_counters(&empty_config()),
     );
     inputs.deadline_seconds = deadline_seconds;

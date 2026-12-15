@@ -28,7 +28,7 @@ use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::ResponsesInputRequest;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, pause, resume, timeout};
 
 use super::estimation_ports::OwnedTranslation;
 use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
@@ -414,7 +414,7 @@ async fn hook_ports_tags_preserve_cached_limits_when_pool_exhausted() {
     let store = Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     });
-    let ports = tag_ports(Some(store), Arc::clone(&cache), 0.2_f64);
+    let ports = tag_ports(Some(store), &cache, 0.2_f64);
     let names = [String::from("tag-a"), String::from("tag-b")];
     let resolved = timeout(Duration::from_secs(5), ports.tags.resolve(&names))
         .await
@@ -436,10 +436,10 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
     let store = Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     });
-    let ports = tag_ports(Some(store), Arc::clone(&cache), f64::INFINITY);
+    let ports = tag_ports(Some(store), &cache, f64::INFINITY);
     let names = [String::from("tag-a"), String::from("tag-b")];
-    tokio::time::pause();
-    let started = tokio::time::Instant::now();
+    pause();
+    let started = Instant::now();
     let resolved = timeout(Duration::from_secs(120), ports.tags.resolve(&names))
         .await
         .expect("the infinite deadline falls back to a finite timeout");
@@ -449,7 +449,7 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
     assert_eq!(resolved, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
-    tokio::time::resume();
+    resume();
     drop(held);
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
@@ -508,8 +508,8 @@ async fn hook_ports_tags_cap_unrepresentable_resolver_deadline() {
         deadline: Duration::MAX,
     };
     let names = [String::from("tag-a"), String::from("tag-b")];
-    tokio::time::pause();
-    let started = tokio::time::Instant::now();
+    pause();
+    let started = Instant::now();
     let limits = timeout(Duration::from_secs(120), resolver.resolve(&names))
         .await
         .expect("the unrepresentable deadline falls back to a finite timeout");
@@ -519,7 +519,7 @@ async fn hook_ports_tags_cap_unrepresentable_resolver_deadline() {
     assert_eq!(limits, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
-    tokio::time::resume();
+    resume();
 }
 
 #[tokio::test]
@@ -554,7 +554,7 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
         .expect("write tag");
     let stored = inner.tag("tag:tag-c").expect("the wrapper writes the tag");
     assert_eq!(stored.tag_name, "tag-c");
-    assert_eq!(cache.management_ttl(), f64::MAX);
+    assert_eq!(cache.management_ttl().to_bits(), f64::MAX.to_bits());
 }
 
 #[test]
