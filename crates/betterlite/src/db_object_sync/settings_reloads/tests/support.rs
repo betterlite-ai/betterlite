@@ -454,10 +454,10 @@ impl SemanticFilterRuntime for FakeRuntime {
         if active_now > self.max_active.load(Ordering::SeqCst) {
             self.max_active.store(active_now, Ordering::SeqCst);
         }
-        {
-            let mut built = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-            built.push(settings.clone())
-        };
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(settings.clone());
         yield_now().await;
         self.active.fetch_sub(1, Ordering::SeqCst);
         if self.fail {
