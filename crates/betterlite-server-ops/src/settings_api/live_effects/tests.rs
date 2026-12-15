@@ -108,12 +108,10 @@ impl ConfigStateDatabase for GatedDatabase {
 
     async fn merge_environment_variables(
         &self,
-        sealed: &BTreeMap<String, JsonValue>,
-        deleted: &BTreeSet<String>,
+        _sealed: &BTreeMap<String, JsonValue>,
+        _deleted: &BTreeSet<String>,
     ) -> Result<(), ConfigStateError> {
-        self.inner
-            .merge_environment_variables(sealed, deleted)
-            .await
+        Ok(())
     }
 }
 
