@@ -4,6 +4,7 @@ use super::live::LiveGuardrail;
 use crate::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
 };
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::{
     ApplySurface, HookSurface, PostCallSurface,
@@ -15,6 +16,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
 use betterlite_guardrails::guardrail_records::invocation::{
     GuardrailHookName, GuardrailInvocation,
@@ -22,9 +24,6 @@ use betterlite_guardrails::guardrail_records::invocation::{
 use betterlite_guardrails::guardrail_records::record::GuardrailRecordContext;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use std::sync::Arc;
-use std::time::SystemTime;
-
-use crate::guardrails::catalog_apply::ports::NoSpans;
 
 impl GuardrailContract for LiveGuardrail {
     async fn apply_guardrail(
@@ -51,7 +50,16 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPreCall<'entry>,
     ) -> HookFuture<'entry, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            let Some(callback) = self.selected(call.guardrail_name).await else {
+            let selected = if call.callback.is_some() {
+                None
+            } else {
+                self.selected(call.guardrail_name).await
+            };
+            let callback = call
+                .callback
+                .and_then(PipelineGuardrail::live_callback)
+                .or_else(|| selected.as_deref());
+            let Some(callback) = callback else {
                 return Err(GuardrailFailure::Other(format!(
                     "Guardrail '{}' not found",
                     call.guardrail_name
@@ -67,7 +75,7 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
                 GuardrailHookName::PreCall,
                 call.data,
                 None,
-                SystemTime::now(),
+                self.ports.clock.now(),
             );
             let outcome = callback.live.pre_call(call.data, call.call_type).await;
             let recorded = match &outcome {
@@ -76,7 +84,14 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
                 Ok(PreCallOutcome::Unchanged | PreCallOutcome::Failure(_)) => Ok(None),
                 Err(failure) => Err(failure),
             };
-            if let Err(error) = close_record(&callback, call.data, started, recorded) {
+            if let Err(error) = close_record(
+                &callback,
+                call.data,
+                started,
+                recorded,
+                self.ports.clock.as_ref(),
+                self.ports.sink.as_ref(),
+            ) {
                 tracing::warn!("the guardrail hook call was not recorded: {error}");
             }
             match outcome {
@@ -90,7 +105,16 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(async move {
-            let Some(callback) = self.selected(call.guardrail_name).await else {
+            let selected = if call.callback.is_some() {
+                None
+            } else {
+                self.selected(call.guardrail_name).await
+            };
+            let callback = call
+                .callback
+                .and_then(PipelineGuardrail::live_callback)
+                .or_else(|| selected.as_deref());
+            let Some(callback) = callback else {
                 return Err(GuardrailFailure::Other(format!(
                     "Guardrail '{}' not found",
                     call.guardrail_name
@@ -109,7 +133,7 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
                 GuardrailHookName::PostCallSuccess,
                 call.data,
                 None,
-                SystemTime::now(),
+                self.ports.clock.now(),
             );
             let outcome = callback
                 .live
@@ -119,7 +143,14 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
                 Ok(response) => Ok(response.as_ref().cloned()),
                 Err(failure) => Err(failure),
             };
-            if let Err(error) = close_record(&callback, call.data, started, recorded) {
+            if let Err(error) = close_record(
+                &callback,
+                call.data,
+                started,
+                recorded,
+                self.ports.clock.as_ref(),
+                self.ports.sink.as_ref(),
+            ) {
                 tracing::warn!("the guardrail hook call was not recorded: {error}");
             }
             outcome
@@ -132,21 +163,20 @@ fn close_record(
     data: &mut Object,
     started: Result<GuardrailInvocation, GuardrailRecordError>,
     outcome: Result<Option<GuardrailValue>, &GuardrailFailure>,
+    clock: &dyn InvocationClock,
+    sink: &dyn betterlite_guardrails::guardrail_records::record::GuardrailSpanSink,
 ) -> Result<(), GuardrailRecordError> {
     let invocation = started?;
-    let sink = NoSpans;
     let mut context = GuardrailRecordContext {
         base: &callback.base,
         request_data: data,
         log_target: None,
-        sink: &sink,
+        sink,
     };
     match outcome {
-        Ok(response) => {
-            invocation.finish_success(&mut context, response.as_ref(), SystemTime::now())
-        }
+        Ok(response) => invocation.finish_success(&mut context, response.as_ref(), clock.now()),
         Err(failure) => {
-            invocation.finish_failure(&mut context, failure.clone(), SystemTime::now())?;
+            invocation.finish_failure(&mut context, failure.clone(), clock.now())?;
             Ok(())
         }
     }
@@ -180,6 +210,12 @@ impl PipelineGuardrail for LiveCallback {
     }
     fn scan_raw_request(&self) -> bool {
         self.base.settings.scan_raw_request
+    }
+    fn skip_flags(&self) -> GuardrailSkipFlags {
+        LiveCallback::skip_flags(self)
+    }
+    fn live_callback(&self) -> Option<&LiveCallback> {
+        Some(self)
     }
     fn apply_guardrail<'guardrail>(
         &'guardrail self,

@@ -9,6 +9,7 @@ mod semantic;
 use std::collections::BTreeMap;
 use std::future::{Future, pending, ready};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
@@ -47,6 +48,16 @@ use super::classes::GuardrailClasses;
 use super::live::{ClassPorts, LiveGuardrail};
 use super::semantic::{EmbedderSlot, GuardEmbedder};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
+use crate::guardrails::catalog_apply::ports::NoSpans;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
+
+struct TestClock;
+
+impl InvocationClock for TestClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
 
 #[derive(Default)]
 struct Embeddings {
@@ -145,6 +156,8 @@ fn ports() -> ClassPorts {
         }),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
+        clock: Arc::new(TestClock),
+        sink: Arc::new(NoSpans),
         embedder: EmbedderSlot::new(),
         tool_cache: Arc::new(DualLocalCache::new(
             None,

@@ -6,12 +6,16 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
 
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
-use super::{Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, install, ports, row, runtime};
+use super::{
+    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, install, ports, row, row_named, runtime,
+};
 use crate::guardrails::callback_caps::traits::GuardrailEvent;
+use crate::guardrails::pipeline_executor::hooks::PipelineGuardrailLookup as _;
 
 const INVALID_PERMISSION: &str = r#"{"guardrail":"tool_permission","mode":"pre_call","default_on":true,"rules":[{"id":"bad","tool_name":"[","decision":"allow"}]}"#;
 
@@ -95,6 +99,29 @@ async fn classes_presidio_siblings() {
                 GuardrailEvent::PreCall
             )
             .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn classes_pipeline_forwards_the_callback_skip_flags() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(
+        &held,
+        "scoped",
+        r#"{"guardrail":"tool_permission","mode":"pre_call","skip_system_message_in_guardrail":true,"skip_tool_message_in_guardrail":false,"scan_only_tool_results":false}"#,
+    )
+    .await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let registered = classes.pipeline().await;
+    let callback = registered.find("guard-scoped").unwrap();
+    assert_eq!(
+        callback.skip_flags(),
+        GuardrailSkipFlags {
+            skip_system_message: Some(true),
+            skip_tool_message: Some(false),
+            scan_only_tool_results: Some(false),
+        }
     );
 }
 
@@ -300,6 +327,27 @@ async fn classes_invalid_reinit_restores_previous() {
         .unwrap();
     let changed = classes.live("tools").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &changed));
+}
+
+#[tokio::test]
+async fn classes_failed_rename_does_not_restore_the_old_name() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "tools", PERMISSION).await;
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
+    assert!(classes.live("tools").await.is_some());
+    held.handler()
+        .write()
+        .await
+        .reinitialize_guardrail(
+            &row_named("tools", "renamed", INVALID_PERMISSION),
+            GuardrailDefinitionLocation::Db,
+        )
+        .unwrap();
+    assert!(classes.live("tools").await.is_none());
+    assert!(classes.by_name("guard-tools").await.is_none());
+    assert!(classes.by_name("renamed").await.is_none());
+    assert!(classes.callbacks().callbacks().await.is_empty());
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::router_guardrail_selection::error::GuardrailSelectionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use super::bridge::merge_metadata;
 use super::metrics::GuardrailMetrics;
 use super::own_hook::run_own_hook;
 use super::sensitive_route::SensitiveRouting;
@@ -181,7 +182,8 @@ pub fn process_pre_call_response(
 ) -> Result<(), ProxyHookError> {
     match response {
         PreCallReturn::Unchanged => Ok(()),
-        PreCallReturn::Data(replacement) => {
+        PreCallReturn::Data(mut replacement) => {
+            merge_metadata(&mut replacement, &JsonMap::new(), data);
             *data = replacement;
             Ok(())
         }

@@ -8,6 +8,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::presidio_runtime::PresidioGuard;
@@ -34,6 +35,7 @@ use super::semantic::{EmbedderSlot, GuardRouter, RouterSemanticBuilder, Semantic
 use super::stream::{StreamCall, tool_failure};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::HookOverrides;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub struct ClassPorts {
     pub client: ProxiedClient,
@@ -43,6 +45,8 @@ pub struct ClassPorts {
     pub tool_cache: Arc<DualLocalCache>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
+    pub clock: Arc<dyn InvocationClock>,
+    pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
 }
 
 pub enum LiveGuardrail {

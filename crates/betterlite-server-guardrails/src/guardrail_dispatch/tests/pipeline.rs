@@ -12,7 +12,8 @@ use super::{
     PERMISSION, POLICY, SEMANTIC, install, install_named, ports, runtime, semantic_classes,
 };
 use crate::guardrails::pipeline_executor::hooks::{
-    OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
+    OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrail,
+    PipelineGuardrailLookup as _,
 };
 
 fn records(data: &BTreeMap<String, GuardrailValue>) -> Vec<GuardrailValue> {
@@ -74,6 +75,7 @@ async fn pipeline_own_hooks() {
     let pre = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-one",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -88,6 +90,7 @@ async fn pipeline_own_hooks() {
     let post = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-one",
+            callback: None,
             data: &mut post_data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -109,6 +112,8 @@ async fn pipeline_pre_call_returns_data() {
     let non_raw = r#"{"guardrail":"tool_permission","mode":"pre_call","default_on":true}"#;
     install(&held, "tools", non_raw).await;
     let classes = GuardrailClasses::new(held, settings).unwrap();
+    let registered = classes.pipeline().await;
+    let callback = registered.find("guard-tools").unwrap();
     let live = classes.live("tools").await.unwrap();
     let mut direct = message_request();
     let outcome = live.pre_call(&mut direct, "acompletion").await.unwrap();
@@ -121,6 +126,7 @@ async fn pipeline_pre_call_returns_data() {
     let result = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-tools",
+            callback: Some(callback.as_ref()),
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -143,6 +149,7 @@ async fn pipeline_pre_call_records_semantic_failure() {
     let failure = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-routing",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -172,6 +179,7 @@ async fn pipeline_post_call_records_tool_permission_success() {
     let answered = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-one",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -195,6 +203,7 @@ async fn pipeline_post_call_records_tool_permission_failure() {
     let failure = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-one",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -222,6 +231,7 @@ async fn pipeline_post_call_records_semantic_failure() {
     let failure = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-routing",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -252,6 +262,7 @@ async fn pipeline_duplicate_name_skips_failed_build() {
     let failure = classes
         .pre_call(OwnPreCall {
             guardrail_name: "shared",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -277,6 +288,7 @@ async fn pipeline_duplicate_name_post_call() {
     let refused = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "shared",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -303,6 +315,7 @@ async fn pipeline_own_hooks_unavailable() {
     let pre = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-routing",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -314,6 +327,7 @@ async fn pipeline_own_hooks_unavailable() {
     let post = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-routing",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -324,6 +338,7 @@ async fn pipeline_own_hooks_unavailable() {
     let unknown = classes
         .pre_call(OwnPreCall {
             guardrail_name: "missing",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -349,6 +364,7 @@ async fn pipeline_own_hooks_deleted() {
     let pre = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-policy",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -360,6 +376,7 @@ async fn pipeline_own_hooks_deleted() {
     let post = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-policy",
+            callback: None,
             data: &mut data,
             user_api_key_dict: &key,
             response: &mut response,
