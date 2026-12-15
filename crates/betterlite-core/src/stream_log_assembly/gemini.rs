@@ -33,11 +33,14 @@ pub(super) fn generate(state: &LoggingState, transform: Transform) -> Result<Jso
     })
 }
 
-pub fn project<Choices: Serialize>(
+pub fn project<Choices>(
     candidates: &Choices,
     usage: &Usage,
     created: i64,
-) -> Result<Extra, SuccessError> {
+) -> Result<Extra, SuccessError>
+where
+    Choices: Serialize,
+{
     let mut choices: Vec<Extra> = convert(candidates)?;
     for choice in &mut choices {
         if let Some(Json::Text(native)) = choice.shift_remove("native_finish_reason") {
@@ -81,14 +84,15 @@ fn usage_fields(usage: &Usage) -> Json {
             Json::Number(Number::from(usage.total_tokens)),
         ),
     ]);
-    let mut prompt = Json::Null;
-    if let Some(details) = &usage.prompt_tokens_details {
+    let prompt = if let Some(details) = &usage.prompt_tokens_details {
         let cached = details
             .cached_tokens
             .map_or(Json::Null, |count| Json::Number(Number::from(count)));
         fields.insert("cache_read_input_tokens".to_owned(), cached.clone());
-        prompt = prompt_details(details, cached);
-    }
+        prompt_details(details, cached)
+    } else {
+        Json::Null
+    };
     fields.insert("prompt_tokens_details".to_owned(), prompt);
     let completion = usage
         .completion_tokens_details

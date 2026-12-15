@@ -161,23 +161,21 @@ fn transform_message(
         logger_fn: None,
         now: state.completion_start_time.unwrap_or(state.start_time),
     };
-    let (upstream, mode) = match state.httpx_response.take() {
-        Some(stored) => (stored, Some(false)),
-        None => {
-            let served: ServedMessage = convert(body).map_err(|_error| {
-                SuccessError::LoggedResult("Invalid Anthropic message".to_owned())
-            })?;
-            let bytes = serde_json::to_vec(&served)
-                .map_err(|source| SuccessError::PayloadJson { source })?;
-            (
-                UpstreamResponse {
-                    status: 200,
-                    headers: HeaderMap::new(),
-                    body: bytes,
-                },
-                None,
-            )
-        }
+    let (upstream, mode) = if let Some(stored) = state.httpx_response.take() {
+        (stored, Some(false))
+    } else {
+        let served: ServedMessage = convert(body)
+            .map_err(|_error| SuccessError::LoggedResult("Invalid Anthropic message".to_owned()))?;
+        let bytes =
+            serde_json::to_vec(&served).map_err(|source| SuccessError::PayloadJson { source })?;
+        (
+            UpstreamResponse {
+                status: 200,
+                headers: HeaderMap::new(),
+                body: bytes,
+            },
+            None,
+        )
     };
     let outcome = run_transform(state, envelope, &upstream, mode, &env);
     state.httpx_response = mode.map(|_| upstream);

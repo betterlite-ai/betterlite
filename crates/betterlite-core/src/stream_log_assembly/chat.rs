@@ -32,7 +32,10 @@ pub(super) fn initial(state: &LoggingState, id: Option<String>) -> ModelResponse
     }
 }
 
-pub(super) fn project<T: Serialize>(response: &T) -> Result<Extra, SuccessError> {
+pub(super) fn project<Response>(response: &Response) -> Result<Extra, SuccessError>
+where
+    Response: Serialize,
+{
     let mut fields: Extra = convert(response)?;
     if fields.get("usage") == Some(&Json::Null) {
         fields.shift_remove("usage");

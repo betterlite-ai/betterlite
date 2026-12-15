@@ -14,20 +14,24 @@ use crate::logging_success::payload_state::standard_logging_object;
 use crate::logging_success::ports::{StandardPayloadBuilder, StreamAssembler};
 use crate::logging_success::types::{SuccessError, SuccessMode, SuccessResult};
 
+fn assert_success_markers(state: &LoggingState) {
+    assert!(state.completion_start_time.is_some());
+    assert!(state.model_call_details.contains_key("end_time"));
+    assert!(state.model_call_details.contains_key("cache_hit"));
+    assert_eq!(
+        state.model_call_details.get("log_event_type"),
+        Some(&Json::Text("successful_api_call".to_owned()))
+    );
+}
+
 struct Converter;
 impl StreamAssembler for Converter {
     fn logged_result(
         &self,
-        logging: &mut LoggingState,
+        state: &mut LoggingState,
         result: SuccessResult,
     ) -> Result<SuccessResult, SuccessError> {
-        assert!(logging.completion_start_time.is_some());
-        assert!(logging.model_call_details.contains_key("end_time"));
-        assert!(logging.model_call_details.contains_key("cache_hit"));
-        assert_eq!(
-            logging.model_call_details.get("log_event_type"),
-            Some(&Json::Text("successful_api_call".to_owned()))
-        );
+        assert_success_markers(state);
         if result == chat_result() {
             return Err(SuccessError::LoggedResult("invalid body".to_owned()));
         }
@@ -36,12 +40,12 @@ impl StreamAssembler for Converter {
 
     fn assemble(
         &self,
-        logging: &LoggingState,
+        state: &LoggingState,
         result: &SuccessResult,
         _mode: SuccessMode,
     ) -> Option<Json> {
         assert_eq!(result, &chat_result());
-        (logging.stream == Some(true)).then(|| result.response().clone())
+        (state.stream == Some(true)).then(|| result.response().clone())
     }
 }
 

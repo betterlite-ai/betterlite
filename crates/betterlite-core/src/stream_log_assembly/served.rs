@@ -11,7 +11,7 @@ pub(super) struct ServedMessage {
     model: String,
     content: Vec<Block>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    stop_reason: Option<Stop>,
+    stop_reason: Option<StopReason>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     stop_sequence: Option<String>,
     usage: Usage,
@@ -31,7 +31,7 @@ enum Role {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Stop {
+enum StopReason {
     EndTurn,
     MaxTokens,
     StopSequence,
