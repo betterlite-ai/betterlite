@@ -225,6 +225,7 @@ out_of_scope:
   - "Setting the embedder slot from the router embedder, and the routes that use ComplianceGuardrails, ContentFilterRunner and the pipeline hooks: B8790."
   - "The tool policy adapters: B8665. The read-through: B10285. The suggestion model: B3253."
   - "The vendor hook seam and the ports it needs: B10300. Model Armor: B10301. Bedrock, Lakera and LakeraV2: B10302. The twelve apply-only vendors: B10303. Pillar: B9460. The other vendor kinds: B10304 to B10308, all but CustomCode."
+  - "Moving the Presidio recognizer and semantic route file reads off a current-thread Tokio runtime: the proxy builds only multi-thread runtimes (crates/betterlite/src/main.rs L58, betterlite-server server/component.rs L51), where ClassStore::build reads inside block_in_place; current-thread runtimes run only in tests and the CLI setup wizard, which builds no guardrails, so the inline read there stays (architect, 12-15)."
 pitfalls:
   - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the store holds one live value per callback, not per id, and keeps their order."
   - "The ClassStore the factories get and the one GuardrailClasses reads must be the same Arc; a second store splits the callbacks."
