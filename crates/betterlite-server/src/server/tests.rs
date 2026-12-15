@@ -269,7 +269,7 @@ async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
             wait_until_listening(&path).await;
             shared.shutdown.start_shutdown();
             assert!(shared.shutdown.is_shutting_down());
-            for _ in 0..2 {
+            for _ in 0_i32..2_i32 {
                 let mut client = TcpStream::connect(address).await.unwrap();
                 client
                     .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
