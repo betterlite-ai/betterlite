@@ -12,7 +12,7 @@ use betterlite_bedrock::{
     invoke_agent_reply::wire::ModelResponse,
     model_routes::{ParamMap, ParamValue},
 };
-use fixture::{inputs, send};
+use fixture::{authorization, inputs, send};
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -32,7 +32,10 @@ const MESSAGE: &str = r#"{"type":"message","id":"msg_a","role":"assistant","mode
 #[case::claude_platform_chat(platform(Surface::Chat))]
 #[case::claude_platform_messages(platform(Surface::Messages))]
 #[tokio::test]
-async fn bedrock_agent_dispatch_cases<F: Future<Output = ()>>(#[case] exercise: F) {
+async fn bedrock_agent_dispatch_cases<F>(#[case] exercise: F)
+where
+    F: Future<Output = ()>,
+{
     exercise.await;
 }
 
@@ -69,14 +72,6 @@ fn answer(result: BedrockAgentResult) -> ModelResponse {
     assert_eq!(choice.finish_reason, "stop");
     assert_eq!(choice.message.content.as_deref(), Some("answer"));
     reply
-}
-fn authorization(request: &PostRequest) -> &str {
-    request
-        .headers
-        .get("authorization")
-        .unwrap()
-        .to_str()
-        .unwrap()
 }
 
 async fn invoke() {
@@ -132,7 +127,10 @@ async fn invalid_agent(source: &str, media: &'static str) {
     ));
 }
 
-fn leaf<T: Error + 'static>(error: &OperationError) -> Option<&T> {
+fn leaf<T>(error: &OperationError) -> Option<&T>
+where
+    T: Error + 'static,
+{
     let mut next = error.source();
     while let Some(source) = next {
         if let Some(cause) = source.downcast_ref::<T>() {
@@ -235,12 +233,7 @@ async fn live() {
     ));
 }
 
-async fn platform(surface: Surface) {
-    let mut settings = inputs(PLATFORM);
-    settings.api_key = Some(SecretString::from("resolved"));
-    let bytes = MESSAGE.as_bytes().to_vec();
-    let (sent, result) = send(&settings, CLAUDE, surface, "application/json", bytes).await;
-    let request = sent.unwrap();
+fn assert_platform_request(request: &PostRequest) {
     assert_eq!(
         request.url.as_str(),
         "https://aws-external-anthropic.us-east-1.api.aws/v1/messages"
@@ -256,6 +249,15 @@ async fn platform(surface: Surface) {
         Some(&ParamValue::Text("claude-sonnet-4-5".to_owned()))
     );
     assert!(!body.contains_key("context_management"));
+}
+
+async fn platform(surface: Surface) {
+    let mut settings = inputs(PLATFORM);
+    settings.api_key = Some(SecretString::from("resolved"));
+    let bytes = MESSAGE.as_bytes().to_vec();
+    let (sent, result) = send(&settings, CLAUDE, surface, "application/json", bytes).await;
+    let request = sent.unwrap();
+    assert_platform_request(&request);
     let key = request.headers.get("x-api-key").unwrap();
     let version = request.headers.get("anthropic-version").unwrap();
     if surface == Surface::Messages {

@@ -109,7 +109,7 @@ pub struct Completion {
     pub tag: Tag,
     // ConverseLike keeps the first selection for parameters when the stripped model selects another HTTP adapter.
     pub mapping_tag: Tag,
-    pub(crate) native: Option<NativeValidation>,
+    pub native: Option<NativeValidation>,
     pub shared_session: CompletionFlag,
     pub explicit_config: CompletionFlag,
     pub headers: BTreeMap<String, String>,

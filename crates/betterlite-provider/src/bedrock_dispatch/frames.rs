@@ -191,7 +191,7 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Frames, OperationError> {
     Ok(finish(replies, model, sources.clock, "bedrock"))
 }
 
-pub(crate) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationError> {
+pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationError> {
     let runtime = inner.shared.bedrock.as_ref().ok_or_else(unavailable)?;
     let clock = runtime.sources.clock;
     let converted = inner

@@ -52,6 +52,18 @@ impl fmt::Debug for Prepared {
             .finish_non_exhaustive()
     }
 }
+impl Prepared {
+    pub(crate) fn buffered_result(
+        &self,
+        body: Vec<u8>,
+    ) -> Result<BedrockChatResult, OperationError> {
+        if self.completion.stream.0 {
+            Ok(BedrockChatResult::Stream(frames::fake(self, &body)?))
+        } else {
+            Ok(BedrockChatResult::Complete(body))
+        }
+    }
+}
 #[derive(thiserror::Error)]
 #[error("invalid Bedrock data")]
 struct Invalid<E>(#[source] E);
@@ -222,11 +234,7 @@ impl Adapter for BedrockChat {
             }
             Upstream::Buffered(reply) => {
                 let body = success(mapped_failure(inner, reply, provider))?.body;
-                if inner.completion.stream.0 {
-                    BedrockChatResult::Stream(frames::fake(inner, &body)?)
-                } else {
-                    BedrockChatResult::Complete(body)
-                }
+                inner.buffered_result(body)?
             }
             Upstream::Anthropic(_) => return Err(unsupported()),
         };

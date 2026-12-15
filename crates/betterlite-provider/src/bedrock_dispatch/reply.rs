@@ -200,26 +200,43 @@ struct Native<'request> {
 }
 
 impl Native<'_> {
+    async fn agent(self, seed: Reply) -> Result<Fields, OperationError> {
+        let raw = RawResponse {
+            status_code: self.raw.status,
+            headers: self.headers,
+            body: self.raw.body.clone(),
+        };
+        let call = self.input.call;
+        if call.tag == Tag::InvokeAgent {
+            let mut answer: ModelResponse = convert(seed)?;
+            transform_response(&raw, &mut answer).map_err(malformed)?;
+            return convert(answer);
+        }
+        let messages: Vec<_> = convert(&self.input.chat.request.messages)?;
+        let mut answer: ChatResponse = convert(seed)?;
+        transform_agentcore_response(
+            &call.model,
+            &raw,
+            &messages,
+            &mut answer,
+            &self.shared.counter,
+        )
+        .await
+        .map_err(malformed)?;
+        convert(answer)
+    }
+
     #[rustfmt::skip]
-    async fn decode(&self,seed:Reply,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
+    async fn decode(self,seed:Reply,log:LogContext<'_, '_>)->Result<Fields,OperationError>{
         let call=self.input.call;
+        if matches!(call.tag, Tag::InvokeAgent | Tag::AgentCore) {
+            return self.agent(seed).await;
+        }
         let sources=self.input.runtime.sources;
         let messages=&self.input.chat.request.messages;
         let prompt_messages:Vec<_>=convert(messages)?;
         let model=&call.model;
         let status=self.raw.status;
-        if call.tag==Tag::InvokeAgent{
-            let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
-            let mut answer:ModelResponse=convert(seed)?;
-            transform_response(&raw,&mut answer).map_err(malformed)?;
-            return convert(answer);
-        }
-        if call.tag==Tag::AgentCore{
-            let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
-            let mut answer:ChatResponse=convert(seed)?;
-            transform_agentcore_response(model,&raw,&prompt_messages,&mut answer,&self.shared.counter).await.map_err(malformed)?;
-            return convert(answer);
-        }
         let counter=CollectedCounter{engine:self.shared.engine.clone()};
         let optional_params=&convert(&call.optional)?;
         let litellm_params=&convert(&call.metadata)?;

@@ -121,8 +121,8 @@ pub async fn dispatch(
         return streaming(&inner, head, signed.json_mode, signed.warnings);
     }
     let state = Carried {
-        json_mode: signed.json_mode,
         plan: signed.plan,
+        json_mode: signed.json_mode,
         fake: None,
     };
     let raw = success(buffered(head, runtime.remote.client.limits.body_bytes).await?)?;
@@ -132,11 +132,7 @@ pub async fn dispatch(
     let body = reply::decode(&inputs, shared, &raw, data, &state)
         .boxed()
         .await?;
-    let result = if call.stream.0 {
-        BedrockChatResult::Stream(frames::fake(&inner, &body)?)
-    } else {
-        BedrockChatResult::Complete(body)
-    };
+    let result = inner.buffered_result(body)?;
     Ok(BedrockAgentResult::Chat(result, signed.warnings))
 }
 

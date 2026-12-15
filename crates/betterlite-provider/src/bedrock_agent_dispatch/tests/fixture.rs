@@ -51,6 +51,15 @@ pub(super) fn inputs(model: &str) -> Deployment {
     settings
 }
 
+pub(super) fn authorization(request: &PostRequest) -> &str {
+    request
+        .headers
+        .get("authorization")
+        .unwrap()
+        .to_str()
+        .unwrap()
+}
+
 pub(super) async fn send(
     settings: &Deployment,
     source: &str,

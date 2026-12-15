@@ -10,6 +10,8 @@ use betterlite_bedrock::claude_platform::{WorkspaceSources, chat, native};
 use betterlite_bedrock::claude_platform_inputs::{
     OVERRIDE_PARAMS_KEY, body::resolve_unsupported_override,
 };
+use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use std::collections::BTreeMap;
@@ -86,11 +88,12 @@ fn platform_template<'call>(
     Ok(template)
 }
 
-fn native_request<'call>(
+async fn native_request(
     input: &Inputs<'_>,
-    template: ClaudeInvokeRequest<'call>,
+    template: ClaudeInvokeRequest<'_>,
     validate_headers: NativeValidation,
-) -> Result<(native::NativeRequest<'call>, BTreeMap<String, String>), OperationError> {
+    sources: &mut native::PlatformSources<'_, '_, NoDynamicMetadata, NoHfConfig>,
+) -> Result<(native::NativePrepared, BTreeMap<String, String>), OperationError> {
     let request = native::NativeRequest {
         model: template.model,
         messages: convert(template.messages)?,
@@ -108,7 +111,10 @@ fn native_request<'call>(
         workspace: workspace(input)?,
     })
     .map_err(|error| classified(error.status_code(), error))?;
-    Ok((request, headers.headers.into_iter().collect()))
+    let prepared = native::transform_request(&request, sources)
+        .await
+        .map_err(|error| classified(error.status_code(), error))?;
+    Ok((prepared, headers.headers.into_iter().collect()))
 }
 
 pub(super) async fn platform<'env>(
@@ -120,15 +126,12 @@ pub(super) async fn platform<'env>(
 ) -> Result<Body, OperationError> {
     let template = platform_template(input, shared)?;
     let (data, headers, warnings, json_mode) = if let Some(validate) = input.call.native {
-        let (request, headers) = native_request(input, template, validate)?;
         let mut sources = native::PlatformSources {
             environment: env,
             catalogs,
             budgets: &shared.budgets,
         };
-        let result = native::transform_request(&request, &mut sources)
-            .await
-            .map_err(|error| classified(error.status_code(), error))?;
+        let (result, headers) = native_request(input, template, validate, &mut sources).await?;
         (convert(result.body)?, headers, result.warnings, None)
     } else {
         let request = chat_request(input, template, env, catalogs).await?;
@@ -154,8 +157,8 @@ pub(super) async fn platform<'env>(
     Ok(Body {
         data,
         headers,
-        warnings,
         json_mode,
         fake_stream,
+        warnings,
     })
 }
