@@ -89,6 +89,8 @@ scope:
     - crates/betterlite-core/src/api/responses_routes/configs/**
     - tools/oracle/cases/providers/cloud-ml-endpoints/**
     - tools/oracle/fixtures/multipart-oracle/cloud-ml/**
+    - tools/oracle/src/compare/upstream.rs
+    - tools/oracle/src/compare/upstream/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9053-L9058
