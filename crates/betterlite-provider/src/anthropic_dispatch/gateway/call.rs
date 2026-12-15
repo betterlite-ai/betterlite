@@ -40,7 +40,7 @@ use crate::anthropic_dispatch::native::legacy::Legacy;
 use crate::anthropic_dispatch::native::preparation::Preparation;
 use crate::anthropic_dispatch::native::{ClientHandle, Counter, Native, Reply, Runtime};
 use crate::operation::OperationError;
-use crate::prepared::body::{self, chat_request_fields, headers::supplied_error};
+use crate::prepared::body::{chat_request_fields, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 

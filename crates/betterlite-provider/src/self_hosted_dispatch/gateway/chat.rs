@@ -73,7 +73,7 @@ pub(super) fn prepare(
     let headers = operation
         .request
         .supplied_headers()
-        .map_err(body::headers::supplied_error)?;
+        .map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, headers.as_ref())?;
     if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
