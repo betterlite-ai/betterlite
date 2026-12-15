@@ -5,9 +5,10 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_availability::policy::allows_requests_during_outage;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_secret_managers::secret_lookup::text_to_bool;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, text_to_bool};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::DatabaseStepError;
 
@@ -24,23 +25,23 @@ pub(super) fn environment_url(
         .map(|value| SecretString::from(value.as_str()))
 }
 
-pub(super) fn effective_master_key(
+pub fn effective_master_key(
     config: &Config,
     environment: &BTreeMap<String, String>,
-) -> Option<SecretString> {
-    if config
-        .document
-        .general_settings
-        .contains_key(MASTER_KEY_SETTING)
+    lookup: &SecretLookup,
+) -> Result<Option<SecretString>, SecretLookupError> {
+    let general = &config.document.general_settings;
+    if general.contains_key(MASTER_KEY_SETTING) {
+        return Ok(config.general_settings.master_key.clone());
+    }
+    let key = lookup.get_secret_str(environment, MASTER_KEY_ENV_VAR, None)?;
+    if !general.is_empty()
+        && let Some(reference) = &key
+        && reference.expose_secret().starts_with("os.environ/")
     {
-        return config.general_settings.master_key.clone();
+        return lookup.get_secret_str(environment, reference.expose_secret(), None);
     }
-    let raw = environment.get(MASTER_KEY_ENV_VAR)?;
-    // get_secret_str turns a "true"/"false" value into a bool and then reports it as unset
-    if text_to_bool(raw.as_str()).is_some() {
-        return None;
-    }
-    Some(SecretString::from(raw.as_str()))
+    Ok(key)
 }
 
 pub(super) fn outage_tolerated(config: &Config) -> bool {

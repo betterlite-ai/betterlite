@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_reencryption::outcome::MigrationOutcome;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, StoredCipher, StoredValue, decrypt_if_encrypted_with,
@@ -11,6 +13,7 @@ use betterlite_secrets::secret_codec::{
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use tokio_postgres::error::SqlState;
 
 use super::super::{DatabaseStepError, run_migrations, settings};
 use super::{CONFIG_TABLE, ConfigDatabase, environment_map, execute_sql, load_config, query_value};
@@ -78,25 +81,43 @@ async fn migrated_value(database: &ConfigDatabase) -> String {
 fn effective_master_key_falls_back_to_environment() {
     let config = load_config("", &[]);
     let unset = BTreeMap::new();
-    assert!(settings::effective_master_key(&config, &unset).is_none());
+    assert!(
+        settings::effective_master_key(&config, &unset, &SecretLookup::environment_only())
+            .unwrap()
+            .is_none()
+    );
 
     let enabled = environment_map(&[("LITELLM_MASTER_KEY", "true")]);
-    assert!(settings::effective_master_key(&config, &enabled).is_none());
+    assert!(
+        settings::effective_master_key(&config, &enabled, &SecretLookup::environment_only())
+            .unwrap()
+            .is_none()
+    );
     let disabled = environment_map(&[("LITELLM_MASTER_KEY", "false")]);
-    assert!(settings::effective_master_key(&config, &disabled).is_none());
+    assert!(
+        settings::effective_master_key(&config, &disabled, &SecretLookup::environment_only())
+            .unwrap()
+            .is_none()
+    );
     let spaced = environment_map(&[("LITELLM_MASTER_KEY", " TRUE ")]);
-    assert!(settings::effective_master_key(&config, &spaced).is_none());
+    assert!(
+        settings::effective_master_key(&config, &spaced, &SecretLookup::environment_only())
+            .unwrap()
+            .is_none()
+    );
 
     let numeric = environment_map(&[("LITELLM_MASTER_KEY", "1")]);
     assert_eq!(
-        settings::effective_master_key(&config, &numeric)
+        settings::effective_master_key(&config, &numeric, &SecretLookup::environment_only())
+            .unwrap()
             .as_ref()
             .map(ExposeSecret::expose_secret),
         Some("1")
     );
     let present = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
     assert_eq!(
-        settings::effective_master_key(&config, &present)
+        settings::effective_master_key(&config, &present, &SecretLookup::environment_only())
+            .unwrap()
             .as_ref()
             .map(ExposeSecret::expose_secret),
         Some("env-key")
@@ -107,18 +128,27 @@ fn effective_master_key_falls_back_to_environment() {
 fn effective_master_key_prefers_the_configured_key() {
     let configured = load_config("general_settings:\n  master_key: configured-key\n", &[]);
     let environment = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
-    let resolved = settings::effective_master_key(&configured, &environment);
+    let resolved = settings::effective_master_key(
+        &configured,
+        &environment,
+        &SecretLookup::environment_only(),
+    )
+    .unwrap();
     assert_eq!(
         resolved.as_ref().map(ExposeSecret::expose_secret),
         Some("configured-key")
     );
 
     let nulled = load_config("general_settings:\n  master_key: null\n", &[]);
-    let null_resolved = settings::effective_master_key(&nulled, &environment);
+    let null_resolved =
+        settings::effective_master_key(&nulled, &environment, &SecretLookup::environment_only())
+            .unwrap();
     assert!(null_resolved.is_none());
 
     let empty = load_config("general_settings:\n  master_key: ''\n", &[]);
-    let empty_resolved = settings::effective_master_key(&empty, &environment);
+    let empty_resolved =
+        settings::effective_master_key(&empty, &environment, &SecretLookup::environment_only())
+            .unwrap();
     assert_eq!(
         empty_resolved.as_ref().map(ExposeSecret::expose_secret),
         Some("")
@@ -298,12 +328,19 @@ fn coordination_settings_reports_an_invalid_document() {
 async fn run_migrations_reencrypts_with_environment_master_key() {
     let (database, previous_key) = seeded_rotation_database().await;
     let lookup = [("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str())];
-    let config = load_config("", &lookup);
+    let config = load_config(
+        "general_settings:\n  allow_requests_on_db_unavailable: true\n",
+        &lookup,
+    );
     let environment = environment_map(&[
-        ("LITELLM_MASTER_KEY", "env-current-key"),
+        ("LITELLM_MASTER_KEY", "os.environ/NEW_KEY"),
+        ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let outcome = run_migrations(&database.handle, &config, &environment)
+    let key =
+        settings::effective_master_key(&config, &environment, &SecretLookup::environment_only())
+            .unwrap();
+    let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();
     assert!(matches!(
@@ -318,6 +355,7 @@ async fn run_migrations_reencrypts_with_environment_master_key() {
         decrypted(&sealed, "env-current-key").as_deref(),
         Some("rotated-secret")
     );
+    assert!(decrypted(&sealed, "os.environ/NEW_KEY").is_none());
     assert!(decrypted(&sealed, &previous_key).is_none());
     database.close().await;
 }
@@ -328,10 +366,14 @@ async fn run_migrations_prefers_the_configured_master_key() {
     let lookup = [("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str())];
     let config = load_config("general_settings:\n  master_key: configured-key\n", &lookup);
     let environment = environment_map(&[
-        ("LITELLM_MASTER_KEY", "env-current-key"),
+        ("LITELLM_MASTER_KEY", "os.environ/NEW_KEY"),
+        ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let outcome = run_migrations(&database.handle, &config, &environment)
+    let key =
+        settings::effective_master_key(&config, &environment, &SecretLookup::environment_only())
+            .unwrap();
+    let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();
     assert!(matches!(
@@ -347,6 +389,43 @@ async fn run_migrations_prefers_the_configured_master_key() {
         Some("rotated-secret")
     );
     assert!(decrypted(&sealed, "env-current-key").is_none());
+    assert!(decrypted(&sealed, "os.environ/NEW_KEY").is_none());
     assert!(decrypted(&sealed, &previous_key).is_none());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn locked_rotation_row_times_out_and_never_commits() {
+    let (database, previous) = seeded_rotation_database().await;
+    let config = load_config(
+        "general_settings:\n  master_key: current\n  allow_requests_on_db_unavailable: true\n",
+        &[("LITELLM_MIGRATE_FROM_MASTER_KEY", previous.as_str())],
+    );
+    let mut blocker = database.handle.store.session().await.unwrap();
+    let tx = blocker.transaction().await.unwrap();
+    tx.batch_execute(r#"SELECT * FROM "LiteLLM_Config" FOR UPDATE"#)
+        .await
+        .unwrap();
+    let result = run_migrations(
+        &database.handle,
+        &config,
+        config.general_settings.master_key.as_ref(),
+    )
+    .await
+    .unwrap();
+    let Some(MigrationOutcome::Failed(failure)) = result else {
+        panic!("expected a database statement timeout");
+    };
+    let MigrationError::Write(source) = failure.cause else {
+        panic!("expected a timed-out update");
+    };
+    assert_eq!(source.code(), Some(&SqlState::QUERY_CANCELED));
+    tx.rollback().await.unwrap();
+    drop(blocker);
+    let unchanged = migrated_value(&database).await;
+    assert_eq!(
+        decrypted(&unchanged, &previous).as_deref(),
+        Some("rotated-secret")
+    );
     database.close().await;
 }

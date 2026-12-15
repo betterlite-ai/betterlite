@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
@@ -45,10 +44,14 @@ async fn failing_migration_database(code: &str, secret: &str) -> ConfigDatabase 
 #[tokio::test]
 async fn run_migrations_tolerates_a_session_transport_failure() {
     let handle = no_pool_handle();
-    let outcome = run_migrations(&handle, &migration_config(true), &BTreeMap::new())
-        .await
-        .unwrap()
-        .expect("a tolerated failure yields an outcome");
+    let outcome = run_migrations(
+        &handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap()
+    .expect("a tolerated failure yields an outcome");
     let MigrationOutcome::Failed(failure) = outcome else {
         panic!("expected a failed migration outcome");
     };
@@ -61,10 +64,14 @@ async fn run_migrations_tolerates_a_session_transport_failure() {
 async fn run_migrations_tolerates_a_connection_read_failure() {
     let secret = "driver-secret-08006";
     let database = failing_migration_database("08006", secret).await;
-    let outcome = run_migrations(&database.handle, &migration_config(true), &BTreeMap::new())
-        .await
-        .unwrap()
-        .expect("a tolerated failure yields an outcome");
+    let outcome = run_migrations(
+        &database.handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap()
+    .expect("a tolerated failure yields an outcome");
     let MigrationOutcome::Failed(failure) = outcome else {
         panic!("expected a failed migration outcome");
     };
@@ -80,9 +87,13 @@ async fn run_migrations_tolerates_a_connection_read_failure() {
 async fn run_migrations_propagates_connection_failure_without_tolerance() {
     let secret = "driver-secret-08006";
     let database = failing_migration_database("08006", secret).await;
-    let error = run_migrations(&database.handle, &migration_config(false), &BTreeMap::new())
-        .await
-        .unwrap_err();
+    let error = run_migrations(
+        &database.handle,
+        &migration_config(false),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap_err();
     let debug = format!("{error:?}");
     let display = error.to_string();
     assert!(!debug.contains(secret));
@@ -99,9 +110,13 @@ async fn run_migrations_propagates_connection_failure_without_tolerance() {
 async fn run_migrations_rejects_a_permanent_failure_when_tolerated() {
     let secret = "driver-secret-42p01";
     let database = failing_migration_database("42P01", secret).await;
-    let error = run_migrations(&database.handle, &migration_config(true), &BTreeMap::new())
-        .await
-        .unwrap_err();
+    let error = run_migrations(
+        &database.handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap_err();
     assert!(!format!("{error:?}").contains(secret));
     let DatabaseStepError::StoredValues { source } = error else {
         panic!("expected a stored values failure");
@@ -137,4 +152,25 @@ fn stored_values_failure_scrubs_driver_diagnostics() {
         panic!("expected a stored values failure");
     };
     assert!(matches!(&source.0.cause, MigrationError::Logger(_)));
+}
+
+#[tokio::test]
+async fn exhausted_rotation_pool_obeys_the_outage_policy() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let first = database.handle.store.session().await.unwrap();
+    let second = database.handle.store.session().await.unwrap();
+    let key = SecretString::from("current");
+    let outcome = run_migrations(&database.handle, &migration_config(true), Some(&key))
+        .await
+        .unwrap();
+    let Some(MigrationOutcome::Failed(failure)) = outcome else {
+        panic!("expected a tolerated timeout");
+    };
+    assert!(matches!(failure.cause, MigrationError::Connect(_)));
+    let error = run_migrations(&database.handle, &migration_config(false), Some(&key))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DatabaseStepError::Session { .. }));
+    drop((first, second));
+    database.close().await;
 }

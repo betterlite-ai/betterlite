@@ -6,6 +6,7 @@ use std::time::Duration;
 use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout as time_limit;
+use tokio_postgres::error::SqlState;
 
 use crate::database_faults::native::{NativeFault, classify_sqlstate};
 use crate::database_reencryption::MigrationError;
@@ -72,7 +73,9 @@ pub fn session_is_transport_error(error: &DbError) -> bool {
 #[must_use]
 pub fn migration_is_transport_error(error: &MigrationError) -> bool {
     match error {
-        MigrationError::Read(source) | MigrationError::Write(source) => postgres_transport(source),
+        MigrationError::Read(source) | MigrationError::Write(source) => {
+            source.code() == Some(&SqlState::QUERY_CANCELED) || postgres_transport(source)
+        }
         MigrationError::InvalidRow { source, .. } => {
             source.as_ref().is_some_and(postgres_transport)
         }

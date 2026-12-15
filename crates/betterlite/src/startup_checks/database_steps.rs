@@ -35,6 +35,7 @@ use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::{
     CallIdGenerator, ServiceEventHooks, ServiceEventHooksError,
 };
+use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -45,7 +46,7 @@ mod migrations;
 mod open;
 pub mod passwords;
 mod redis;
-mod settings;
+pub mod settings;
 pub mod stored_values;
 mod tests;
 
@@ -132,7 +133,7 @@ pub async fn open_database(
 pub async fn run_migrations(
     handle: &DatabaseHandle,
     config: &Config,
-    environment: &BTreeMap<String, String>,
+    resolved_master_key: Option<&SecretString>,
 ) -> Result<Option<MigrationOutcome>, DatabaseStepError> {
     let Some(previous_key) = config
         .sections
@@ -142,7 +143,7 @@ pub async fn run_migrations(
     else {
         return Ok(None);
     };
-    let Some(master_key) = settings::effective_master_key(config, environment) else {
+    let Some(master_key) = resolved_master_key else {
         return Ok(None);
     };
     let cipher = DbCipher {
@@ -152,13 +153,13 @@ pub async fn run_migrations(
     };
     let request = MigrationRequest {
         previous_master_key: Some(previous_key),
-        master_key: Some(&master_key),
+        master_key: Some(master_key),
         salt_key_is_set: config.sections.database_reencryption.salt_key_is_set,
         cipher: &cipher,
         max_depth: config.sections.database_reencryption.max_recurse_depth,
     };
     let tolerated = settings::outage_tolerated(config);
-    migrations::execute(handle, &request, [previous_key, &master_key], tolerated).await
+    migrations::execute(handle, &request, [previous_key, master_key], tolerated).await
 }
 
 pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, DatabaseStepError> {

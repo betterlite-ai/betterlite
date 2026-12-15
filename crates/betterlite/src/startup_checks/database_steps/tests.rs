@@ -412,23 +412,16 @@ async fn migrations_are_skipped_without_both_keys() {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     };
-    let empty_environment = BTreeMap::new();
     let empty = load_config("", &[]);
-    let skipped = run_migrations(&handle, &empty, &empty_environment)
-        .await
-        .unwrap();
+    let skipped = run_migrations(&handle, &empty, None).await.unwrap();
     assert!(skipped.is_none());
 
     let previous_only = load_config("", &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")]);
-    let skipped_previous = run_migrations(&handle, &previous_only, &empty_environment)
-        .await
-        .unwrap();
+    let skipped_previous = run_migrations(&handle, &previous_only, None).await.unwrap();
     assert!(skipped_previous.is_none());
 
     let master_only = load_config("general_settings:\n  master_key: current\n", &[]);
-    let skipped_master = run_migrations(&handle, &master_only, &empty_environment)
-        .await
-        .unwrap();
+    let skipped_master = run_migrations(&handle, &master_only, None).await.unwrap();
     assert!(skipped_master.is_none());
 }
 
@@ -442,15 +435,22 @@ async fn run_migrations_needs_a_session() {
         "general_settings:\n  master_key: current\n",
         &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")],
     );
-    let failed = run_migrations(&handle, &config, &BTreeMap::new())
-        .await
-        .expect_err("no pool opens no session");
+    let failed = run_migrations(
+        &handle,
+        &config,
+        config.general_settings.master_key.as_ref(),
+    )
+    .await
+    .expect_err("no pool opens no session");
     assert!(matches!(failed, DatabaseStepError::Session { .. }));
 }
 
 #[tokio::test]
 async fn run_migrations_returns_the_runner_outcome() {
-    let database = ConfigDatabase::open(Vec::new()).await;
+    let handle = DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    };
     let config = load_config(
         "general_settings:\n  master_key: current\n",
         &[
@@ -458,10 +458,13 @@ async fn run_migrations_returns_the_runner_outcome() {
             ("LITELLM_SALT_KEY", "salt"),
         ],
     );
-    let environment = BTreeMap::new();
-    let outcome = run_migrations(&database.handle, &config, &environment)
-        .await
-        .unwrap();
+    let outcome = run_migrations(
+        &handle,
+        &config,
+        config.general_settings.master_key.as_ref(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         outcome,
         Some(MigrationOutcome::Nothing(
@@ -472,14 +475,17 @@ async fn run_migrations_returns_the_runner_outcome() {
         "general_settings:\n  master_key: previous\n",
         &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")],
     );
-    let same_key_outcome = run_migrations(&database.handle, &same_key, &environment)
-        .await
-        .unwrap();
+    let same_key_outcome = run_migrations(
+        &handle,
+        &same_key,
+        same_key.general_settings.master_key.as_ref(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         same_key_outcome,
         Some(MigrationOutcome::Nothing(
             NothingToMigrate::NothingLeftToMigrate
         ))
     ));
-    database.close().await;
 }
