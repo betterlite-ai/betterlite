@@ -30,6 +30,7 @@ use error::{Raised, as_load_error, checked, guard_operation};
 use globals::build_globals;
 use primitives::{PrimitiveCaller, PrimitivesCaller};
 use runtime::{Runtime, build_runtime};
+use source::InterpreterSource;
 
 pub struct PythonModuleHost<T: OutboundHttp> {
     source: Arc<dyn InterpreterSource>,
