@@ -34,7 +34,7 @@ impl ChatRequest {
     }
 
     pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        let mut merged = match self.passthrough.get("headers") {
+        let mut merged: Option<Headers> = match self.passthrough.get("headers") {
             None | Some(Value::Null) => None,
             Some(given) => Some(serde_json::from_value(given.clone())?),
         };
