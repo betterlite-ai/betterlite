@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
-use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
@@ -21,6 +20,7 @@ use super::reload::{
     apply_stored_rows, finish_reload, prepare_reload, reload_stores, resolve_reload,
 };
 use super::rows::fetch_db_rows;
+use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
 use super::state::{OverlayDatabase, OverlayState};
 
@@ -138,7 +138,7 @@ fn port_error(error: &OverlayError, step: ConfigOverlayPortError) -> ConfigOverl
     };
     tracing::error!(error = %message, "the config overlay failed");
     if let OverlayError::Database { source } = error
-        && is_native_transport_error(source)
+        && is_row_transport_failure(source)
     {
         return ConfigOverlayPortError::DatabaseUnavailable;
     }

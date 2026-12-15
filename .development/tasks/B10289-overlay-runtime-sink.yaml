@@ -48,6 +48,8 @@ description: >-
   nextest Postgres server).
 scope:
   paths:
+    - "crates/betterlite/src/db_config_overlay/tests/port.rs"
+    - "crates/betterlite/src/db_config_overlay/port.rs"
     - crates/betterlite-server-ops/src/config_overlay_port.rs
     - crates/betterlite-server-ops/src/config_overlay_port/**
     - crates/betterlite/src/db_config_overlay/runtime_sink.rs

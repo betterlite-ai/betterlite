@@ -132,7 +132,7 @@ pub(crate) fn with_kept(
         .rev()
         .map(|previous| journal.join(format!("attempt-{previous}-worker.report.json")))
         .find(|path| path.exists());
-    if let Some(path) = earlier.filter(|_| !report.kept.is_empty()) {
+    if let Some(path) = earlier {
         let text = fs::read_to_string(&path).map_err(|source| GateError::Read {
             path: path.clone(),
             source,
@@ -145,6 +145,18 @@ pub(crate) fn with_kept(
                 KeptPart::Mutants => report.mutants = mem::take(&mut last.mutants),
             }
         }
+        // fix turns list only the mutants they touched (B10288, B10292), so a saved entry stays for each line the answer does not list again
+        let carried: Vec<_> = last
+            .mutants
+            .into_iter()
+            .filter(|saved| {
+                !report
+                    .mutants
+                    .iter()
+                    .any(|entry| entry.mutant.trim() == saved.mutant.trim())
+            })
+            .collect();
+        report.mutants.extend(carried);
     }
     if report.kept.is_empty() {
         let path = journal.join(format!("attempt-{number}-worker.report.json"));

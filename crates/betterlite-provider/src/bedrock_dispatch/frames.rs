@@ -60,7 +60,7 @@ fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>>
     .boxed()
 }
 
-pub(super) fn stream(
+pub(crate) fn stream(
     inner: &Prepared,
     mut head: StreamHead,
     provider: &'static str,

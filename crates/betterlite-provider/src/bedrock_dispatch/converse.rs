@@ -149,7 +149,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let response = plan.response_settings();
     let (json_mode, fake) = (response.json_mode, response.fake_stream);
     let signed=gateway.signed.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or_else(unavailable)?;
-    Ok(Signed{request:signed,plan:Some(Box::new(plan)),fake,json_mode})
+    Ok(Signed{warnings:Vec::new(),request:signed,plan:Some(Box::new(plan)),fake,json_mode})
 }
 fn failure(error: ConverseCallError) -> OperationError {
     if let ConverseCallError::Signing(source) = error {

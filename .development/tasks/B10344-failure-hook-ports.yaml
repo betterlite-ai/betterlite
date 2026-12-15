@@ -21,7 +21,9 @@ description: >-
     state/auth_policy_support.rs parses it, answering None for a route the catalog does not know.
 
   - LoggingFactory and FailureLogging. create_logging builds a LoggingState the way function_setup does, with the route
-    (or IGNORE_THIS) as call type and the given call id, and wraps it in a FailureLogging that holds it behind a mutex.
+    (or IGNORE_THIS) as call type and the given call id, and wraps it in a FailureLogging that holds it as `Arc<std::sync::Mutex<LoggingState>>`, the type B10282 gives a
+    request's pre-call state. The type also gets a public constructor over an existing Arc, so B10353 hands the hook
+    the request's own state instead of a fresh one.
     Each method maps to betterlite-logging's own function: pre_call (logging_pre_post/pre_call.rs),
     failure_handler and async_failure_handler (logging_failure/handlers.rs) over the CallbackRegistry B8742's
     callback_loggers slot holds, langfuse_trace_url (alert_settings/trace.rs), and the baseline calls over
@@ -39,7 +41,8 @@ description: >-
   Tests in proxy_logging/failure_ports/tests.rs (names start with `failure_ports_`): the catalog lists a model group's
   deployments once a router is installed and nothing before; route_call_types answers chat call types for
   /v1/chat/completions and None for an unknown route; the factory's logging object reports the route as its call type
-  and runs a registered failure logger once on async_failure_handler; failure_hook over an in-memory state answers the
+  and runs a registered failure logger once on async_failure_handler, and one built over an existing state logs
+  with that state's call id; failure_hook over an in-memory state answers the
   same ProxyAlerts Arc the central checks slot holds, and errors while the slot is empty.
 scope:
   paths:
@@ -67,6 +70,7 @@ deviations: []
 out_of_scope:
   - "Putting the FailureHook in HookParts and installing the hooks service: B10341."
   - "Building ProxyAlerts and its Slack, usage cache and service logging ports: B8891."
+  - "Handing each route's request state to the hook: B10353, B10354 and B10355."
 pitfalls:
   - "Take the ProxyAlerts from the central checks slot; a second one over a new SlackAlerting runtime would double the daily reports."
   - "Read the router handle per call, since the router is replaced on a config reload."

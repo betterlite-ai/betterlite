@@ -37,6 +37,7 @@ pub(super) const fn uses_invoke(call: &Completion) -> bool {
         && !matches!(
             call.tag,
             Tag::Converse
+                | Tag::InvokeAgent
                 | Tag::AgentCore
                 | Tag::OpenAi
                 | Tag::RuntimeChatCompletions
@@ -139,7 +140,8 @@ fn opening_error(error: HttpStreamError, model: &str) -> OperationError {
 #[derive(Deserialize, Serialize)]
 struct Buffered {
     id: String,
-    model: String,
+    // InvokeAgent only reports a model when an orchestration trace names one.
+    model: Option<String>,
     created: i64,
     choices: Vec<Choice>,
     usage: Option<Usage>,
