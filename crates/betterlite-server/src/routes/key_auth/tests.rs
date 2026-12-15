@@ -8,7 +8,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -26,6 +26,13 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const PROTOCOL_KEY: &str = "openai-insecure-api-key.sk-master";
+const CREDENTIAL_HEADERS: [&str; 5] = [
+    "authorization",
+    "api-key",
+    "sec-websocket-protocol",
+    "x-litellm-api-key",
+    "x-custom-key",
+];
 
 async fn realtime_handler(Extension(auth): Extension<UserAPIKeyAuth>) -> Json<UserAPIKeyAuth> {
     Json(auth)
@@ -45,10 +52,10 @@ async fn sensitivity_handler(
     Extension(_auth): Extension<UserAPIKeyAuth>,
     headers: HeaderMap,
 ) -> StatusCode {
-    if headers
-        .get("authorization")
-        .is_some_and(HeaderValue::is_sensitive)
-    {
+    let every_credential_sensitive = CREDENTIAL_HEADERS
+        .iter()
+        .all(|name| headers.get_all(*name).iter().all(HeaderValue::is_sensitive));
+    if headers.contains_key("authorization") && every_credential_sensitive {
         StatusCode::OK
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -419,11 +426,128 @@ async fn websocket_synthesized_authorization_is_sensitive() {
         Router::new().route("/v1/realtime", get(sensitivity_handler)),
         &state,
     );
-    let response = router
-        .oneshot(subprotocol_upgrade("/v1/realtime"))
-        .await
-        .unwrap();
+    let mut request = upgrade_request("/v1/realtime", &[("api-key", "sk-master")]);
+    let headers = request.headers_mut();
+    headers.append("api-key", HeaderValue::from_static("sk-master"));
+    headers.append(
+        "sec-websocket-protocol",
+        HeaderValue::from_bytes(PROTOCOL_KEY.as_bytes()).unwrap(),
+    );
+    headers.append(
+        "sec-websocket-protocol",
+        HeaderValue::from_bytes(PROTOCOL_KEY.as_bytes()).unwrap(),
+    );
+    let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[rstest]
+#[case::litellm_header("x-litellm-api-key")]
+#[case::custom_header("X-Custom-Key")]
+#[tokio::test]
+async fn websocket_configured_key_header_is_sensitive(#[case] header_name: &str) {
+    let state = state_from_yaml(&format!(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: {header_name}\n"
+    ));
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(sensitivity_handler)),
+        &state,
+    );
+    let mut request = subprotocol_upgrade("/v1/realtime");
+    let header = HeaderName::from_bytes(header_name.to_ascii_lowercase().as_bytes()).unwrap();
+    let headers = request.headers_mut();
+    headers.append(header.clone(), HeaderValue::from_static("Bearer sk-master"));
+    headers.append(header, HeaderValue::from_static("Bearer sk-master"));
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[rstest]
+#[case::urlencoded("application/x-www-form-urlencoded")]
+#[case::urlencoded_charset("application/x-www-form-urlencoded; charset=UTF-8")]
+#[case::multipart("multipart/form-data; boundary=test")]
+#[tokio::test]
+async fn websocket_form_content_type_handshake_is_rejected(#[case] content_type: &str) {
+    let state = state_with_master_key();
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("sec-websocket-protocol", PROTOCOL_KEY),
+            ("content-type", content_type),
+        ],
+    )
+    .await;
+    assert_empty_forbidden(response).await;
+}
+
+#[tokio::test]
+async fn websocket_json_content_type_reaches_handler() {
+    let state = state_with_master_key();
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("sec-websocket-protocol", PROTOCOL_KEY),
+            ("content-type", "application/json"),
+        ],
+    )
+    .await;
+    assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_deepgram_missing_model_uses_default() {
+    let credentials = [("sec-websocket-protocol", "openai-insecure-api-key.sk-test")];
+    let allowed = upgrade_response(
+        &state_with_virtual_key(&["nova-3"]),
+        "/deepgram/v1/listen",
+        &credentials,
+    )
+    .await;
+    assert_virtual_key_reached(allowed).await;
+    let denied = upgrade_response(
+        &state_with_virtual_key(&["gpt-allowed"]),
+        "/deepgram/listen",
+        &credentials,
+    )
+    .await;
+    assert_empty_forbidden(denied).await;
+}
+
+#[tokio::test]
+async fn websocket_deepgram_repeated_model_uses_first() {
+    let credentials = [("sec-websocket-protocol", "openai-insecure-api-key.sk-test")];
+    let allowed = upgrade_response(
+        &state_with_virtual_key(&["first-allowed"]),
+        "/deepgram/v1/listen?model=first-allowed&model=second-denied",
+        &credentials,
+    )
+    .await;
+    assert_virtual_key_reached(allowed).await;
+    let denied = upgrade_response(
+        &state_with_virtual_key(&["second-denied"]),
+        "/deepgram/listen?model=first-allowed&model=second-denied",
+        &credentials,
+    )
+    .await;
+    assert_empty_forbidden(denied).await;
+}
+
+#[tokio::test]
+async fn websocket_zero_content_length_passes_zero_size_limit() {
+    let state =
+        state_from_yaml("general_settings:\n  master_key: sk-master\n  max_request_size_mb: 0\n");
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("sec-websocket-protocol", PROTOCOL_KEY),
+            ("content-length", "0"),
+        ],
+    )
+    .await;
+    assert_master_key_reached(response).await;
 }
 
 #[tokio::test]
