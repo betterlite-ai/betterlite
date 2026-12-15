@@ -652,3 +652,23 @@ async fn empty_member_budget_id_updates_row_without_backfill() {
     assert_eq!(team_budget_id(&case).await, "");
     case.close().await;
 }
+
+#[tokio::test]
+async fn empty_member_budget_id_clears_without_backfill() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by")
+        VALUES ('', 10, 'seed', 'seed');
+        INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
+        VALUES ('team-1', 'Core Team', '{"team_member_budget_id":""}'::jsonb, '[{"user_id":"user-new","role":"user"}]'::jsonb, '30d')"#,
+    )
+    .await;
+    let caches = memory_caches();
+    team_budgets(&case, &caches)
+        .update_member_budget("team-1", None, &admin_token())
+        .await
+        .unwrap();
+    assert_eq!(budget_decimal(&case, "", "max_budget").await, None);
+    assert_eq!(membership_budget(&case, "user-new").await, None);
+    case.close().await;
+}
