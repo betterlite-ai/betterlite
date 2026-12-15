@@ -25,10 +25,10 @@ use secrecy::ExposeSecret;
 use serde_json::Number;
 
 use self::support::{
-    AttachCall, BootEnv, boolean, config_from, config_object, enable_cache, enable_cache_with_auth,
-    environment, existing_router, inject, inject_models, list, model, model_with_info, number,
-    object, raw_model_id, raw_model_info, redis_params, refused_port, run_without_cache,
-    standalone_cache, text,
+    AttachCall, BootEnv, boolean, config_from, config_object, config_with_lookup, enable_cache,
+    enable_cache_with_auth, environment, existing_router, inject, inject_models, list, model,
+    model_with_info, number, object, raw_model_id, raw_model_info, redis_params, refused_port,
+    run_without_cache, standalone_cache, text,
 };
 use super::RouterBootError;
 use super::cache;
@@ -801,22 +801,8 @@ fn model_plugin_boundary_shapes_are_allowed() {
 }
 
 fn config_with_search_tool() -> Config {
-    let mut config = config_from("{}");
-    let params = object(vec![
-        ("search_provider", text("tavily")),
-        ("api_key", text("os.environ/TAVILY_KEY")),
-        ("api_base", text("https://search.example")),
-        ("timeout", number(5)),
-    ]);
-    let info = object(vec![("description", text("web search"))]);
-    let tool = object(vec![
-        ("search_tool_id", text("tool-1")),
-        ("search_tool_name", text("web")),
-        ("litellm_params", params),
-        ("search_tool_info", info),
-    ]);
-    inject(&mut config, "search_tools", list(vec![tool]));
-    config
+    let source = "search_tools:\n  - search_tool_id: tool-1\n    search_tool_name: web\n    litellm_params:\n      search_provider: tavily\n      api_key: os.environ/TAVILY_KEY\n      api_base: https://search.example\n      timeout: 5\n    search_tool_info:\n      description: web search\n";
+    config_with_lookup(source, &[("TAVILY_KEY", "resolved-key")])
 }
 
 #[test]
@@ -862,8 +848,7 @@ fn config_search_tools_reach_the_router_without_a_database() {
 #[test]
 fn empty_search_tools_leave_the_router_empty() {
     let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    inject(&mut config, "search_tools", list(vec![]));
+    let mut config = config_from("search_tools: []\n");
     run_without_cache(&env, &mut config).expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.search_tools.entries().is_empty());
@@ -872,8 +857,7 @@ fn empty_search_tools_leave_the_router_empty() {
 #[test]
 fn invalid_search_tools_shape_stops_before_router_install() {
     let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    inject(&mut config, "search_tools", text("invalid"));
+    let mut config = config_from("search_tools: invalid\n");
     let error = run_without_cache(&env, &mut config).expect_err("startup stops");
     assert!(matches!(
         &error,

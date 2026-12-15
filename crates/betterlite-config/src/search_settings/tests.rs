@@ -34,6 +34,73 @@ fn loads_search_settings(#[case] source: &str, #[case] present: bool) {
     }
 }
 
+#[rstest]
+#[case::absent("{}", false)]
+#[case::null("search_tools: null", false)]
+#[case::present(
+    "search_tools:\n  - search_tool_name: web\n    litellm_params:\n      search_provider: tavily\n      api_key: os.environ/TAVILY_KEY\n",
+    true
+)]
+fn loads_top_level_search_tools(#[case] source: &str, #[case] present: bool) {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let settings = &loaded.sections.search_settings;
+    assert_eq!(settings.search_tools.is_some(), present);
+    assert!(settings.general_search_tools.is_none());
+    if present {
+        let tools = settings.search_tools.as_ref().unwrap();
+        assert_eq!(tools[0]["search_tool_name"], "web");
+        assert_eq!(tools[0]["litellm_params"]["search_provider"], "tavily");
+        assert_eq!(
+            tools[0]["litellm_params"]["api_key"],
+            "os.environ/TAVILY_KEY"
+        );
+    }
+}
+
+#[rstest]
+#[case::absent("{}", false)]
+#[case::null("general_settings:\n  search_tools: null", false)]
+#[case::present(
+    "general_settings:\n  search_tools:\n    - search_tool_name: team\n      litellm_params:\n        search_provider: perplexity\n",
+    true
+)]
+fn loads_general_settings_search_tools(#[case] source: &str, #[case] present: bool) {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let settings = &loaded.sections.search_settings;
+    assert_eq!(settings.general_search_tools.is_some(), present);
+    assert!(settings.search_tools.is_none());
+    if present {
+        let tools = settings.general_search_tools.as_ref().unwrap();
+        assert_eq!(tools[0]["search_tool_name"], "team");
+        assert_eq!(tools[0]["litellm_params"]["search_provider"], "perplexity");
+    }
+}
+
+#[test]
+fn keeps_non_list_search_tools_values_intact() {
+    let source =
+        "search_tools:\n  search_tool_name: web\ngeneral_settings:\n  search_tools: disabled\n";
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let settings = &loaded.sections.search_settings;
+    assert_eq!(
+        settings.search_tools.as_ref().unwrap()["search_tool_name"],
+        "web"
+    );
+    assert_eq!(settings.general_search_tools.as_ref().unwrap(), "disabled");
+}
+
 // every search-settings seed loads through the same loader the gateway uses
 #[rstest]
 fn replays_the_config_yaml_corpus(
