@@ -1,6 +1,7 @@
 use self::lifecycle::postgres::{probe_reader, report_reader_failure};
 use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
+use self::redis_settings::RedisSettingsStore;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
 use crate::proxy_state::ProxyState;
@@ -33,9 +34,7 @@ use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
-use betterlite_server_ops::coordination_redis_settings::store::{
-    DatabaseGeneralSettingsStore, persisted_settings,
-};
+use betterlite_server_ops::coordination_redis_settings::store::persisted_settings;
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use betterlite_server_ops::database_startup::serving::StartupError;
@@ -52,6 +51,7 @@ use tokio::time::timeout;
 pub mod lifecycle;
 pub mod migrations;
 pub mod passwords;
+mod redis_settings;
 pub mod settings;
 mod tests;
 #[derive(Debug, Error)]
@@ -227,9 +227,8 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
     } else {
         client.reader
     };
-    let settings = DatabaseGeneralSettingsStore {
-        store: Arc::new(store.clone()),
-        availability: Availability::default(),
+    let settings = RedisSettingsStore {
+        store: store.clone(),
     };
     let persisted = persisted_settings(Some(&settings));
     match timeout(LIFECYCLE_OPERATION_TIMEOUT, persisted).await {
