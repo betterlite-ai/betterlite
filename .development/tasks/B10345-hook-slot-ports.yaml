@@ -32,8 +32,8 @@ description: >-
     own `guardrail()` base. PipelineCallbacks answers LiteLLM's supports_unified_execution and
     supports_streaming_execution for the listed guardrail of that name (proxy/utils.py L639-L649).
 
-  - DeferralContext (deferral.rs). resolved_policy_guardrails resolves the name over the live PolicyRegistry handle
-    B9320's PolicyRuntime holds, with betterlite-policy's resolve_policy_guardrails and no match context, as LiteLLM's
+  - DeferralContext (deferral.rs). Its constructor takes `policies: Arc<std::sync::Mutex<PolicyRegistry>>`, the live
+    handle B9320's PolicyRuntime holds (B10341 passes it). resolved_policy_guardrails resolves the name over it, with betterlite-policy's resolve_policy_guardrails and no match context, as LiteLLM's
     _guardrails_outside_pipeline does (proxy/utils.py L665-L669). standalone_pre_call_guardrails answers the names of the
     listed guardrails whose should_run_guardrail says yes for the request at pre_call
     (_guardrails_run_standalone_pre_call, L672-L679).
@@ -82,10 +82,11 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The unified guardrail hooks, their translation registry, the stream translation source and the invocation clock: B10343."
+  - "The translation registry and the stream translation source: B10342. The unified guardrail hooks and the invocation clock: B10343."
   - "The failure hook ports: B10344."
   - "Assembling HookExecution, PipelineExecution and HookParts and installing the hooks service: B10341."
   - "The own pre-call and post-call hooks of a non-unified guardrail: B8666's pipeline.rs."
+  - "Putting B9320's PolicyRuntime in Shared: the architect attaches it with B9320; B10341 reads it there."
 pitfalls:
   - "Never block on the async callback list inside a sync port; read listed_callbacks."
   - "Hold ProxyLogging through a Weak; the ports live inside ProxyLogging, so an Arc would never drop."

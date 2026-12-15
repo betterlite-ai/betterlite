@@ -59,7 +59,7 @@ description: >-
   rubrik.py L833-L840 does. Register the source in crates/betterlite-server/src/server.rs where application() fills
   the CallbackRegistry before LoggingWiring wraps it: `registry.set_live_loggers(Arc::new(ClassLoggers::new(classes,
   translations)))` with `shared.guardrails.classes` and the registry `state.shared.proxy_logging.translations()` answers, installed by
-  B10343's line just before.
+  B10342's line just before.
 
 
   Tests. logging_success/tests/logging_hooks.rs (`logging_hook_` prefix) with recording loggers: the async loop runs

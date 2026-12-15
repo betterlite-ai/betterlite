@@ -32,8 +32,9 @@ description: >-
   start fills the slot and that has_router follows the router.
 
 
-  State. B3247's `PipelineExecutor` takes B3246's lookup, B3680's `UnifiedGuardrailHooks` and
-  `state.shared.guardrails.classes` (B8666's `GuardrailClasses`) for the non-unified hooks. B3249 takes the same
+  State. B3247's `PipelineExecutor` is the one B10341 installs, read from
+  `state.shared.proxy_logging.stream_parts()` (B10309's slot, its PipelineExecution's executor), never a second
+  executor or translation registry. B3249 takes the same
   classes as its `ContentFilterRunner`, and whatever policy registries its impact route reads. B3251 takes the classes
   as `ComplianceGuardrails`, their `custom_code().module` (B10331's Python host) as its ModuleHost, and an `AgentChat` (agent_chat.rs: one chat completion through the router completion B8630
   assembles from `state`, the same call path as /v1/chat/completions). B3253 takes its own `SdkSuggestModel` built with

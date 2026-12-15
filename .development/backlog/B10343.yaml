@@ -1,8 +1,8 @@
 id: B10343
 milestone: M8 platform
-title: One production UnifiedGuardrailHooks with its translation registry answers the hooks service's unified, clock and stream translation ports
+title: One production UnifiedGuardrailHooks over the installed registry answers the hooks service's unified and clock ports
 status: todo
-depends_on: [B8742, B8656, B10309, B10345, B8613, B8666]
+depends_on: [B10342, B10345, B8613, B8666]
 file: tasks/B10343-unified-hooks-value.yaml
 covers: []
 parent: B8666

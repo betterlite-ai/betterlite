@@ -1,95 +1,63 @@
 id: B10343
-title: One production UnifiedGuardrailHooks with its translation registry answers the hooks service's unified, clock and stream translation ports
+title: One production UnifiedGuardrailHooks over the installed registry answers the hooks service's unified and clock ports
 description: >-
   B10341 installs ProxyLogging's hooks service, and its HookExecution and PipelineExecutor each take the unified
   guardrail hooks: HookExecution through UnifiedHooks (betterlite-server-guardrails hook_execution/execute.rs L72-L76)
   and the executor through PipelineUnifiedHooks (pipeline_executor/hooks.rs L132). B3680's UnifiedGuardrailHooks
-  (unified_guardrail/hooks.rs L91-L101) implements only the second, nothing builds one outside tests, and
-  build_registry (unified_guardrail/entries.rs L67) has no production caller, so no translation registry exists. HookParts
-  also takes a StreamTranslationSource (post_call_hooks/chunk.rs L37-L39) over that same registry, HookExecution an
-  InvocationClock (unified_guardrail/apply_record.rs L18), and B10309's stream wrapper and B10332's held loggers read the
-  registry too. This task builds the registry once and every value over it. Paths without a crate are under
-  crates/betterlite-server/src/.
+  (unified_guardrail/hooks.rs L91-L101) implements only the second and nothing builds one outside tests; HookExecution
+  also takes an InvocationClock (unified_guardrail/apply_record.rs L18) with no production impl. This task builds them
+  over B10342's registry. Paths without a crate are under crates/betterlite-server/src/.
 
 
   In proxy_logging/unified_hooks.rs and unified_hooks/:
 
-  - Stamps (stamps.rs). A StampSource (unified_chat/stamps.rs) whose BlockStamp draws its response and message ids from
-    uuid4 and created_at from the clock, as LiteLLM's block events do.
+  - Hooks (hooks.rs). `pub fn unified_hooks(state: &ServerState) -> Result<Arc<ProductionUnifiedHooks>,
+    UnifiedHooksError>`. `ProductionUnifiedHooks` holds `Arc<UnifiedGuardrailHooks<..>>` over the registry
+    `ProxyLogging::translations()` answers (B10342; a missing one is an error), with MetadataGuardrailRecorder, the
+    RouteCatalog parsed from betterlite-core's pinned CATALOG (as state/auth_policy_support.rs parses it),
+    catalog_apply::ports::NoSpans as the span sink (the production sink B10300 puts in ClassPorts), the clock below and
+    GuardrailSkipDefaults from the guardrail_message_skip config section. It is a local struct because UnifiedHooks and
+    UnifiedGuardrailHooks are both foreign to betterlite-server. `pipeline_hooks(&self) -> Arc<dyn
+    PipelineUnifiedHooks>` answers the inner Arc for the executor.
 
-  - Assembler (assembler.rs). An owned ChunkAssembler that builds B2227's StreamChunkAssembler per call over
-    betterlite-streaming's collected_assembly services (NoCosts, its counter and silent_hooks), since no logging object
-    reaches LiteLLM's collected builder either.
-
-  - Post-call hook (post_call.rs). build_registry needs a Clone hook, so a local `RegistryPostCall(Arc<ProxyPostCallHook>)`
-    implements PostCallSuccessHook by forwarding to B8656's ProxyPostCallHook.
-
-  - Registry (registry.rs). `pub fn translation_registry(state: &ServerState) -> Arc<ProductionRegistry>`, where
-    ProductionRegistry names the TranslationRegistry build_registry answers for a RegistryConfig with those stamps, that
-    assembler, ApiLimits' defaults, a DualLocalCache, RegistryPostCall, the default Bedrock skip flags, no guardrail
-    name and the config's passthrough guardrails section. ProxyLogging keeps it: add a `translations:
-    OnceLock<Arc<ProductionRegistry>>` field to ProxyLogging (proxy_logging/state.rs), empty in ProxyLogging::new, with
-    `install_translations(&self, registry) -> Result<(), ProxyLoggingError>` (a second install is an error) and
-    `translations(&self) -> Option<Arc<ProductionRegistry>>`. In application() (server.rs), add one line that builds it
-    and installs it, before the CallbackRegistry is filled, so B10332's held loggers can read it there.
-
-  - Hooks (hooks.rs). `pub struct ProductionUnifiedHooks` holds `Arc<UnifiedGuardrailHooks<..>>` over that registry with
-    MetadataGuardrailRecorder, the RouteCatalog parsed from betterlite-core's pinned CATALOG (as
-    state/auth_policy_support.rs parses it), catalog_apply::ports::NoSpans as the span sink (the production sink B10300 puts in ClassPorts), the clock below
-    and GuardrailSkipDefaults from the guardrail_message_skip config section. It is a local struct because UnifiedHooks
-    and UnifiedGuardrailHooks are both foreign to betterlite-server. Implement UnifiedHooks for it: the call's
-    GuardrailHook picks pre_call, moderation or post_call_success; the guardrail goes in as a StepGuardrail
-    (pipeline_executor/hooks.rs L162-L168) over B10345's held guardrail for the callback's guardrail name and B8666's
-    own hooks, the way PipelineUnifiedHooks takes it; the answer maps back to HookAnswer. `pipeline_hooks(&self) ->
-    Arc<dyn PipelineUnifiedHooks>` answers the inner Arc for the executor.
-
-  - Stream translation (translation.rs). A StreamTranslationSource over the same registry: resolve_endpoint_translation
-    (betterlite-guardrails unified_dispatch/registry.rs L84) with the key's request_route and no first item, answering
-    Absent for none and Present with the translation's assembles_streamed_response otherwise, as LiteLLM's
-    _streaming_pipeline_translation does (proxy/utils.py L806-L808). The same struct implements B10309's
-    StreamTranslations for the stream wrapper's ApplyGuardrail entries.
+  - UnifiedHooks for ProductionUnifiedHooks (unified.rs). The call's GuardrailHook picks pre_call, moderation or
+    post_call_success; the guardrail goes in as a StepGuardrail (pipeline_executor/hooks.rs L162-L168) over B10345's
+    ListedGuardrail for the callback's guardrail name and B8666's own hooks, the way PipelineUnifiedHooks takes it; the
+    data and the key convert to HookRequest's maps and back, and the answer maps to HookAnswer.
 
   - Clock (clock.rs). An InvocationClock answering SystemTime::now.
 
 
   Tests in proxy_logging/unified_hooks/tests.rs (names start with `unified_hooks_`) with B3693's content filter as the
   guardrail, blocking the word "forbidden": a pre_call over a chat request with the word answers the block, and one
-  without it passes the data unchanged; a post_call over a chat response with the word answers the block; the stream
-  translation answers Present for /v1/chat/completions and Absent for an unknown route; a second install_translations
-  fails; two stamps differ.
+  without it passes the data unchanged with the guardrail recorded; a post_call over a chat response with the word
+  answers the block; unified_hooks errors before B10342's registry is installed.
 scope:
   paths:
     - crates/betterlite-server/src/proxy_logging/unified_hooks.rs
     - crates/betterlite-server/src/proxy_logging/unified_hooks/**
     - crates/betterlite-server/src/proxy_logging.rs
-    - crates/betterlite-server/src/proxy_logging/state.rs
-    - crates/betterlite-server/src/server.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L73-L102
-    why: The endpoint translation the unified hooks and the stream gate resolve.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L806-L808
-    why: The stream gate's translation.
+    why: The unified guardrail the hooks run.
 dod:
-  - text: One UnifiedGuardrailHooks over a production translation registry implements UnifiedHooks through a local struct, and a content filter blocks at pre_call and post_call through it.
-    proof: [unified-hook-tests]
-  - text: application() installs the one registry on ProxyLogging before the callback registry is filled, and the stream translation source reads that registry.
+  - text: One UnifiedGuardrailHooks over B10342's registry implements UnifiedHooks through a local struct, and a content filter blocks at pre_call and post_call through it.
     proof: [unified-hook-tests]
 checks:
   optional: []
   commands:
     - id: unified-hook-tests
-      why: the unified hooks have no production value, the registry is built twice, or a pre-call block does not reach the caller
-      run: grep -q 'install_translations' crates/betterlite-server/src/server.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::unified_hooks::/)'
+      why: the unified hooks have no production value, build a second registry, or a pre-call block does not reach the caller
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::unified_hooks::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "The registry, the stream translation source and B10309's StreamTranslations impl: B10342."
   - "Assembling HookExecution and PipelineExecutor around these values and installing the hooks service: B10341."
-  - "The held guardrail lookup, bases and the other slot ports: B10345."
-  - "Reading the registry for the held loggers: B10332; for the stream wrapper: B10309 through B10341's stream parts."
+  - "The listed guardrail lookup, bases and the other slot ports: B10345."
 pitfalls:
-  - "ProxyPostCallHook holds ProxyLogging and the registry lives on it, so build the registry exactly once; a rebuilt one would never drop."
-  - "Share the one registry between the hooks, the translation source and the readers; a second one would split the DualLocalCache."
+  - "Take the registry from ProxyLogging::translations(); a second build_registry call would split the DualLocalCache."
 review_level: standard
 budget:
   max_changed_lines: 1500
