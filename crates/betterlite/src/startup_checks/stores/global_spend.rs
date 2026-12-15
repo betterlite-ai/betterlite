@@ -81,23 +81,25 @@ pub(super) enum FetcherCacheError {
 }
 
 fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
-    let amount = if let CacheValue::Text(text) = value {
+    if let CacheValue::Text(text) = value {
         let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
-        if number.as_i64().is_some() {
-            return Ok(Json::Number(number));
+        let amount = Decimal::from_str(&text)?;
+        // A decimal point keeps wide integers out of the cache codec's signed integer decoder.
+        if amount.scale() == 0 && number.as_i64().is_none() {
+            return Number::from_str(&format!("{amount}.0"))
+                .map(Json::Number)
+                .map_err(FetcherCacheError::Number);
         }
-        // Match the source column's DOUBLE PRECISION at the cache boundary.
-        Decimal::from_str(&text)?.as_f64()
-    } else if let CacheValue::Float(float) = value {
-        float
-    } else {
-        return serde_json::to_value(value)
-            .and_then(serde_json::from_value)
-            .map_err(FetcherCacheError::Payload);
-    };
-    Number::from_f64(amount)
-        .map(Json::Number)
-        .ok_or(FetcherCacheError::NonFinite)
+        return Ok(Json::Number(number));
+    }
+    if let CacheValue::Float(float) = value {
+        return Number::from_f64(float)
+            .map(Json::Number)
+            .ok_or(FetcherCacheError::NonFinite);
+    }
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(FetcherCacheError::Payload)
 }
 
 fn prepare_spend(value: CacheValue, ttl: Ttl) -> Result<(Json, WriteOptions), FetcherCacheError> {
