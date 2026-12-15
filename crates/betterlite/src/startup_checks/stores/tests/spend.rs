@@ -21,6 +21,7 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
@@ -146,24 +147,22 @@ async fn auth_cache_write_errors_keep_the_backend_cause() {
     case.close().await;
 }
 
+#[rstest]
+#[case::invalid_number(CacheValue::Text("bad".to_owned()))]
+#[case::unserializable_bytes(CacheValue::Bytes(vec![1_u8]))]
 #[tokio::test]
-async fn spend_encoding_preserves_number_and_serialization_errors() {
+async fn spend_encoding_preserves_number_and_serialization_errors(#[case] value: CacheValue) {
     let case = Case::new().await;
     let store = database_global_spend(&case);
-    for value in [
-        CacheValue::Text("bad".to_owned()),
-        CacheValue::Bytes(vec![1_u8]),
-    ] {
-        let error = FetcherCache(&store)
-            .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, value, None)
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            FetcherCacheError::Number(_) | FetcherCacheError::Payload(_)
-        ));
-        assert!(error.source().unwrap().is::<serde_json::Error>());
-    }
+    let error = FetcherCache(&store)
+        .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, value, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        FetcherCacheError::Number(_) | FetcherCacheError::Payload(_)
+    ));
+    assert!(error.source().unwrap().is::<serde_json::Error>());
     assert_eq!(
         store
             .cache
