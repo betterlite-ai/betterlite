@@ -163,7 +163,6 @@ async fn failure_stops_downstream() {
     request.extensions_mut().insert(Arc::clone(&reached));
     let application = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, get(mark_called)),
         Router::new(),
     );

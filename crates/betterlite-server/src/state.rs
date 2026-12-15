@@ -73,6 +73,7 @@ pub mod virtual_key_routes;
 use crate::api::responses_routes::polling;
 use crate::routing::routing_state::RoutingState;
 use crate::routing::{io_token_limits, routing_budgets};
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
@@ -128,6 +129,7 @@ pub struct ServerState {
     pub custom_auth: custom_auth::Slot,
     pub end_user_identity: end_user_identity::Slot,
     pub entity_model_access: entity_model_access::Slot,
+    pub health: health::HealthSlot,
     pub identity_store: identity_store::Slot,
     pub jwt_auth: jwt_auth::Slot,
     pub jwt_db_teams: jwt_db_teams::Slot,
@@ -140,6 +142,7 @@ pub struct ServerState {
     pub jwt_verification: jwt_verification::Slot,
     pub key_context: key_context::Slot,
     pub key_rotation: key_rotation::Slot,
+    pub logging: logging_wiring::Slot,
     pub master_database_auth: master_database_auth::Slot,
     pub model_grant_intersection: model_grant_intersection::Slot,
     pub model_read_through: model_read_through::Slot,
@@ -219,6 +222,7 @@ impl ServerState {
             custom_auth: custom_auth::Slot::new(config, &shared),
             end_user_identity: end_user_identity::Slot::new(config, &shared),
             entity_model_access: entity_model_access::Slot::new(config, &shared),
+            health: health::HealthSlot::new(config, &shared),
             identity_store: identity_store::Slot::new(config, &shared),
             jwt_auth: jwt_auth::Slot::new(config, &shared),
             jwt_db_teams: jwt_db_teams::Slot::new(config, &shared),
@@ -231,6 +235,7 @@ impl ServerState {
             jwt_verification: jwt_verification::Slot::new(config, &shared),
             key_context: key_context::Slot::new(config, &shared),
             key_rotation: key_rotation::Slot::new(config, &shared),
+            logging: logging_wiring::Slot::new(config, &shared),
             master_database_auth: master_database_auth::Slot::new(config, &shared),
             model_grant_intersection: model_grant_intersection::Slot::new(config, &shared),
             model_read_through: model_read_through::Slot::new(config, &shared),
@@ -250,6 +255,17 @@ impl ServerState {
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: None,
+            regional: self.regional_runtime.runtime.as_ref().ok(),
+            self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
+            subscription: Some(&self.subscription_runtime),
+            azure: &self.azure_runtime.composition,
         }
     }
 }

@@ -262,7 +262,6 @@ fn application(
 ) -> Router {
     routes::router(
         state_with_source(config, source),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

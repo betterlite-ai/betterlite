@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -54,12 +53,7 @@ fn document_path() -> PathBuf {
 async fn writes_gateway_document() {
     let config = master_key_config();
     let application = temp_env::with_vars(FIXED_ENVIRONMENT, || {
-        router(
-            state_for(&config),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
+        router(state_for(&config), Router::new(), Router::new())
     });
     let request = Request::get("/openapi.json")
         .header(AUTHORIZATION, "Bearer sk-master")
