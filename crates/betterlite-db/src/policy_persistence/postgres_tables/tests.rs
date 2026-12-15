@@ -124,6 +124,7 @@ fn assert_policy_sync(policies: &Mutex<PolicyRegistry>) {
         Some("masks pii")
     );
     assert!(loaded.policies_by_id.contains_key("p-2"));
+    drop(loaded);
 }
 
 fn assert_attachment_sync(attachments: &Mutex<AttachmentRegistry>) {
