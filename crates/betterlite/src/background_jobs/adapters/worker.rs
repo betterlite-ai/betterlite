@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::{Arc, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use tokio::sync::oneshot;
@@ -31,25 +31,24 @@ where
         .await
         .map_err(|_closed| OffRuntimeError::Unavailable)?;
     let (reply, received) = oneshot::channel();
-    let spawned = thread::Builder::new()
+    let handle = thread::Builder::new()
         .name("background-job-worker".to_owned())
         .spawn(move || {
             let value = work();
             drop(permit);
             let _delivered = reply.send(value);
-        });
-    let handle = match spawned {
-        Ok(handle) => handle,
-        Err(source) => return Err(OffRuntimeError::Start { source }),
-    };
-    {
-        let mut running = workers.live.lock().unwrap_or_else(PoisonError::into_inner);
-        running.retain(|worker| !worker.is_finished());
-        running.push(handle)
-    };
+        })
+        .map_err(|source| OffRuntimeError::Start { source })?;
+    track_worker(workers, handle);
     received
         .await
         .map_err(|_error| OffRuntimeError::Unavailable)
+}
+
+fn track_worker(workers: &Workers, handle: JoinHandle<()>) {
+    let mut running = workers.live.lock().unwrap_or_else(PoisonError::into_inner);
+    running.retain(|worker| !worker.is_finished());
+    running.push(handle);
 }
 
 pub(crate) fn merge_oidc_cache(target: &SecretLookup, fetched: SecretLookup) {
