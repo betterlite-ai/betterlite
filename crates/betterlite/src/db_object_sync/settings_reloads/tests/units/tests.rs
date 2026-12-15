@@ -17,6 +17,7 @@ use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
 use betterlite_db::table_ops::{OperationCallType, TableFailureEvent, TableOpsError};
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as RequestObject;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
@@ -192,6 +193,23 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
     let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].class_name(), "SemanticToolFilterHook");
+}
+
+#[tokio::test]
+async fn semantic_filter_callback_has_lifecycle_overrides() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
     assert_eq!(
         listed[0].overrides(),
         HookOverrides {
@@ -213,9 +231,26 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
     assert!(!listed[0].enforces_request_content());
     assert!(!listed[0].use_native_lifecycle_hooks());
     assert!(listed[0].guardrail().is_none());
+}
+
+#[tokio::test]
+async fn semantic_filter_callback_passes_requests_and_sets_response_header() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
         .expect("the empty auth fixture builds");
-    let mut request = betterlite_openai::openai_base_config::Object::new();
+    let mut request = RequestObject::new();
     assert_eq!(
         listed[0]
             .pre_call(&principal, &mut request, CallType::Completion)
@@ -223,16 +258,16 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
             .expect("requests without tools pass through"),
         PreCallReturn::Unchanged
     );
-    let mut metadata = betterlite_openai::openai_base_config::Object::new();
+    let mut metadata = RequestObject::new();
     metadata.insert(
         "litellm_semantic_filter_stats".to_owned(),
         JsonValue::String("3->2".to_owned()),
     );
-    let mut request = betterlite_openai::openai_base_config::Object::new();
-    request.insert("metadata".to_owned(), JsonValue::Object(metadata));
+    let mut request_with_metadata = RequestObject::new();
+    request_with_metadata.insert("metadata".to_owned(), JsonValue::Object(metadata));
     let headers = listed[0]
         .response_headers(
-            &request,
+            &request_with_metadata,
             &principal,
             &JsonValue::Null,
             &HeadersContext::default(),

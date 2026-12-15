@@ -93,10 +93,12 @@ impl ProxyCallbackSource for SemanticFilterSource {
             .as_ref()
             .map(|held| Arc::clone(&held.hook));
         Box::pin(async move {
-            let Some(hook) = hook else {
+            let Some(callback_hook) = hook else {
                 return Vec::new();
             };
-            let callback: Arc<dyn ProxyCallback> = Arc::new(SemanticFilterCallback { hook });
+            let callback: Arc<dyn ProxyCallback> = Arc::new(SemanticFilterCallback {
+                hook: callback_hook,
+            });
             vec![callback]
         })
     }
