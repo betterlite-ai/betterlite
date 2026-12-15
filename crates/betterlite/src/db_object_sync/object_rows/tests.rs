@@ -649,6 +649,7 @@ async fn prompt_loader_reads_json_shapes_and_rejects_malformed_rows() {
     assert_prompt_json_shapes(&harness.rows.get_all_prompts_from_db().await.unwrap());
     case.seed(PROMPT_BAD_SEED).await;
     let rows = harness.rows.get_all_prompts_from_db().await.unwrap();
+    assert_eq!(rows.len(), 4);
     assert!(rows.iter().any(|row| row.prompt_id == "greeting"));
     assert!(rows.iter().any(|row| row.prompt_id == "farewell"));
     assert_malformed_prompt_json_is_preserved(&rows);
