@@ -180,13 +180,11 @@ impl RotationStorage<'_> {
                 .batch_execute("BEGIN; SET LOCAL statement_timeout = '10s'")
                 .await
                 .map_err(cause)?;
-            let value = match timeout(Duration::from_secs(8), query).await {
-                Ok(result) => result?,
-                Err(_elapsed) => {
-                    self.expired.store(true, Ordering::Relaxed);
-                    return Err(cause(tokio_postgres::Error::__private_api_timeout()));
-                }
+            let Ok(result) = timeout(Duration::from_secs(8), query).await else {
+                self.expired.store(true, Ordering::Relaxed);
+                return Err(cause(tokio_postgres::Error::__private_api_timeout()));
             };
+            let value = result?;
             self.client.batch_execute("COMMIT").await.map_err(cause)?;
             Ok(value)
         };

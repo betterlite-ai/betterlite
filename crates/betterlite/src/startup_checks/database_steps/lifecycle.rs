@@ -93,6 +93,7 @@ pub struct LifecycleInputs {
     pub clock: SystemClock,
     pub health_check_disabled: bool,
     pub reader: Option<Arc<PostgresStore>>,
+    pub state: Arc<ProxyState>,
 }
 struct Reports {
     cancel: CancellationToken,
@@ -208,9 +209,9 @@ pub(super) async fn start(
     handle: &DatabaseHandle,
     writer: Option<&Arc<NativePool>>,
     url: Option<SecretString>,
-    state: &Arc<ProxyState>,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
+    let state = Arc::clone(&inputs.state);
     let cancel = CancellationToken::new();
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
@@ -228,7 +229,7 @@ pub(super) async fn start(
         cancel,
         reporter: inputs.reporter,
     };
-    let views = start_views(config, &database, &tasks, reports, state);
+    let views = start_views(config, &database, &tasks, reports, &state);
     let watchdog = start_watchdog(config, &database, inputs.clock, url);
     let workers = DatabaseLifecycle {
         cancel: database.cancel,

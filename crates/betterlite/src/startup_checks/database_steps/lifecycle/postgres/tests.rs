@@ -22,7 +22,6 @@ use tokio::task::yield_now;
 use tokio::time::{Instant, timeout};
 
 use super::PostgresLifecycle;
-use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::lifecycle::LifecycleDatabaseError;
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
 
@@ -249,8 +248,7 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     );
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
-    let state = Arc::new(ProxyState::default());
-    let (active, failure) = start(&config, inputs, &handle, None, None, &state).await;
+    let (active, failure) = start(&config, inputs, &handle, None, None).await;
     assert!(failure.is_none());
     let watchdog = &active.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));

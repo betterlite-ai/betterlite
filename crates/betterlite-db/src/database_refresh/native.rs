@@ -1,13 +1,12 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
-use std::error::Error as StdError;
 use std::io::{Error as IoError, ErrorKind as Kind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use std::{error::Error as StdError, iter::successors};
 
 use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::time::timeout as time_limit;
-use tokio::time::{Instant, timeout_at as time_limit_at};
+use tokio::time::{Instant, timeout as time_limit, timeout_at as time_limit_at};
 
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
 use crate::database_reencryption::MigrationError as Mig;
@@ -86,8 +85,9 @@ pub fn migration_from_session_error(error: DbError) -> Result<Mig, DbError> {
     let driver = match error {
         DbError::NoDbConnected => PoolError::Closed,
         DbError::Pool { source } => source.driver,
-        DbError::Backend { source } => PoolError::Backend(source.driver),
-        DbError::SqlState { source, .. } => PoolError::Backend(source.driver),
+        DbError::Backend { source } | DbError::SqlState { source, .. } => {
+            PoolError::Backend(source.driver)
+        }
         other @ (DbError::InvalidRecord { .. }
         | DbError::CreateNull
         | DbError::UniqueViolation { .. }) => return Err(other),
@@ -106,7 +106,7 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
         return classify_sqlstate(code) == NativeFault::ConnectionUnavailable;
     }
     error.is_closed()
-        || std::iter::successors(error.source(), |&cause| cause.source())
+        || successors(error.source(), |&cause| cause.source())
             .find_map(|cause| cause.downcast_ref::<IoError>())
             .is_some_and(|io| {
                 matches!(

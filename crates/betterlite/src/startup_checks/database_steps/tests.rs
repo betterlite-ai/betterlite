@@ -34,6 +34,7 @@ use super::{
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
+use crate::proxy_state::ProxyState;
 
 mod classifier_tests;
 mod heartbeat_tests;
@@ -171,6 +172,7 @@ pub(super) fn lifecycle_inputs() -> LifecycleInputs {
         reader: None,
         writer_generation: None,
         reader_generation: None,
+        state: Arc::new(ProxyState::default()),
     }
 }
 

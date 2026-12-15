@@ -149,10 +149,8 @@ pub(crate) async fn reader_available(
     reader: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
 ) -> Result<(), LifecycleDatabaseError> {
-    match pool(reader, generation) {
-        Ok(current) => database_operation(writer_select_one(&current)).await,
-        Err(error) => Err(error),
-    }
+    let current = pool(reader, generation)?;
+    database_operation(writer_select_one(&current)).await
 }
 pub(crate) fn report_reader_failure(error: &LifecycleDatabaseError) {
     tracing::warn!(
