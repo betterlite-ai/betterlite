@@ -289,6 +289,24 @@ fn map_params_clamps_only_low_integer_output_tokens() {
         .map_params(&text, "databricks-gpt-5-nano", false)
         .expect("the params map");
     assert_eq!(untouched, text);
+
+    let temperature_one = Params::from([(
+        String::from("temperature"),
+        JsonValue::Number(serde_json::Number::from_f64(1.0_f64).expect("finite value")),
+    )]);
+    assert_eq!(
+        request
+            .map_params(&temperature_one, "databricks-gpt-5-nano", false)
+            .expect("temperature one is supported"),
+        temperature_one
+    );
+    let null_temperature = Params::from([(String::from("temperature"), JsonValue::Null)]);
+    assert_eq!(
+        request
+            .map_params(&null_temperature, "databricks-gpt-5-nano", false)
+            .expect("null temperature is left unchanged"),
+        null_temperature
+    );
 }
 
 #[test]
