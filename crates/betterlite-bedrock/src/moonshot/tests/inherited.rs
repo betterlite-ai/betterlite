@@ -180,8 +180,7 @@ fn token_logprobs() {
         {"message":{"role":"assistant"},"logprobs":{"content":[
             {"token":"x","logprob":-0.5,"top_logprobs":null},
             {"token":"y","bytes":[121],"logprob":-1.5,"top_logprobs":[{"token":"y","logprob":-1.5}]}
-        ]}},
-        {"message":{"role":"assistant"},"logprobs":["raw"]}
+        ]}}
     ]}"#,
     )
     .unwrap();
@@ -194,10 +193,17 @@ fn token_logprobs() {
         serde_json::from_str::<Object>(&output).unwrap(),
         serde_json::from_str::<Object>(expected).unwrap()
     );
-    assert_eq!(
-        serde_json::to_string(&response.choices[1].logprobs).unwrap(),
-        r#"["raw"]"#
-    );
+}
+
+#[test]
+fn non_object_logprobs() {
+    for raw in [r#"["raw"]"#, r#""tokens""#, "0", "false"] {
+        let body =
+            format!(r#"{{"choices":[{{"message":{{"role":"assistant"}},"logprobs":{raw}}}]}}"#);
+        let response = decode(body.as_bytes()).unwrap();
+        let output = serde_json::to_string(&response.choices[0].logprobs).unwrap();
+        assert_eq!(output, raw);
+    }
 }
 
 #[test]

@@ -113,6 +113,16 @@ async fn moonshot_response_error() {
 }
 
 #[tokio::test]
+async fn moonshot_decode_errors() {
+    for body in ["invalid JSON", r#"{"error":{}}"#] {
+        let error = invoke_reply("invoke/moonshot.foo", body.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, OperationError::Decode { .. }));
+    }
+}
+
+#[tokio::test]
 async fn deepseek_invoke_reply() {
     let body = br#"{"generation":"why</think>answer","stop_reason":"stop","prompt_token_count":1,"generation_token_count":2}"#;
     let decoded = invoke_reply("invoke/deepseek_r1/deepseek.r1-v1:0", body)
