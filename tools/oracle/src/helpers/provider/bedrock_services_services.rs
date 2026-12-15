@@ -123,7 +123,7 @@ fn failure(error: DispatchError) -> HelperResult {
             | Header
             | EndpointOverride
             | Parameters(_)
-            | UnsupportedParameter(_)
+            | UnsupportedParameter { .. }
             | Create(_)
             | Transport(_) => None,
         };
