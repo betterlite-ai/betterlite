@@ -200,7 +200,8 @@ async fn execute(
     let mut result = match state.dispatch.execute(operation, &context).await {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, call_id, started);
+            return streaming::render(stream, deployment, call_id, started, state.include_call_id)
+                .await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {

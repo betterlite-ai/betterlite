@@ -34,7 +34,7 @@ description: >-
   auth cache's `Arc<AuthCache<..>>` (AuthCache implements CacheMaxSize in cleanup_schedule/ports.rs), `plugins` the one
   PluginRegistry, stagger, identity, timezone and timezones from the job settings, `job` the cleanup JobFn from
   B10291's handles, and `scheduler` None: the scheduler only exists after register_jobs, which needs this DeploymentSync
-  first (B8613's notes, decision 3).
+  first (B8613's notes, decision 3); B10321 later turns this field into a slot that start fills after register_jobs.
 
   - `SyncPortAdapter` holds that Arc<DeploymentSync> and the `DatabaseHandle` and implements B10136's
   `DeploymentSyncPort` (betterlite-server-ops deployment_sync_port): add_deployment calls DeploymentSync's
