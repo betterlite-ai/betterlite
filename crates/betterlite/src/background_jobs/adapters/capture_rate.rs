@@ -155,6 +155,7 @@ where
             }
             return;
         };
+        let today = self.parts.clock.now().date_naive();
         let key = match self.resolve_admin_key().await {
             Ok(key) => key,
             Err(error) => {
@@ -178,7 +179,7 @@ where
             publisher: self.parts.publisher.as_ref(),
             alert: &alert,
         };
-        let outcome = run_check(&job, &active, Some(self.parts.clock.now().date_naive())).await;
+        let outcome = run_check(&job, &active, Some(today)).await;
         if let Err(error) = outcome {
             tracing::error!("spend capture rate check failed: {error}");
         }

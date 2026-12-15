@@ -8,7 +8,7 @@ use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_db::postgres_store::errors::{DbError, backend, is_unique_violation};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_db::table_ops::{DEFAULT_ACQUIRE_TIMEOUT, DEFAULT_QUERY_TIMEOUT, TableOpsError};
+use betterlite_db::table_ops::{TableOpsError, TableSettings};
 use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::lists::config_deployments;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -38,14 +38,15 @@ const OPEN_SOURCE_AUTO_ROUTER_LIMIT: Option<usize> = Some(1);
 
 pub struct PostgresTuningBaselineStore {
     pub store: Arc<PostgresStore>,
+    pub settings: TableSettings,
 }
 
 impl PostgresTuningBaselineStore {
     async fn acquire(&self) -> Result<PooledClient, PortError> {
-        let session = timeout(DEFAULT_ACQUIRE_TIMEOUT, self.store.session())
+        let session = timeout(self.settings.acquire_timeout, self.store.session())
             .await
             .map_err(|_elapsed| {
-                timeout_failure("tuning baseline acquire", DEFAULT_ACQUIRE_TIMEOUT)
+                timeout_failure("tuning baseline acquire", self.settings.acquire_timeout)
             })?;
         session.map_err(PortError::from_error)
     }
@@ -63,7 +64,7 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
     async fn find_baseline(&self, param_name: &str) -> Result<Option<Json>, PortError> {
         let client = self.acquire().await?;
         let found = match timeout(
-            DEFAULT_QUERY_TIMEOUT,
+            self.settings.query_timeout,
             client.query_opt(FIND_BASELINE_SQL, &[&param_name]),
         )
         .await
@@ -75,7 +76,7 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
                 drop(PooledClient::take(client));
                 return Err(timeout_failure(
                     "tuning baseline read",
-                    DEFAULT_QUERY_TIMEOUT,
+                    self.settings.query_timeout,
                 ));
             }
         };
@@ -99,7 +100,7 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
     ) -> Result<(), BaselineWriteError> {
         let client = self.acquire().await.map_err(BaselineWriteError::Database)?;
         let outcome = timeout(
-            DEFAULT_QUERY_TIMEOUT,
+            self.settings.query_timeout,
             client.execute(RECORD_BASELINE_SQL, &[&param_name, &param_value]),
         )
         .await;
@@ -117,7 +118,7 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
                 drop(PooledClient::take(client));
                 Err(BaselineWriteError::Database(timeout_failure(
                     "tuning baseline write",
-                    DEFAULT_QUERY_TIMEOUT,
+                    self.settings.query_timeout,
                 )))
             }
         }
@@ -138,13 +139,16 @@ pub struct TuningBaselineParts {
 
 pub struct TuningBaseline {
     parts: TuningBaselineParts,
+    pub(super) settings: TableSettings,
 }
 
 impl TuningBaseline {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10299 builds this port through its fixed constructor
-    pub const fn new(parts: TuningBaselineParts) -> Self {
-        Self { parts }
+    pub fn new(parts: TuningBaselineParts) -> Self {
+        Self {
+            parts,
+            settings: TableSettings::default(),
+        }
     }
 
     fn configured_deployments(&self) -> Vec<Deployment> {
@@ -171,10 +175,23 @@ fn deployments_from_config(model_list: &[Json]) -> Vec<Deployment> {
 #[async_trait]
 impl TuningGate for TuningBaseline {
     async fn enforce(&self) -> Result<(), StartupCheckError> {
+        let client = self
+            .parts
+            .database
+            .store
+            .pool
+            .as_ref()
+            .map(|_pool| self.parts.database.client());
+        let rows = self
+            .parts
+            .deployment_sync
+            .read_model_catalog(client, self.settings.query_timeout)
+            .await;
         let configured = self.configured_deployments();
-        let stored = decrypt::database_deployments(&self.parts).await?;
+        let stored = decrypt::database_deployments(&self.parts, rows).await?;
         let store = PostgresTuningBaselineStore {
             store: Arc::clone(&self.parts.database.store),
+            settings: self.settings,
         };
         let _baselines = enforce_tuning_baseline(
             &store,

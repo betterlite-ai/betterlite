@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_policy::AgentResponse;
@@ -13,8 +12,8 @@ use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use futures_util::FutureExt as _;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
-use tokio::time::timeout;
 
 use super::super::object_reloads::ObjectReloads;
 use super::support::{json_value, lock, overlay_with_general};
@@ -181,8 +180,7 @@ async fn mcp_reloads_reach_the_db_object_sync() {
     open_port.init_mcp_servers().await;
     let held = open.sync.overlay.lock().await;
     let mut reload = Box::pin(open_port.reload_mcp_servers());
-    let blocked = timeout(Duration::from_millis(1), &mut reload).await;
-    let _elapsed = blocked.expect_err("the reload must wait for the overlay lock");
+    assert!(reload.as_mut().now_or_never().is_none());
     drop(held);
     reload.await;
     assert!(

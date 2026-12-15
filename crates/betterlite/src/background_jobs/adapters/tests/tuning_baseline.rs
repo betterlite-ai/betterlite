@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
-use async_trait::async_trait;
 use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::resource_rows::model::ProxyModelTable;
+use betterlite_db::table_ops::TableSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -24,28 +23,30 @@ use betterlite_secret_managers::secret_lookup::ports::{
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_management::db_row_decrypt::error::DbRowDecryptError;
-use betterlite_server_management::db_row_decrypt::rows::read_model_rows;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use clap::Parser;
 use deadpool_postgres::{Client as PooledClient, Manager, Pool};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
-use tokio::time::{pause, resume};
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::super::tuning_baseline::{
     PostgresTuningBaselineStore, TuningBaseline, TuningBaselineParts,
 };
+use super::super::worker::OffRuntimeError;
 use super::support::{cipher, database_handle, json_value, overlay_with_general, workers};
 use crate::background_jobs::adapters::tests::deployment_support::SyncHarness;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::ports::TuningGate;
 use crate::config_boot::test_support::{capture_logs, secret_lookup};
 use crate::deployment_sync::DeploymentSync;
-use crate::deployment_sync::ports::{DatabaseHandle, ModelRows};
+use crate::deployment_sync::database::DatabaseModelRows;
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::tuning::tuning_limit_violation;
 use crate::startup_checks::tuning_baseline::{
@@ -56,15 +57,6 @@ use crate::startup_checks::tuning_baseline::{
 const EMPTY_FINGERPRINT: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 const KEYWORDS_A_FINGERPRINT: &str =
     "288bc4eb844e342af70ed64a73035eb69f5500753e8d09c3013d59ce6f6b123d";
-
-struct DatabaseRows;
-
-#[async_trait]
-impl ModelRows for DatabaseRows {
-    async fn read_model_rows(&self, db: Option<PrismaClient<'_>>) -> Option<Vec<ProxyModelTable>> {
-        read_model_rows(db).await
-    }
-}
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE "LiteLLM_ProxyModelTable" (
@@ -143,6 +135,13 @@ impl Database {
             .unwrap();
     }
 
+    fn baseline_store(&self) -> PostgresTuningBaselineStore {
+        PostgresTuningBaselineStore {
+            store: Arc::clone(&self.store),
+            settings: TableSettings::default(),
+        }
+    }
+
     async fn warm_pool(&self) {
         let first = self.store.session().await.unwrap();
         let second = self.store.session().await.unwrap();
@@ -219,13 +218,19 @@ fn gate_with(
     model_list: Option<&JsonValue>,
     secrets: SecretLookup,
 ) -> TuningBaseline {
-    let deployment_sync = SyncHarness::with_rows(Arc::new(DatabaseRows)).sync;
-    gate_with_sync(database, router, model_list, secrets, deployment_sync)
+    let deployment_sync = SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync;
+    gate_with_sync(
+        database,
+        router_handle(router),
+        model_list,
+        secrets,
+        deployment_sync,
+    )
 }
 
 fn gate_with_sync(
     database: &Database,
-    router: Vec<DeploymentSpec>,
+    router: Arc<RouterHandle>,
     model_list: Option<&JsonValue>,
     secrets: SecretLookup,
     deployment_sync: Arc<DeploymentSync>,
@@ -244,7 +249,7 @@ fn gate_with_sync(
         database: handle,
         deployment_sync,
         overlay: Arc::new(AsyncMutex::new(overlay)),
-        router: router_handle(router),
+        router,
         workers: workers(),
         cipher: Arc::new(cipher()),
         warnings: Arc::new(Warnings::default()),
@@ -386,9 +391,7 @@ async fn the_first_boot_records_the_database_routers_baseline() {
 #[tokio::test]
 async fn the_postgres_store_records_and_reads_the_baseline() {
     let database = Database::new().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
+    let store = database.baseline_store();
     assert_eq!(
         store
             .find_baseline(TUNING_BASELINE_PARAM_NAME)
@@ -420,9 +423,7 @@ async fn the_postgres_store_records_and_reads_the_baseline() {
 #[tokio::test]
 async fn the_postgres_store_reads_null_and_object_rows() {
     let database = Database::new().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
+    let store = database.baseline_store();
     {
         let client = database.store.session().await.unwrap();
         client
@@ -453,9 +454,7 @@ async fn the_postgres_store_reads_null_and_object_rows() {
 #[tokio::test]
 async fn the_postgres_store_surfaces_database_errors() {
     let database = Database::new().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
+    let store = database.baseline_store();
     {
         let client = database.store.session().await.unwrap();
         client
@@ -480,18 +479,15 @@ async fn the_postgres_store_surfaces_database_errors() {
 #[tokio::test]
 async fn the_postgres_store_times_out_waiting_for_a_pooled_connection() {
     let database = Database::new().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
+    let mut store = database.baseline_store();
+    store.settings.acquire_timeout = Duration::from_millis(100);
     let first = database.store.session().await.unwrap();
     let second = database.store.session().await.unwrap();
-    pause();
     let error = store
         .find_baseline(TUNING_BASELINE_PARAM_NAME)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("did not finish within 10s"));
-    resume();
+    assert!(error.to_string().contains("did not finish within 100ms"));
     drop(first);
     drop(second);
     database.close().await;
@@ -502,16 +498,13 @@ async fn the_postgres_store_times_out_a_locked_baseline_read() {
     let database = Database::new().await;
     database.warm_pool().await;
     let held = database.lock_config().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
-    pause();
+    let mut store = database.baseline_store();
+    store.settings.query_timeout = Duration::from_millis(200);
     let error = store
         .find_baseline(TUNING_BASELINE_PARAM_NAME)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("did not finish within 30s"));
-    resume();
+    assert!(error.to_string().contains("did not finish within 200ms"));
     held.batch_execute("ROLLBACK").await.unwrap();
     drop(held);
     database.close().await;
@@ -522,17 +515,14 @@ async fn the_postgres_store_times_out_a_locked_baseline_insert() {
     let database = Database::new().await;
     database.warm_pool().await;
     let held = database.lock_config().await;
-    let store = PostgresTuningBaselineStore {
-        store: Arc::clone(&database.store),
-    };
-    pause();
+    let mut store = database.baseline_store();
+    store.settings.query_timeout = Duration::from_millis(200);
     let error = store
         .record_baseline(TUNING_BASELINE_PARAM_NAME, "{}")
         .await
         .unwrap_err();
     assert!(matches!(&error, BaselineWriteError::Database(_)));
-    assert!(error.to_string().contains("did not finish within 30s"));
-    resume();
+    assert!(error.to_string().contains("did not finish within 200ms"));
     held.batch_execute("ROLLBACK").await.unwrap();
     drop(held);
     database.close().await;
@@ -607,10 +597,11 @@ async fn tuning_read_rebuilds_catalog_when_model_loading_is_disabled() {
         .seed_router("model-a", "router-a", r#"["a"]"#)
         .await;
     let overlay = overlay_with_general(&json_value(r#"{"supported_db_objects":["teams"]}"#));
-    let deployment_sync = SyncHarness::with_rows_and_overlay(Arc::new(DatabaseRows), overlay).sync;
+    let deployment_sync =
+        SyncHarness::with_rows_and_overlay(Arc::new(DatabaseModelRows), overlay).sync;
     let tuning = gate_with_sync(
         &database,
-        Vec::new(),
+        router_handle(Vec::new()),
         None,
         secret_lookup(None),
         Arc::clone(&deployment_sync),
@@ -627,7 +618,7 @@ async fn tuning_read_rebuilds_catalog_when_model_loading_is_disabled() {
 #[tokio::test]
 async fn a_missing_database_skips_the_gate_and_logs() {
     let (logs, _guard) = capture_logs();
-    let deployment_sync = SyncHarness::with_rows(Arc::new(DatabaseRows)).sync;
+    let deployment_sync = SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync;
     let tuning = TuningBaseline::new(TuningBaselineParts {
         database: database_handle(),
         deployment_sync,
@@ -648,4 +639,87 @@ async fn a_missing_database_skips_the_gate_and_logs() {
         logs.contents()
             .contains("Heuristic-v1 tuning baseline unavailable, gate not enforced this boot")
     );
+}
+
+#[tokio::test]
+async fn a_locked_model_table_skips_the_gate_before_startup_stalls() {
+    let (logs, _guard) = capture_logs();
+    let database = Database::new().await;
+    database.warm_pool().await;
+    let held = database.store.session().await.unwrap();
+    held.batch_execute("BEGIN; LOCK TABLE \"LiteLLM_ProxyModelTable\" IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut tuning = gate(&database, Vec::new());
+    tuning.settings.query_timeout = Duration::from_millis(200);
+    timeout(Duration::from_secs(5), tuning.enforce())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        logs.contents()
+            .contains("timed out reading tuning model rows")
+    );
+    assert!(logs.contents().contains("gate not enforced this boot"));
+    held.batch_execute("ROLLBACK").await.unwrap();
+    drop(held);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn a_replacement_during_the_model_read_counts_once() {
+    let database = Database::new().await;
+    database.seed_baseline_row(&format!(
+        r#"{{"yaml:[\"config-router\",[]]": "{EMPTY_FINGERPRINT}", "db:shared-id": "{EMPTY_FINGERPRINT}"}}"#
+    )).await;
+    database
+        .seed_router("shared-id", "router-shared", r#"["b"]"#)
+        .await;
+    let handle = router_handle(vec![catalog_spec(
+        "shared-id",
+        "config-router",
+        r#"["a"]"#,
+        false,
+    )]);
+    let router = handle.get().unwrap();
+    let sync = SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync;
+    let tuning = gate_with_sync(&database, handle, None, secret_lookup(None), sync);
+    let first = database.store.session().await.unwrap();
+    let second = database.store.session().await.unwrap();
+    let mut enforcing = Box::pin(tuning.enforce());
+    assert!(enforcing.as_mut().now_or_never().is_none());
+    let mut replacement = DeploymentCatalog::default();
+    replacement.push(catalog_spec("shared-id", "router-shared", r#"["b"]"#, true));
+    *router.catalog.write().unwrap() = Arc::new(replacement);
+    drop(first);
+    drop(second);
+    enforcing.await.unwrap();
+    database.close().await;
+}
+
+#[tokio::test]
+async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
+    let database = Database::new().await;
+    let pool = workers();
+    pool.slots.close();
+    let tuning = TuningBaseline::new(TuningBaselineParts {
+        database: DatabaseHandle {
+            store: Arc::clone(&database.store),
+            availability: Arc::new(Availability::default()),
+        },
+        deployment_sync: SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync,
+        overlay: Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}")))),
+        router: router_handle(Vec::new()),
+        workers: pool,
+        cipher: Arc::new(cipher()),
+        warnings: Arc::new(Warnings::default()),
+        secrets: secret_lookup(None),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    });
+    let error = tuning.enforce().await.unwrap_err();
+    assert!(matches!(
+        error,
+        StartupCheckError::TuningBaselineWorker(OffRuntimeError::Unavailable)
+    ));
+    database.close().await;
 }

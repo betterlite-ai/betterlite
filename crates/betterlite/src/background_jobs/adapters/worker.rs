@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::{Arc, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use tokio::sync::oneshot;
@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::db_config_overlay::environ::Workers;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum OffRuntimeError {
+pub enum OffRuntimeError {
     #[error("the shared background worker pool is unavailable")]
     Unavailable,
     #[error("the background worker thread could not be started")]
@@ -31,24 +31,29 @@ where
         .await
         .map_err(|_closed| OffRuntimeError::Unavailable)?;
     let (reply, received) = oneshot::channel();
-    let handle = thread::Builder::new()
-        .name("background-job-worker".to_owned())
-        .spawn(move || {
-            let value = work();
-            drop(permit);
-            let _delivered = reply.send(value);
-        })
-        .map_err(|source| OffRuntimeError::Start { source })?;
-    track_worker(workers, handle);
+    start_worker(workers, move || {
+        let value = work();
+        drop(permit);
+        let _delivered = reply.send(value);
+    })?;
     received
         .await
         .map_err(|_error| OffRuntimeError::Unavailable)
 }
 
-fn track_worker(workers: &Workers, handle: JoinHandle<()>) {
+fn start_worker<Work>(workers: &Workers, work: Work) -> Result<(), OffRuntimeError>
+where
+    Work: FnOnce() + Send + 'static,
+{
+    // Shutdown takes this same lock to drain the handles, so it cannot miss a starting lookup.
     let mut running = workers.live.lock().unwrap_or_else(PoisonError::into_inner);
     running.retain(|worker| !worker.is_finished());
+    let handle = thread::Builder::new()
+        .name("background-job-worker".to_owned())
+        .spawn(work)
+        .map_err(|source| OffRuntimeError::Start { source })?;
     running.push(handle);
+    Ok(())
 }
 
 pub(crate) fn merge_oidc_cache(target: &SecretLookup, fetched: SecretLookup) {

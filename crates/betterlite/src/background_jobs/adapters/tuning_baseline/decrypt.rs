@@ -12,8 +12,9 @@ use crate::startup_checks::tuning::Deployment;
 
 pub(super) async fn database_deployments(
     parts: &TuningBaselineParts,
+    found: Option<Vec<ProxyModelTable>>,
 ) -> Result<Option<Vec<Deployment>>, StartupCheckError> {
-    let Some(rows) = read_rows(parts).await else {
+    let Some(rows) = found else {
         return Ok(None);
     };
     let entries = decrypt_rows(parts, rows).await?;
@@ -23,15 +24,6 @@ pub(super) async fn database_deployments(
             .map(|entry| Deployment::from_entry(&Json::Object(entry)))
             .collect(),
     ))
-}
-
-async fn read_rows(parts: &TuningBaselineParts) -> Option<Vec<ProxyModelTable>> {
-    if parts.database.store.pool.is_some() {
-        let client = parts.database.client();
-        parts.deployment_sync.read_model_catalog(Some(client)).await
-    } else {
-        parts.deployment_sync.read_model_catalog(None).await
-    }
 }
 
 async fn decrypt_rows(
@@ -52,8 +44,7 @@ async fn decrypt_rows(
         );
         (decoded, lookup)
     })
-    .await
-    .map_err(|error| StartupCheckError::TuningBaselineWorker(Box::new(error)))?;
+    .await?;
     let (decoded, fetched) = outcome;
     merge_oidc_cache(&parts.secrets, fetched);
     decoded.map_err(StartupCheckError::from)

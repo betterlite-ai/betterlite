@@ -15,6 +15,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
@@ -30,6 +31,7 @@ use betterlite_server_inference::router_preview_validation::catalog::{
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
+use tokio::time::timeout;
 
 use self::callbacks::CallbackState;
 use self::error::DeploymentSyncError;
@@ -129,8 +131,14 @@ impl DeploymentSync {
     pub async fn read_model_catalog(
         &self,
         db: Option<PrismaClient<'_>>,
+        deadline: Duration,
     ) -> Option<Vec<ProxyModelTable>> {
-        let rows = self.ports.rows.read_model_rows(db).await?;
+        let read = self.ports.rows.read_model_rows(db);
+        let Ok(found) = timeout(deadline, read).await else {
+            tracing::error!("timed out reading tuning model rows after {deadline:?}");
+            return None;
+        };
+        let rows = found?;
         let catalog = build_auto_router_catalog(&rows, self.data.cipher.as_ref());
         *lock(&self.catalog) = catalog;
         Some(rows)

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,12 +24,12 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReade
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::spend::capture_rate::{CaptureRateAlert, CaptureRatePublisher};
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::task::yield_now;
 use tokio::time::timeout;
@@ -35,9 +37,10 @@ use tokio_postgres::NoTls;
 
 use super::super::capture_rate::{CaptureRate, CaptureRateParts};
 use super::super::worker::run_off_runtime;
-use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock, workers};
+use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock, utc, workers};
 use crate::background_jobs::ports::{CaptureRateJobs, SpendLockManager};
 use crate::config_boot::test_support::{capture_logs, secret_lookup};
+use crate::job_scheduler::Clock;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE "LiteLLM_DailyUserSpend" (
@@ -253,14 +256,19 @@ impl CaptureFakes {
         env: Arc<AsyncMutex<BTreeMap<String, String>>>,
         now: &str,
     ) -> CaptureRate<AlertFailed> {
-        self.port_with_lookup(store, env, now, SecretLookup::environment_only())
+        self.port_with_lookup(
+            store,
+            env,
+            fixed_clock(now),
+            SecretLookup::environment_only(),
+        )
     }
 
     fn port_with_lookup(
         &self,
         store: Arc<PostgresStore>,
         env: Arc<AsyncMutex<BTreeMap<String, String>>>,
-        now: &str,
+        clock: Arc<dyn Clock>,
         secrets: SecretLookup,
     ) -> CaptureRate<AlertFailed> {
         let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeHttpGet>::clone(&self.http);
@@ -276,7 +284,7 @@ impl CaptureFakes {
             http_get,
             publisher,
             alert,
-            clock: fixed_clock(now),
+            clock,
         })
     }
 
@@ -477,6 +485,16 @@ struct RuntimeProbe {
     reads: Mutex<Vec<String>>,
 }
 
+impl Clock for RuntimeProbe {
+    fn now(&self) -> DateTime<Utc> {
+        if lock(&self.reads).is_empty() {
+            utc("2026-11-18T23:59:59Z")
+        } else {
+            utc("2026-11-19T00:00:01Z")
+        }
+    }
+}
+
 impl SyncSecretReader for RuntimeProbe {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
         if Handle::try_current().is_ok() {
@@ -514,11 +532,16 @@ async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
     let capture = fakes.port_with_lookup(
         Arc::clone(&database.store),
         environment(None),
-        "2026-11-18T12:00:00Z",
+        Arc::<RuntimeProbe>::clone(&probe),
         secret_lookup(Some(manager)),
     );
     CaptureRateJobs::run(&capture, Some(settings(3)), fakes.lock_manager()).await;
     assert!(!probe.inside_runtime.load(Ordering::SeqCst));
+    assert_eq!(probe.now(), utc("2026-11-19T00:00:01Z"));
+    let requests = fakes.http.take_requests();
+    assert!(requests[0].query.iter().any(|(name, value)| {
+        name.as_str() == "end_time" && *value == midnight("2026-11-18").to_string()
+    }));
     assert_eq!(
         lock(&probe.reads).clone(),
         vec![String::from("OPENAI_ADMIN_KEY")]
@@ -566,4 +589,33 @@ async fn a_running_worker_is_joined_by_shared_shutdown() {
     };
     let joined = tokio::join!(first, second);
     assert_eq!(joined.0.expect("the first worker finishes"), 1_u32);
+}
+
+#[test]
+fn shutdown_cannot_miss_a_worker_during_registration() {
+    let runtime = Runtime::new().unwrap();
+    let workers = workers();
+    let (started, observed) = sync_channel(1);
+    let (release, released) = sync_channel::<()>(1);
+    let wait = Duration::from_secs(5);
+    thread::scope(|scope| {
+        let held = lock(&workers.live);
+        let task = scope.spawn(|| {
+            runtime.block_on(run_off_runtime(&workers, move || {
+                started.send(()).unwrap();
+                released.recv_timeout(wait).unwrap();
+            }))
+        });
+        let early = observed.recv_timeout(Duration::from_millis(100));
+        drop(held);
+        assert_eq!(early, Err(RecvTimeoutError::Timeout));
+        observed.recv_timeout(wait).unwrap();
+        runtime.block_on(async {
+            let draining = timeout(Duration::from_millis(50), workers.shutdown()).await;
+            assert!(draining.is_err());
+            release.send(()).unwrap();
+            timeout(wait, workers.shutdown()).await.unwrap().unwrap();
+        });
+        task.join().unwrap().unwrap();
+    });
 }
