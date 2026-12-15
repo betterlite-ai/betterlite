@@ -251,9 +251,7 @@ fn empty_router_ports() -> HookPorts {
     )
 }
 
-const fn translation_request<'request>(
-    contents: &'request Json,
-) -> GenAiTranslationRequest<'request> {
+const fn translation_request(contents: &Json) -> GenAiTranslationRequest<'_> {
     GenAiTranslationRequest {
         model: "gemini-2.5-flash",
         contents,
@@ -317,8 +315,8 @@ async fn hook_ports_without_router_answers_empty_router_ports() {
     assert!(matches!(snapshot.model_list(), Ok(None)));
     let resolved = ports.native.resolve("openai/gpt-4o-mini");
     assert!(matches!(
-        resolved,
-        Err(ResolutionError::MissingProvider { ref model }) if model == "openai/gpt-4o-mini"
+        &resolved,
+        Err(ResolutionError::MissingProvider { model }) if model == "openai/gpt-4o-mini"
     ));
     assert_eq!(ports.model_groups.resolve("chat-alias"), None);
 }
