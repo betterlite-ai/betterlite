@@ -57,6 +57,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Calling these from the production StartupSteps: B10294. The database handle itself: B10292."
+  - "Exact decimal spend past f64 through the cache tiers (betterlite-cache dual_cache/value.rs and batch_reads/value.rs convert JSON numbers through f64): every spend column is DOUBLE PRECISION and LiteLLM caches a Python float, so a total read from PostgreSQL never has more precision than its f64, and a test that seeds a value a double cannot hold (123456789012345.6789) checks something the database cannot produce (architect, 12-15)."
 pitfalls:
   - "BackendError in betterlite-cache cannot name AuthCacheError, serde_json or rust_decimal errors from this crate without a cycle or new deps, so the request adapter keeps its cause through one new variant, Adapter { operation: &'static str, #[source] source: Box<dyn std::error::Error + Send + Sync> }, as auth_admission/ports.rs boxes a port's cause; map every FetcherCacheError to it and drop the Unsupported and NotNumeric stand-ins (architect, 12-15)."
   - "Two AgentLookup traits exist: init_jwt_auth takes the empty marker in jwt_claims/handler.rs, while the claim matching calls the jwt_keys one; RegistryAgents implements both so one value serves both."
