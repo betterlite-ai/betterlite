@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::super::ptu_rollup::PtuRollup;
 use super::support::lock;
-use crate::background_jobs::ports::PtuRollupJobs;
+use crate::background_jobs::ports::PtuRollupJobs as _;
 use crate::config_boot::test_support::capture_logs;
 
 struct AlwaysAttribution(bool);

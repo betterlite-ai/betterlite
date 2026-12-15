@@ -5,7 +5,7 @@ use tokio::time::sleep;
 
 use super::super::auth_pubsub::AuthPubSub;
 use super::deployment_support::{SyncHarness, auth_cache, dead_redis, wait_for_log};
-use crate::background_jobs::ports::AuthInvalidation;
+use crate::background_jobs::ports::AuthInvalidation as _;
 use crate::config_boot::test_support::capture_logs;
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use tokio::time::sleep;
 use super::super::sync_steps::SyncSteps;
 use super::deployment_support::{SyncHarness, dead_redis, wait_for_log};
 use super::support::database_handle;
-use crate::background_jobs::ports::DeploymentSyncSteps;
+use crate::background_jobs::ports::DeploymentSyncSteps as _;
 use crate::config_boot::test_support::capture_logs;
 
 #[tokio::test]

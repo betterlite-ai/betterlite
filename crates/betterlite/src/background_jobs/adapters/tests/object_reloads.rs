@@ -16,7 +16,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
 use super::super::object_reloads::ObjectReloads;
 use super::support::{json_value, lock, overlay_with_general};
-use crate::background_jobs::ports::DbObjectReloads;
+use crate::background_jobs::ports::DbObjectReloads as _;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::DbObjectSync;
 use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError};

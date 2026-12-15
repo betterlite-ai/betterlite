@@ -24,7 +24,8 @@ use crate::config_boot::test_support::{capture_logs, secret_lookup};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::tuning::tuning_limit_violation;
 use crate::startup_checks::tuning_baseline::{
-    AUTO_ROUTER_LICENSE_REMEDY, BaselineWriteError, TUNING_BASELINE_PARAM_NAME, TuningBaselineStore,
+    AUTO_ROUTER_LICENSE_REMEDY, BaselineWriteError, TUNING_BASELINE_PARAM_NAME,
+    TuningBaselineStore as _,
 };
 
 const EMPTY_FINGERPRINT: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
@@ -292,7 +293,7 @@ async fn the_postgres_store_reads_null_and_object_rows() {
             )
             .await
             .unwrap();
-    }
+    };
     assert_eq!(
         store.find_baseline("null_param").await.unwrap(),
         Some(Json::Null)
@@ -314,7 +315,7 @@ async fn the_postgres_store_surfaces_database_errors() {
             .batch_execute("DROP TABLE \"LiteLLM_Config\"")
             .await
             .unwrap();
-    }
+    };
     let find_error = store
         .find_baseline(TUNING_BASELINE_PARAM_NAME)
         .await
