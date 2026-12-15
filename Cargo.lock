@@ -1005,6 +1005,7 @@ dependencies = [
  "betterlite-pyhost",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-redis-fixture",
  "betterlite-reporting",
  "betterlite-router",
  "betterlite-router-ports",
