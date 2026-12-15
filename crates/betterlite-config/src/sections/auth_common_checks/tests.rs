@@ -4,22 +4,34 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
+use super::{PRICING_PATH, parse_block_unpriced};
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::auth_common_checks::Settings;
+use crate::sections::settings::JsonValue;
 
 fn load(source: &str) -> Result<Settings, ConfigError> {
     load_with(source, &[])
 }
 
-fn load_with(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
-    let lookup: BTreeMap<String, String> = variables
+fn lookup(variables: &[(&str, &str)]) -> BTreeMap<String, String> {
+    variables
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    Ok(ConfigLoader { lookup }
-        .load(source)?
-        .sections
-        .auth_common_checks)
+        .collect()
+}
+
+fn load_with(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+    Ok(ConfigLoader {
+        lookup: lookup(variables),
+    }
+    .load(source)?
+    .sections
+    .auth_common_checks)
+}
+
+fn parse_stored(raw: &str, variables: &[(&str, &str)]) -> Result<bool, ConfigError> {
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    parse_block_unpriced(&value, &lookup(variables))
 }
 
 #[rstest]
@@ -126,4 +138,61 @@ fn key_in_the_other_block_is_unknown(#[case] source: &str) {
         load(source).unwrap_err(),
         ConfigError::Unsupported { .. }
     ));
+}
+
+#[rstest]
+#[case::enabled("true", true)]
+#[case::disabled("false", false)]
+fn stored_block_flag_literals(#[case] raw: &str, #[case] expected: bool) {
+    assert_eq!(parse_stored(raw, &[]).unwrap(), expected);
+}
+
+#[rstest]
+#[case::enabled("PRICING_BLOCK", Some("true"), Some(true))]
+#[case::disabled("PRICING_BLOCK", Some("0"), Some(false))]
+#[case::empty_counts_unset("PRICING_BLOCK", Some(""), Some(false))]
+#[case::missing("PRICING_BLOCK", None, None)]
+fn stored_block_flag_environment_reference(
+    #[case] name: &str,
+    #[case] value: Option<&str>,
+    #[case] expected: Option<bool>,
+) {
+    let raw = format!(r#""os.environ/{name}""#);
+    let result = value.map_or_else(
+        || parse_stored(&raw, &[]),
+        |text| parse_stored(&raw, &[(name, text)]),
+    );
+    match expected {
+        Some(flag) => assert_eq!(result.unwrap(), flag),
+        None => assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::MissingEnvironment { .. }
+        )),
+    }
+}
+
+#[rstest]
+#[case::plain_text(r#""enabled""#)]
+#[case::number("1")]
+#[case::null("null")]
+#[case::list("[true]")]
+fn stored_block_flag_rejects_non_flag_values(#[case] raw: &str) {
+    let error = parse_stored(raw, &[]).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigError::InvalidScalar { ref path, .. } if path.as_str() == PRICING_PATH
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn stored_block_flag_environment_text_names_the_variable() {
+    let error = parse_stored(
+        r#""os.environ/PRICING_BLOCK""#,
+        &[("PRICING_BLOCK", "sometimes")],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("PRICING_BLOCK"), "{error}");
 }
