@@ -98,7 +98,7 @@ class Chat(Signing, Protocol):
     validate_environment: ChatValidator
     transform_request: ChatTransformer
 
-    def should_fake_stream(self, model: str, stream: bool, /) -> bool: ...
+    def should_fake_stream(self, model: str, *, stream: bool) -> bool: ...
 
     def transform_response(self, **kwargs: Unpack[ResponseArgs]) -> ModelResponse: ...
 
@@ -145,7 +145,7 @@ class Fixture:
     streaming: bool = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        headers = request.headers
+        headers = dict(request.headers.items())
         auth = headers.get("authorization")
         service = auth.split("/")[-2] if auth and "/" in auth else None
         self.sent = {
@@ -208,8 +208,8 @@ def prepare(row: Input) -> Request:
     options = dict(params)
     options["aws_region_name"] = "us-east-1"
     url = config.get_complete_url(None, key, model, options, {})
-    options["aws_access_key_id"] = "fixture-access"
-    options["aws_secret_access_key"] = "fixture-secret"
+    options["aws_access_key_id"] = os.environ["AWS_ACCESS_KEY_ID"]
+    options["aws_secret_access_key"] = os.environ["AWS_SECRET_ACCESS_KEY"]
     with clock(0):
         outbound, signed = config.sign_request(headers, options, data, url, key)
     warnings: list[JsonValue] = [
@@ -223,7 +223,9 @@ def execute(fixture: Fixture, client: httpx.Client) -> JsonValue:
     request = prepare(row)
     config = request.chat
     stream = row["surface"] == "stream"
-    fake = stream and config is not None and config.should_fake_stream(request.model, stream)
+    fake = (
+        stream and config is not None and config.should_fake_stream(request.model, stream=stream)
+    )
     fixture.streaming = stream and not fake
     if fixture.streaming and config is not None:
         wrapper = config.get_sync_custom_stream_wrapper(
