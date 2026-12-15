@@ -89,6 +89,7 @@ fn chat_call(
             } else {
                 "application/json"
             },
+            body::supplied_headers(&chat.request)?.as_ref(),
         )?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
         timeout: deployment.timeout,
@@ -154,6 +155,7 @@ fn apply_stream_options(optional: &mut Object, deployment: &Deployment) {
 fn proxy_headers(
     deployment: &Deployment,
     accept: &'static str,
+    supplied: Option<&OpenAiHeaders>,
 ) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
     let credential = deployment
@@ -170,6 +172,7 @@ fn proxy_headers(
             header_value(organization, "openai-organization")?,
         );
     }
+    body::insert_headers(&mut headers, supplied)?;
     Ok(headers)
 }
 
@@ -179,7 +182,7 @@ fn embedding_call(
     deployment: &Deployment,
 ) -> Result<Call, OperationError> {
     let fields = embedding_fields(embedding)?;
-    let mut headers = proxy_headers(deployment, "application/json")?;
+    let mut headers = proxy_headers(deployment, "application/json", None)?;
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Ok(Call {
         url: deployment.endpoint_for("embeddings"),

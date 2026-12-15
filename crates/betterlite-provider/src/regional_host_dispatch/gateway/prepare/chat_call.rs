@@ -1,7 +1,7 @@
 use super::super::{
     Call, GigachatCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
 };
-use super::{TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
+use super::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
@@ -23,7 +23,17 @@ pub(super) fn gateway_chat(
     let messages: Vec<Message> = convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
-    let call = dispatched(regional, &messages, &optional, deployment, named)?;
+    let supplied = body::supplied_headers(&operation.request)?;
+    let call = dispatched(
+        regional,
+        DispatchedInput {
+            messages: &messages,
+            optional: &optional,
+            headers: supplied.as_ref(),
+        },
+        deployment,
+        named,
+    )?;
     let prepared = if matches!(regional, Regional::Gigachat) {
         Call::Gigachat(Box::new(GigachatCall { call }))
     } else {

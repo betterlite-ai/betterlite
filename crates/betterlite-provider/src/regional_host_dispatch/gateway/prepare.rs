@@ -95,11 +95,16 @@ pub(super) fn prepare(
     }
 }
 
+pub(crate) struct DispatchedInput<'call> {
+    pub(crate) messages: &'call [Message],
+    pub(crate) optional: &'call Object,
+    pub(crate) headers: Option<&'call Headers>,
+}
+
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
 pub(crate) fn dispatched(
     regional: Regional,
-    messages: &[Message],
-    optional: &Object,
+    input: DispatchedInput<'_>,
     deployment: &Deployment,
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
@@ -111,11 +116,11 @@ pub(crate) fn dispatched(
         api_base,
         api_key: deployment.api_key.as_ref(),
         custom_llm_provider: regional.slug(),
-        headers: None,
+        headers: input.headers,
         litellm_params: &litellm_params,
-        messages,
+        messages: input.messages,
         model: &deployment.model,
-        optional_params: optional,
+        optional_params: input.optional,
         provider_config: Some(regional.tag()),
         stream: Some(stream),
         timeout: Some(deployment.timeout),
@@ -252,7 +257,10 @@ fn minimax_call(
     )?);
     let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
     let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    body::insert_headers(&mut headers, call.headers.as_ref())?;
+    if !headers.contains_key(CONTENT_TYPE) {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
     if let Some(key) = &call.api_key {
         let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
         headers.insert(AUTHORIZATION, value);

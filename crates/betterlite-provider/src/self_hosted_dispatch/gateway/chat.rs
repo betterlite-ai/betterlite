@@ -14,6 +14,7 @@ use secrecy::SecretString;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::self_hosted_dispatch::SelfHosted;
@@ -72,7 +73,8 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let resolved = prepare.resolved(&optional, &messages)?;
+    let headers = body::supplied_headers(&operation.request)?;
+    let resolved = prepare.resolved(&optional, &messages, headers.as_ref())?;
     if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
             NativeCall::Chat(Box::new(ChatCall {
@@ -136,6 +138,7 @@ impl ChatPrepare<'_> {
         &self,
         optional: &Object,
         messages: &[Message],
+        headers: Option<&OpenAiHeaders>,
     ) -> Result<Resolved, OperationError> {
         let litellm_params = Object::new();
         let context = DispatchContext {
@@ -144,7 +147,7 @@ impl ChatPrepare<'_> {
             api_base: Some(self.deployment.api_base.as_str()).filter(|base| !base.is_empty()),
             api_key: self.deployment.api_key.as_ref(),
             custom_llm_provider: self.member.slug(),
-            headers: None,
+            headers,
             litellm_params: &litellm_params,
             messages,
             model: &self.deployment.model,
@@ -170,7 +173,7 @@ impl ChatPrepare<'_> {
         Ok(Resolved {
             api_base: first_nonempty([context.api_base, settings.api_base]),
             api_key: first_secret([context.api_key, settings.api_key]),
-            headers: None,
+            headers: context.headers.cloned(),
             optional_params: context.optional_params.clone(),
         })
     }
@@ -224,7 +227,7 @@ impl ChatPrepare<'_> {
                 resolved.api_key.as_ref(),
                 resolved.api_base.as_deref(),
                 EndpointType::ChatCompletions,
-                None,
+                resolved.headers.clone(),
                 false,
             )
             .map_err(|error| raised(Some(error.status_code), error.message))?;
@@ -243,8 +246,11 @@ impl ChatPrepare<'_> {
         } else {
             endpoint::complete_url(base)
         };
-        let headers =
-            endpoint::validate_environment(resolved.api_key.as_ref(), &OpenAiHeaders::new());
+        let empty = OpenAiHeaders::new();
+        let headers = endpoint::validate_environment(
+            resolved.api_key.as_ref(),
+            resolved.headers.as_ref().unwrap_or(&empty),
+        );
         Ok((url, self.headers(&headers)?))
     }
 

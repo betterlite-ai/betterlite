@@ -1,17 +1,14 @@
-use std::io::Error as IoError;
-
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
 use betterlite_openai::fireworks_ai_common::SessionParams;
 use betterlite_openai::openai_base_config::Headers;
-use http::{HeaderMap, HeaderName};
+use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Error as JsonError;
 
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value};
+use crate::prepared::body::insert_headers;
 
 use super::{HostedPlatform, HostedSettings};
 
@@ -36,20 +33,7 @@ pub(super) fn headers(
     .ok_or(OperationError::MissingApiKey)?;
     let wire = wire_headers(platform, call, &key)?;
     let mut headers = HeaderMap::new();
-    for (name, value) in &wire {
-        let header =
-            HeaderName::try_from(name.as_str()).map_err(|source| OperationError::Encode {
-                source: JsonError::io(IoError::other(format!(
-                    "the header name {name} is invalid: {source}"
-                ))),
-            })?;
-        let encoded = if name.eq_ignore_ascii_case("authorization") {
-            authorization_value(value)?
-        } else {
-            header_value(value, name)?
-        };
-        headers.insert(header, encoded);
-    }
+    insert_headers(&mut headers, Some(&wire))?;
     Ok(headers)
 }
 

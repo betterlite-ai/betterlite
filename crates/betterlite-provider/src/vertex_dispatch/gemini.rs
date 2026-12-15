@@ -55,7 +55,7 @@ where
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
-    let extra_headers = BTreeMap::new();
+    let extra_headers = request.request.supplied_headers()?.unwrap_or_default();
     let call = GeminiCall {
         provider: capability_provider,
         model,

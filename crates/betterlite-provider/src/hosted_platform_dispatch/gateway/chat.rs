@@ -17,6 +17,7 @@ use url::Url;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::logging;
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -178,6 +179,7 @@ fn resolve_call(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    let headers = body::supplied_headers(&operation.request)?;
     chat_call::completion_call(
         platform,
         deployment,
@@ -185,6 +187,7 @@ fn resolve_call(
         chat_call::Input {
             optional: &optional,
             messages: &messages,
+            headers: headers.as_ref(),
             stream,
         },
     )

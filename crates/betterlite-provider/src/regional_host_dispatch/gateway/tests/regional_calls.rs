@@ -542,3 +542,30 @@ fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
     };
     assert!(regional.stream);
 }
+
+#[test]
+fn minimax_chat_keeps_the_key_over_extra_headers() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let request = chat_request(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#,
+        false,
+    );
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&request, &entry, &catalog())
+        .expect("the prepared MiniMax call");
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax call");
+    };
+    assert_eq!(chat.http.headers.get("x-body").unwrap(), "one");
+    assert_eq!(chat.http.headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(chat.http.headers.get("x-extra").unwrap(), "two");
+    assert_eq!(chat.http.headers.get("content-type").unwrap(), "text/plain");
+    assert_eq!(
+        chat.http.headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the config sets its key over the caller's map"
+    );
+    let body = sent_body(chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}

@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
@@ -43,7 +41,7 @@ where
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
-        extra_headers: BTreeMap::new(),
+        extra_headers: request.request.supplied_headers()?.unwrap_or_default(),
         timeout: Some(request.timeout),
     };
     let pending = completion(input, &runtime.catalog, &runtime.partner, client);

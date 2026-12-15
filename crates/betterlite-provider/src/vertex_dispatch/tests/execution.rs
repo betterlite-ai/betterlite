@@ -278,7 +278,7 @@ impl PredictionClient for FakePredictions {
 }
 
 // the runtime the server installs, over the same fake credential executor the cache test uses
-fn composed() -> VertexChatRuntime<RefuseDownloads> {
+pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let catalog = model_catalog(CATALOG);
     let transport_client: Arc<ProxiedClient> = Arc::new(client());
     let pooled_client: Arc<ProxiedClient> = Arc::clone(&transport_client);
@@ -318,7 +318,7 @@ fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
 }
 
-fn request(model: &str, stream: bool) -> VertexChatRequest {
+pub(super) fn request(model: &str, stream: bool) -> VertexChatRequest {
     let source: &[u8] = if stream {
         br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#
     } else {
@@ -348,7 +348,7 @@ fn request(model: &str, stream: bool) -> VertexChatRequest {
 }
 
 // the resolution core hands the leaf: the legacy wrap is a literal true stream on a synchronous call
-fn resolution(route: Route, legacy_stream: bool) -> Resolution {
+pub(super) fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     let mut optional_params = Extra::new();
     if legacy_stream {
         optional_params.insert(String::from("stream"), Json::Bool(true));
@@ -381,7 +381,7 @@ fn resolution_with_options(route: Route, optional_params: Extra) -> Resolution {
 }
 
 // the startup snapshot the server passes beside each call
-fn dispatch_settings() -> VertexDispatchSettings {
+pub(super) fn dispatch_settings() -> VertexDispatchSettings {
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader {
         lookup: lookup.clone(),

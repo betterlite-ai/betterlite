@@ -33,7 +33,7 @@ use crate::regional_host_dispatch::logging as regional_logging;
 use crate::stream_frames::frames;
 use crate::transform_retry::TransformRetry;
 
-use super::gateway::prepare::{TEXT_COMPLETION_STREAM_ABSENT, dispatched};
+use super::gateway::prepare::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched};
 use super::gateway::{
     Call, NlpCloudCall, Regional, RegionalPrepared, RegionalRequest, RegionalResult,
     dispatch_error, failure, provider_error,
@@ -47,6 +47,47 @@ pub(super) fn prepare(
     deployment: &Deployment,
     stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
+    let (messages, optional) = mapped_optional(operation, deployment, stream)?;
+    let named = stream.unwrap_or(false);
+    let supplied = body::supplied_headers(&operation.request)?;
+    let call = dispatched(
+        Regional::NlpCloud,
+        DispatchedInput {
+            messages: &messages,
+            optional: &optional,
+            headers: supplied.as_ref(),
+        },
+        deployment,
+        named,
+    )?;
+    let empty = Headers::new();
+    let built = completion_request(&CompletionInput {
+        model: &call.model,
+        messages: &operation.request.messages,
+        api_base: call.api_base.as_deref().unwrap_or_default(),
+        api_key: call.api_key.as_ref(),
+        caller_headers: supplied.as_ref().unwrap_or(&empty),
+        optional_params: &body::convert(call.optional_params)?,
+        config: &NlpCloudConfig::default(),
+    })
+    .map_err(nlp_cloud_error)?;
+    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
+    Ok(PreparedRequest::Regional(RegionalPrepared {
+        call: Call::NlpCloud(Box::new(NlpCloudCall {
+            chat,
+            model: call.model,
+            messages,
+        })),
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
+        stream: named,
+    }))
+}
+
+fn mapped_optional(
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    stream: Option<bool>,
+) -> Result<(Vec<Message>, Object), OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
     // the marker only says what the route named, so it is not a provider parameter
     fields
@@ -66,28 +107,7 @@ pub(super) fn prepare(
     }
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    let named = stream.unwrap_or(false);
-    let call = dispatched(Regional::NlpCloud, &messages, &optional, deployment, named)?;
-    let built = completion_request(&CompletionInput {
-        model: &call.model,
-        messages: &operation.request.messages,
-        api_base: call.api_base.as_deref().unwrap_or_default(),
-        api_key: call.api_key.as_ref(),
-        caller_headers: &Headers::new(),
-        optional_params: &body::convert(call.optional_params)?,
-        config: &NlpCloudConfig::default(),
-    })
-    .map_err(nlp_cloud_error)?;
-    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: Call::NlpCloud(Box::new(NlpCloudCall {
-            chat,
-            model: call.model,
-            messages,
-        })),
-        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream: named,
-    }))
+    Ok((messages, optional))
 }
 
 fn chat_call(
