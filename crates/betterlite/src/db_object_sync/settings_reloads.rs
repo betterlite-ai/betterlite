@@ -89,6 +89,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             }),
             last_websearch: None,
             last_semantic_filter: None,
+            semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
         };
         Self {
             handle: parts.handle,

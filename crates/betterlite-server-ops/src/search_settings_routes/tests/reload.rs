@@ -13,6 +13,7 @@ use crate::db_settings_reload::{
 use async_trait::async_trait;
 use betterlite_config::sections::{settings::JsonValue, websearch_request_hooks::Settings};
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, diagnostics::TracingDiagnostics,
@@ -98,6 +99,7 @@ async fn adapter_invokes_b8383() {
             reconnect: None,
             last_websearch: None,
             last_semantic_filter: None,
+            semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
         }),
         rows: Arc::<Ports>::clone(&ports),
         filter: None,

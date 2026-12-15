@@ -9,15 +9,17 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
+use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
+use betterlite_db::postgres_store::errors::DbError as NativeDbError;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
-use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
-use betterlite_db::table_ops::inserts::TableInserts as _;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{
-    ConfigParamInvalidator, InvalidateFuture, TableOps, TablePorts, TableSettings,
+    ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
+    TableOps, TableOpsError, TablePorts, TableSettings,
 };
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
@@ -25,12 +27,17 @@ use betterlite_server_ops::periodic_reloads::config_rows::{
     ConfigRowsError, DatabaseReloadConfigRows, ReloadConfigRows,
 };
 use chrono::{DateTime, Utc};
+use deadpool_postgres::Client as PooledClient;
+use deadpool_postgres::GenericClient as _;
+use tokio::time::timeout;
 
 use super::DatabaseSettingsReloads;
 use super::evictor::CacheEvictor;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
+const BETA_HEADERS_PARAM: &str = "anthropic_beta_headers_reload_config";
+const UPSERT_BETA_HEADERS_SQL: &str = "INSERT INTO \"LiteLLM_Config\" (\"param_name\", \"param_value\") VALUES ($1, $2::text::jsonb) ON CONFLICT (\"param_name\") DO UPDATE SET \"param_value\" = EXCLUDED.\"param_value\"";
 
 #[derive(Default)]
 struct ZeroJitter;
@@ -53,6 +60,16 @@ struct NoopInvalidator;
 
 impl ConfigParamInvalidator for NoopInvalidator {
     fn invalidate_param<'call>(&'call self, _param_name: &'call str) -> InvalidateFuture<'call> {
+        Box::pin(async {})
+    }
+}
+
+struct SilentFailures;
+
+static SILENT_FAILURES: SilentFailures = SilentFailures;
+
+impl FailureSink<Infallible> for SilentFailures {
+    fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
         Box::pin(async {})
     }
 }
@@ -85,6 +102,24 @@ impl ReloadPorts {
             settings: self.settings,
         }
     }
+
+    // LiteLLM reads override rows through ConfigOverridesRepository, never through the generic-data failure handler.
+    pub(super) fn override_operations<'view, 'store>(
+        &'view self,
+        client: &'view StoreTableClient<'store>,
+    ) -> TableOps<'view, StoreTableClient<'store>> {
+        TableOps {
+            database: Some(WriterPinnedClient::Writer(client)),
+            ports: TablePorts {
+                clock: self.clock.as_ref(),
+                jitter: &ZeroJitter,
+                pause: self.pause.as_ref(),
+                sink: &SILENT_FAILURES,
+                invalidator: &NoopInvalidator,
+            },
+            settings: self.settings,
+        }
+    }
 }
 
 impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
@@ -106,7 +141,8 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
         };
         let bounded = BoundedBetaRows {
             rows,
-            operations: &operations,
+            store: Arc::clone(&self.handle.store),
+            settings: self.ports.settings,
         };
         self.periodic_checks
             .check_beta_headers_reload(&bounded)
@@ -114,10 +150,11 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
     }
 }
 
-// ConfigRepository::set_param would clear force_reload without a statement deadline.
-pub(super) struct BoundedBetaRows<'view, 'ops, 'store, Rows> {
+// LiteLLM clears force_reload with one direct upsert, without retries or generic-data failure alerts.
+pub(super) struct BoundedBetaRows<Rows> {
     pub(super) rows: Rows,
-    pub(super) operations: &'view TableOps<'ops, StoreTableClient<'store>>,
+    pub(super) store: Arc<PostgresStore>,
+    pub(super) settings: TableSettings,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,7 +165,7 @@ pub(super) enum BetaRowError {
     Write(#[from] TableOpsError<Infallible>),
 }
 
-impl<Rows> ReloadConfigRows for BoundedBetaRows<'_, '_, '_, Rows>
+impl<Rows> ReloadConfigRows for BoundedBetaRows<Rows>
 where
     Rows: ReloadConfigRows<Error = ConfigRowsError<Infallible>>,
 {
@@ -153,9 +190,7 @@ where
     }
 
     async fn write_beta_headers(&self, value: JsonData) -> Result<(), Self::Error> {
-        let name = "anthropic_beta_headers_reload_config".to_owned();
-        self.operations
-            .insert_config(&[(name, value)])
+        upsert_beta_headers(self.store.as_ref(), self.settings, &value)
             .await
             .map_err(BetaRowError::Write)
     }
@@ -165,5 +200,55 @@ where
             .evict_beta_headers()
             .await
             .map_err(BetaRowError::Read)
+    }
+}
+
+fn encode_beta_headers(value: &JsonData) -> Result<String, TableOpsError<Infallible>> {
+    let encoded = match value {
+        JsonData::String(text) => text.clone(),
+        other => serde_json::to_string(other).map_err(|source| TableOpsError::Encode {
+            column: "param_value",
+            source,
+        })?,
+    };
+    serde_json::to_string(&JsonData::String(encoded)).map_err(|source| TableOpsError::Encode {
+        column: "param_value",
+        source,
+    })
+}
+
+async fn upsert_beta_headers(
+    store: &PostgresStore,
+    settings: TableSettings,
+    value: &JsonData,
+) -> Result<(), TableOpsError<Infallible>> {
+    let stored = encode_beta_headers(value)?;
+    let pool = store.pool.as_ref().ok_or(TableOpsError::NoDbConnected)?;
+    let client = timeout(settings.acquire_timeout, pool.get())
+        .await
+        .map_err(|_elapsed| TableOpsError::Timeout {
+            operation: "acquire",
+            deadline: settings.acquire_timeout,
+        })?
+        .map_err(|driver| TableOpsError::Database {
+            source: NativeDbError::Pool {
+                source: PoolFailure { driver },
+            },
+        })?;
+    let outcome = timeout(
+        settings.query_timeout,
+        client.execute(UPSERT_BETA_HEADERS_SQL, &[&BETA_HEADERS_PARAM, &stored]),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(driver)) => Err(TableOpsError::from(DriverError { driver })),
+        Err(_elapsed) => {
+            drop(PooledClient::take(client));
+            Err(TableOpsError::Timeout {
+                operation: "beta-header upsert",
+                deadline: settings.query_timeout,
+            })
+        }
     }
 }

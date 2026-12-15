@@ -108,8 +108,6 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
             .map(|found| serde_json::to_value(found.param_value))
             .transpose()
             .map_err(|source| cache_failure(ConfigParamCacheError::Decode { source }))?;
-        // A request can finish indexing tools while the settings read is pending.
-        self.semantic_filter.refresh_readiness().await;
         Ok(value)
     }
 
@@ -118,7 +116,7 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
         kind: OverrideKind,
     ) -> Result<Option<JsonValue>, OverrideReadError> {
         let client = config_client(&self.handle);
-        let operations = self.ports.operations(&client);
+        let operations = self.ports.override_operations(&client);
         let row = operations
             .generic_row(OverrideFilter(kind))
             .await

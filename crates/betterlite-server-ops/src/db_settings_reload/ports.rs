@@ -58,7 +58,7 @@ pub struct SemanticFilterConfig {
 // The registered semantic filter hook: B138 implements it over B138's slot and B8201's hook.
 #[async_trait]
 pub trait SemanticFilterReload<Router: ?Sized>: Send + Sync {
-    fn is_ready(&self) -> bool;
+    async fn is_ready(&self) -> bool;
 
     async fn rebuild(&self, config: &SemanticFilterConfig, router: Option<&Router>) -> bool;
 }

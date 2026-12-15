@@ -367,9 +367,9 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
         .await;
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    assert!(!reloads.semantic_filter.is_ready());
+    assert!(!reloads.semantic_filter.is_ready().await);
     reloads.reload_semantic_filter().await;
-    assert!(reloads.semantic_filter.is_ready());
+    assert!(reloads.semantic_filter.is_ready().await);
     let built = runtime.settings();
     assert_eq!(built.len(), 1);
     assert!(built[0].enabled);
@@ -389,7 +389,7 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
     let cache = &reloads.config_cache;
     cache.evict("litellm_settings").await.unwrap();
     reloads.reload_semantic_filter().await;
-    assert!(!reloads.semantic_filter.is_ready());
+    assert!(!reloads.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 1);
     assert!(logs.contents().contains("MCP Semantic Filter disabled"));
     harness.close().await;
@@ -406,7 +406,7 @@ async fn an_enabled_semantic_filter_without_a_router_stays_unready() {
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     reloads.reload_semantic_filter().await;
-    assert!(!reloads.semantic_filter.is_ready());
+    assert!(!reloads.semantic_filter.is_ready().await);
     assert!(
         logs.contents()
             .contains("Cannot initialize semantic filter: llm_router is None")
@@ -435,7 +435,7 @@ async fn concurrent_semantic_reloads_rebuild_once() {
     );
     assert_eq!(runtime.builds(), 1);
     assert_eq!(runtime.max_active(), 1);
-    assert!(reloads.semantic_filter.is_ready());
+    assert!(reloads.semantic_filter.is_ready().await);
     harness.close().await;
 }
 
@@ -640,6 +640,52 @@ CREATE VIEW "LiteLLM_ConfigOverrides" AS
 "#;
 
 #[tokio::test]
+async fn failed_beta_write_is_not_retried_and_keeps_force_reload() {
+    let harness = Harness::start(None).await;
+    let database = harness.database();
+    let forced = r#"{"force_reload":true}"#;
+    database.seed_setting(BETA_HEADERS_PARAM, forced).await;
+    let session = database.handle.store.session().await.unwrap();
+    session.batch_execute(FAIL_FIRST_BETA_WRITE).await.unwrap();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (logs, _guard) = capture_logs();
+    reloads.reload_beta_headers().await;
+    assert_eq!(harness.beta.calls(), 1);
+    assert_eq!(
+        harness.periodic_reloads.last_beta_headers_reload(),
+        Some(moment(1))
+    );
+    let attempts = session
+        .query_one("SELECT last_value FROM beta_write_attempts", &[])
+        .await
+        .unwrap();
+    assert_eq!(attempts.try_get::<_, i64>(0).unwrap(), 1);
+    let text = logs.contents();
+    assert!(text.contains("Error in _check_and_reload_anthropic_beta_headers"));
+    assert!(text.contains("the beta-header reload request could not be cleared"));
+    assert_eq!(beta_config(database).await, Some(json_data(forced)));
+    drop(session);
+    harness.close().await;
+}
+
+const FAIL_FIRST_BETA_WRITE: &str = r#"
+CREATE SEQUENCE beta_write_attempts;
+CREATE FUNCTION fail_beta_update() RETURNS trigger AS $$
+BEGIN
+    IF nextval('beta_write_attempts') = 1 THEN
+        RAISE EXCEPTION 'transient beta config write failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER fail_beta_update BEFORE UPDATE ON "LiteLLM_Config"
+    FOR EACH ROW
+    WHEN (OLD."param_name" = 'anthropic_beta_headers_reload_config')
+    EXECUTE FUNCTION fail_beta_update();
+"#;
+
+#[tokio::test]
 async fn locked_beta_update_times_out_and_keeps_force_reload() {
     let harness = Harness::start(None).await;
     let database = harness.database();
@@ -716,7 +762,6 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     let operations = reloads.ports.operations(&client);
     let cache = reloads.config_cache.as_ref();
     let rows = BoundedBetaRows {
-        operations: &operations,
         rows: DatabaseReloadConfigRows {
             client: Some(reloads.handle.client()),
             evictor: &CacheEvictor { cache },
@@ -726,6 +771,8 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
                 operations: &operations,
             },
         },
+        store: Arc::clone(&reloads.handle.store),
+        settings: reloads.ports.settings,
     };
     rows.record_run(moment(4)).await.unwrap();
     let schedule = rows.read_schedule().await.unwrap().unwrap();

@@ -8,6 +8,7 @@ mod sso;
 mod tests;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_config::sections::settings::JsonValue;
@@ -17,6 +18,7 @@ use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use thiserror::Error;
+use tokio::time::timeout;
 
 use self::overrides::apply_override;
 use self::ports::{
@@ -49,6 +51,7 @@ pub struct SettingsReloader<Client: Send = NoReconnect> {
     pub reconnect: Option<Client>,
     pub last_websearch: Option<JsonValue>,
     pub last_semantic_filter: Option<JsonValue>,
+    pub semantic_readiness_timeout: Duration,
 }
 
 #[derive(Debug, Error)]
@@ -194,7 +197,7 @@ impl<Client: DbReconnect + Send> SettingsReloader<Client> {
             tracing::error!("no semantic filter is installed for 'mcp_semantic_tool_filter'");
             return Ok(());
         };
-        if self.skip_semantic_rebuild(hook, stored_config) {
+        if self.skip_semantic_rebuild(hook, stored_config).await {
             return Ok(());
         }
         let config = semantic_filter_config(stored_config)?;
@@ -209,7 +212,7 @@ impl<Client: DbReconnect + Send> SettingsReloader<Client> {
         Ok(())
     }
 
-    fn skip_semantic_rebuild<Router>(
+    async fn skip_semantic_rebuild<Router>(
         &self,
         filter: &dyn SemanticFilterReload<Router>,
         config: &JsonMap,
@@ -223,7 +226,10 @@ impl<Client: DbReconnect + Send> SettingsReloader<Client> {
         ) {
             return false;
         }
-        if filter.is_ready() {
+        let ready = timeout(self.semantic_readiness_timeout, filter.is_ready())
+            .await
+            .unwrap_or(false);
+        if ready {
             tracing::debug!("Semantic filter settings unchanged, skipping reinitialization");
             return true;
         }

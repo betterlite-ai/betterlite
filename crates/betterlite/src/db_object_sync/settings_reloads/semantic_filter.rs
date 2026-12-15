@@ -21,13 +21,8 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
 };
 use futures_util::future::BoxFuture;
 
-struct HeldHook {
-    hook: Arc<SemanticToolFilterHook>,
-    ready: bool,
-}
-
 pub struct SemanticFilterSlotReload {
-    held: Arc<RwLock<Option<HeldHook>>>,
+    held: Arc<RwLock<Option<Arc<SemanticToolFilterHook>>>>,
 }
 
 impl SemanticFilterSlotReload {
@@ -42,35 +37,20 @@ impl SemanticFilterSlotReload {
         );
         Self { held }
     }
-
-    // The reload port asks synchronously, but authenticated requests can populate the index after startup.
-    pub(super) async fn refresh_readiness(&self) {
-        let current = self
-            .held
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|held| Arc::clone(&held.hook));
-        if let Some(hook) = current {
-            let ready = hook.index.is_ready().await;
-            let mut slot = self.held.write().unwrap_or_else(PoisonError::into_inner);
-            if let Some(held) = slot.as_mut()
-                && Arc::ptr_eq(&held.hook, &hook)
-            {
-                held.ready = ready;
-            }
-        }
-    }
 }
 
 #[async_trait]
 impl SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> for SemanticFilterSlotReload {
-    fn is_ready(&self) -> bool {
-        self.held
+    async fn is_ready(&self) -> bool {
+        let hook = self
+            .held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|held| held.ready)
+            .clone();
+        let Some(hook) = hook else {
+            return false;
+        };
+        hook.index.is_ready().await
     }
 
     async fn rebuild(
@@ -93,14 +73,13 @@ impl SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> for SemanticFilterSlot
         else {
             return false;
         };
-        let ready = hook.index.is_ready().await;
-        *self.held.write().unwrap_or_else(PoisonError::into_inner) = Some(HeldHook { hook, ready });
+        *self.held.write().unwrap_or_else(PoisonError::into_inner) = Some(hook);
         true
     }
 }
 
 struct SemanticFilterSource {
-    held: Arc<RwLock<Option<HeldHook>>>,
+    held: Arc<RwLock<Option<Arc<SemanticToolFilterHook>>>>,
 }
 
 impl ProxyCallbackSource for SemanticFilterSource {
@@ -109,8 +88,7 @@ impl ProxyCallbackSource for SemanticFilterSource {
             .held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|held| Arc::clone(&held.hook));
+            .clone();
         Box::pin(async move {
             let Some(callback_hook) = hook else {
                 return Vec::new();

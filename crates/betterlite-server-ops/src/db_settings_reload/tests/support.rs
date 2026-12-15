@@ -15,7 +15,7 @@ use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_db::table_ops::TableOpsError;
+use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableOpsError};
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
@@ -374,6 +374,7 @@ where
         reconnect,
         last_websearch: None,
         last_semantic_filter: None,
+        semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
     }
 }
 
@@ -441,7 +442,7 @@ impl FakeFilter {
 
 #[async_trait]
 impl<Router: ?Sized + Sync> SemanticFilterReload<Router> for FakeFilter {
-    fn is_ready(&self) -> bool {
+    async fn is_ready(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
     }
 

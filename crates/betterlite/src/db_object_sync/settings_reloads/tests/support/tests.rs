@@ -8,6 +8,7 @@ use betterlite_config::sections::key_management_settings::Raw as RawKeySettings;
 use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::pending;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -461,6 +462,7 @@ pub(crate) struct FakeRuntime {
     active: AtomicUsize,
     max_active: AtomicUsize,
     pub(crate) ready: Arc<AtomicBool>,
+    pub(crate) stalled: Arc<AtomicBool>,
     fail: bool,
 }
 
@@ -471,6 +473,7 @@ impl FakeRuntime {
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             ready: Arc::new(AtomicBool::new(true)),
+            stalled: Arc::new(AtomicBool::new(false)),
             fail,
         }
     }
@@ -517,6 +520,7 @@ impl SemanticFilterRuntime for FakeRuntime {
         }
         let index: Arc<dyn SemanticToolIndex> = Arc::new(FakeIndex {
             ready: Arc::clone(&self.ready),
+            stalled: Arc::clone(&self.stalled),
         });
         Ok(index)
     }
@@ -539,6 +543,7 @@ impl SemanticFilterRuntime for FakeRuntime {
 
 struct FakeIndex {
     ready: Arc<AtomicBool>,
+    stalled: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -560,6 +565,9 @@ impl SemanticToolIndex for FakeIndex {
     }
 
     async fn is_ready(&self) -> bool {
+        if self.stalled.load(Ordering::SeqCst) {
+            pending::<()>().await;
+        }
         self.ready.load(Ordering::SeqCst)
     }
 }

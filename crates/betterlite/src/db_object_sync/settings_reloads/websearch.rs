@@ -4,9 +4,12 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::seams::PreRequestHook;
 use betterlite_core::routes::CallType;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as RequestObject;
-use betterlite_prompts::arguments::json::{Json, Object as HookObject};
+use betterlite_prompts::arguments::json::Object as HookObject;
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
 use betterlite_server::proxy_logging::state::{ProxyCallbackSource, ProxyLogging};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
@@ -15,9 +18,9 @@ use betterlite_server_guardrails::guardrails::callback_caps::traits::{
     RequestHooks, StreamingHooks,
 };
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
-use betterlite_websearch::websearch_request_hooks::provider::deployment_provider;
-use betterlite_websearch::websearch_request_hooks::{WebSearchError, WebSearchInterceptionLogger};
+use betterlite_websearch::websearch_request_hooks::WebSearchInterceptionLogger;
 use futures_util::future::BoxFuture;
+use indexmap::IndexMap;
 
 pub struct WebsearchCallbacks {
     pub(super) logger: Arc<RwLock<Option<WebSearchInterceptionLogger>>>,
@@ -68,6 +71,60 @@ impl ProxyCallbackSource for WebsearchCallbacks {
     }
 }
 
+#[async_trait]
+impl PreRequestHook for WebsearchCallbacks {
+    fn callback_name(&self) -> &'static str {
+        "WebSearchInterceptionLogger"
+    }
+
+    async fn pre_request(
+        &self,
+        _model: &str,
+        _messages: &[DecisionJson],
+        kwargs: &mut IndexMap<String, DecisionJson>,
+    ) -> Result<Option<IndexMap<String, DecisionJson>>, MessagesExecuteError> {
+        let current = self
+            .logger
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(logger) = current else {
+            return Ok(None);
+        };
+        let input: HookObject = serde_json::to_value(DecisionJson::Object(kwargs.clone()))
+            .and_then(serde_json::from_value)
+            .map_err(conversion_failure)?;
+        let Some(output) = logger.async_pre_request_hook(&input).map_err(|source| {
+            MessagesExecuteError::Raised(Box::new(RaisedException {
+                class: "BadRequestError".to_owned(),
+                message: source.to_string(),
+                status: Some(400_u16),
+                kind: None,
+                param: None,
+                code: None,
+            }))
+        })?
+        else {
+            return Ok(None);
+        };
+        let converted: IndexMap<String, DecisionJson> = serde_json::to_value(output)
+            .and_then(serde_json::from_value)
+            .map_err(conversion_failure)?;
+        Ok(Some(converted))
+    }
+}
+
+fn conversion_failure(source: serde_json::Error) -> MessagesExecuteError {
+    MessagesExecuteError::Raised(Box::new(RaisedException {
+        class: "Exception".to_owned(),
+        message: source.to_string(),
+        status: None,
+        kind: None,
+        param: None,
+        code: None,
+    }))
+}
+
 struct WebSearchCallback {
     logger: WebSearchInterceptionLogger,
 }
@@ -94,24 +151,24 @@ impl ProxyCallback for WebSearchCallback {
         data: &mut RequestObject,
         call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
+        if matches!(
+            call_type,
+            CallType::AnthropicMessages | CallType::AanthropicMessages
+        ) {
+            return Ok(PreCallReturn::Unchanged);
+        }
         if !data.contains_key("tools") {
             return Ok(PreCallReturn::Unchanged);
         }
         let input: HookObject = serde_json::from_value(JsonValue::Object(data.clone()))
             .map_err(|source| ProxyHookError::Other(source.to_string()))?;
-        let rewritten = if matches!(
-            call_type,
-            CallType::AnthropicMessages | CallType::AanthropicMessages
-        ) {
-            self.messages(input)
-        } else {
-            self.logger
-                .async_pre_call_deployment_hook(&input, Some(call_type))
-        }
-        .map_err(|source| ProxyHookError::Http {
-            status: 400,
-            detail: source.to_string(),
-        })?;
+        let rewritten = self
+            .logger
+            .async_pre_call_deployment_hook(&input, Some(call_type))
+            .map_err(|source| ProxyHookError::Http {
+                status: 400,
+                detail: source.to_string(),
+            })?;
         let Some(output) = rewritten else {
             return Ok(PreCallReturn::Unchanged);
         };
@@ -139,27 +196,5 @@ impl ProxyCallback for WebSearchCallback {
 
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
-    }
-}
-
-impl WebSearchCallback {
-    fn messages(&self, mut input: HookObject) -> Result<Option<HookObject>, WebSearchError> {
-        let Some(provider) = deployment_provider(&input)? else {
-            return self.logger.async_pre_request_hook(&input);
-        };
-        // The Messages hook expects the resolved deployment provider in litellm_params.
-        let key = "litellm_params";
-        let mut params = HookObject::new();
-        params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
-        let original = input.insert(key.to_owned(), Json::Object(params));
-        let Some(mut output) = self.logger.async_pre_request_hook(&input)? else {
-            return Ok(None);
-        };
-        if let Some(value) = original {
-            output.insert(key.to_owned(), value);
-        } else {
-            output.shift_remove(key);
-        }
-        Ok(Some(output))
     }
 }

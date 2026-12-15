@@ -228,7 +228,7 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
         similarity_threshold: Some(0.8_f64),
     };
     assert!(slot.rebuild(&config, Some(&router)).await);
-    assert!(slot.is_ready());
+    assert!(slot.is_ready().await);
     let built = runtime.settings();
     assert_eq!(built.len(), 1);
     assert!(built[0].enabled);
@@ -360,7 +360,7 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
     assert!(slot.rebuild(&config, Some(&router)).await);
     assert_eq!(callbacks::callbacks(proxy.logging.as_ref()).await.len(), 1);
     assert!(!slot.rebuild(&config, None).await);
-    assert!(!slot.is_ready());
+    assert!(!slot.is_ready().await);
     assert!(
         callbacks::callbacks(proxy.logging.as_ref())
             .await
@@ -368,7 +368,7 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
     );
     config.enabled = false;
     assert!(!slot.rebuild(&config, Some(&router)).await);
-    assert!(!slot.is_ready());
+    assert!(!slot.is_ready().await);
     assert_eq!(runtime.builds(), 1);
     assert!(
         logs.contents()
@@ -390,7 +390,7 @@ async fn semantic_filter_slot_reports_a_failed_build() {
         similarity_threshold: None,
     };
     assert!(!slot.rebuild(&config, Some(&router)).await);
-    assert!(!slot.is_ready());
+    assert!(!slot.is_ready().await);
     assert!(
         callbacks::callbacks(proxy.logging.as_ref())
             .await
