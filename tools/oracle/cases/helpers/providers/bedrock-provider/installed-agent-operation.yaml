@@ -1,0 +1,7 @@
+kind: helper
+name: bedrock-provider-installed-agent-operation
+env: {}
+call: {"bedrock_provider": {"model": "claude_platform/claude", "provider": "bedrock", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "agentcore/test", "provider": "bedrock", "drops": [], "params": {}}}
+compare: {ignore: []}
