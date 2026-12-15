@@ -226,8 +226,8 @@ impl FixedSnapshot {
 }
 
 impl DeploymentSnapshot for FixedSnapshot {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
-        Ok(Some(self.rows.as_slice()))
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
+        Ok(Some(Arc::from(self.rows.as_slice())))
     }
 }
 
