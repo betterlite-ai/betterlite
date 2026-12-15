@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -26,11 +27,13 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::task::yield_now;
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::super::capture_rate::{CaptureRate, CaptureRateParts};
+use super::super::worker::run_off_runtime;
 use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock, workers};
 use crate::background_jobs::ports::{CaptureRateJobs, SpendLockManager};
 use crate::config_boot::test_support::{capture_logs, secret_lookup};
@@ -353,6 +356,16 @@ async fn a_healthy_capture_rate_publishes_without_alerting_or_locking() {
     assert!(query.iter().any(|(name, value)| {
         name.as_str() == "end_time" && *value == midnight("2026-11-18").to_string()
     }));
+    let authorization = requests[0]
+        .headers
+        .get("authorization")
+        .expect("the billing request carries the admin key");
+    assert_eq!(
+        authorization
+            .to_str()
+            .expect("the test authorization header is ASCII"),
+        "Bearer sk-admin"
+    );
     database.close().await;
 }
 
@@ -518,4 +531,38 @@ async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
         vec![String::from(BELOW_THRESHOLD_ALERT)]
     );
     database.close().await;
+}
+
+#[tokio::test]
+async fn a_running_worker_is_joined_by_shared_shutdown() {
+    let workers = workers();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let first_workers = Arc::clone(&workers);
+    let first = async move {
+        run_off_runtime(&first_workers, move || {
+            let _sent = started_tx.send(());
+            let _released = release_rx.blocking_recv();
+            1_u32
+        })
+        .await
+    };
+    let second_workers = Arc::clone(&workers);
+    let second = async move {
+        let _started = started_rx.await;
+        let finished = run_off_runtime(&second_workers, || 2_u32).await;
+        assert_eq!(finished.expect("the second worker finishes"), 2_u32);
+        let waiting = timeout(Duration::from_millis(10), second_workers.shutdown()).await;
+        assert!(
+            waiting.is_err(),
+            "shared shutdown must wait for the blocked worker"
+        );
+        let _released = release_tx.send(());
+        second_workers
+            .shutdown()
+            .await
+            .expect("the shared worker drain completes");
+    };
+    let joined = tokio::join!(first, second);
+    assert_eq!(joined.0.expect("the first worker finishes"), 1_u32);
 }
