@@ -27,6 +27,8 @@ const BLOCK_UNPRICED: &str = "block_requests_for_models_without_pricing";
 pub struct LiveCostInputs {
     pub overrides: Arc<RuntimeOverrides>,
     pub config: Arc<Mutex<ProxyConfigState>>,
+    // Keep database commit and live-state reconciliation order consistent for this shared port.
+    pub save_lock: Arc<Mutex<()>>,
     pub database: Option<Arc<dyn ConfigStateDatabase>>,
     pub overlay: Arc<dyn SharedOverlayPort>,
     pub environment: BTreeMap<String, String>,
@@ -136,13 +138,15 @@ impl ConfigOverlayPort for LiveCostSettings {
     }
 
     async fn save_config(&self, config: &mut ConfigSnapshot) -> Result<(), ConfigOverlayPortError> {
+        let _save_guard = self.inputs.save_lock.lock().await;
         let ConfigSnapshot { values, baseline } = config.clone();
         let mut next = ConfigWithBaseline { values, baseline };
         let (mut staged, before_rows) = self.stage().await;
-        let before_snapshot = next
-            .baseline
-            .clone()
-            .unwrap_or_else(|| staged.snapshot.clone());
+        let fallback_snapshot = if config.baseline.is_none() {
+            Some(staged.snapshot.clone())
+        } else {
+            None
+        };
         let capture = self
             .inputs
             .database
@@ -160,13 +164,18 @@ impl ConfigOverlayPort for LiveCostSettings {
         };
         saved.map_err(|_error| ConfigOverlayPortError::Save)?;
         if let Some(database) = &capture {
+            let before_snapshot = config
+                .baseline
+                .as_ref()
+                .or(fallback_snapshot.as_ref())
+                .expect("a request baseline or staged snapshot exists");
             let mut state = self.inputs.config.lock().await;
             replay_persisted(
                 &mut state,
                 &before_rows,
                 database.take_persisted(),
-                &before_snapshot,
-                &staged.snapshot,
+                before_snapshot,
+                staged.snapshot,
             );
         }
         config.baseline = next.baseline;

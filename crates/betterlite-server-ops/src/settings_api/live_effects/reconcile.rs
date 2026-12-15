@@ -14,22 +14,28 @@ pub(super) type StoredRows = BTreeMap<&'static str, BTreeMap<String, JsonValue>>
 
 fn apply_snapshot_value(
     current: &mut BTreeMap<String, JsonValue>,
-    key: &str,
+    key: String,
     before: &JsonValue,
-    saved: &JsonValue,
+    saved: JsonValue,
 ) {
-    let (Some(before_section), Some(saved_section)) = (before.as_object(), saved.as_object())
-    else {
-        current.insert(key.to_owned(), saved.clone());
+    let saved_section = match saved {
+        JsonValue::Object(saved_section) => saved_section,
+        value => {
+            current.insert(key, value);
+            return;
+        }
+    };
+    let Some(before_section) = before.as_object() else {
+        current.insert(key, JsonValue::Object(saved_section));
         return;
     };
-    let Some(JsonValue::Object(current_section)) = current.get_mut(key) else {
-        current.insert(key.to_owned(), saved.clone());
+    let Some(JsonValue::Object(current_section)) = current.get_mut(&key) else {
+        current.insert(key, JsonValue::Object(saved_section));
         return;
     };
     for (setting, value) in saved_section {
         if before_section.get(setting) != Some(value) {
-            current_section.insert(setting.clone(), value.clone());
+            current_section.insert(setting, value);
         }
     }
     for setting in before_section.keys() {
@@ -43,22 +49,29 @@ fn apply_snapshot_value(
 fn apply_saved_snapshot(
     current: &mut BTreeMap<String, JsonValue>,
     before: &BTreeMap<String, JsonValue>,
-    saved: &BTreeMap<String, JsonValue>,
+    saved: BTreeMap<String, JsonValue>,
 ) {
-    for (key, saved_value) in saved {
-        let Some(before_value) = before.get(key) else {
-            current.insert(key.clone(), saved_value.clone());
-            continue;
-        };
-        if before_value == saved_value {
-            continue;
-        }
-        apply_snapshot_value(current, key, before_value, saved_value);
-    }
     for key in before.keys() {
         if !saved.contains_key(key) {
             current.remove(key);
         }
+    }
+    for (key, saved_value) in saved {
+        let Some(before_value) = before.get(&key) else {
+            if matches!(&saved_value, JsonValue::Object(_))
+                && matches!(current.get(&key), Some(JsonValue::Object(_)))
+            {
+                let empty_section = JsonValue::Object(Default::default());
+                apply_snapshot_value(current, key, &empty_section, saved_value);
+            } else {
+                current.insert(key, saved_value);
+            }
+            continue;
+        };
+        if before_value == &saved_value {
+            continue;
+        }
+        apply_snapshot_value(current, key, before_value, saved_value);
     }
 }
 
@@ -108,7 +121,7 @@ pub(super) fn replay_persisted(
     before_rows: &StoredRows,
     persisted: Vec<(Section, BTreeMap<String, JsonValue>)>,
     before_snapshot: &BTreeMap<String, JsonValue>,
-    saved_snapshot: &BTreeMap<String, JsonValue>,
+    saved_snapshot: BTreeMap<String, JsonValue>,
 ) {
     for (section, written) in persisted {
         let current = stored_section(state, section);
