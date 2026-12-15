@@ -1,0 +1,236 @@
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::sync::PoisonError;
+
+use betterlite_config::loader::startup::process_environment;
+use betterlite_config::ptu_pricing::load_ptu_cost_flag;
+use betterlite_config::sections::deployment_construction::LITELLM_ENVIRONMENT_ENV_VAR;
+use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_registration::{
+    CostMapFetcher, JsonObject, ModelCostEntries, ModelInfoLookup, ModelRegistry,
+    RegistrationEnvironment,
+};
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_router::access_windows::window::access_windows_config_error;
+use betterlite_router::catalog_updates::admission::admit_provider;
+use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
+use betterlite_router::catalog_updates::error::CatalogError;
+use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
+use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
+use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_model_info::metadata::ModelMetadataSource as _;
+use betterlite_router::deployment_pricing::PricingInputs;
+use betterlite_router::static_eligibility::environment::active_in_environment;
+use betterlite_router::strategy_router_kind::classify_strategy_router_model;
+use betterlite_router_ports::proxy_router::construction::NoFetchError;
+use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_router::handle::RouterHandle;
+use futures_util::FutureExt as _;
+use jiff::tz::TimeZoneDatabase;
+use uuid::Uuid;
+
+use super::{invalidate_router_caches, split_deployment};
+
+struct NoFetch;
+
+static NO_FETCH: NoFetch = NoFetch;
+
+#[rustfmt::skip]
+impl CostMapFetcher for NoFetch {
+    type Error = NoFetchError;
+    fn get_model_cost_map(&self, _url: &str, _max_attempts: u32) -> impl Future<Output = Result<ModelCostEntries, NoFetchError>> + Send {
+        ready(Err(NoFetchError))
+    }
+}
+
+struct LiveLookup<'router> {
+    router: &'router ProxyRouter,
+}
+
+#[rustfmt::skip]
+impl ModelInfoLookup for LiveLookup<'_> {
+    async fn get_model_info(&self, model: &str, _model_cost: &JsonObject, keys: &mut ModelCostKeys) -> Option<JsonObject> {
+        RouterModelMetadata { router: self.router }.get_model_info(model, keys).await.ok().flatten()
+    }
+
+    // the proxy's reads never fill this cache, so its clear changes no answer a request can observe
+    #[cfg_attr(test, mutants::skip)]
+    fn clear_caches(&self) {
+        self.router.model_info_cache.cache_clear();
+    }
+}
+
+struct LiveRuntime<'call, 'resolution> {
+    router: &'call ProxyRouter,
+    environment: Option<&'call str>,
+    timezones: &'call TimeZoneDatabase,
+    resolution: &'call ResolutionContext<'resolution>,
+}
+
+#[rustfmt::skip]
+impl ConstructionPolicy for LiveRuntime<'_, '_> {
+    fn check_access_windows(&self, model_info: &JsonObject, model_name: &str) -> Result<(), InvalidDeployment> {
+        access_windows_config_error(model_info, model_name, self.timezones).map_or(Ok(()), |message| Err(InvalidDeployment::Rejected { message }))
+    }
+
+    fn warn_credential_mismatch(&self, _model_name: &str, _litellm_params: &JsonObject) {}
+
+    fn is_active_for_environment(&self, model_info: &JsonObject) -> Result<bool, InvalidDeployment> {
+        active_in_environment(model_info, self.environment).map_err(|error| InvalidDeployment::Rejected { message: error.to_string() })
+    }
+}
+
+#[rustfmt::skip]
+impl CatalogEffects for LiveRuntime<'_, '_> {
+    fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
+        admit_provider(spec, self.resolution)
+    }
+
+    fn registered(&self, _spec: &DeploymentSpec) {}
+
+    fn released(&self, spec: &DeploymentSpec) {
+        if let Some(id) = spec.id() {
+            self.router.discovery.delete(id);
+        }
+    }
+
+    #[cfg_attr(test, mutants::skip)]
+    fn participates_in_adaptive(&self, _spec: &DeploymentSpec) -> bool {
+        false
+    }
+
+    fn finalize_adaptive(&self, _catalog: &DeploymentCatalog) {}
+
+    fn invalidated(&self) {
+        invalidate_router_caches(self.router);
+    }
+}
+
+type UpsertOutcome = Result<Option<DeploymentSpec>, CatalogError<NoFetchError>>;
+
+struct LiveContext<'router> {
+    router: &'router ProxyRouter,
+    environment: BTreeMap<String, String>,
+    timezones: TimeZoneDatabase,
+}
+
+#[rustfmt::skip]
+impl<'router> LiveContext<'router> {
+    fn open(router: &'router ProxyRouter) -> Self {
+        Self { router, environment: process_environment(), timezones: TimeZoneDatabase::from_env() }
+    }
+
+    fn upsert(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, spec: DeploymentSpec) -> Option<UpsertOutcome> {
+        let resolution = self.router.lookup.resolution();
+        let lookup = LiveLookup { router: self.router };
+        let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
+        let pricing = PricingInputs {
+            ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), &self.environment),
+            is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
+        };
+        let registration = RegistrationEnvironment {
+            lookup: &lookup, fetcher: &NO_FETCH,
+            generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
+        };
+        let runtime = LiveRuntime { router: self.router, environment, timezones: &self.timezones, resolution: &resolution };
+        let mut updater = CatalogUpdater {
+            catalog, effects: &runtime, env_vars: &self.environment,
+            construction: Construction {
+                registry, environment: &registration, pricing: &pricing, policy: &runtime,
+                new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
+            },
+        };
+        updater.upsert_deployment(spec).now_or_never()
+    }
+
+    fn delete(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, id: &str) -> Option<DeploymentSpec> {
+        let resolution = self.router.lookup.resolution();
+        let lookup = LiveLookup { router: self.router };
+        let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
+        let pricing = PricingInputs {
+            ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), &self.environment),
+            is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
+        };
+        let registration = RegistrationEnvironment {
+            lookup: &lookup, fetcher: &NO_FETCH,
+            generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
+        };
+        let runtime = LiveRuntime { router: self.router, environment, timezones: &self.timezones, resolution: &resolution };
+        let updater = CatalogUpdater {
+            catalog, effects: &runtime, env_vars: &self.environment,
+            construction: Construction {
+                registry, environment: &registration, pricing: &pricing, policy: &runtime,
+                new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
+            },
+        };
+        updater.delete_deployment(id)
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn upsert_live(handle: &RouterHandle, deployment: JsonObject) -> bool {
+    let Some(router) = handle.get() else {
+        tracing::debug!("no router is installed; skipping the deployment upsert");
+        return false;
+    };
+    let Some(parts) = split_deployment(deployment) else {
+        return false;
+    };
+    let spec = match DeploymentSpec::new(parts.model_name, parts.litellm_params, parts.model_info, parts.extra, || Uuid::new_v4().to_string()) {
+        Ok(spec) => spec,
+        Err(error) => {
+            tracing::warn!(error = %error, "the deployment was rejected before it reached the router");
+            return false;
+        }
+    };
+    let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
+    let catalog = CatalogHandle::default();
+    catalog.store(router.catalog_snapshot());
+    let outcome = LiveContext::open(router.as_ref()).upsert(&mut registry, &catalog, spec);
+    drop(registry);
+    let Some(outcome) = outcome else {
+        tracing::warn!("the deployment update would wait; skipping it");
+        return false;
+    };
+    publish(router.as_ref(), &catalog);
+    match outcome {
+        Ok(Some(_added)) => true,
+        Ok(None) => {
+            tracing::debug!("the deployment is unchanged or was dropped as invalid");
+            false
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "the deployment could not be upserted");
+            false
+        }
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn delete_live(handle: &RouterHandle, id: &str) {
+    let Some(router) = handle.get() else {
+        tracing::debug!("no router is installed; skipping the deployment delete");
+        return;
+    };
+    let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
+    let catalog = CatalogHandle::default();
+    catalog.store(router.catalog_snapshot());
+    let removed = LiveContext::open(router.as_ref()).delete(&mut registry, &catalog, id);
+    drop(registry);
+    if removed.is_some() {
+        publish(router.as_ref(), &catalog);
+    } else {
+        tracing::debug!(id = id, "the deployment is not in the router");
+    }
+}
+
+#[rustfmt::skip]
+fn publish(router: &ProxyRouter, catalog: &CatalogHandle) {
+    let snapshot = catalog.load_full();
+    let mut held = router.catalog.write().unwrap_or_else(PoisonError::into_inner);
+    *held = snapshot;
+}

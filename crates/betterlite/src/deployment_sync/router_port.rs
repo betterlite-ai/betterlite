@@ -1,1 +1,138 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
+use betterlite_router::router_runtime_settings::error::RouterSettingsError;
+use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server::proxy_router::handle::RouterHandle;
+
+use super::ports::{DeploymentRouter, RouterBuild};
+use crate::db_object_sync::search_tools::config::ConfigSearchTool;
+
+mod build;
+mod catalog;
+mod settings;
+mod tests;
+
+pub struct HandleRouter {
+    handle: Arc<RouterHandle>,
+}
+
+impl HandleRouter {
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10298 wires this port over the shared router handle
+    pub const fn new(handle: Arc<RouterHandle>) -> Self {
+        Self { handle }
+    }
+}
+
+#[rustfmt::skip]
+impl DeploymentRouter for HandleRouter {
+    fn exists(&self) -> bool {
+        self.handle.get().is_some()
+    }
+
+    fn model_ids(&self) -> BTreeSet<String> {
+        let Some(router) = self.handle.get() else {
+            return BTreeSet::new();
+        };
+        router.catalog_snapshot().id_index.keys().cloned().collect()
+    }
+
+    fn db_model(&self, id: &str) -> Option<bool> {
+        let router = self.handle.get()?;
+        let catalog = router.catalog_snapshot();
+        let deployment = catalog.models.get(*catalog.id_index.get(id)?)?;
+        Some(matches!(deployment.model_info.get("db_model"), Some(Json::Bool(true))))
+    }
+
+    fn build(&self, build: RouterBuild) {
+        build::build_router(&self.handle, build);
+    }
+
+    fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {
+        build::replace_search_tools(&self.handle, &tools);
+    }
+
+    fn upsert_deployment(&self, deployment: JsonObject) -> bool {
+        catalog::upsert_live(&self.handle, deployment)
+    }
+
+    fn delete_deployment(&self, id: &str) {
+        catalog::delete_live(&self.handle, id);
+    }
+
+    fn with_settings_target(
+        &self,
+        apply: &mut dyn FnMut(&mut dyn RouterSettingsTarget) -> Result<(), RouterSettingsError>,
+    ) -> Result<(), RouterSettingsError> {
+        let Some(router) = self.handle.get() else {
+            return Ok(());
+        };
+        let mut target = settings::LiveSettingsTarget { router: router.as_ref() };
+        apply(&mut target)
+    }
+}
+
+pub(super) struct DeploymentParts {
+    pub(super) model_name: String,
+    pub(super) litellm_params: JsonObject,
+    pub(super) model_info: JsonObject,
+    pub(super) extra: JsonObject,
+}
+
+// A model_list entry: the three fields add_deployment reads, the remaining keys kept as the deployment's extra data.
+#[rustfmt::skip]
+pub(super) fn split_deployment(mut deployment: JsonObject) -> Option<DeploymentParts> {
+    let model_name = take_text(&mut deployment, "model_name")?;
+    let litellm_params = take_object(&mut deployment, "litellm_params", true)?;
+    let model_info = take_object(&mut deployment, "model_info", false)?;
+    Some(DeploymentParts { model_name, litellm_params, model_info, extra: deployment })
+}
+
+#[rustfmt::skip]
+fn take_text(deployment: &mut JsonObject, field: &str) -> Option<String> {
+    match deployment.shift_remove(field) {
+        Some(Json::Text(text)) => Some(text),
+        Some(_other) => {
+            tracing::warn!(field, "a deployment field is not a string");
+            None
+        }
+        None => {
+            tracing::warn!(field, "a deployment field is missing");
+            None
+        }
+    }
+}
+
+#[rustfmt::skip]
+fn take_object(deployment: &mut JsonObject, field: &str, required: bool) -> Option<JsonObject> {
+    match deployment.shift_remove(field) {
+        Some(Json::Object(object)) => Some(object),
+        None | Some(Json::Null) if !required => Some(JsonObject::new()),
+        Some(_other) => {
+            tracing::warn!(field, "a deployment field is not an object");
+            None
+        }
+        None => {
+            tracing::warn!(field, "a deployment field is missing");
+            None
+        }
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn invalidate_router_caches(router: &ProxyRouter) {
+    router.group_info.clear();
+    router.access_groups.clear();
+    clear_model_info_cache(router);
+}
+
+// the proxy's reads never fill this cache, so its clear changes no answer a request can observe
+#[cfg_attr(test, mutants::skip)]
+fn clear_model_info_cache(router: &ProxyRouter) {
+    router.model_info_cache.cache_clear();
+}
