@@ -49,7 +49,7 @@ use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
 use super::{lifecycle_inputs, stalled_handle};
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::proxy_state::ProxyStateVariable;
+use crate::proxy_state::{ProxyState, ProxyStateVariable};
 
 const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
 const PRE_CONNECT_WARNING: &str = "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled";
@@ -214,14 +214,15 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         settings::startup_secrets(&config, &environment_map(&[]), &lookup)
             .unwrap()
             .health_check_disabled;
+    let state = Arc::new(ProxyState::default());
     let (disabled_lifecycle, skipped) =
-        lifecycle::start(&config, disabled, &handle, None, None).await;
+        lifecycle::start(&config, disabled, &handle, None, None, &state).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
     let enabled = lifecycle_inputs();
     let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, None, None).await;
+        lifecycle::start(&config, enabled, &handle, None, None, &state).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -333,7 +334,8 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
     let handle = stalled_handle();
     let config = load_config("", &[]);
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
+    let state = Arc::new(ProxyState::default());
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None, &state).await;
     assert!(matches!(
         failure,
         Some(lifecycle::LifecycleDatabaseError::Timeout)
@@ -351,7 +353,8 @@ async fn readiness_reports_failures_with_their_probe_duration() {
 async fn cancelling_startup_drops_the_watchdog_and_views() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, None, None);
+    let state = Arc::new(ProxyState::default());
+    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, None, None, &state);
     let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
         panic!("the readiness retry should still be pending");
     };
@@ -396,12 +399,14 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
         store: Arc::new(pool.store()),
     };
     let config = load_config("", &[]);
+    let state = Arc::new(ProxyState::default());
     let mut starting = Box::pin(lifecycle::start(
         &config,
         inputs,
         &handle,
         Some(&pool),
         None,
+        &state,
     ));
     // The failed first probe has queued a report but has not yet yielded to it.
     assert!(starting.as_mut().now_or_never().is_none());
@@ -555,7 +560,7 @@ async fn view_setup_publishes_the_spend_logs_estimate_through_lifecycle_state() 
     .await
     .unwrap()
     .unwrap();
-    let state = Arc::clone(&opened.lifecycle.state);
+    let state = Arc::clone(&opened.state);
     timeout(Duration::from_secs(10), async {
         while state.get_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount) != 5 {
             sleep(Duration::from_millis(20)).await;
@@ -589,7 +594,10 @@ async fn dropping_startup_cancels_pending_reports() {
     inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, None, None));
+    let state = Arc::new(ProxyState::default());
+    let mut start = Box::pin(lifecycle::start(
+        &config, inputs, &handle, None, None, &state,
+    ));
     match select(Box::pin(entered.notified()), &mut start).await {
         Either::Left(_) => {}
         Either::Right(_) => panic!("readiness finished before the first report"),
@@ -607,7 +615,8 @@ async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
     inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
+    let state = Arc::new(ProxyState::default());
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None, &state).await;
     assert!(failure.is_some());
     entered.notified().await;
     timeout(Duration::from_millis(100), active.stop())

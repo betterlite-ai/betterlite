@@ -199,6 +199,7 @@ async fn close_opened(opened: OpenDatabase, fixture: PostgresFixture) {
         running,
         handle,
         lifecycle,
+        ..
     } = opened;
     lifecycle.stop().await;
     running.shutdown().await;
@@ -358,6 +359,7 @@ async fn running_stops_heartbeat_refresh_pool_once() {
         mut running,
         handle,
         lifecycle,
+        ..
     } = opened;
     lifecycle.stop().await;
     assert_eq!(refresh_impl.starts.load(Ordering::SeqCst), 1);

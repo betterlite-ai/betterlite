@@ -143,7 +143,8 @@ impl NativePool {
             let client = guard.0.as_mut().ok_or(NativePoolError::Timeout)?;
             let outcome = time_limit_at(deadline, async {
                 let tx = client.transaction().await?;
-                tx.simple_query("SET LOCAL statement_timeout=10000").await?;
+                tx.batch_execute("SET LOCAL statement_timeout = '10s'")
+                    .await?;
                 let db = PostgresDatabase { client: tx };
                 let rows: Vec<Option<i32>> = match statement {
                     Beat::Upsert(id, host) => db.upsert(id, host).await.map(|_ok| Vec::new())?,

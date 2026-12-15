@@ -3,6 +3,7 @@ use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
+use crate::proxy_state::ProxyState;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _, AgentRegistryError};
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::types::Config;
@@ -82,6 +83,7 @@ pub struct OpenDatabase {
     pub running: Running,
     pub handle: DatabaseHandle,
     pub lifecycle: lifecycle::DatabaseLifecycle,
+    pub state: Arc<ProxyState>,
 }
 pub struct RedisWiringInputs<Sink> {
     pub factory: Arc<LiveClientFactory>,
@@ -150,8 +152,9 @@ async fn finish(
     handle: DatabaseHandle,
     url: Option<SecretString>,
 ) -> Result<OpenDatabase, DatabaseStepError> {
+    let state = Arc::new(ProxyState::default());
     let (lifecycle, failure) =
-        lifecycle::start(config, inputs, &handle, running.pool.as_ref(), url).await;
+        lifecycle::start(config, inputs, &handle, running.pool.as_ref(), url, &state).await;
     if let Some(source) = failure {
         if !settings::outage_tolerated(config) || !source.is_connection_failure() {
             lifecycle.stop().await;
@@ -166,6 +169,7 @@ async fn finish(
         running,
         handle,
         lifecycle,
+        state,
     })
 }
 pub async fn run_migrations(
@@ -234,20 +238,18 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
         store: Arc::new(store.clone()),
         availability: Availability::default(),
     };
-    let lookup = timeout(
-        LIFECYCLE_OPERATION_TIMEOUT,
-        persisted_settings(Some(&settings)),
-    )
-    .await;
-    let loaded = match lookup {
-        Ok(result) => result.map_err(|cause| cause.to_string()),
-        Err(_elapsed) => Err(String::from("the lookup timed out")),
-    };
-    match loaded {
-        Ok(Some(value)) => Some(CoordinationRedisBlock { value }),
-        Ok(None) => None,
-        Err(error) => {
+    let persisted = persisted_settings(Some(&settings));
+    match timeout(LIFECYCLE_OPERATION_TIMEOUT, persisted).await {
+        Ok(Ok(Some(value))) => Some(CoordinationRedisBlock { value }),
+        Ok(Ok(None)) => None,
+        Ok(Err(error)) => {
             tracing::warn!("Could not read coordination_redis from the database: {error}");
+            None
+        }
+        Err(_elapsed) => {
+            tracing::warn!(
+                "Could not read coordination_redis from the database: the lookup timed out"
+            );
             None
         }
     }

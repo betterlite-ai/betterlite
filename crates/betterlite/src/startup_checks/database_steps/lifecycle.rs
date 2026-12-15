@@ -113,7 +113,6 @@ pub struct DatabaseLifecycle {
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
     tasks: TaskTracker,
-    pub state: Arc<ProxyState>,
 }
 impl Drop for DatabaseLifecycle {
     fn drop(&mut self) {
@@ -209,9 +208,9 @@ pub(super) async fn start(
     handle: &DatabaseHandle,
     writer: Option<&Arc<NativePool>>,
     url: Option<SecretString>,
+    state: &Arc<ProxyState>,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
-    let state = Arc::new(ProxyState::default());
     let cancel = CancellationToken::new();
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
@@ -229,14 +228,13 @@ pub(super) async fn start(
         cancel,
         reporter: inputs.reporter,
     };
-    let views = start_views(config, &database, &tasks, reports, &state);
+    let views = start_views(config, &database, &tasks, reports, state);
     let watchdog = start_watchdog(config, &database, inputs.clock, url);
     let workers = DatabaseLifecycle {
         cancel: database.cancel,
         views,
         watchdog,
         tasks,
-        state,
     };
     workers.views.start(&workers.tasks);
     workers.watchdog.start(&workers.tasks);
