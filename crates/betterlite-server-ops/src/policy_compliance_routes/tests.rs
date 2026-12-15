@@ -147,6 +147,42 @@ fn decode_rejects_bad_shapes(#[case] bytes: &[u8]) {
 #[case::image(r#"{"role":"user","content":[{"type":"image_url","image_url":{}}]}"#)]
 #[case::wrong_role(r#"{"role":"assistant","content":[{"type":"file","file":{}}]}"#)]
 #[case::tool_part(r#"{"role":"tool","tool_call_id":"t","content":[{"type":"thinking"}]}"#)]
+#[case::thinking_list(r#"{"role":"assistant","thinking_blocks":"bad"}"#)]
+#[case::thinking_kind(r#"{"role":"assistant","thinking_blocks":[{"type":"text","text":"x"}]}"#)]
+#[case::thinking_cache(
+    r#"{"role":"assistant","thinking_blocks":[{"type":"thinking","cache_control":3}]}"#
+)]
+#[case::redacted(
+    r#"{"role":"assistant","thinking_blocks":[{"type":"redacted_thinking","data":false}]}"#
+)]
+#[case::reasoning_list(r#"{"role":"assistant","reasoning_items":{}}"#)]
+#[case::reasoning_kind(r#"{"role":"assistant","reasoning_items":[{"type":"message"}]}"#)]
+#[case::reasoning_data(
+    r#"{"role":"assistant","reasoning_items":[{"type":"reasoning","encrypted_content":true}]}"#
+)]
+#[case::summary(
+    r#"{"role":"assistant","reasoning_items":[{"type":"reasoning","summary":[{"type":"text"}]}]}"#
+)]
+#[case::summary_text(r#"{"role":"assistant","reasoning_items":[{"type":"reasoning","summary":[{"type":"summary_text","text":null}]}]}"#)]
+#[case::assistant_cache(r#"{"role":"assistant","cache_control":{"type":"ephemeral","ttl":"30m"}}"#)]
+#[case::user_cache(r#"{"role":"user","content":"x","cache_control":null}"#)]
+#[case::system_cache(r#"{"role":"system","content":"x","cache_control":{"type":"explicit"}}"#)]
+#[case::developer_cache(r#"{"role":"developer","content":"x","cache_control":{}}"#)]
+#[case::text_cache(r#"{"role":"user","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":null}}]}"#)]
+#[case::tool_text_cache(r#"{"role":"tool","tool_call_id":"id","content":[{"type":"text","text":"x","cache_control":false}]}"#)]
+#[case::thinking_part(
+    r#"{"role":"assistant","content":[{"type":"thinking","cache_control":"bad"}]}"#
+)]
+#[case::image_format(
+    r#"{"role":"user","content":[{"type":"image_url","image_url":{"url":"x","format":3}}]}"#
+)]
+#[case::video_metadata(
+    r#"{"role":"user","content":[{"type":"file","file":{"video_metadata":[]}}]}"#
+)]
+#[case::provider_fields(r#"{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"provider_specific_fields":"bad"}}]}"#)]
+#[case::function_fields(
+    r#"{"role":"assistant","function_call":{"provider_specific_fields":false}}"#
+)]
 #[tokio::test]
 async fn route_rejects_invalid_messages_before_dispatch(
     #[case] message: &str,
@@ -164,6 +200,31 @@ async fn route_rejects_invalid_messages_before_dispatch(
     assert!(fixture.guards.seen.lock().unwrap().is_empty());
     assert!(fixture.chat.requests.lock().unwrap().is_empty());
     assert_eq!(fixture.ticks.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn decode_preserves_optional_message_fields() {
+    let rows = r#"[
+        {"role":"system","content":"x","cache_control":{"type":"ephemeral"}},
+        {"role":"developer","content":"x","cache_control":{"type":"ephemeral","ttl":"1h"}},
+        {"role":"user","cache_control":{"type":"ephemeral","ttl":"5m"},"content":[
+            {"type":"text","text":"x","cache_control":{"type":"ephemeral"}},
+            {"type":"image_url","image_url":{"url":"x","format":"png"}},
+            {"type":"file","file":{"video_metadata":{"fps":24}}}
+        ]},
+        {"role":"assistant","cache_control":{"type":"ephemeral"},"content":[
+            {"type":"thinking","cache_control":{"provider":true}},
+            {"type":"redacted_thinking","data":"x","cache_control":null}
+        ],"thinking_blocks":[{"type":"thinking","signature":null},{"type":"redacted_thinking"}],
+        "reasoning_items":[{"type":"reasoning","id":"r","encrypted_content":null,
+            "summary":[{"type":"summary_text","text":"x"}]}],
+        "tool_calls":[{"type":"function","id":"a","function":{"provider_specific_fields":{"key":1}}}]},
+        {"role":"assistant","thinking_blocks":null,"reasoning_items":null,
+            "function_call":{"provider_specific_fields":null}}
+    ]"#;
+    let body = format!(r#"{{"inputs_list":[{{"structured_messages":{rows}}}]}}"#);
+    let request = decode_test_request(body.as_bytes()).unwrap();
+    assert_wire(&request.inputs_list[0].structured_messages, rows);
 }
 
 #[test]
