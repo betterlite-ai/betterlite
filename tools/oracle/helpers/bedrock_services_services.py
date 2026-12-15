@@ -1,7 +1,8 @@
 from typing import Final, Literal, NotRequired, TypedDict
 
 import litellm
-from litellm.types.utils import LIST_BATCHES_SUPPORTED_PROVIDERS, LlmProviders
+from litellm.types import utils as provider_types
+from litellm.types.utils import LlmProviders
 from litellm.utils import ProviderConfigManager
 from pydantic import JsonValue, TypeAdapter
 
@@ -196,17 +197,25 @@ def creation(file_id: str, reply: Reply) -> JsonValue:
 
 
 def status(kind: str, identifier: str, replies: list[Reply]) -> JsonValue:
-    operation: Literal["cancel", "model_job_status"] = (
-        "cancel" if kind == "cancel" else "model_job_status"
-    )
-    result = jobs.run({
-        "operation": operation, "batch_id": identifier,
-        "credentials": {"access_key_id": "AKIDEXAMPLE", "secret_access_key": create.TEST_KEY},
-        "replies": [
-            {"body": item["body"], "status": item["status"], "headers": {}} for item in replies
-        ],
-    })
-    job = TypeAdapter(Current).validate_python(result)["batch"]
+    if kind == "retrieve":
+        raw = replies[0]
+        response = retrieval.run({
+            "operation": "decode", "now": STAMP, "status_code": raw["status"],
+            "bodies": [raw["body"]],
+        })
+        job = TypeAdapter(Decoded).validate_python(response)["values"][0]["batch"]
+    else:
+        operation: Literal["cancel", "model_job_status"] = (
+            "cancel" if kind == "cancel" else "model_job_status"
+        )
+        result = jobs.run({
+            "operation": operation, "batch_id": identifier,
+            "credentials": {"access_key_id": "AKIDEXAMPLE", "secret_access_key": create.TEST_KEY},
+            "replies": [
+                {"body": item["body"], "status": item["status"], "headers": {}} for item in replies
+            ],
+        })
+        job = TypeAdapter(Current).validate_python(result)["batch"]
     return {"id": job["id"], "status": job["status"], "output": job.get("output_file_id")}
 
 
@@ -226,30 +235,8 @@ def image_call(image: Image) -> JsonValue:
     return item.get("body")
 
 
-def batch_call(action: Action, replies: list[Reply], provider: LlmProviders) -> JsonValue:
+def file_call(action: Action, replies: list[Reply]) -> JsonValue:
     kind = action["kind"]
-    if ProviderConfigManager.get_provider_batches_config(MODEL, provider) is None:
-        raise ValueError("missing batch configuration")
-    if kind == "list_batches":
-        return {"supported": provider.value in LIST_BATCHES_SUPPORTED_PROVIDERS}
-    identifier = TEXT.validate_python(action.get("value"))
-    if kind == "create":
-        return creation(identifier, replies[0])
-    if kind == "retrieve":
-        raw = replies[0]
-        response = retrieval.run({
-            "operation": "decode", "now": STAMP, "status_code": raw["status"],
-            "bodies": [raw["body"]],
-        })
-        job = TypeAdapter(Decoded).validate_python(response)["values"][0]["batch"]
-        return {"id": job["id"], "status": job["status"], "output": job.get("output_file_id")}
-    return status(kind, identifier, replies)
-
-
-def file_call(action: Action, replies: list[Reply], provider: LlmProviders) -> JsonValue:
-    kind = action["kind"]
-    if ProviderConfigManager.get_provider_files_config(MODEL, provider) is None:
-        raise ValueError("missing file configuration")
     if kind == "list":
         return pages(replies)
     if kind == "metadata":
@@ -265,9 +252,20 @@ def run(input_value: Input) -> JsonValue:
     action = input_value["action"]
     replies = input_value["replies"]
     kind = action["kind"]
-    if kind == "images":
-        return image_call(TypeAdapter(Image).validate_python(action.get("value")))
     provider = LlmProviders.BEDROCK
-    if kind in {"create", "retrieve", "status", "cancel", "list_batches"}:
-        return batch_call(action, replies, provider)
-    return file_call(action, replies, provider)
+    match kind:
+        case "images":
+            return image_call(TypeAdapter(Image).validate_python(action.get("value")))
+        case "upload" | "metadata" | "content" | "delete" | "list":
+            if ProviderConfigManager.get_provider_files_config(MODEL, provider) is None:
+                raise ValueError("missing file configuration")
+            return file_call(action, replies)
+        case "create" | "retrieve" | "status" | "cancel" | "list_batches":
+            if ProviderConfigManager.get_provider_batches_config(MODEL, provider) is None:
+                raise ValueError("missing batch configuration")
+    if kind == "list_batches":
+        return {"supported": provider.value in provider_types.LIST_BATCHES_SUPPORTED_PROVIDERS}
+    identifier = TEXT.validate_python(action.get("value"))
+    if kind == "create":
+        return creation(identifier, replies[0])
+    return status(kind, identifier, replies)
