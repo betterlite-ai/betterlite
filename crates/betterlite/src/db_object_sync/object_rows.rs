@@ -26,10 +26,9 @@ use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::poll::poll_database;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_models::decisions::Json as StoredJson;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
-use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
+use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::agent_credentials::error::AgentCredentialsError;
 use betterlite_server_mcp::agent_credentials::kill_switch::serialize_agent_kill_switch;
@@ -38,45 +37,15 @@ use betterlite_server_mcp::agent_rows::listing::{
 };
 use betterlite_server_ops::db_settings_reload::ports::NoReconnect;
 use betterlite_server_ops::tool_policy_routes::state::STATEMENT_DEADLINE;
-use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
 use serde_json::{from_str, to_string};
 use tokio_postgres::NoTls;
 
 use crate::db_object_sync::ports::DbObjectStoreError;
 use crate::deployment_sync::ports::DatabaseHandle;
 
-const PROMPTS_SQL: &str = concat!(
-    r#"SELECT json_build_object('id', t."id", 'prompt_id', t."prompt_id", "#,
-    r#"'version', t."version", 'environment', t."environment", "#,
-    r#"'created_by', t."created_by", "#,
-    r#"'created_at', to_char(t."created_at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), "#,
-    r#"'updated_at', to_char(t."updated_at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), "#,
-    r#"'litellm_params', t."litellm_params", 'prompt_info', t."prompt_info""#,
-    ")::text FROM"
-);
-
-#[derive(Deserialize)]
-struct StoredPromptRow {
-    id: String,
-    prompt_id: String,
-    version: i64,
-    environment: String,
-    created_by: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    litellm_params: StoredJson,
-    prompt_info: Option<StoredJson>,
-}
-
-fn decode_prompt_json(value: StoredJson) -> Result<PromptRowJson, serde_json::Error> {
-    match value {
-        StoredJson::Text(text) => Ok(PromptRowJson::Text(text)),
-        StoredJson::Object(fields) => Ok(PromptRowJson::Object(fields)),
-        other => Ok(PromptRowJson::Text(to_string(&other)?)),
-    }
-}
+mod prompt_rows;
+use prompt_rows::{PROMPTS_SQL, StoredPromptRow, decode_prompt_json};
 
 #[derive(Clone, Copy)]
 enum RegistrySync<'registry> {
