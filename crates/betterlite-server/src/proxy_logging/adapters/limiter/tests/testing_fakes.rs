@@ -35,13 +35,8 @@ pub(crate) struct FakeCache {
     increments: std::sync::Mutex<Vec<IncrementOperation>>,
 }
 
+#[cfg(test)]
 impl FakeCache {
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    #[cfg(test)]
     pub(crate) fn increments(&self) -> Vec<IncrementOperation> {
         self.increments
             .lock()
@@ -49,7 +44,6 @@ impl FakeCache {
             .clone()
     }
 
-    #[cfg(test)]
     pub(crate) fn clear_increments(&self) {
         self.increments
             .lock()
@@ -57,7 +51,6 @@ impl FakeCache {
             .clear();
     }
 
-    #[cfg(test)]
     pub(crate) fn active_slots(&self) -> usize {
         self.gauges
             .lock()

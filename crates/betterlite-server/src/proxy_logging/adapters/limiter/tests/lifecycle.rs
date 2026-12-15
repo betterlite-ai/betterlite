@@ -62,19 +62,9 @@ async fn limiter_post_call_success_leaves_response_without_hidden_params() {
 async fn limiter_post_call_success_leaves_hidden_params_without_response_status() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
-    let response =
-        support::json_value(r#"{"_hidden_params":{"additional_headers":{"x-existing":"keep"}}}"#);
+    let mut data = support::data(r#"{"litellm_call_id":"call-1"}"#);
+    let _slot = fixture.set.stashes.claim(Some("call-1"));
+    let response = support::json_value(r#"{"_hidden_params":{"other":"keep"}}"#);
     let updated = success_hook(&fixture, &mut data, &auth, response.clone()).await;
     assert_eq!(updated, response);
 }

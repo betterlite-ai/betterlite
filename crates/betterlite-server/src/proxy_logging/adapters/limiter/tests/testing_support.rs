@@ -45,7 +45,7 @@ pub(crate) struct FakeLimiter {
 // a RateLimitPreCallHook over fake caches with no registered scripts, so the in-memory fallbacks run
 #[must_use]
 pub(crate) fn fake_limiter() -> FakeLimiter {
-    let cache = Arc::new(FakeCache::new());
+    let cache = Arc::new(FakeCache::default());
     let clock: Arc<dyn LimiterClock> = Arc::new(FixedClock);
     let windows = Arc::new(WindowStore {
         cache: cache.clone(),

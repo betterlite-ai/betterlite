@@ -5,6 +5,7 @@ mod support_guardrails;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -20,13 +21,21 @@ use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::batches::records::BatchStatus;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_rate_limit::concurrency_gauges::cache::{GaugeCache as _, GaugeCacheValue};
 use betterlite_rate_limit::fail_closed::{RateLimitUnverifiableError, UNVERIFIABLE_MESSAGE};
+use betterlite_rate_limit::limiter_records::CacheCounterValue;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::PreCallHookError;
+use betterlite_rate_limit::rate_limit_window_store::CounterCache as _;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
+use betterlite_rate_limit::token_adjustments::store::UsageIncrements as _;
 use betterlite_rate_limit::token_estimation::output_cap::CapEndpoint;
+use betterlite_rate_limit::token_estimation::services::{
+    GenAiTranslationRequest, ResponsesInputRequest, TokenCounterRequest,
+};
 use betterlite_rate_limit::windowed_admission::WindowedAdmissionError;
 use betterlite_redact::structured::Payload;
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
@@ -41,6 +50,7 @@ use super::error::{gate_error, proxy_error};
 use super::loggers::logger_identity;
 use super::shared::CLASS_NAME;
 use super::stashes::RequestStashes;
+use super::testing_support::fake_limiter;
 use crate::api::proxy_endpoint_support::{
     DisconnectRelease as _, ParallelLimiterHook, ParallelLimiterHooks as _,
 };
@@ -77,6 +87,22 @@ fn increment(ops: &[IncrementOperation], key: &str) -> (f64, Option<i64>) {
         panic!("the increment {key} is missing");
     };
     (found.increment_value, found.ttl)
+}
+
+fn assert_key_and_model_usage(
+    ops: &[IncrementOperation],
+    key: &str,
+    key_delta: f64,
+    model_usage: f64,
+) {
+    assert_eq!(
+        increment(ops, &format!("{{api_key:{key}}}:tokens")),
+        (key_delta, Some(60))
+    );
+    assert_eq!(
+        increment(ops, &format!("{{model_per_key:{key}:gpt-test}}:tokens")),
+        (model_usage, Some(60))
+    );
 }
 
 fn nested<'value>(
@@ -178,6 +204,121 @@ fn usage_event(call_id: Option<&str>, response: Option<&str>, usage: Option<&str
         support::with_usage(support::payload(call_id), response, usage),
         IndexMap::new(),
     )
+}
+
+#[tokio::test]
+async fn limiter_fixture_keeps_local_counters_and_gauges_separate() {
+    let fake = fake_limiter();
+    let cache = fake.cache;
+    let keys = [String::from("key")];
+    assert!(cache.redis_cache_kind().is_none());
+    assert!(cache.batch_get_cache(&keys, true).await.is_none());
+    assert!(cache.batch_get(&keys, true).await.is_none());
+    let tokens = CacheCounterValue::Int(10);
+    let gauge = GaugeCacheValue::Counter(CacheCounterValue::Int(2));
+    cache.set_cache("key", tokens.clone(), 60, true).await;
+    cache
+        .set("key", gauge.clone(), Duration::from_secs(60), true)
+        .await;
+    assert_eq!(cache.get_cache("key", true).await, Some(tokens));
+    assert_eq!(cache.get("key", true).await, Some(gauge));
+    assert_eq!(
+        fake.hook
+            .assembly
+            .clock
+            .current_time()
+            .duration_since(UNIX_EPOCH)
+            .unwrap(),
+        Duration::from_secs(1_700_000_000)
+    );
+}
+
+#[tokio::test]
+async fn limiter_fixture_records_both_usage_write_paths() {
+    let cache = fake_limiter().cache;
+    let operation = IncrementOperation {
+        key: String::from("tokens"),
+        increment_value: 5.0_f64,
+        ttl: Some(60),
+    };
+    cache.increment(&operation).await;
+    cache.set_local_counter("local", 3.0_f64, None).await;
+    let writes = cache.increments();
+    assert_eq!(writes.len(), 2_usize);
+    assert_eq!(increment(&writes, "tokens"), (5.0_f64, Some(60)));
+    assert_eq!(increment(&writes, "local"), (3.0_f64, None));
+}
+
+#[tokio::test]
+async fn limiter_fixture_has_no_external_limits_or_reservations() {
+    let fake = fake_limiter();
+    let hook = fake.hook;
+    assert!(hook.agents.agent_by_id("agent").is_none());
+    assert!(hook.model_groups.resolve("model").is_none());
+    assert!(matches!(
+        hook.native.resolve("model"),
+        Err(ResolutionError::MissingProvider { model }) if model == "model"
+    ));
+    assert!(hook.tags.resolve(&[String::from("tag")]).await.is_empty());
+    assert!(
+        hook.health
+            .deployments_for_model("model")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        hook.health
+            .failures_this_minute("deployment")
+            .await
+            .unwrap(),
+        0_i64
+    );
+    assert!(
+        fake.batch_store
+            .pop_reservation("batch")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn limiter_fixture_falls_back_to_input_estimates() {
+    let hook = fake_limiter().hook;
+    let text = Json::Text(String::from("hello"));
+    let generation = GenAiTranslationRequest {
+        model: "model",
+        contents: &text,
+        config: None,
+        system_instruction: None,
+        system_instruction_snake: None,
+        tools: None,
+        tool_config: None,
+        tool_config_snake: None,
+    };
+    assert!(
+        hook.translation
+            .translate_generate_content(&generation)
+            .is_none()
+    );
+    let response = ResponsesInputRequest {
+        input: &text,
+        instructions: None,
+    };
+    assert!(
+        hook.responses
+            .transform_responses_api_input(&response)
+            .is_empty()
+    );
+    let request = TokenCounterRequest {
+        model: "model",
+        messages: None,
+        text: Some(&text),
+        tools: None,
+        tool_choice: None,
+    };
+    assert!(hook.input_tokens.count_tokens(&request).await.is_none());
 }
 
 #[test]
@@ -297,7 +438,7 @@ async fn limiter_pre_call_callback_edits_generic_request() {
         data.get("max_tokens").and_then(JsonValue::as_i64),
         Some(25_i64)
     );
-    assert_eq!(fixture.cache.active_slots(), 0_usize);
+    assert_eq!(fixture.cache.active_slots(), 1_usize);
     assert!(!fixture.set.stashes.is_empty());
 }
 
@@ -328,11 +469,8 @@ async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logge
     .await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     let ops = fixture.cache.increments();
-    assert_eq!(ops.len(), 1_usize);
-    assert_eq!(
-        increment(&ops, "{api_key:key-1}:tokens"),
-        (10.0_f64, Some(60))
-    );
+    assert_eq!(ops.len(), 2_usize);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
     assert!(!fixture.set.stashes.is_empty());
     let updated = success_hook(
         &fixture,
@@ -344,7 +482,7 @@ async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logge
     assert_eq!(updated, support::json_value(r#"{"id":"response-1"}"#));
     assert!(fixture.set.stashes.is_empty());
     assert_eq!(fixture.cache.active_slots(), 0_usize);
-    assert_eq!(fixture.cache.increments().len(), 1_usize);
+    assert_eq!(fixture.cache.increments().len(), 2_usize);
 }
 
 #[tokio::test]
@@ -576,11 +714,8 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
     assert_eq!(fixture.cache.active_slots(), 1_usize);
     assert!(fixture.set.stashes.slot(Some("call-2")).get().is_some());
     let ops = fixture.cache.increments();
-    assert_eq!(ops.len(), 1_usize);
-    assert_eq!(
-        increment(&ops, "{api_key:key-1}:tokens"),
-        (10.0_f64, Some(60))
-    );
+    assert_eq!(ops.len(), 2_usize);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
     let _updated = success_hook(
         &fixture,
         &mut first,

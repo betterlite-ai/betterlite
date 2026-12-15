@@ -118,16 +118,8 @@ pub(super) fn guardrail_pre_call() -> Arc<PreCallHook> {
     Arc::new(PreCallHook::new(pipelines, execution, alerts, None, cache))
 }
 
-pub(super) struct NamedCallback {
+struct NamedCallback {
     name: String,
-}
-
-impl NamedCallback {
-    pub(super) fn new(name: &str) -> Self {
-        Self {
-            name: String::from(name),
-        }
-    }
 }
 
 #[async_trait]
@@ -164,8 +156,9 @@ pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
             let label = *name;
             let hook: BuiltinProxyHook = Arc::new(
                 move |_cache: &Arc<DualCache<LocalMemoryOps>>| -> Arc<dyn ProxyCallback> {
-                    let callback: Arc<dyn ProxyCallback> = Arc::new(NamedCallback::new(label));
-                    callback
+                    Arc::new(NamedCallback {
+                        name: String::from(label),
+                    })
                 },
             );
             (String::from(*name), hook)
