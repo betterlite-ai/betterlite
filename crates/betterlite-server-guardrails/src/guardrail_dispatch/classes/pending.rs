@@ -6,7 +6,7 @@ use super::super::callback::LiveCallback;
 use super::super::error::DispatchError;
 use super::Slot;
 
-pub(super) enum Pending<'ports> {
+pub(in crate::guardrail_dispatch) enum Pending<'ports> {
     Ready {
         callback: Arc<LiveCallback>,
         prior: Option<Slot>,
@@ -20,14 +20,14 @@ pub(super) enum Pending<'ports> {
     },
 }
 
-pub(super) struct Resolution {
+pub(in crate::guardrail_dispatch) struct Resolution {
     pub(super) id: String,
     pub(super) callback: Option<Arc<LiveCallback>>,
     pub(super) previous: Option<Arc<LiveCallback>>,
     pub(super) failed: bool,
 }
 
-pub(super) async fn resolve(pending: Pending<'_>, id: String) -> Resolution {
+pub(in crate::guardrail_dispatch) async fn resolve(pending: Pending<'_>, id: String) -> Resolution {
     match pending {
         Pending::Ready {
             callback,
