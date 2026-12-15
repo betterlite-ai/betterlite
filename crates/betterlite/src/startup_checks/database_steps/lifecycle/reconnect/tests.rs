@@ -1,12 +1,19 @@
 #![cfg(test)]
 
 use crate::startup_checks::database_steps::lifecycle::postgres::PostgresLifecycle;
+use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::lock::TokioLock;
+use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::probe::writer_is_read_only;
+use betterlite_db::auth_reconnect::request::ReconnectHistory;
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use deadpool_postgres::Client;
+use secrecy::SecretString;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::time::{advance, pause};
+use tokio_util::sync::CancellationToken;
 
 use betterlite_db::db_lifecycle::ProxyStateSink as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
@@ -14,7 +21,6 @@ use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use super::PostgresReconnect;
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
-use crate::startup_checks::database_steps::tests::support::capture_logs;
 
 #[tokio::test]
 async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
@@ -45,12 +51,9 @@ async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     assert_ne!(repaired, replaced);
     drop(forced);
     database.close().await;
-    let (logs, _guard) = capture_logs();
+
     assert!(!reconnect.reconnect("closed", None).await);
-    assert!(
-        logs.contents()
-            .contains("could not recover a writable session. reason=closed")
-    );
+
     assert!(!reconnect.force_recreate("closed", None).await);
 }
 
@@ -66,17 +69,49 @@ fn proxy_state_sink_publishes_spend_row_count() {
 }
 
 fn recovery(database: &ConfigDatabase) -> PostgresReconnect {
+    let engine = PostgresLifecycle {
+        availability: Arc::clone(&database.handle.availability),
+        generation: None,
+        cancel: CancellationToken::new(),
+        reader: None,
+        reader_generation: None,
+        probe_timeout: Duration::from_secs(5),
+        store: Arc::clone(&database.handle.store),
+    };
+    let settings = ReconnectSettings {
+        cooldown: Duration::from_secs(60),
+        escalation_threshold: 1,
+        watchdog_timeout: Duration::from_secs(5),
+        auth_timeout: Duration::from_secs(2),
+        auth_lock_timeout: Duration::from_millis(100),
+    };
     PostgresReconnect {
-        gate: TokioLock::default(),
-        database: PostgresLifecycle {
-            availability: Arc::clone(&database.handle.availability),
-            generation: None,
-            reader: None,
-            reader_generation: None,
-            probe_timeout: Duration::from_secs(5),
-            store: Arc::clone(&database.handle.store),
-        },
+        url: Some(SecretString::from("postgres://localhost/writer")),
+        policy: AuthReconnect::new(
+            engine,
+            settings,
+            SystemClock,
+            TokioLock::default(),
+            ReconnectHistory::default(),
+        ),
     }
+}
+
+#[tokio::test]
+async fn repeated_watchdog_failures_respect_cooldown_and_escalate() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let reconnect = recovery(&database);
+    database.close().await;
+    pause();
+    assert!(!reconnect.reconnect("first", None).await);
+    assert_eq!(reconnect.policy.snapshot().consecutive_failures, 1);
+    advance(Duration::from_secs(5)).await;
+    assert!(!reconnect.reconnect("second", None).await);
+    assert_eq!(reconnect.policy.snapshot().consecutive_failures, 1);
+    assert!(!reconnect.policy.snapshot().engine_dead);
+    assert!(!reconnect.force_recreate("forced", None).await);
+    assert_eq!(reconnect.policy.snapshot().consecutive_failures, 2);
+    assert!(reconnect.policy.snapshot().engine_dead);
 }
 
 async fn backend_pid(client: &Client) -> i32 {

@@ -15,17 +15,17 @@ use betterlite_db::database_views::estimate::SPEND_LOGS_ESTIMATE_SQL;
 use betterlite_db::db_lifecycle::health::HealthTarget;
 use betterlite_db::db_lifecycle::views::{VIEW_SETUP_GATE_TABLE, ViewCatalog};
 use betterlite_db::db_lifecycle::{LifecycleDatabase, LifecycleFuture};
-use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Pool;
 use tokio::time::timeout as time_limit;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
+use tokio_util::sync::CancellationToken;
 
-use super::{LifecycleDatabaseError, ProbeGeneration};
+use super::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleDatabaseError, ProbeGeneration};
 
-pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const GATE_TABLE_PRESENT_SQL: &str = "SELECT to_regclass($1) IS NOT NULL AS present";
 const EXISTING_VIEWS_SQL: &str = "SELECT table_name::text AS table_name \
 FROM information_schema.views WHERE table_schema = $1 AND table_name::text = ANY($2::text[])";
@@ -49,14 +49,10 @@ pub(super) fn pool(
     store: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
 ) -> Result<Pool, LifecycleDatabaseError> {
+    // An empty generation must not fall back to a potentially retired pool.
     let current = generation.map_or_else(
         || store.pool.clone(),
-        |service| {
-            // An empty generation must not fall back to a potentially retired pool.
-            let snapshot = service.snapshot();
-            let handle = snapshot.handle?;
-            handle.store().pool
-        },
+        |service| service.snapshot().handle?.store().pool,
     );
     current.ok_or(LifecycleDatabaseError::Database {
         source: DbError::NoDbConnected,
@@ -66,6 +62,7 @@ pub(super) fn pool(
 #[derive(Clone)]
 pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
+    pub(super) cancel: CancellationToken,
     pub(super) availability: Arc<Availability>,
     pub(super) reader: Option<Arc<PostgresStore>>,
     pub(super) generation: Option<Arc<dyn ProbeGeneration>>,
@@ -87,12 +84,11 @@ impl From<WriterProbeError> for LifecycleDatabaseError {
 
 impl From<tokio_postgres::Error> for LifecycleDatabaseError {
     fn from(error: tokio_postgres::Error) -> Self {
-        match error.code().map(SqlState::code) {
-            Some("42P01") => Self::MissingRelation,
-            Some("42P07" | "42710") => Self::DuplicateRelation,
-            _ => Self::Database {
-                source: backend::<Infallible>(error),
-            },
+        let source = DriverError { driver: error };
+        match source.driver.code().map(SqlState::code) {
+            Some("42P01") => Self::MissingRelation(source),
+            Some("42P07" | "42710") => Self::DuplicateRelation(source),
+            _ => Self::from(backend::<Infallible>(source.driver)),
         }
     }
 }
@@ -108,21 +104,25 @@ impl HealthTarget for PostgresLifecycle {
 
     fn probe(&self) -> StoreOperation<'_, ()> {
         Box::pin(async move {
-            time_limit(
-                self.probe_timeout,
-                writer_select_one(&pool(&self.store, self.generation.as_deref())?),
-            )
-            .await
-            .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
-            .map_err(LifecycleDatabaseError::from)
+            let writer = pool(&self.store, self.generation.as_deref())?;
+            let query = time_limit(self.probe_timeout, writer_select_one(&writer));
+            self.cancel
+                .run_until_cancelled(query)
+                .await
+                .ok_or(LifecycleDatabaseError::Timeout)?
+                .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
+                .map_err(LifecycleDatabaseError::from)
         })
     }
 
     fn wait_for_replacement(&self, settle: Duration) -> LifecycleFuture<'_, ()> {
-        match &self.generation {
-            Some(service) => service.settle(settle),
-            None => Box::pin(async {}),
-        }
+        Box::pin(async move {
+            if let Some(service) = &self.generation {
+                let wait = service.settle(settle);
+                let bounded = time_limit(settle, wait);
+                let _settled = self.cancel.run_until_cancelled(bounded).await;
+            }
+        })
     }
 }
 

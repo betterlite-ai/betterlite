@@ -20,9 +20,10 @@ use std::time::Duration;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 
+use super::ConfigDatabase;
 use betterlite_config::types::Config;
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
-use betterlite_db::database_refresh::native::NativePoolProvider;
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -32,6 +33,8 @@ use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::future::pending;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use super::super::open;
@@ -205,12 +208,14 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         settings::startup_secrets(&config, &environment_map(&[]), &lookup)
             .unwrap()
             .health_check_disabled;
-    let (disabled_lifecycle, skipped) = lifecycle::start(&config, disabled, &handle).await;
+    let (disabled_lifecycle, skipped) =
+        lifecycle::start(&config, disabled, &handle, None, None).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
     let enabled = lifecycle_inputs();
-    let (enabled_lifecycle, failure) = lifecycle::start(&config, enabled, &handle).await;
+    let (enabled_lifecycle, failure) =
+        lifecycle::start(&config, enabled, &handle, None, None).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -228,7 +233,7 @@ async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     let store = Arc::clone(&handle.store);
     let config = finish_config(true);
     let (logs, _guard) = capture_logs();
-    let opened = open::finish(&config, lifecycle_inputs(), running, handle)
+    let opened = open::finish(&config, lifecycle_inputs(), running, handle, None)
         .await
         .expect("the connected database is retained");
     assert!(logs.contents().contains(POST_CONNECT_WARNING));
@@ -250,7 +255,7 @@ async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
     let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
     let config = finish_config(false);
     let (logs, _guard) = capture_logs();
-    let error = open::finish(&config, lifecycle_inputs(), running, handle)
+    let error = open::finish(&config, lifecycle_inputs(), running, handle, None)
         .await
         .err()
         .expect("a fatal failure stops startup");
@@ -322,7 +327,7 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
     let handle = stalled_handle();
     let config = load_config("", &[]);
-    let (active, failure) = lifecycle::start(&config, inputs, &handle).await;
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
     assert!(matches!(
         failure,
         Some(lifecycle::LifecycleDatabaseError::Timeout)
@@ -340,7 +345,7 @@ async fn readiness_reports_failures_with_their_probe_duration() {
 async fn cancelling_startup_drops_the_watchdog_and_views() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let start = lifecycle::start(&config, lifecycle_inputs(), &handle);
+    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, None, None);
     let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
         panic!("the readiness retry should still be pending");
     };
@@ -369,16 +374,29 @@ impl RefreshTrigger for NoRefresh {
 #[tokio::test]
 async fn planned_replacement_suppresses_only_the_recovered_probe() {
     let fixture = provision_fixture(Vec::new()).await;
-    let generation = empty_generation();
+    let initial_pool = NativePoolProvider
+        .build(&fixture.options.url, None)
+        .unwrap();
+    let pool = Arc::new(initial_pool);
+    pool.close();
+    let generation = pool_generation(Arc::clone(&pool));
     let reporter = Arc::new(Reporter::default());
     let mut inputs = lifecycle_inputs();
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
-    inputs.writer_generation = Some(Arc::<PoolGeneration<NativePoolProvider, NoRefresh>>::clone(
-        &generation,
-    ));
-    let handle = unavailable_handle();
+    let factory_generation = Arc::clone(&generation);
+    inputs.writer_generation = Some(Box::new(move |_initial| factory_generation));
+    let handle = DatabaseHandle {
+        availability: Arc::new(Availability::default()),
+        store: Arc::new(pool.store()),
+    };
     let config = load_config("", &[]);
-    let mut starting = Box::pin(lifecycle::start(&config, inputs, &handle));
+    let mut starting = Box::pin(lifecycle::start(
+        &config,
+        inputs,
+        &handle,
+        Some(&pool),
+        None,
+    ));
     // The failed first probe has queued a report but has not yet yielded to it.
     assert!(starting.as_mut().now_or_never().is_none());
     assert!(
@@ -395,7 +413,7 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
     fixture.close_async().await.unwrap();
 }
 
-fn empty_generation() -> Arc<PoolGeneration<NativePoolProvider, NoRefresh>> {
+fn pool_generation(initial: Arc<NativePool>) -> Arc<PoolGeneration<NativePoolProvider, NoRefresh>> {
     let options = GenerationOptions {
         recreate_uses_datasource: true,
         iam_token_db_auth: false,
@@ -409,10 +427,148 @@ fn empty_generation() -> Arc<PoolGeneration<NativePoolProvider, NoRefresh>> {
         PoolGeneration::<NativePoolProvider, NoRefresh>::new(
             Arc::new(NativePoolProvider),
             options,
-            None,
+            Some(initial),
             None,
             None,
         )
         .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn writer_generation_starts_with_the_opened_pool() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
+    let mut inputs = lifecycle_inputs();
+    let bound = Arc::new(Mutex::new(None));
+    let initial = Arc::clone(&bound);
+    inputs.writer_generation = Some(Box::new(move |pool| {
+        *initial.lock().unwrap() = Some(Arc::clone(&pool));
+        pool_generation(pool)
+    }));
+    let opened = open_database(
+        &load_config("", &[]),
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+        inputs,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let observed = bound.lock().unwrap().take().unwrap();
+    assert!(Arc::ptr_eq(
+        &observed,
+        opened.running.pool.as_ref().unwrap()
+    ));
+    let session = opened.handle.store.session().await.unwrap();
+    drop(session);
+    observed.close();
+    assert!(opened.handle.store.pool.as_ref().unwrap().is_closed());
+    close_opened(opened, fixture).await;
+}
+
+#[tokio::test]
+async fn startup_retains_the_reader_when_the_writer_is_refused() {
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let refused = RefusedPort::bind().unwrap();
+    let url = database_url(refused.address.port());
+    let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(Arc::clone(&reader.handle.store));
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
+    let availability = Arc::new(Availability::default());
+    availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let opened = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::clone(&availability),
+        inputs,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(availability.writer_unavailable.load(Ordering::SeqCst));
+    assert!(!availability.reader_unavailable.load(Ordering::SeqCst));
+    assert!(opened.running.heartbeat.is_none());
+    assert!(opened.handle.store.pool.is_some());
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn startup_retains_the_writer_when_the_reader_is_unavailable() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(unavailable_handle().store);
+    let availability = Arc::new(Availability::default());
+    availability
+        .writer_unavailable
+        .store(true, Ordering::SeqCst);
+    let opened = open_database(
+        &load_config("", &[]),
+        &environment,
+        None,
+        Arc::clone(&availability),
+        inputs,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!availability.writer_unavailable.load(Ordering::SeqCst));
+    assert!(availability.reader_unavailable.load(Ordering::SeqCst));
+    close_opened(opened, fixture).await;
+}
+
+struct PendingReporter(Arc<Notify>);
+
+impl HealthFailureReporter for PendingReporter {
+    fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
+        Box::pin(async move {
+            assert!(!failure.message.is_empty());
+            self.0.notify_one();
+            pending().await
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_startup_cancels_pending_reports() {
+    let entered = Arc::new(Notify::new());
+    let mut inputs = lifecycle_inputs();
+    inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
+    let config = load_config("", &[]);
+    let handle = unavailable_handle();
+    let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, None, None));
+    tokio::select! {
+        () = entered.notified() => {}
+        _result = &mut start => panic!("readiness finished before the first report"),
+    }
+    drop(start);
+    yield_now().await;
+    assert_eq!(Arc::strong_count(&handle.store), 1);
+    assert_eq!(Arc::strong_count(&entered), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
+    let entered = Arc::new(Notify::new());
+    let mut inputs = lifecycle_inputs();
+    inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
+    let config = load_config("", &[]);
+    let handle = unavailable_handle();
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
+    assert!(failure.is_some());
+    entered.notified().await;
+    timeout(Duration::from_millis(100), active.stop())
+        .await
+        .unwrap();
+    drop(active);
+    assert_eq!(Arc::strong_count(&entered), 1);
+    assert_eq!(Arc::strong_count(&handle.store), 1);
 }

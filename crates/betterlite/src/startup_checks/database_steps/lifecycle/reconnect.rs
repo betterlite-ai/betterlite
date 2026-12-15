@@ -1,64 +1,105 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use betterlite_db::auth_reconnect::lock::{ReconnectLock as _, TokioLock};
-use betterlite_db::auth_reconnect::probe::writer_is_read_only;
+use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine};
+use betterlite_db::auth_reconnect::policy::AuthReconnect;
+use betterlite_db::auth_reconnect::request::ReconnectRequest;
+use betterlite_db::database_refresh::generation::Observation;
+use betterlite_db::database_refresh::handle::PoolFuture;
+use betterlite_db::db_lifecycle::health::HealthTarget as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
-use betterlite_db::db_lifecycle::{LifecycleFuture, ProxyStateSink};
-use deadpool_postgres::Pool;
-use std::sync::atomic::Ordering;
-use tokio::time::timeout as time_limit;
+use betterlite_db::db_lifecycle::{LifecycleDatabase as _, LifecycleFuture, ProxyStateSink};
+use betterlite_db::postgres_store::session::PostgresStore;
+use secrecy::SecretString;
 
-use super::postgres::{PostgresLifecycle, pool as probe_pool};
+use super::LifecycleDatabaseError;
+use super::postgres::{PostgresLifecycle, pool};
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 
-const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
 pub(super) struct PostgresReconnect {
-    pub(super) database: PostgresLifecycle,
-    pub(super) gate: TokioLock,
+    pub(super) policy: AuthReconnect<PostgresLifecycle>,
+    pub(super) url: Option<SecretString>,
 }
 
 impl PostgresReconnect {
-    async fn attempt<'borrow>(
-        &'borrow self,
-        reason: &'borrow str,
-        timeout: Option<Duration>,
-        force: bool,
-    ) -> bool {
-        let limit = timeout.unwrap_or(RECONNECT_TIMEOUT);
-        let Ok(pool) = probe_pool(&self.database.store, self.database.generation.as_deref()) else {
-            tracing::warn!(
-                "Prisma DB health watchdog reconnect failed: no database pool. reason={reason}"
-            );
-            return false;
+    async fn attempt(&self, reason: &str, timeout: Option<Duration>, force: bool) -> bool {
+        let request = ReconnectRequest {
+            reason,
+            timeout,
+            force,
+            force_recreate: force,
+            lock_timeout: timeout,
+            database_url: self.url.as_ref(),
         };
-        let recovered = time_limit(limit, self.recover(&pool, force))
-            .await
-            .unwrap_or(false);
-        if !recovered {
-            tracing::warn!(
-                "Prisma DB health watchdog could not recover a writable session. reason={reason}"
-            );
+        self.policy.attempt_db_reconnect(&request, None).await
+    }
+}
+
+impl ReconnectEngine for PostgresLifecycle {
+    type Handle = PostgresStore;
+    type Error = LifecycleDatabaseError;
+
+    fn writer(&self) -> Observation<Self::Handle> {
+        Observation {
+            generation: self.generation(),
+            handle: Some(Arc::clone(&self.store)),
+            connected: !self.writer_unavailable(),
         }
-        recovered
     }
 
-    async fn recover(&self, pool: &Pool, force: bool) -> bool {
-        let Ok(Some(_guard)) = self.gate.acquire(None).await else {
-            return false;
-        };
-        if force || !matches!(writer_is_read_only(pool).await, Ok(false)) {
-            // Discard idle sessions only. The worker heartbeat owns its active session.
-            drop(pool.retain(|_client, _metrics| false));
-            if !matches!(writer_is_read_only(pool).await, Ok(false)) {
-                return false;
-            }
+    fn read_target(&self) -> Observation<Self::Handle> {
+        let target = self.probe_target();
+        let mut observed = target.writer();
+        if !Arc::ptr_eq(&self.store, &target.store) {
+            observed.connected = true;
         }
-        self.database
-            .availability
+        observed
+    }
+
+    fn engine_state(&self) -> EngineState {
+        EngineState::Unknown
+    }
+
+    fn recreate(
+        &self,
+        _url: &SecretString,
+        expected_generation: Option<u64>,
+    ) -> PoolFuture<'_, bool, Self::Error> {
+        Box::pin(async move {
+            if expected_generation != Some(self.generation()) {
+                return Ok(false);
+            }
+            let writer = pool(&self.store, self.generation.as_deref())?;
+            // Only idle sessions can be evicted without disturbing the worker heartbeat.
+            drop(writer.retain(|_client, _metrics| false));
+            if self.writer_is_read_only().await? {
+                return Err(LifecycleDatabaseError::ReadOnly);
+            }
+            self.mark_writer_recovered();
+            Ok(true)
+        })
+    }
+
+    fn writer_read_only(&self) -> PoolFuture<'_, bool, Self::Error> {
+        self.writer_is_read_only()
+    }
+
+    fn writer_select_one(&self) -> PoolFuture<'_, (), Self::Error> {
+        self.probe()
+    }
+
+    fn mark_writer_recovered(&self) {
+        self.availability
             .writer_unavailable
             .store(false, Ordering::Relaxed);
-        true
+    }
+
+    // The native driver owns no Prisma subprocess or process watcher.
+    fn reap(&self) {}
+    fn cleanup_watcher(&self) {}
+    fn rearm_watcher(&self) -> PoolFuture<'_, (), Self::Error> {
+        Box::pin(async { Ok(()) })
     }
 }
 

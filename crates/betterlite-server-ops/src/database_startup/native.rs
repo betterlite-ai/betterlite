@@ -60,6 +60,7 @@ impl StartupDatabase for NativeStartup {
 }
 
 pub struct NativeDatabase<Startup = NativeStartup> {
+    pub reader_connected: bool,
     startup: Arc<Startup>,
     settings: Arc<StartupSettings>,
     state: DatabaseState,
@@ -103,6 +104,7 @@ where
             configured: settings.database_url.is_some(),
         };
         Self {
+            reader_connected: false,
             startup,
             settings: Arc::new(settings),
             state,
@@ -127,7 +129,7 @@ where
                 pool: None,
             });
         };
-        let (pool, heartbeat) = match open_pool(url).await {
+        let (pool, heartbeat) = match open_pool(url, self.reader_connected).await {
             Ok(opened) => opened,
             Err(error) => {
                 startup.shutdown().await;
@@ -140,21 +142,28 @@ where
         Ok(Running {
             state: self.state,
             startup: Some(startup),
-            heartbeat: Some(heartbeat),
+            heartbeat,
             refresh: self.refresh.clone(),
             pool: Some(pool),
         })
     }
 }
 
-// the pool and its heartbeat start together, and a failure past the pool closes it
-async fn open_pool(url: &SecretString) -> Result<(Arc<NativePool>, HeartbeatTask), StartupError> {
+// A reader-only start keeps the writer pool for recovery without registering a heartbeat.
+async fn open_pool(
+    url: &SecretString,
+    reader_connected: bool,
+) -> Result<(Arc<NativePool>, Option<HeartbeatTask>), StartupError> {
     let pool = match NativePoolProvider.build(url, None) {
         Ok(pool) => Arc::new(pool),
         Err(source) => return Err(StartupError::Pool { source }),
     };
     let client = match pool.session().await {
         Ok(client) => client,
+        Err(source) if reader_connected && source.is_connection_failure() => {
+            tracing::warn!("Writer unavailable, serving reads from the read replica: {source}");
+            return Ok((pool, None));
+        }
         Err(source) => {
             pool.close();
             return Err(StartupError::Pool { source });
@@ -169,7 +178,7 @@ async fn open_pool(url: &SecretString) -> Result<(Arc<NativePool>, HeartbeatTask
     };
     let task =
         HeartbeatTask::start(Arc::new(heartbeat), Arc::new(PostgresDatabase { client })).await;
-    Ok((pool, task))
+    Ok((pool, Some(task)))
 }
 
 // What a finished startup owns. B4448 reads the state; shutdown deregisters, drains and closes.

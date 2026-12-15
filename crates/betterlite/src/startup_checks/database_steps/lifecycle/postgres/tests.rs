@@ -3,9 +3,11 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use crate::startup_checks::database_steps::lifecycle::start;
 use crate::startup_checks::database_steps::tests::{lifecycle_inputs, load_config, stalled_handle};
+use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine as _};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
 use betterlite_db::database_views::definitions::RUNTIME_VIEWS;
@@ -15,6 +17,7 @@ use betterlite_db::db_lifecycle::health::HealthTarget as _;
 use betterlite_db::db_lifecycle::views::ViewCatalog as _;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use secrecy::SecretString;
 use tokio::task::yield_now;
 use tokio::time::{Instant, timeout};
 
@@ -26,6 +29,7 @@ fn lifecycle_without_pool() -> PostgresLifecycle {
     PostgresLifecycle {
         reader: None,
         generation: None,
+        cancel: CancellationToken::new(),
         reader_generation: None,
         probe_timeout: Duration::from_secs(5),
         store: Arc::new(PostgresStore { pool: None }),
@@ -37,6 +41,7 @@ fn lifecycle(database: &ConfigDatabase) -> PostgresLifecycle {
     PostgresLifecycle {
         reader: None,
         generation: None,
+        cancel: CancellationToken::new(),
         reader_generation: None,
         probe_timeout: Duration::from_secs(5),
         store: Arc::clone(&database.handle.store),
@@ -114,7 +119,10 @@ async fn absent_spend_table_preserves_sqlstate() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let target = lifecycle(&database);
     let error = target.spend_logs_row_count().await.unwrap_err();
-    assert!(matches!(error, LifecycleDatabaseError::MissingRelation));
+    let LifecycleDatabaseError::MissingRelation(source) = &error else {
+        panic!("missing relation lost its classification");
+    };
+    assert_eq!(source.driver.code().unwrap().code(), "42P01");
     assert_eq!(error.to_string(), "relation does not exist (42P01)");
     assert!(!format!("{error:?}").contains("LiteLLM_SpendLogs"));
     database.close().await;
@@ -204,10 +212,11 @@ async fn creates_missing_spend_view_and_accepts_a_concurrent_creator() {
     assert_eq!(names, ["MonthlyGlobalSpend"]);
     let ddl = r#"CREATE VIEW "MonthlyGlobalSpend" AS SELECT 1 AS id"#;
     let duplicate = target.execute_raw(ddl).await.unwrap_err();
-    assert!(matches!(
-        duplicate,
-        LifecycleDatabaseError::DuplicateRelation
-    ));
+    let LifecycleDatabaseError::DuplicateRelation(source) = &duplicate else {
+        panic!("expected duplicate relation");
+    };
+    assert_eq!(source.driver.code().unwrap().code(), "42P07");
+    assert!(!format!("{duplicate:?}").contains("MonthlyGlobalSpend"));
     assert!(!duplicate.to_string().contains("MonthlyGlobalSpend"));
     create_view_tolerating_race(&target, "MonthlyGlobalSpend", ddl)
         .await
@@ -239,7 +248,7 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     );
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
-    let (active, failure) = start(&config, inputs, &handle).await;
+    let (active, failure) = start(&config, inputs, &handle, None, None).await;
     assert!(failure.is_none());
     let watchdog = &active.workers.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
@@ -255,4 +264,49 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
         Err(LifecycleDatabaseError::Timeout)
     ));
     active.stop().await;
+}
+
+#[tokio::test]
+async fn duplicate_object_retains_its_distinct_code() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let error = lifecycle(&database)
+        .execute_raw(
+            "DO $$ BEGIN RAISE EXCEPTION 'sensitive diagnostic' USING ERRCODE = '42710'; END $$",
+        )
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?}").contains("sensitive diagnostic"));
+    let LifecycleDatabaseError::DuplicateRelation(source) = error else {
+        panic!("expected a duplicate object");
+    };
+    assert_eq!(source.driver.code().unwrap().code(), "42710");
+    database.close().await;
+}
+
+#[tokio::test]
+async fn reconnect_observations_follow_the_reader_and_writer_flags() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let mut target = lifecycle_without_pool();
+    target.reader = Some(Arc::clone(&database.handle.store));
+    target
+        .availability
+        .writer_unavailable
+        .store(true, Ordering::SeqCst);
+    assert_eq!(target.engine_state(), EngineState::Unknown);
+    let writer = target.writer();
+    assert!(!writer.connected);
+    assert!(Arc::ptr_eq(&target.store, &writer.handle.unwrap()));
+    let reader = target.read_target();
+    assert!(reader.connected);
+    assert!(Arc::ptr_eq(&database.handle.store, &reader.handle.unwrap()));
+    target
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let fallback = target.read_target();
+    assert!(!fallback.connected);
+    assert!(Arc::ptr_eq(&target.store, &fallback.handle.unwrap()));
+    let url = SecretString::from("postgres://localhost/writer");
+    assert!(!target.recreate(&url, Some(1)).await.unwrap());
+    database.close().await;
 }
