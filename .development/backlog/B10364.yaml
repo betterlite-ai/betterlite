@@ -1,13 +1,13 @@
 id: B10364
 milestone: M8 platform
 title: One database failure alert handle for the key read hook and the database health check
-status: todo
+status: done
 depends_on: [B8395, B8396, B2320, B10249, B10265]
 file: tasks/B10364-db-failure-alerts.yaml
 covers: []
 parent: B8613
 split_from: B8399
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4097
