@@ -6,6 +6,7 @@ from typing import Literal, Protocol, cast
 
 import litellm
 import litellm.vector_stores
+import openai
 from litellm.caching.dual_cache import DualCache
 from litellm.exceptions import BadRequestError
 from litellm.integrations.custom_guardrail import CustomGuardrail
@@ -108,9 +109,12 @@ class Context(Strict):
     content: str
 
 
-class Mask(CustomGuardrail):
+class Mask(
+    cast("type[CustomGuardrail]", CustomGuardrail)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L190-L210
+):
     def __init__(self, name: str, seen: Observation, mode: str) -> None:
-        super().__init__(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L190
+        CustomGuardrail.__init__(  # type: ignore[misc]  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L190-L210
+            self,
             guardrail_name=name,
             event_hook=GuardrailEventHooks.pre_call,
             default_on=name != "disabled",
@@ -134,11 +138,11 @@ class Mask(CustomGuardrail):
         if self.label == "mask_a":
             return {"messages": [{"role": "user", "content": text + "masked"}]}
         if self.block:
+            body: dict[str, JsonValue] = {
+                "type": "guardrail_intervention", "param": None, "code": "guardrail_blocked"
+            }
             raise BadRequestError(
-                message="blocked",
-                model="gpt-4o",
-                llm_provider="openai",
-                body={"type": "guardrail_intervention", "param": None, "code": "guardrail_blocked"},
+                message="blocked", model="gpt-4o", llm_provider="openai", body=body
             )
         if "\n\nb\n" in text:
             return {"messages": []}
@@ -223,7 +227,7 @@ async def invoke(run: Run, seen: Observation) -> None:
             ignore_prompt_manager_model=options.ignore_prompt_manager_model,
             ignore_prompt_manager_optional_params=options.ignore_optional,
         )
-    except BadRequestError as error:
+    except openai.BadRequestError as error:
         seen.failure = project_failure(error).failure
     else:
         seen.prompt = Prompt(model=model, messages=messages, non_default_params=params)
@@ -286,11 +290,10 @@ class VectorRetrievalContextRequest(Strict):
     vector_retrieval_context: Call
 
     def serialize(self, api_base: str) -> str:
+        requests = self.vector_retrieval_context.runs
         with asyncio.Runner() as runner:
-            runs = [
-                runner.run(observe(run, api_base))
-                for run in self.vector_retrieval_context.runs
-            ]
+            runs = [runner.run(observe(run, api_base)) for run in requests]
         adapter: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
         values = [adapter.validate_json(run.model_dump_json(by_alias=True)) for run in runs]
-        return json.dumps({"vector_retrieval_context": {"value": {"runs": values}}})
+        payload: dict[str, JsonValue] = {"vector_retrieval_context": {"value": {"runs": values}}}
+        return json.dumps(payload)
