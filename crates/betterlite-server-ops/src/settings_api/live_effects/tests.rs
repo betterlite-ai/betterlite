@@ -26,7 +26,7 @@ use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use crate::settings_api::fixtures::settings;
 use crate::settings_api::routes;
 use crate::settings_services::keys::SettingKey;
-use crate::settings_services::ports::LitellmSettingPublisher;
+use crate::settings_services::ports::LitellmSettingPublisher as _;
 use crate::settings_services::tests::support::{RecordingDatabase, events, parse_json, recording};
 use crate::signup_defaults_routes::testing::{Fixture, Observations};
 
@@ -191,13 +191,13 @@ async fn live_effects_store_model_in_db_follows_live_state() {
     assert!(live.store_model_in_db().await);
     setup.config.lock().await.store_model_in_db = false;
     assert!(!live.store_model_in_db().await);
-    {
-        let mut state = setup.config.lock().await;
-        state
-            .general_settings
-            .insert("store_model_in_db", JsonValue::Bool(true))
-            .unwrap();
-    }
+    setup
+        .config
+        .lock()
+        .await
+        .general_settings
+        .insert("store_model_in_db", JsonValue::Bool(true))
+        .unwrap();
     assert!(live.store_model_in_db().await);
 }
 
@@ -349,8 +349,8 @@ async fn live_effects_unpriced_switch_get_reads_runtime_overrides() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, parse_json(r#"{"enabled": false}"#));
     setup.overrides.set(SWITCH_KEY, JsonValue::Bool(true));
-    let request = route_request("GET", SWITCH_PATH, Body::empty());
-    let (status, body) = send_request(&bundled.keyed, request).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, parse_json(r#"{"enabled": true}"#));
+    let next_request = route_request("GET", SWITCH_PATH, Body::empty());
+    let (next_status, next_body) = send_request(&bundled.keyed, next_request).await;
+    assert_eq!(next_status, StatusCode::OK);
+    assert_eq!(next_body, parse_json(r#"{"enabled": true}"#));
 }
