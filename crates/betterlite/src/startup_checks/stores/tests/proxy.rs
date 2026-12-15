@@ -117,18 +117,18 @@ async fn proxy_budget_invalid_duration_writes_nothing() {
         reset: proxy_reset(),
         deadline_seconds: 5.0_f64,
     };
-    let error = store
+    let fresh_error = store
         .upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(50, 0), "2mo")
         .await
         .unwrap_err();
-    assert_eq!(error.message, "invalid budget duration");
+    assert_eq!(fresh_error.message, "invalid budget duration");
     assert_eq!(query_i64(&case.store, COUNT_PROXY_SQL).await, 0_i64);
     case.execute(SEED_SCHEDULED_PROXY_ROW_SQL).await;
-    let error = store
+    let existing_error = store
         .upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(90, 0), "2mo")
         .await
         .unwrap_err();
-    assert_eq!(error.message, "invalid budget duration");
+    assert_eq!(existing_error.message, "invalid budget duration");
     assert_eq!(
         query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
         Some(Decimal::new(25, 0))
@@ -182,27 +182,27 @@ async fn proxy_budget_deadline_bounds_an_exhausted_pool() {
         let second = pool.get().await.unwrap();
         (first, second)
     };
-    let error = store
+    let upsert_error = store
         .upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(50, 0), "30d")
         .await
         .unwrap_err();
     assert!(
-        error
+        upsert_error
             .message
             .contains("proxy budget upsert did not finish within 0.05s"),
         "{}",
-        error.message
+        upsert_error.message
     );
-    let error = store
+    let backfill_error = store
         .backfill_null_budget_reset(LITELLM_PROXY_BUDGET_NAME, fixed_reset())
         .await
         .unwrap_err();
     assert!(
-        error
+        backfill_error
             .message
             .contains("proxy budget reset backfill did not finish within 0.05s"),
         "{}",
-        error.message
+        backfill_error.message
     );
     drop(held);
     case.close().await;

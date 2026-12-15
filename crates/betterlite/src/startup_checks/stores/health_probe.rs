@@ -45,9 +45,8 @@ impl DatabaseHealthProbe {
         )
         .await;
         match checked {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(ProbeFailure::internal(error.to_string())),
-            Err(error) => Err(ProbeFailure::internal(error.to_string())),
+            Ok(result) => result.map_err(|source| ProbeFailure::internal(source.to_string())),
+            Err(expired) => Err(ProbeFailure::internal(expired.to_string())),
         }
     }
 }
