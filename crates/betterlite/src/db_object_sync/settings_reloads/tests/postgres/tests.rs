@@ -23,7 +23,7 @@ use betterlite_server_ops::periodic_reloads::config_rows::{
     DatabaseReloadConfigRows, ReloadConfigRows as _,
 };
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::support::{
     BETA_HEADERS_PARAM, FakeRuntime, Harness, beta_config, cipher, dual_cache, json, json_data,
@@ -738,7 +738,7 @@ async fn beta_lock_wait_ends(store: &PostgresStore) -> bool {
             if waiting == 0 {
                 return true;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            sleep(Duration::from_millis(10)).await;
         }
     })
     .await
