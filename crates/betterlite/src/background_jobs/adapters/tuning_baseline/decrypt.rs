@@ -28,15 +28,9 @@ pub(super) async fn database_deployments(
 async fn read_rows(parts: &TuningBaselineParts) -> Option<Vec<ProxyModelTable>> {
     if parts.database.store.pool.is_some() {
         let client = parts.database.client();
-        parts
-            .deployment_sync
-            .read_model_rows_and_rebuild_catalog(Some(client))
-            .await
+        parts.deployment_sync.read_model_catalog(Some(client)).await
     } else {
-        parts
-            .deployment_sync
-            .read_model_rows_and_rebuild_catalog(None)
-            .await
+        parts.deployment_sync.read_model_catalog(None).await
     }
 }
 

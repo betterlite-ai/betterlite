@@ -126,7 +126,7 @@ impl DeploymentSync {
     }
 
     // The tuning gate reads the same model rows without reconciling or respecting object-load flags.
-    pub async fn read_model_rows_and_rebuild_catalog(
+    pub async fn read_model_catalog(
         &self,
         db: Option<PrismaClient<'_>>,
     ) -> Option<Vec<ProxyModelTable>> {
