@@ -11,6 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::post_call_settlement::failure_hook::FailureHook;
 use betterlite_rate_limit::post_call_settlement::success_hook::SuccessHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
+use betterlite_rate_limit::usage_resolution::Usage;
 use betterlite_server_ops::hooks::rate_limit_pre_call::{
     LimiterSelection, RateLimitGateRequest, RateLimitPreCallGate, RequestRateLimitState,
 };
@@ -21,8 +22,8 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::limiter::convert::{
-    batch_response_view, cap_endpoint, data_field_usage, hidden_additional_headers,
-    read_request_data, response_has_hidden_params, write_hidden_headers, write_request_data,
+    batch_response_view, cap_endpoint, hidden_additional_headers, read_request_data,
+    response_has_hidden_params, write_hidden_headers, write_request_data,
 };
 use crate::proxy_logging::adapters::limiter::error::{gate_error, proxy_error};
 use crate::proxy_logging::adapters::limiter::shared::{CLASS_NAME, HookShared};
@@ -146,7 +147,12 @@ impl ProxyCallback for V3Hook {
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         let slot = self.shared.stashes.remove(call_id.as_deref());
-        let combined = data_field_usage(request_data, "combined_usage_object");
+        let combined = request_data.get("combined_usage_object").and_then(|value| {
+            let JsonValue::Object(_) = value else {
+                return None;
+            };
+            serde_json::from_value::<Usage>(value.clone()).ok()
+        });
         let event = FailureHook {
             stash: &slot,
             combined_usage: combined.as_ref(),

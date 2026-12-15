@@ -43,12 +43,6 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 }
 
 #[must_use]
-pub fn data_field_usage(data: &JsonMap, field: &str) -> Option<Usage> {
-    let value = data.get(field)?;
-    usage_from_value(value)
-}
-
-#[must_use]
 pub fn decision_usage(value: Option<&Json>) -> Option<Usage> {
     let decision = value?;
     let encoded = serde_json::to_value(decision).ok()?;

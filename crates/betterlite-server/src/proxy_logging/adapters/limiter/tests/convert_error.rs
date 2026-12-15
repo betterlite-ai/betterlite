@@ -35,17 +35,7 @@ fn limiter_read_and_write_request_data_round_trips() {
 }
 
 #[test]
-fn limiter_data_field_and_decision_usage_parse_shapes() {
-    let valid = support::data(
-        r#"{"combined_usage_object":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
-    );
-    let usage = data_field_usage(&valid, "combined_usage_object").expect("the usage parses");
-    assert_eq!(usage.total_tokens, 5_u64);
-    let other = support::data(r#"{"combined_usage_object":5}"#);
-    assert!(data_field_usage(&other, "combined_usage_object").is_none());
-    let invalid = support::data(r#"{"combined_usage_object":{"prompt_tokens":"bad"}}"#);
-    assert!(data_field_usage(&invalid, "combined_usage_object").is_none());
-    assert!(data_field_usage(&support::data("{}"), "combined_usage_object").is_none());
+fn limiter_decision_usage_parse_shapes() {
     assert!(decision_usage(None).is_none());
     let text = support::decision_json(r#""plain""#);
     assert!(decision_usage(Some(&text)).is_none());
