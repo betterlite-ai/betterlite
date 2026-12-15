@@ -1,0 +1,9 @@
+kind: helper
+name: moonshot-supported-options
+call:
+  bedrock_moonshot: {function: supported, model: kimi-thinking-preview}
+calls:
+  - bedrock_moonshot: {function: supported, model: kimi-k2.5}
+  - bedrock_moonshot: {function: supported, model: gpt-4}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}
