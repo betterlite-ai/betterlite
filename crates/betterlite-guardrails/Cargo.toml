@@ -74,7 +74,10 @@ uuid = { workspace = true, features = ["v5"] }
 
 [dev-dependencies]
 axum.workspace = true
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
+clap = { version = "4.6.7", features = ["derive", "env"] }
+deadpool-postgres.workspace = true
 mutants = "0.0.4"
 rcgen ={ version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
