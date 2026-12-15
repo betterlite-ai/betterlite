@@ -128,7 +128,13 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             let Some(id) = row.guardrail_id.clone() else {
                 continue;
             };
-            let entry = Entry::reconcile(old.remove(&id), row, primary);
+            let entry = Entry::reconcile(
+                old.remove(&id),
+                row,
+                primary,
+                self.runtime.registry(),
+                handler,
+            );
             let group = iter::once(primary).chain(siblings.by_ref().take(entry.siblings));
             // Consume siblings even on a cache hit so the next row starts at its own group.
             let needs_build = entry.slot.current.get().is_none();
