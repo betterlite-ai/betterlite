@@ -79,7 +79,7 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
         budget_exceeded_status: BUDGET_EXCEEDED_STATUS,
         tasks: tasks.clone(),
     };
-    let settlement = db.map(|store| settlement_parts(store, auth_cache, tasks));
+    let settlement = db.map(|store| settlement_parts(store.as_ref(), auth_cache, tasks));
     let services = BudgetServices::new(
         Arc::clone(&spend_counter_cache),
         settlement,
@@ -120,7 +120,7 @@ fn counter_cache(
 }
 
 fn settlement_parts(
-    store: Arc<PostgresStore>,
+    store: &PostgresStore,
     auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     tasks: TaskTracker,
 ) -> SettlementParts<SqlSpendCounterRows> {
@@ -128,7 +128,7 @@ fn settlement_parts(
     SettlementParts {
         batch: Arc::new(SpendCounterScope::default()),
         reseed: Arc::new(production_reseed(
-            PostgresStore::clone(store.as_ref()),
+            PostgresStore::clone(store),
             Arc::new(OwnedDurations {
                 zones: TimeZoneDatabase::from_env(),
             }),
