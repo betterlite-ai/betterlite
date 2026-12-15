@@ -150,12 +150,25 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
             );
             continue;
         }
-        let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
-            return Err(RegistryError::UnavailableAdapter {
-                name: name.to_owned(),
-            });
+        let installed = if name == "parallel_request_limiter" {
+            logging
+                .limiter
+                .get()
+                .map(|set| Arc::clone(&set.callbacks.proxy_hook))
+        } else {
+            None
         };
-        let callback = builtin(&usage_cache);
+        let callback = match installed {
+            Some(callback) => callback,
+            None => {
+                let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
+                    return Err(RegistryError::UnavailableAdapter {
+                        name: name.to_owned(),
+                    });
+                };
+                builtin(&usage_cache)
+            }
+        };
         logging
             .callbacks
             .write()

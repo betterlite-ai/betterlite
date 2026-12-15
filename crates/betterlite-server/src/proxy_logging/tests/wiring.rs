@@ -20,7 +20,6 @@ use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
-use betterlite_rate_limit::request_stash::RequestStashSlot;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 
@@ -37,6 +36,9 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
 };
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
+use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
+use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
 use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
@@ -526,6 +528,7 @@ impl DisconnectRelease for ReleaseHandler {
     fn release_on_disconnect(
         &self,
         _principal: &UserAPIKeyAuth,
+        _call_id: Option<&str>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
@@ -544,24 +547,41 @@ fn disconnect_release_port_selects_the_v3_limiter() {
 
 struct FakeLimiter;
 
+struct StubEndpointHook;
+
+#[async_trait]
+impl EndpointPreCallHook for StubEndpointHook {
+    async fn pre_call_with_endpoint(
+        &self,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        _data: &mut JsonMap,
+        _call_type: CallType,
+        _endpoint_type: EndpointType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        Ok(PreCallReturn::Unchanged)
+    }
+}
+
 struct RecordingLimiterFactory {
-    seen: Mutex<Vec<(Arc<FakeLimiter>, Arc<RequestStashSlot>)>>,
+    seen: Mutex<Vec<(Arc<FakeLimiter>, Arc<RequestStashes>)>>,
 }
 
 impl RecordingLimiterFactory {
-    fn record(&self, limiter: &Arc<FakeLimiter>, stash: &Arc<RequestStashSlot>) {
+    fn record(&self, limiter: &Arc<FakeLimiter>, stashes: &Arc<RequestStashes>) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.push((Arc::clone(limiter), Arc::clone(stash)));
+        seen.push((Arc::clone(limiter), Arc::clone(stashes)));
     }
 }
 
 impl LimiterCallbackFactory<FakeLimiter> for RecordingLimiterFactory {
-    fn build(&self, limiter: &Arc<FakeLimiter>, stash: &Arc<RequestStashSlot>) -> LimiterCallbacks {
-        self.record(limiter, stash);
+    fn build(&self, limiter: &Arc<FakeLimiter>, stashes: &Arc<RequestStashes>) -> LimiterCallbacks {
+        self.record(limiter, stashes);
         LimiterCallbacks {
             success: fake_logger("limiter_success"),
             failure: fake_logger("limiter_failure"),
             proxy_hook: stub_callback("limiter_hook"),
+            endpoint_hook: Arc::new(StubEndpointHook),
+            release: V3Release::inactive(),
         }
     }
 }
@@ -572,10 +592,10 @@ fn limiter_callbacks_share_one_instance_and_request_stash() {
         seen: Mutex::new(Vec::new()),
     };
     let limiter = Arc::new(FakeLimiter);
-    let stash = Arc::new(RequestStashSlot::default());
-    let set = LimiterHookSet::assemble(&factory, Arc::clone(&limiter), Arc::clone(&stash));
+    let stashes = Arc::new(RequestStashes::default());
+    let set = LimiterHookSet::assemble(&factory, Arc::clone(&limiter), Arc::clone(&stashes));
     assert!(Arc::ptr_eq(&set.limiter, &limiter));
-    assert!(Arc::ptr_eq(&set.stash, &stash));
+    assert!(Arc::ptr_eq(&set.stashes, &stashes));
     assert_eq!(set.callbacks.success.callback_name(), "limiter_success");
     assert_eq!(set.callbacks.failure.callback_name(), "limiter_failure");
     assert_eq!(set.callbacks.proxy_hook.class_name(), "limiter_hook");
@@ -585,9 +605,9 @@ fn limiter_callbacks_share_one_instance_and_request_stash() {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!(seen.len(), 1);
-    let (recorded_limiter, recorded_stash) = seen.first().expect("the factory was asked");
+    let (recorded_limiter, recorded_stashes) = seen.first().expect("the factory was asked");
     assert!(Arc::ptr_eq(recorded_limiter, &limiter));
-    assert!(Arc::ptr_eq(recorded_stash, &stash));
+    assert!(Arc::ptr_eq(recorded_stashes, &stashes));
 }
 
 struct ToggleSource {
