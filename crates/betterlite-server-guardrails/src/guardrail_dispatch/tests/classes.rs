@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::future::ready;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::{Json, Router, body::Bytes, extract::State, routing::post};
@@ -16,7 +17,7 @@ use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -348,9 +349,15 @@ async fn scan(live: &LiveGuardrail) {
     live.pre_call(&mut data, "completion").await.unwrap();
 }
 
-#[tokio::test]
-async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
-    let (held, store) = runtime(ports());
+struct PresidioServer {
+    calls: Arc<Mutex<Vec<String>>>,
+    path: PathBuf,
+    params: String,
+    server: JoinSet<io::Result<()>>,
+    _directory: TempDir,
+}
+
+async fn presidio_server() -> PresidioServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -365,58 +372,55 @@ async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
     let params = format!(
         r#"{{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"input","presidio_analyzer_api_base":"http://{address}","presidio_ad_hoc_recognizers":{file}}}"#
     );
-    fs::write(&path, r#"[{"name":"old"}]"#).await.unwrap();
-    install(&held, "pii", &params).await;
-    fs::write(&path, r#"[{"name":"new"}]"#).await.unwrap();
+    PresidioServer {
+        calls,
+        path,
+        params,
+        server,
+        _directory: directory,
+    }
+}
+
+#[tokio::test]
+async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
+    let (held, store) = runtime(ports());
+    let mut probe = presidio_server().await;
+    fs::write(&probe.path, r#"[{"name":"old"}]"#).await.unwrap();
+    install(&held, "pii", &probe.params).await;
+    fs::write(&probe.path, r#"[{"name":"new"}]"#).await.unwrap();
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let original = classes.live("pii").await.unwrap();
     scan(&original).await;
     held.handler()
         .write()
         .await
-        .reinitialize_guardrail(&row("pii", &params), GuardrailDefinitionLocation::Db)
+        .reinitialize_guardrail(&row("pii", &probe.params), GuardrailDefinitionLocation::Db)
         .unwrap();
-    fs::remove_file(&path).await.unwrap();
+    fs::remove_file(&probe.path).await.unwrap();
     let current = classes.live("pii").await.unwrap();
     scan(&current).await;
-    assert_eq!(*calls.lock().unwrap(), ["old", "new"]);
-    server.shutdown().await;
+    assert_eq!(*probe.calls.lock().unwrap(), ["old", "new"]);
+    probe.server.shutdown().await;
 }
 
 #[tokio::test]
 async fn classes_presidio_failed_restore_keeps_previous_guardrail_enforcing() {
     let (held, store) = runtime(ports());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-    let app = Router::new()
-        .route("/analyze", post(analyze))
-        .with_state(Arc::clone(&calls));
-    let mut server = JoinSet::new();
-    server.spawn(axum::serve(listener, app).into_future());
-    let directory = tempdir().unwrap();
-    let path = directory.path().join("recognizers.json");
-    let file = serde_json::to_string(&path).unwrap();
-    let params = format!(
-        r#"{{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"input","presidio_analyzer_api_base":"http://{address}","presidio_ad_hoc_recognizers":{file}}}"#
-    );
-    fs::write(&path, r#"[{"name":"old"}]"#).await.unwrap();
-    install(&held, "pii", &params).await;
+    let mut probe = presidio_server().await;
+    fs::write(&probe.path, r#"[{"name":"old"}]"#).await.unwrap();
+    install(&held, "pii", &probe.params).await;
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let original = classes.live("pii").await.unwrap();
-    fs::remove_file(&path).await.unwrap();
-    let updated = params.replace(
+    fs::remove_file(&probe.path).await.unwrap();
+    let updated = probe.params.replace(
         r#""presidio_filter_scope":"input""#,
         r#""presidio_filter_scope":"both""#,
     );
-    let failure = held
-        .handler()
-        .write()
-        .await
+    let mut handler = held.handler().write().await;
+    let failure = handler
         .reinitialize_guardrail(&row("pii", &updated), GuardrailDefinitionLocation::Db)
         .unwrap_err();
     assert!(matches!(failure, RegistryError::InitFailed { .. }));
-    let handler = held.handler().read().await;
     assert_eq!(
         handler.get_source("pii"),
         Some(GuardrailDefinitionLocation::Config)
@@ -434,8 +438,8 @@ async fn classes_presidio_failed_restore_keeps_previous_guardrail_enforcing() {
     let current = classes.live("pii").await.unwrap();
     assert!(Arc::ptr_eq(&original, &current));
     scan(&current).await;
-    assert_eq!(*calls.lock().unwrap(), ["old"]);
-    server.shutdown().await;
+    assert_eq!(*probe.calls.lock().unwrap(), ["old"]);
+    probe.server.shutdown().await;
 }
 
 fn assert_input_only(handler: &InMemoryGuardrailHandler) {
