@@ -12,12 +12,13 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::background_jobs::ports::SpendLockManager;
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
+use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::db_config_overlay::state::{OverlayState, RuntimeEffect, RuntimeSink, settings_mapping};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::Clock;
@@ -69,6 +70,14 @@ pub(crate) fn database_handle() -> DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     }
+}
+
+pub(crate) fn workers() -> Arc<Workers> {
+    Arc::new(Workers {
+        slots: Arc::new(Semaphore::new(WORKER_LIMIT)),
+        live: Mutex::new(Vec::new()),
+        drain: Mutex::new(None),
+    })
 }
 
 pub(crate) struct NoopRuntime;

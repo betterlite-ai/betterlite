@@ -13,7 +13,13 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_provider::billing::{
     BillingHttpGet, BillingHttpRequest, BillingHttpResponse, BillingTransportError,
 };
+use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::spend::capture_rate::{CaptureRateAlert, CaptureRatePublisher};
 use chrono::{NaiveDate, NaiveTime};
 use clap::Parser;
@@ -25,9 +31,9 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
 use super::super::capture_rate::{CaptureRate, CaptureRateParts};
-use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock};
+use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock, workers};
 use crate::background_jobs::ports::{CaptureRateJobs, SpendLockManager};
-use crate::config_boot::test_support::capture_logs;
+use crate::config_boot::test_support::{capture_logs, secret_lookup};
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE "LiteLLM_DailyUserSpend" (
@@ -243,6 +249,16 @@ impl CaptureFakes {
         env: Arc<AsyncMutex<BTreeMap<String, String>>>,
         now: &str,
     ) -> CaptureRate<AlertFailed> {
+        self.port_with_lookup(store, env, now, SecretLookup::environment_only())
+    }
+
+    fn port_with_lookup(
+        &self,
+        store: Arc<PostgresStore>,
+        env: Arc<AsyncMutex<BTreeMap<String, String>>>,
+        now: &str,
+        secrets: SecretLookup,
+    ) -> CaptureRate<AlertFailed> {
         let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeHttpGet>::clone(&self.http);
         let publisher: Arc<dyn CaptureRatePublisher> =
             Arc::<RecordingPublisher>::clone(&self.publisher);
@@ -250,8 +266,9 @@ impl CaptureFakes {
             Arc::<RecordingAlert>::clone(&self.alert);
         CaptureRate::new(CaptureRateParts {
             store,
-            secrets: SecretLookup::environment_only(),
+            secrets,
             environment: env,
+            workers: workers(),
             http_get,
             publisher,
             alert,
@@ -429,6 +446,68 @@ async fn an_alert_failure_is_logged_as_a_failed_check() {
     assert!(
         logs.contents()
             .contains("spend capture rate check failed: the capture-rate alert could not be sent")
+    );
+    assert_eq!(
+        fakes.publisher.take(),
+        vec![(SpendCaptureProvider::Openai, Some(dec("0.45")))]
+    );
+    assert_eq!(
+        fakes.alert.take(),
+        vec![String::from(BELOW_THRESHOLD_ALERT)]
+    );
+    database.close().await;
+}
+
+struct RuntimeProbe {
+    inside_runtime: AtomicBool,
+    reads: Mutex<Vec<String>>,
+}
+
+impl SyncSecretReader for RuntimeProbe {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.inside_runtime.store(true, Ordering::SeqCst);
+        }
+        lock(&self.reads).push(secret_name.to_owned());
+        Some(SecretString::from("sk-admin"))
+    }
+}
+
+fn vault_manager(probe: Arc<RuntimeProbe>) -> ManagerState {
+    let reader: Arc<dyn SyncSecretReader> = probe;
+    ManagerState {
+        client: SecretManagerClient::Vault(reader),
+        settings: Some(SecretManagerSettings {
+            primary_secret_name: None,
+            optional_params: CustomParams::new(),
+        }),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }
+}
+
+#[tokio::test]
+async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
+    let database = Database::new().await;
+    database.seed(SEED_ROWS_SQL).await;
+    let probe = Arc::new(RuntimeProbe {
+        inside_runtime: AtomicBool::new(false),
+        reads: Mutex::new(Vec::new()),
+    });
+    let manager = vault_manager(Arc::clone(&probe));
+    let fakes = CaptureFakes::new(vec![Ok(page("2026-11-16", "100"))], Some(true));
+    let capture = fakes.port_with_lookup(
+        Arc::clone(&database.store),
+        environment(None),
+        "2026-11-18T12:00:00Z",
+        secret_lookup(Some(manager)),
+    );
+    CaptureRateJobs::run(&capture, Some(settings(3)), fakes.lock_manager()).await;
+    assert!(!probe.inside_runtime.load(Ordering::SeqCst));
+    assert_eq!(
+        lock(&probe.reads).clone(),
+        vec![String::from("OPENAI_ADMIN_KEY")]
     );
     assert_eq!(
         fakes.publisher.take(),

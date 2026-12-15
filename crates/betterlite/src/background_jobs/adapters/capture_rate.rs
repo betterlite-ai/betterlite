@@ -1,27 +1,29 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::capture_rate::alert::alert_message;
-use betterlite_models::capture_rate::report::CheckResult;
 use betterlite_models::capture_rate::settings::{
     SpendCaptureProvider, SpendCaptureRateCheckSettings,
 };
 use betterlite_models::capture_rate::{CHECK_JOB_ID, CHECK_LOCK_TTL_SECONDS};
-use betterlite_provider::billing::BillingHttpGet;
+use betterlite_provider::billing::{BillingHttpGet, OPENAI_ADMIN_KEY_ENV_VAR};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::spend::capture_rate::credentials::SecretBillingCredentials;
-use betterlite_server::spend::capture_rate::report::{ProviderCheck, capture_rate_report};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_server::spend::capture_rate::credentials::{
+    BillingCredentialError, BillingCredentials,
+};
 use betterlite_server::spend::capture_rate::store::PostgresCapturedSpend;
 use betterlite_server::spend::capture_rate::{
-    CaptureRateAlert, CaptureRateJob, CaptureRateJobError, CaptureRatePublisher,
+    CaptureRateAlert, CaptureRateJob, CaptureRatePublisher, run_check,
 };
-use chrono::{Days, NaiveDate};
+use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::ports::{CaptureRateJobs, SpendLockManager};
+use super::worker::{OffRuntimeError, merge_oidc_cache, run_off_runtime};
+use crate::db_config_overlay::environ::Workers;
 use crate::job_scheduler::Clock;
 
 const OPEN_SOURCE_PROVIDERS: [SpendCaptureProvider; 1] = [SpendCaptureProvider::Openai];
@@ -30,6 +32,7 @@ pub struct CaptureRateParts<E: StdError + Send + Sync + 'static> {
     pub store: Arc<PostgresStore>,
     pub secrets: SecretLookup,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub workers: Arc<Workers>,
     pub http_get: Arc<dyn BillingHttpGet>,
     pub publisher: Arc<dyn CaptureRatePublisher>,
     pub alert: Arc<dyn CaptureRateAlert<Error = E>>,
@@ -50,31 +53,89 @@ where
         Self { parts }
     }
 
-    async fn run_check(
-        &self,
-        settings: &SpendCaptureRateCheckSettings,
-        lock: &dyn SpendLockManager,
-    ) -> Result<(), CaptureRateJobError<E>> {
-        let (start_date, end_date) =
-            check_window::<E>(self.parts.clock.now().date_naive(), settings)?;
-        let captured = PostgresCapturedSpend {
-            store: PostgresStore::clone(self.parts.store.as_ref()),
-        };
+    async fn resolve_admin_key(&self) -> Result<Option<SecretString>, ResolveKeyError> {
         let environment = self.parts.environment.lock().await.clone();
-        let credentials = SecretBillingCredentials {
-            lookup: &self.parts.secrets,
-            environment: &environment,
+        let lookup = self.parts.secrets.clone();
+        let outcome = run_off_runtime(&self.parts.workers, move || {
+            let key = lookup.get_secret_str(&environment, OPENAI_ADMIN_KEY_ENV_VAR, None);
+            (key, lookup)
+        })
+        .await
+        .map_err(ResolveKeyError::Worker)?;
+        let (key, fetched) = outcome;
+        merge_oidc_cache(&self.parts.secrets, fetched);
+        key.map_err(ResolveKeyError::Lookup)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ResolveKeyError {
+    #[error("the billing admin credential could not be read")]
+    Lookup(#[source] SecretLookupError),
+    #[error("the background worker for the billing credential failed: {0}")]
+    Worker(#[source] OffRuntimeError),
+}
+
+struct ResolvedBillingCredentials {
+    key: Option<SecretString>,
+}
+
+impl BillingCredentials for ResolvedBillingCredentials {
+    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+        Ok(self.key.clone())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AlertWindow {
+    Undecided,
+    Suppressed,
+    Claimed,
+}
+
+struct WindowAlert<'alert, E: StdError + Send + Sync + 'static> {
+    alert: &'alert dyn CaptureRateAlert<Error = E>,
+    lock: &'alert dyn SpendLockManager,
+    window: Mutex<AlertWindow>,
+}
+
+#[async_trait]
+impl<E> CaptureRateAlert for WindowAlert<'_, E>
+where
+    E: StdError + Send + Sync + 'static,
+{
+    type Error = E;
+
+    async fn alert(&self, message: &str) -> Result<(), E> {
+        let current = {
+            let guard = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+            *guard
         };
-        let job = CaptureRateJob {
-            spend: &captured,
-            http_get: self.parts.http_get.as_ref(),
-            credentials: &credentials,
-            publisher: self.parts.publisher.as_ref(),
-            alert: self.parts.alert.as_ref(),
-        };
-        let results = check_providers(&job, settings, start_date, end_date).await?;
-        publish_results(self.parts.publisher.as_ref(), &results);
-        alert_results(self.parts.alert.as_ref(), &results, lock).await
+        match current {
+            AlertWindow::Suppressed => return Ok(()),
+            AlertWindow::Claimed => return self.alert.alert(message).await,
+            AlertWindow::Undecided => {}
+        }
+        let claimed = !matches!(
+            self.lock
+                .acquire_lock(CHECK_JOB_ID, Some(CHECK_LOCK_TTL_SECONDS), true)
+                .await,
+            Some(false)
+        );
+        {
+            let mut guard = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+            *guard = if claimed {
+                AlertWindow::Claimed
+            } else {
+                AlertWindow::Suppressed
+            };
+        }
+        if claimed {
+            self.alert.alert(message).await
+        } else {
+            tracing::info!("Spend capture-rate check: another pod alerted this window");
+            Ok(())
+        }
     }
 }
 
@@ -94,96 +155,32 @@ where
             }
             return;
         };
-        if let Err(error) = self.run_check(&active, lock.as_ref()).await {
+        let key = match self.resolve_admin_key().await {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::error!("spend capture rate check failed: {error}");
+                return;
+            }
+        };
+        let credentials = ResolvedBillingCredentials { key };
+        let alert = WindowAlert {
+            alert: self.parts.alert.as_ref(),
+            lock: lock.as_ref(),
+            window: Mutex::new(AlertWindow::Undecided),
+        };
+        let captured = PostgresCapturedSpend {
+            store: PostgresStore::clone(self.parts.store.as_ref()),
+        };
+        let job = CaptureRateJob {
+            spend: &captured,
+            http_get: self.parts.http_get.as_ref(),
+            credentials: &credentials,
+            publisher: self.parts.publisher.as_ref(),
+            alert: &alert,
+        };
+        let outcome = run_check(&job, &active, Some(self.parts.clock.now().date_naive())).await;
+        if let Err(error) = outcome {
             tracing::error!("spend capture rate check failed: {error}");
         }
     }
-}
-
-fn check_window<E>(
-    today: NaiveDate,
-    settings: &SpendCaptureRateCheckSettings,
-) -> Result<(NaiveDate, NaiveDate), CaptureRateJobError<E>>
-where
-    E: StdError + Send + Sync + 'static,
-{
-    let end_date = today
-        .checked_sub_days(Days::new(1))
-        .ok_or(CaptureRateJobError::DateRange)?;
-    let days_before = settings
-        .lookback_days
-        .checked_sub(1)
-        .and_then(|days| u64::try_from(days).ok())
-        .ok_or(CaptureRateJobError::Lookback)?;
-    let start_date = end_date
-        .checked_sub_days(Days::new(days_before))
-        .ok_or(CaptureRateJobError::DateRange)?;
-    Ok((start_date, end_date))
-}
-
-async fn check_providers<E>(
-    job: &CaptureRateJob<'_, E>,
-    settings: &SpendCaptureRateCheckSettings,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
-) -> Result<Vec<CheckResult>, CaptureRateJobError<E>>
-where
-    E: StdError + Send + Sync + 'static,
-{
-    let mut results = Vec::with_capacity(settings.providers.len());
-    for provider in &settings.providers {
-        let check = ProviderCheck {
-            provider: *provider,
-            start_date,
-            end_date,
-            threshold: settings.threshold,
-            openai_project_ids: &settings.openai_project_ids,
-        };
-        results.push(capture_rate_report(job, &check).await?);
-    }
-    Ok(results)
-}
-
-fn publish_results(publisher: &dyn CaptureRatePublisher, results: &[CheckResult]) {
-    for result in results {
-        publisher.publish(result.provider(), result.published_rate());
-        tracing::info!(
-            provider = ?result.provider(),
-            rate = ?result.published_rate(),
-            "spend capture-rate check finished"
-        );
-    }
-}
-
-async fn alert_results<E>(
-    alert: &dyn CaptureRateAlert<Error = E>,
-    results: &[CheckResult],
-    lock: &dyn SpendLockManager,
-) -> Result<(), CaptureRateJobError<E>>
-where
-    E: StdError + Send + Sync + 'static,
-{
-    let messages: Vec<String> = results.iter().filter_map(alert_message).collect();
-    if messages.is_empty() {
-        return Ok(());
-    }
-    if !claims_alert_window(lock).await {
-        tracing::info!("Spend capture-rate check: another pod alerted this window");
-        return Ok(());
-    }
-    for message in messages {
-        alert
-            .alert(&message)
-            .await
-            .map_err(CaptureRateJobError::Alert)?;
-    }
-    Ok(())
-}
-
-async fn claims_alert_window(lock: &dyn SpendLockManager) -> bool {
-    !matches!(
-        lock.acquire_lock(CHECK_JOB_ID, Some(CHECK_LOCK_TTL_SECONDS), true)
-            .await,
-        Some(false)
-    )
 }

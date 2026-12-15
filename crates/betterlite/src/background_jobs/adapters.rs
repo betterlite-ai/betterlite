@@ -7,3 +7,4 @@ pub mod sync_steps;
 pub mod tuning_baseline;
 
 mod tests;
+mod worker;
