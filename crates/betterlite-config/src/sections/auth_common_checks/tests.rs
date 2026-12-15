@@ -94,23 +94,47 @@ fn invalid_boolean_rejected(#[case] source: &str) {
     assert!(!matches!(error, ConfigError::Unsupported { .. }), "{error}");
 }
 
+#[derive(Clone, Copy)]
+enum FlagSource {
+    File,
+    Stored,
+}
+
 // an os.environ/ reference is read into the declared bool, and an empty value counts as unset
 #[rstest]
-#[case::enabled("PRICING_BLOCK", Some("true"), Some(true))]
-#[case::disabled("PRICING_BLOCK", Some("0"), Some(false))]
-#[case::empty_counts_unset("PRICING_BLOCK", Some(""), Some(false))]
-#[case::missing("PRICING_BLOCK", None, None)]
-fn pricing_environment_reference(
+#[case::file_enabled(FlagSource::File, "PRICING_BLOCK", Some("true"), Some(true))]
+#[case::file_disabled(FlagSource::File, "PRICING_BLOCK", Some("0"), Some(false))]
+#[case::file_empty_counts_unset(FlagSource::File, "PRICING_BLOCK", Some(""), Some(false))]
+#[case::file_missing(FlagSource::File, "PRICING_BLOCK", None, None)]
+#[case::stored_enabled(FlagSource::Stored, "PRICING_BLOCK", Some("true"), Some(true))]
+#[case::stored_disabled(FlagSource::Stored, "PRICING_BLOCK", Some("0"), Some(false))]
+#[case::stored_empty_counts_unset(FlagSource::Stored, "PRICING_BLOCK", Some(""), Some(false))]
+#[case::stored_missing(FlagSource::Stored, "PRICING_BLOCK", None, None)]
+fn block_flag_environment_reference(
+    #[case] source: FlagSource,
     #[case] name: &str,
     #[case] value: Option<&str>,
     #[case] expected: Option<bool>,
 ) {
-    let source = format!(
-        "litellm_settings:\n  block_requests_for_models_without_pricing: os.environ/{name}\n"
-    );
-    let result = value.map_or_else(|| load(&source), |text| load_with(&source, &[(name, text)]));
+    let result = match source {
+        FlagSource::File => {
+            let yaml = format!(
+                "litellm_settings:\n  block_requests_for_models_without_pricing: os.environ/{name}\n"
+            );
+            value
+                .map_or_else(|| load(&yaml), |text| load_with(&yaml, &[(name, text)]))
+                .map(|settings| settings.block_unpriced)
+        }
+        FlagSource::Stored => {
+            let raw = format!(r#""os.environ/{name}""#);
+            value.map_or_else(
+                || parse_stored(&raw, &[]),
+                |text| parse_stored(&raw, &[(name, text)]),
+            )
+        }
+    };
     match expected {
-        Some(flag) => assert_eq!(result.unwrap().block_unpriced, flag),
+        Some(flag) => assert_eq!(result.unwrap(), flag),
         None => assert!(matches!(
             result.unwrap_err(),
             ConfigError::MissingEnvironment { .. }
@@ -145,30 +169,6 @@ fn key_in_the_other_block_is_unknown(#[case] source: &str) {
 #[case::disabled("false", false)]
 fn stored_block_flag_literals(#[case] raw: &str, #[case] expected: bool) {
     assert_eq!(parse_stored(raw, &[]).unwrap(), expected);
-}
-
-#[rstest]
-#[case::enabled("PRICING_BLOCK", Some("true"), Some(true))]
-#[case::disabled("PRICING_BLOCK", Some("0"), Some(false))]
-#[case::empty_counts_unset("PRICING_BLOCK", Some(""), Some(false))]
-#[case::missing("PRICING_BLOCK", None, None)]
-fn stored_block_flag_environment_reference(
-    #[case] name: &str,
-    #[case] value: Option<&str>,
-    #[case] expected: Option<bool>,
-) {
-    let raw = format!(r#""os.environ/{name}""#);
-    let result = value.map_or_else(
-        || parse_stored(&raw, &[]),
-        |text| parse_stored(&raw, &[(name, text)]),
-    );
-    match expected {
-        Some(flag) => assert_eq!(result.unwrap(), flag),
-        None => assert!(matches!(
-            result.unwrap_err(),
-            ConfigError::MissingEnvironment { .. }
-        )),
-    }
 }
 
 #[rstest]
