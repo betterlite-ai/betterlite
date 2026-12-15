@@ -15,7 +15,8 @@ description: >-
   Keep the state. Pipeline::create puts the LoggingState back into its slot after provider.invoke, success or not,
   and dispatch::execute returns it next to the result, so handler.rs's complete() holds the request's state after
   the call. Wrap it in `Arc<Mutex<LoggingState>>` there, build B10346's SuccessExit from CreateState.server, and hand
-  both down: AnswerRequest (answer.rs) gains the Arc and the exit, so answer() and stream::answer() reach them.
+  both down: AnswerRequest (answer.rs) gains the Arc and the exit, so answer() and stream::answer() reach them; build AnswerRequest after
+  dispatch::execute returns, since handler.rs builds it before the call today.
 
 
   Full replies. A `ResponsesResult::Responses` runs B10346's full-reply exit with `SuccessResult::Other` of the

@@ -25,11 +25,11 @@ description: >-
   The pipeline. MessagesPipeline holds no ServerState, so MessagesRouteParts and MessagesPipeline
   (api/anthropic_messages_routes/state.rs) gain `success: SuccessExit` (B10346); routes/anthropic_messages.rs builds it
   from the server state and tests/support.rs over a recording handler. In pipeline.rs, a MessagesOutcome::Message runs B10346's full-reply exit with
-  `SuccessResult::Other(body)` on the request's state, with the same deferral rule B10346 applies around the
-  post-call hook. A Stream outcome is B10348's. A failed call logs no success. A bridged deployment logs the same
+  `SuccessResult::Other(body)` on the request's state, with the same deferral rule B10346 applies around this
+  route's post_call_success_hook; the guardrail check reads the ProxyLogging the SuccessExit carries. A Stream outcome is B10348's. A failed call logs no success. A bridged deployment logs the same
   Anthropic body: LiteLLM's bridge hands its logging object to the inner acompletion (pass_through/adapters/handler.py
   L571-L574, L667), whose wrapper claims the log first with the chat ModelResponse, and B9840's logged_result turns
-  the Anthropic body back into a chat response here, so usage and cost match while the logged object is rebuilt.
+  the Anthropic body back into a chat response here.
 
 
   Tests. In routes/anthropic_messages/gateway/tests/ (names start with `gateway_logging_`): after a native call
