@@ -99,7 +99,15 @@ impl CoroutineDriver {
             }
             Poll::Ready(result) => {
                 if self.wrapper.is_none() {
-                    return Step::Ready(primitive_guardrail(&self.runtime, &result));
+                    return Step::Ready(primitive_object(&self.runtime, &result).and_then(
+                        |object| {
+                            guard_operation(|| {
+                                self.runtime.host.attach(|py| {
+                                    guardrail_from_object(object.bind(py)).map_err(Raised::Decode)
+                                })
+                            })
+                        },
+                    ));
                 }
                 match primitive_object(&self.runtime, &result) {
                     Ok(object) => {
@@ -184,16 +192,4 @@ fn primitive_object(
             message: error.to_string(),
         })),
     }
-}
-
-fn primitive_guardrail(
-    host_runtime: &Runtime,
-    outcome: &Result<PrimitiveOutput, PrimitiveError>,
-) -> Result<GuardrailValue, SandboxError<RuntimeFailure>> {
-    let object = primitive_object(host_runtime, outcome)?;
-    guard_operation(|| {
-        host_runtime
-            .host
-            .attach(|py| guardrail_from_object(object.bind(py)).map_err(Raised::Decode))
-    })
 }
