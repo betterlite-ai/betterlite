@@ -1,0 +1,13 @@
+id: B10331
+milestone: M8 platform
+title: Custom code guardrails run as held guardrails and the test route gets the same Python host
+status: todo
+depends_on: [B10330, B10308, B8666, B6670, B3815, B165]
+file: tasks/B10331-custom-code-kind.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

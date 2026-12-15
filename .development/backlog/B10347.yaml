@@ -1,0 +1,13 @@
+id: B10347
+milestone: M8 platform
+title: /v1/messages full replies log success on the request's state, with the upstream request and response recorded on it
+status: todo
+depends_on: [B8804, B10282, B10340, B9840, B10346, B10313]
+file: tasks/B10347-messages-success-logging.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

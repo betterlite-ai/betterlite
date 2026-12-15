@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
-use std::io;
 use std::time::Duration;
+use std::{io, sync::Arc};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -26,13 +26,14 @@ use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
+use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
-use crate::server::chat_setup::provider_call::frame;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
@@ -41,6 +42,8 @@ pub(super) struct RelaySource {
     pub(super) parser: SseParser,
     pub(super) model: String,
     pub(super) include_usage: bool,
+    pub(super) origin: Origin,
+    pub(super) executor: Arc<ChatExecutor>,
 }
 
 #[async_trait]
@@ -56,21 +59,30 @@ impl FrameSource<io::Error> for RelaySource {
                 return Ok(true);
             }
         };
-        let mut ended = false;
         for event in events {
             if event == b"[DONE]" {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-                ended = true;
-                break;
+                return Ok(true);
             }
+            let redactor = &self.executor.redactor;
+            let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))
+                .map_err(io::Error::other)?
+            {
+                Event::Failed(error) => {
+                    let text = String::from_utf8(error).map_err(io::Error::other)?;
+                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                    return Ok(true);
+                }
+                Event::Chunk(bytes) => bytes,
+            };
             if let Some(chunk) =
-                frame(&event, &self.model, self.include_usage).map_err(io::Error::other)?
+                client_frame(&sanitized, &self.model, self.include_usage, &self.origin)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }
         }
-        Ok(ended)
+        Ok(false)
     }
 }
 
@@ -85,43 +97,48 @@ impl FrameSource<HttpError> for TextSource {
     type Item = Bytes;
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, HttpError> {
-        text_frame(self, pending).await
+        let Some(item) = self.stream.next().await else {
+            pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+            return Ok(true);
+        };
+        let chunk = item.map_err(|error| {
+            tracing::warn!(message = %error, "the text provider stream failed");
+            HttpError::Timeout
+        })?;
+        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
+        Ok(false)
     }
 }
 
-async fn text_frame(
-    source: &mut TextSource,
-    pending: &mut VecDeque<Bytes>,
-) -> Result<bool, HttpError> {
-    let Some(item) = source.stream.next().await else {
-        pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-        return Ok(true);
-    };
-    let chunk = item.map_err(|error| {
-        tracing::warn!(message = %error, "the text provider stream failed");
-        HttpError::Timeout
-    })?;
-    let Some(value) = chat_chunk(&chunk, &source.model, source.include_usage).map_err(|error| {
+fn text_frame(
+    chunk: &TextChunk,
+    model: &str,
+    include_usage: bool,
+) -> Result<Option<Bytes>, HttpError> {
+    let framed = chat_chunk(chunk, model, include_usage).map_err(|error| {
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
-    })?
-    else {
-        return Ok(false);
+    })?;
+    let Some(value) = framed else {
+        return Ok(None);
     };
     let text = serde_json::to_string(&value).map_err(|error| {
         tracing::warn!(message = %error, "the text chunk could not be written");
         HttpError::Timeout
     })?;
-    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-    Ok(false)
+    Ok(Some(Bytes::from(format!("data: {text}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     request: &ChatRequest,
+    origin: Origin,
+    executor: Arc<ChatExecutor>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
     let source = RelaySource {
         upstream,
+        origin,
+        executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
         include_usage: request
