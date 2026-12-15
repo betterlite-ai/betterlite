@@ -21,9 +21,9 @@ fn merge_snapshot_section(
     else {
         return;
     };
-    let before_section = previous.and_then(JsonValue::as_object);
+    let before_object = previous.and_then(JsonValue::as_object);
     for (setting, value) in saved_section {
-        let before_value = before_section.and_then(|entries| entries.get(setting));
+        let before_value = before_object.and_then(|entries| entries.get(setting));
         if before_value == Some(value) {
             continue;
         }
@@ -31,7 +31,7 @@ fn merge_snapshot_section(
             current_section.insert(setting.clone(), value.clone());
         }
     }
-    let Some(before_section) = before_section else {
+    let Some(before_section) = before_object else {
         return;
     };
     for setting in before_section.keys() {
@@ -55,10 +55,12 @@ fn merge_saved_object(
     if previous.is_some_and(|value| !value.is_object()) {
         return;
     }
-    if let Some(current_value) = current.get_mut(key) {
-        merge_snapshot_section(current_value, previous, saved);
-    } else if previous.is_none() {
-        current.insert(key.to_owned(), saved.clone());
+    match current.get_mut(key) {
+        Some(current_value) => merge_snapshot_section(current_value, previous, saved),
+        None if previous.is_none() => {
+            current.insert(key.to_owned(), saved.clone());
+        }
+        None => {}
     }
 }
 
