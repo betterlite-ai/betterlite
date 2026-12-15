@@ -81,33 +81,33 @@ fn sql_state_error(code: &str) -> DbError {
     }
 }
 
-fn assert_native_pool(error: NativePoolError, expected: bool) {
+fn assert_native_pool(error: &NativePoolError, expected: bool) {
     assert_eq!(error.is_connection_failure(), expected);
 }
 
 fn assert_open_pool(driver: PoolError, expected: bool) {
-    assert_native_pool(NativePoolError::Open { source: driver }, expected);
+    assert_native_pool(&NativePoolError::Open { source: driver }, expected);
 }
 
 fn assert_query(error: tokio_postgres::Error, expected: bool) {
-    assert_native_pool(NativePoolError::Query { source: error }, expected);
+    assert_native_pool(&NativePoolError::Query { source: error }, expected);
 }
 
 #[test]
 fn native_pool_errors_without_database_follow_policy() {
     assert_native_pool(
-        NativePoolError::Options {
+        &NativePoolError::Options {
             source: pgbouncer_flag(),
         },
         false,
     );
     assert_native_pool(
-        NativePoolError::Build {
+        &NativePoolError::Build {
             source: BuildError::NoRuntimeSpecified,
         },
         false,
     );
-    assert_native_pool(NativePoolError::Timeout, true);
+    assert_native_pool(&NativePoolError::Timeout, true);
     assert_open_pool(PoolError::Closed, true);
     assert_open_pool(PoolError::Timeout(TimeoutType::Wait), true);
     assert_open_pool(PoolError::NoRuntimeSpecified, false);
@@ -252,8 +252,8 @@ async fn recovery_database_errors_follow_transport_policy() {
     assert!(!recovery_is_transport_error(&invalid_sql));
 }
 
-fn assert_migration_policy(error: MigrationError, expected: bool) {
-    let actual = migration_is_transport_error(&error);
+fn assert_migration_policy(error: &MigrationError, expected: bool) {
+    let actual = migration_is_transport_error(error);
     assert_eq!(actual, expected, "{error:?}");
 }
 
@@ -267,7 +267,7 @@ fn invalid_row(source: Option<tokio_postgres::Error>) -> MigrationError {
 
 fn assert_connect_pool(driver: PoolError, expected: bool) {
     let error = MigrationError::Connect(pool_failure(driver));
-    assert_migration_policy(error, expected);
+    assert_migration_policy(&error, expected);
 }
 
 #[test]
@@ -276,14 +276,14 @@ fn migration_pool_and_value_errors_follow_policy() {
     assert_connect_pool(PoolError::Timeout(TimeoutType::Wait), true);
     assert_connect_pool(PoolError::NoRuntimeSpecified, false);
     assert_connect_pool(PoolError::Backend(config_parse_error()), false);
-    assert_migration_policy(MigrationError::Decode(ScanError::CounterOverflow), false);
-    assert_migration_policy(MigrationError::NotText, false);
-    assert_migration_policy(MigrationError::Encrypt(SecretError::MissingKey), false);
+    assert_migration_policy(&MigrationError::Decode(ScanError::CounterOverflow), false);
+    assert_migration_policy(&MigrationError::NotText, false);
+    assert_migration_policy(&MigrationError::Encrypt(SecretError::MissingKey), false);
     let json_error = serde_json::from_str::<u32>("not-a-number").unwrap_err();
-    assert_migration_policy(MigrationError::Json(json_error), false);
+    assert_migration_policy(&MigrationError::Json(json_error), false);
     let logger_error = io::Error::other(String::from("probe"));
-    assert_migration_policy(MigrationError::Logger(logger_error), false);
-    assert_migration_policy(MigrationError::Unrebuildable, false);
+    assert_migration_policy(&MigrationError::Logger(logger_error), false);
+    assert_migration_policy(&MigrationError::Unrebuildable, false);
 }
 
 #[tokio::test]
@@ -291,18 +291,18 @@ async fn migration_database_errors_follow_transport_policy() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let store = &database.handle.store;
     let read_transport = raise_error(store, "08006").await;
-    assert_migration_policy(MigrationError::Read(read_transport), true);
+    assert_migration_policy(&MigrationError::Read(read_transport), true);
     let read_permanent = raise_error(store, "42P01").await;
-    assert_migration_policy(MigrationError::Read(read_permanent), false);
+    assert_migration_policy(&MigrationError::Read(read_permanent), false);
     let write_transport = raise_error(store, "08006").await;
-    assert_migration_policy(MigrationError::Write(write_transport), true);
+    assert_migration_policy(&MigrationError::Write(write_transport), true);
     let write_permanent = raise_error(store, "42P01").await;
-    assert_migration_policy(MigrationError::Write(write_permanent), false);
+    assert_migration_policy(&MigrationError::Write(write_permanent), false);
     let row_transport = raise_error(store, "08006").await;
-    assert_migration_policy(invalid_row(Some(row_transport)), true);
+    assert_migration_policy(&invalid_row(Some(row_transport)), true);
     let row_permanent = raise_error(store, "42P01").await;
-    assert_migration_policy(invalid_row(Some(row_permanent)), false);
-    assert_migration_policy(invalid_row(None), false);
+    assert_migration_policy(&invalid_row(Some(row_permanent)), false);
+    assert_migration_policy(&invalid_row(None), false);
     let connect_transport = raise_error(store, "08006").await;
     assert_connect_pool(PoolError::Backend(connect_transport), true);
     let connect_permanent = raise_error(store, "42P01").await;
@@ -360,7 +360,7 @@ async fn session_backend_transport_failure_becomes_connect_error() {
     database.close().await;
 }
 
-fn assert_startup_policy(error: StartupError, expected: bool) {
+fn assert_startup_policy(error: &StartupError, expected: bool) {
     assert_eq!(error.is_connection_failure(), expected);
 }
 
@@ -369,13 +369,13 @@ fn startup_error_policy_delegates_to_causes() {
     let transport = StartupError::Unrecoverable {
         source: RecoveryError::QueryTimeout { seconds: 5 },
     };
-    assert_startup_policy(transport, true);
+    assert_startup_policy(&transport, true);
     let permanent = StartupError::Unrecoverable {
         source: RecoveryError::DatabaseUrlRequired,
     };
-    assert_startup_policy(permanent, false);
+    assert_startup_policy(&permanent, false);
     assert_startup_policy(
-        StartupError::Pool {
+        &StartupError::Pool {
             source: NativePoolError::Timeout,
         },
         true,
@@ -385,41 +385,41 @@ fn startup_error_policy_delegates_to_causes() {
             source: pgbouncer_flag(),
         },
     };
-    assert_startup_policy(pool_setup, false);
-    assert_startup_policy(StartupError::SetupFailed, false);
+    assert_startup_policy(&pool_setup, false);
+    assert_startup_policy(&StartupError::SetupFailed, false);
     let heartbeat = StartupError::Heartbeat {
         source: HostnameError::Provider,
     };
-    assert_startup_policy(heartbeat, false);
+    assert_startup_policy(&heartbeat, false);
 }
 
-fn assert_lifecycle_policy(error: LifecycleDatabaseError, expected: bool) {
+fn assert_lifecycle_policy(error: &LifecycleDatabaseError, expected: bool) {
     assert_eq!(error.is_connection_failure(), expected);
 }
 
 #[test]
 fn lifecycle_database_errors_follow_transport_policy() {
-    assert_lifecycle_policy(LifecycleDatabaseError::Timeout, true);
+    assert_lifecycle_policy(&LifecycleDatabaseError::Timeout, true);
     let no_db = LifecycleDatabaseError::Database {
         source: DbError::NoDbConnected,
     };
-    assert_lifecycle_policy(no_db, true);
+    assert_lifecycle_policy(&no_db, true);
     let closed = LifecycleDatabaseError::Database {
         source: db_pool_error(PoolError::Closed),
     };
-    assert_lifecycle_policy(closed, true);
+    assert_lifecycle_policy(&closed, true);
     let no_runtime = LifecycleDatabaseError::Database {
         source: db_pool_error(PoolError::NoRuntimeSpecified),
     };
-    assert_lifecycle_policy(no_runtime, false);
+    assert_lifecycle_policy(&no_runtime, false);
     let transport = LifecycleDatabaseError::Database {
         source: sql_state_error("08006"),
     };
-    assert_lifecycle_policy(transport, true);
+    assert_lifecycle_policy(&transport, true);
     let permanent = LifecycleDatabaseError::Database {
         source: sql_state_error("42P01"),
     };
-    assert_lifecycle_policy(permanent, false);
+    assert_lifecycle_policy(&permanent, false);
     let backend = LifecycleDatabaseError::Database {
         source: DbError::Backend {
             source: DriverError {
@@ -427,5 +427,5 @@ fn lifecycle_database_errors_follow_transport_policy() {
             },
         },
     };
-    assert_lifecycle_policy(backend, false);
+    assert_lifecycle_policy(&backend, false);
 }

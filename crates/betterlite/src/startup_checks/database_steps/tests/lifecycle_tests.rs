@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 
 use super::super::lifecycle;
 use super::super::open;
-use super::super::{DatabaseStepError, OpenDatabase, open_database};
+use super::super::{DatabaseStepError, open_database};
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -203,14 +203,9 @@ async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     assert!(opened.running.startup.is_some());
     assert!(opened.running.refresh.is_some());
     assert!(Arc::ptr_eq(&opened.handle.store, &store));
-    let OpenDatabase {
-        running,
-        handle,
-        lifecycle,
-    } = opened;
-    lifecycle.stop().await;
-    running.shutdown().await;
-    drop(handle);
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    drop(opened.handle);
     assert_eq!(refresh.stops.load(Ordering::SeqCst), 1);
 }
 

@@ -236,11 +236,11 @@ fn base_config() -> Config {
 fn document_config(general: Option<ConfigObject>, litellm: Option<ConfigObject>) -> Config {
     let mut config = base_config();
     let mut values = ConfigObject::new();
-    if let Some(general) = general {
-        drop(values.insert("general_settings".to_owned(), ConfigValue::Object(general)));
+    if let Some(section) = general {
+        drop(values.insert("general_settings".to_owned(), ConfigValue::Object(section)));
     }
-    if let Some(litellm) = litellm {
-        drop(values.insert("litellm_settings".to_owned(), ConfigValue::Object(litellm)));
+    if let Some(section) = litellm {
+        drop(values.insert("litellm_settings".to_owned(), ConfigValue::Object(section)));
     }
     if !values.is_empty() {
         config.document.values = values;
@@ -453,7 +453,7 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
     wiring
         .hooks
         .failure(&hook_event("async_set_cache", 500), &Broken);
-    let failed_events = wait_for(&sink, |events| events.len() >= 2).await;
+    let failed_events = wait_for(&sink, |received| received.len() >= 2).await;
     assert_eq!(failed_events.len(), 2);
     let failed = &failed_events[1];
     assert_eq!(failed.call_id, "call-2");
@@ -815,11 +815,11 @@ async fn build_buffer_redis_reuses_the_usage_cache() {
         .expect("the buffer redis builds");
     let reuse_config = buffer_config(None);
     let malformed = BTreeMap::from([("REDIS_CLUSTER_NODES".to_owned(), String::from("not json"))]);
-    let reused = build_buffer_redis(&reuse_config, Some(&first), &malformed, &wiring)
+    let selected = build_buffer_redis(&reuse_config, Some(&first), &malformed, &wiring)
         .await
         .unwrap()
         .expect("the usage cache is reused");
-    assert!(Arc::ptr_eq(&first, &reused));
+    assert!(Arc::ptr_eq(&first, &selected));
 }
 
 #[tokio::test]

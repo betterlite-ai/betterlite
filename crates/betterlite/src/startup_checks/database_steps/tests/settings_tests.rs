@@ -9,7 +9,7 @@ use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, StoredCipher, StoredValue, decrypt_if_encrypted_with,
 };
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use super::super::{DatabaseStepError, run_migrations, settings};
@@ -22,10 +22,6 @@ const SELECT_ROTATION_ROW: &str =
 #[derive(Deserialize)]
 struct StoredRow {
     value: String,
-}
-
-fn secret_text(value: Option<SecretString>) -> Option<String> {
-    value.map(|secret| secret.expose_secret().to_owned())
 }
 
 fn x_salsa_cipher() -> StoredCipher<OsNonces, TracingDiagnostics> {
@@ -82,23 +78,27 @@ async fn migrated_value(database: &ConfigDatabase) -> String {
 fn effective_master_key_falls_back_to_environment() {
     let config = load_config("", &[]);
     let unset = BTreeMap::new();
-    assert!(secret_text(settings::effective_master_key(&config, &unset)).is_none());
+    assert!(settings::effective_master_key(&config, &unset).is_none());
 
     let enabled = environment_map(&[("LITELLM_MASTER_KEY", "true")]);
-    assert!(secret_text(settings::effective_master_key(&config, &enabled)).is_none());
+    assert!(settings::effective_master_key(&config, &enabled).is_none());
     let disabled = environment_map(&[("LITELLM_MASTER_KEY", "false")]);
-    assert!(secret_text(settings::effective_master_key(&config, &disabled)).is_none());
+    assert!(settings::effective_master_key(&config, &disabled).is_none());
     let spaced = environment_map(&[("LITELLM_MASTER_KEY", " TRUE ")]);
-    assert!(secret_text(settings::effective_master_key(&config, &spaced)).is_none());
+    assert!(settings::effective_master_key(&config, &spaced).is_none());
 
     let numeric = environment_map(&[("LITELLM_MASTER_KEY", "1")]);
     assert_eq!(
-        secret_text(settings::effective_master_key(&config, &numeric)).as_deref(),
+        settings::effective_master_key(&config, &numeric)
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("1")
     );
     let present = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
     assert_eq!(
-        secret_text(settings::effective_master_key(&config, &present)).as_deref(),
+        settings::effective_master_key(&config, &present)
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("env-key")
     );
 }
@@ -107,16 +107,22 @@ fn effective_master_key_falls_back_to_environment() {
 fn effective_master_key_prefers_the_configured_key() {
     let configured = load_config("general_settings:\n  master_key: configured-key\n", &[]);
     let environment = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
-    let resolved = secret_text(settings::effective_master_key(&configured, &environment));
-    assert_eq!(resolved.as_deref(), Some("configured-key"));
+    let resolved = settings::effective_master_key(&configured, &environment);
+    assert_eq!(
+        resolved.as_ref().map(ExposeSecret::expose_secret),
+        Some("configured-key")
+    );
 
     let nulled = load_config("general_settings:\n  master_key: null\n", &[]);
-    let null_resolved = secret_text(settings::effective_master_key(&nulled, &environment));
+    let null_resolved = settings::effective_master_key(&nulled, &environment);
     assert!(null_resolved.is_none());
 
     let empty = load_config("general_settings:\n  master_key: ''\n", &[]);
-    let empty_resolved = secret_text(settings::effective_master_key(&empty, &environment));
-    assert_eq!(empty_resolved.as_deref(), Some(""));
+    let empty_resolved = settings::effective_master_key(&empty, &environment);
+    assert_eq!(
+        empty_resolved.as_ref().map(ExposeSecret::expose_secret),
+        Some("")
+    );
 }
 
 #[test]
@@ -177,7 +183,9 @@ fn environment_url_ignores_empty_values() {
     assert!(settings::environment_url(&blank, "DATABASE_URL").is_none());
     let present = environment_map(&[("DATABASE_URL", "postgres://host/db")]);
     assert_eq!(
-        secret_text(settings::environment_url(&present, "DATABASE_URL")).as_deref(),
+        settings::environment_url(&present, "DATABASE_URL")
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("postgres://host/db")
     );
 }
