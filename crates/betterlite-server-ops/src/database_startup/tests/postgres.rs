@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
-use betterlite_db::database_refresh::native::NativePoolProvider;
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_ledger::lock::JitterSource;
@@ -219,62 +219,86 @@ fn native_url(raw: &str) -> SecretString {
     SecretString::from(format!("{raw}{separator}sslmode=disable"))
 }
 
+async fn create_heartbeat_table(database: &SchemaDatabase) {
+    let setup = database.pool.get().await.expect("a fixture connection");
+    setup
+        .batch_execute(
+            r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
+        )
+        .await
+        .expect("the heartbeat table is created");
+    drop(setup);
+}
+
+async fn session_backend_pid(pool: &NativePool) -> i32 {
+    let session = pool.session().await.expect("the session opens");
+    let pid: i32 = session
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("the backend pid query runs")
+        .get(0);
+    drop(session);
+    pid
+}
+
+fn heartbeat_pool(database: &SchemaDatabase) -> (Arc<NativePool>, PooledHeartbeat) {
+    let url = native_url(database.url.expose_secret());
+    let pool = Arc::new(
+        NativePoolProvider
+            .build(&url, Some(&PoolTransport { max_size: Some(1) }))
+            .expect("the native pool builds"),
+    );
+    let heartbeat = PooledHeartbeat {
+        pool: Arc::clone(&pool),
+    };
+    (pool, heartbeat)
+}
+
+async fn heartbeat_pid(
+    heartbeat: &PooledHeartbeat,
+    pool: &NativePool,
+    worker_id: &str,
+    hostname: &str,
+) -> i32 {
+    heartbeat
+        .upsert(worker_id, hostname)
+        .await
+        .expect("the heartbeat lands");
+    session_backend_pid(pool).await
+}
+
+async fn heartbeat_workers_present(database: &SchemaDatabase) -> i64 {
+    scalar(
+        database,
+        r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id IN ('worker-a', 'worker-b')"#,
+        &[],
+    )
+    .await
+}
+
+async fn heartbeat_total(database: &SchemaDatabase) -> i64 {
+    scalar(
+        database,
+        r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#,
+        &[],
+    )
+    .await
+}
+
 #[tokio::test]
 async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
     with_schema(|database| async move {
-        let setup = database.pool.get().await.expect("a fixture connection");
-        setup
-            .batch_execute(
-                r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
-            )
-            .await
-            .expect("the heartbeat table is created");
-        drop(setup);
-        let url = native_url(database.url.expose_secret());
-        let pool = Arc::new(
-            NativePoolProvider
-                .build(
-                    &url,
-                    Some(&PoolTransport {
-                        max_size: Some(1),
-                    }),
-                )
-                .expect("the native pool builds"),
+        create_heartbeat_table(&database).await;
+        let (pool, heartbeat) = heartbeat_pool(&database);
+        let first_pid = heartbeat_pid(&heartbeat, &pool, "worker-a", "host-a").await;
+        assert!(
+            pool.recreate_locked(None)
+                .await
+                .expect("the recreate succeeds")
         );
-        let heartbeat = PooledHeartbeat {
-            pool: Arc::clone(&pool),
-        };
-        heartbeat
-            .upsert("worker-a", "host-a")
-            .await
-            .expect("the first heartbeat lands");
-        let first = pool.session().await.expect("the first session opens");
-        let first_pid: i32 = first
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await
-            .expect("the backend pid query runs")
-            .get(0);
-        drop(first);
-        assert!(pool.recreate_locked(None).await.expect("the recreate succeeds"));
-        heartbeat
-            .upsert("worker-b", "host-b")
-            .await
-            .expect("the second heartbeat lands");
-        let second = pool.session().await.expect("the second session opens");
-        let second_pid: i32 = second
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await
-            .expect("the backend pid query runs")
-            .get(0);
-        drop(second);
+        let second_pid = heartbeat_pid(&heartbeat, &pool, "worker-b", "host-b").await;
         assert_ne!(first_pid, second_pid);
-        let rows: i64 = scalar(
-            &database,
-            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id IN ('worker-a', 'worker-b')"#,
-            &[],
-        )
-        .await;
-        assert_eq!(rows, 2);
+        assert_eq!(heartbeat_workers_present(&database).await, 2);
         heartbeat
             .prune(3600.0)
             .await
@@ -288,13 +312,7 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
             .deregister("worker-a")
             .await
             .expect("the worker deregisters");
-        let remaining: i64 = scalar(
-            &database,
-            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#,
-            &[],
-        )
-        .await;
-        assert_eq!(remaining, 1);
+        assert_eq!(heartbeat_total(&database).await, 1);
         drop(heartbeat);
         pool.close();
     })

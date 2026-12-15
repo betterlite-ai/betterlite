@@ -10,7 +10,6 @@ use betterlite_db::auth_reconnect::request::ReconnectRequest;
 use betterlite_db::database_refresh::generation::Observation;
 use betterlite_db::database_refresh::handle::PoolFuture;
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
-use betterlite_db::db_lifecycle::health::HealthTarget as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
 use betterlite_db::db_lifecycle::{LifecycleDatabase as _, LifecycleFuture, ProxyStateSink};
 use betterlite_db::postgres_store::session::PostgresStore;

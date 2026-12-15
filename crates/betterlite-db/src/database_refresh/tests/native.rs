@@ -156,9 +156,9 @@ async fn native_recreate_hook_retires_sessions_before_the_mark() {
         recycled: None,
         recycle_count: 0,
     };
-    check(&mut *session, &metrics).expect("an unretired session passes");
+    check(&mut session, &metrics).expect("an unretired session passes");
     *retired_at.lock().unwrap() = Some(created);
-    check(&mut *session, &metrics).expect("a session created at the mark is kept");
+    check(&mut session, &metrics).expect("a session created at the mark is kept");
     let earlier = Metrics {
         created: created
             .checked_sub(Duration::from_millis(1))
@@ -166,7 +166,7 @@ async fn native_recreate_hook_retires_sessions_before_the_mark() {
         recycled: None,
         recycle_count: 0,
     };
-    check(&mut *session, &earlier).expect_err("a session created before the mark is retired");
+    check(&mut session, &earlier).expect_err("a session created before the mark is retired");
     let later = Metrics {
         created: created
             .checked_add(Duration::from_millis(1))
@@ -174,7 +174,7 @@ async fn native_recreate_hook_retires_sessions_before_the_mark() {
         recycled: None,
         recycle_count: 0,
     };
-    check(&mut *session, &later).expect("a session created after the mark is kept");
+    check(&mut session, &later).expect("a session created after the mark is kept");
     drop(session);
     pool.close();
     fixture.close_async().await.unwrap();

@@ -60,11 +60,9 @@ impl PooledHeartbeat {
             let database = self.database().await?;
             timeout(HEARTBEAT_CALL_TIMEOUT, async move {
                 match call {
-                    WriteCall::Upsert(worker_id, hostname) => {
-                        database.upsert(worker_id, hostname).await
-                    }
+                    WriteCall::Upsert(worker, host) => database.upsert(worker, host).await,
                     WriteCall::Prune(retention_seconds) => database.prune(retention_seconds).await,
-                    WriteCall::Deregister(worker_id) => database.deregister(worker_id).await,
+                    WriteCall::Deregister(worker) => database.deregister(worker).await,
                 }
             })
             .await

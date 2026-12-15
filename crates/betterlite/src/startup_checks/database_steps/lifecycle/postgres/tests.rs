@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-use crate::startup_checks::database_steps::lifecycle::start;
+use crate::startup_checks::database_steps::lifecycle::{DatabaseLifecycle, ProbeGeneration, start};
 use crate::startup_checks::database_steps::tests::{
     lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
 };
@@ -27,7 +27,6 @@ use tokio::time::{Instant, timeout};
 
 use super::PostgresLifecycle;
 use crate::startup_checks::database_steps::lifecycle::LifecycleDatabaseError;
-use crate::startup_checks::database_steps::lifecycle::ProbeGeneration as _;
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
 
 fn lifecycle_without_pool() -> PostgresLifecycle {
@@ -357,26 +356,18 @@ async fn stale_recovery_does_not_evict_a_healthy_writer() {
     database.close().await;
 }
 
-#[tokio::test]
-async fn serving_pool_generation_reaches_the_health_target() {
-    let database = ConfigDatabase::open(Vec::new()).await;
-    let config = load_config("", &[("PRISMA_HEALTH_WATCHDOG_ENABLED", "false")]);
-    let mut inputs = lifecycle_inputs();
-    inputs.health_check_disabled = true;
-    let url = Some(SecretString::from("postgres://localhost/writer"));
-    let (active, failure) = start(&config, inputs, &database.handle, &database.serving, url).await;
-    assert!(failure.is_none());
-    let target = active.watchdog.database.clone();
-    let service = target
+fn serving_generation(target: &PostgresLifecycle) -> &dyn ProbeGeneration {
+    target
         .generation
         .as_deref()
-        .expect("the health target exposes the serving pool generation");
-    assert_eq!(target.generation(), 0);
-    assert!(service.recovery_pool(Some(0)).is_some());
-    assert!(service.recovery_pool(Some(1)).is_none());
-    let started = Instant::now();
-    target.wait_for_replacement(Duration::from_secs(5)).await;
-    assert!(started.elapsed() < Duration::from_millis(100));
+        .expect("the health target exposes the serving pool generation")
+}
+
+async fn force_recreate_and_check_generation(
+    active: &DatabaseLifecycle,
+    target: &PostgresLifecycle,
+    database: &ConfigDatabase,
+) {
     assert!(
         active
             .watchdog
@@ -385,6 +376,7 @@ async fn serving_pool_generation_reaches_the_health_target() {
             .await
     );
     assert_eq!(target.generation(), 1);
+    let service = serving_generation(target);
     let observation = service.snapshot();
     assert_eq!(observation.generation, 1);
     assert!(Arc::ptr_eq(
@@ -393,6 +385,9 @@ async fn serving_pool_generation_reaches_the_health_target() {
     ));
     assert!(service.recovery_pool(Some(0)).is_none());
     assert!(service.recovery_pool(Some(1)).is_some());
+}
+
+async fn assert_blocked_settle(target: &PostgresLifecycle, database: &ConfigDatabase) {
     let settle = Duration::from_millis(200);
     let hold = database
         .serving
@@ -405,6 +400,27 @@ async fn serving_pool_generation_reaches_the_health_target() {
     assert!(waited >= settle, "{waited:?}");
     assert!(waited < settle.saturating_add(Duration::from_secs(2)));
     drop(hold);
+}
+
+#[tokio::test]
+async fn serving_pool_generation_reaches_the_health_target() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let config = load_config("", &[("PRISMA_HEALTH_WATCHDOG_ENABLED", "false")]);
+    let mut inputs = lifecycle_inputs();
+    inputs.health_check_disabled = true;
+    let url = Some(SecretString::from("postgres://localhost/writer"));
+    let (active, failure) = start(&config, inputs, &database.handle, &database.serving, url).await;
+    assert!(failure.is_none());
+    let target = active.watchdog.database.clone();
+    let service = serving_generation(&target);
+    assert_eq!(target.generation(), 0);
+    assert!(service.recovery_pool(Some(0)).is_some());
+    assert!(service.recovery_pool(Some(1)).is_none());
+    let started = Instant::now();
+    target.wait_for_replacement(Duration::from_secs(5)).await;
+    assert!(started.elapsed() < Duration::from_millis(100));
+    force_recreate_and_check_generation(&active, &target, &database).await;
+    assert_blocked_settle(&target, &database).await;
     active.stop().await;
     drop(target);
     drop(active);

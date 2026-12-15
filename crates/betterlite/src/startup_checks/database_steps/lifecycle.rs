@@ -213,6 +213,18 @@ fn start_watchdog(
         },
     })
 }
+fn serving_generation(
+    writer_generation: Option<WriterGeneration>,
+    serving_pool: &Arc<NativePool>,
+) -> Arc<dyn ProbeGeneration> {
+    match writer_generation {
+        Some(bind) => bind(Arc::clone(serving_pool)),
+        None => Arc::new(ServingPoolGeneration {
+            pool: Arc::clone(serving_pool),
+        }),
+    }
+}
+
 pub(super) async fn start(
     config: &Config,
     inputs: LifecycleInputs,
@@ -222,12 +234,7 @@ pub(super) async fn start(
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
     let cancel = CancellationToken::new();
-    let writer_generation: Arc<dyn ProbeGeneration> = match inputs.writer_generation {
-        Some(bind) => bind(Arc::clone(serving_pool)),
-        None => Arc::new(ServingPoolGeneration {
-            pool: Arc::clone(serving_pool),
-        }),
-    };
+    let writer_generation = serving_generation(inputs.writer_generation, serving_pool);
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
         store: Arc::clone(&handle.store),
