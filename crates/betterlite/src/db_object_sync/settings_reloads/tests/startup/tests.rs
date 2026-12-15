@@ -15,7 +15,9 @@ use betterlite_server_ops::db_settings_reload::ports::{
     SemanticFilterConfig, SemanticFilterReload as _, WebsearchInterception as _,
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use futures_util::FutureExt as _;
 use rstest::rstest;
+use tokio::task::yield_now;
 
 use super::support::{FakeRuntime, Harness, dual_cache, json};
 
@@ -90,11 +92,9 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
         .unwrap();
     let reload = reloads.reload_semantic_filter();
     tokio::pin!(reload);
-    tokio::select! {
-        biased;
-        () = &mut reload => panic!("settings read completed while the table was locked"),
-        () = tokio::task::yield_now() => {}
-    }
+    assert!(reload.as_mut().now_or_never().is_none());
+    yield_now().await;
+    assert!(reload.as_mut().now_or_never().is_none());
     index_tools(&harness).await;
     assert!(runtime.ready.load(Ordering::SeqCst));
     transaction.rollback().await.unwrap();
