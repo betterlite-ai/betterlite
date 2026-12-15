@@ -257,7 +257,7 @@ fn minimax_call(
     )?);
     let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
     let mut headers = HeaderMap::new();
-    body::insert_headers(&mut headers, call.headers.as_ref())?;
+    body::headers::insert_headers(&mut headers, call.headers.as_ref())?;
     if !headers.contains_key(CONTENT_TYPE) {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }

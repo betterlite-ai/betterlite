@@ -31,10 +31,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::transform_retry::TransformRetry;
 
 use super::params;
-use super::{
-    TEXT_COMPLETION_ROUTE, call_logging, dispatch_error, failure, missing_base, raised,
-    sensitive_credentials,
-};
+use super::{TEXT_COMPLETION_ROUTE, call_logging, dispatch_error, failure, missing_base, raised};
 
 mod body;
 
@@ -73,7 +70,7 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let headers = prepared_body::supplied_headers(&operation.request)?;
+    let headers = prepared_body::headers::supplied_headers(&operation.request)?;
     let resolved = prepare.resolved(&optional, &messages, headers.as_ref())?;
     if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
@@ -246,6 +243,20 @@ impl ChatPrepare<'_> {
         } else {
             endpoint::complete_url(base)
         };
+        if matches!(
+            member,
+            SelfHosted::LmStudio
+                | SelfHosted::Xinference
+                | SelfHosted::Llamafile
+                | SelfHosted::DockerModelRunner
+        ) {
+            let headers = prepared_body::headers::sdk_headers(
+                resolved.api_key.as_ref(),
+                resolved.headers.as_ref(),
+                self.stream,
+            )?;
+            return Ok((url, headers));
+        }
         let empty = OpenAiHeaders::new();
         let headers = endpoint::validate_environment(
             resolved.api_key.as_ref(),
@@ -255,9 +266,8 @@ impl ChatPrepare<'_> {
     }
 
     fn headers(&self, headers: &OpenAiHeaders) -> Result<HeaderMap, OperationError> {
-        let mut map = sensitive_credentials(
-            header_map(headers).map_err(|error| raised(None, error.to_string()))?,
-        );
+        let mut map = header_map(headers).map_err(|error| raised(None, error.to_string()))?;
+        prepared_body::headers::mark_sensitive(&mut map);
         if self.stream {
             map.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         }

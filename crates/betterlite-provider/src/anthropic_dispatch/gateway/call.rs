@@ -87,7 +87,7 @@ pub(crate) async fn execute(
         messages,
         params: fields.params,
         stream: inner.stream,
-        supplied_headers: body::supplied_headers(&inner.chat.request)?,
+        supplied_headers: body::headers::supplied_headers(&inner.chat.request)?,
     };
     let outcome = run(runtime, client, deployment, request).await?;
     let headers = provider_headers(&outcome);

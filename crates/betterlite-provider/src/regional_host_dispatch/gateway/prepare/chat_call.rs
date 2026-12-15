@@ -23,7 +23,7 @@ pub(super) fn gateway_chat(
     let messages: Vec<Message> = convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
-    let supplied = body::supplied_headers(&operation.request)?;
+    let supplied = body::headers::supplied_headers(&operation.request)?;
     let call = dispatched(
         regional,
         DispatchedInput {

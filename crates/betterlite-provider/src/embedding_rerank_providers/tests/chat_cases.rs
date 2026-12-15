@@ -174,6 +174,23 @@ fn cohere_chat_sends_the_supplied_headers() {
 }
 
 #[test]
+fn cohere_chat_uses_common_headers_when_the_request_has_none() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.setup.headers = Some(headers(&[
+        ("x-common", "from-common"),
+        ("x-shared", "common"),
+    ]));
+    fixture.setup.extra = headers(&[("x-extra", "extra"), ("x-shared", "extra")]);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-common").as_deref(),
+        Some("from-common")
+    );
+    assert_eq!(header_of(&prepared, "x-extra").as_deref(), Some("extra"));
+    assert_eq!(header_of(&prepared, "x-shared").as_deref(), Some("extra"));
+}
+
+#[test]
 fn a_stream_request_sends_the_stream_flag() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.stream = true;

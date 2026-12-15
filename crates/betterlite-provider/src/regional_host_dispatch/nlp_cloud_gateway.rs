@@ -47,9 +47,27 @@ pub(super) fn prepare(
     deployment: &Deployment,
     stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
-    let (messages, optional) = mapped_optional(operation, deployment, stream)?;
+    let mut fields = body::chat_request_fields(&operation.request)?;
+    // the marker only says what the route named, so it is not a provider parameter
+    fields
+        .params
+        .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
+    let messages: Vec<Message> =
+        regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
+    let supported = params::SUPPORTED_OPENAI_PARAMS.to_vec();
+    let mapping =
+        body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
+    let standard: OpenAiObject = body::convert(mapping.standard)?;
+    let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
+    // the proxy names the stream flag on every call except the text route's buffered one
+    if let Some(chosen) = stream {
+        mapped.insert(String::from("stream"), serde_json::Value::Bool(chosen));
+    }
+    let mut optional: Object = body::convert(mapped)?;
+    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     let named = stream.unwrap_or(false);
-    let supplied = body::supplied_headers(&operation.request)?;
+    let supplied = body::headers::supplied_headers(&operation.request)?;
     let call = dispatched(
         Regional::NlpCloud,
         DispatchedInput {
@@ -81,33 +99,6 @@ pub(super) fn prepare(
         request: RegionalRequest::Chat(Box::new(operation.request.clone())),
         stream: named,
     }))
-}
-
-fn mapped_optional(
-    operation: &ChatOperation,
-    deployment: &Deployment,
-    stream: Option<bool>,
-) -> Result<(Vec<Message>, Object), OperationError> {
-    let mut fields = body::chat_request_fields(&operation.request)?;
-    // the marker only says what the route named, so it is not a provider parameter
-    fields
-        .params
-        .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
-    let messages: Vec<Message> =
-        regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
-    let supported = params::SUPPORTED_OPENAI_PARAMS.to_vec();
-    let mapping =
-        body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
-    let standard: OpenAiObject = body::convert(mapping.standard)?;
-    let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
-    // the proxy names the stream flag on every call except the text route's buffered one
-    if let Some(chosen) = stream {
-        mapped.insert(String::from("stream"), serde_json::Value::Bool(chosen));
-    }
-    let mut optional: Object = body::convert(mapped)?;
-    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    Ok((messages, optional))
 }
 
 fn chat_call(

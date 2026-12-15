@@ -7,7 +7,9 @@ use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, Refus
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenAiObject};
+use betterlite_openai::openai_base_config::{
+    CatalogCapabilities, Headers as OpenAiHeaders, Object as OpenAiObject,
+};
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
@@ -48,7 +50,8 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
-    let headers = authorization(deployment)?;
+    let supplied = body::headers::supplied_headers(&operation.request)?;
+    let headers = authorization(deployment, supplied.as_ref())?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
             "the compatible chat url {url} cannot be read: {source}"
@@ -255,7 +258,10 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 }
 
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
-fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
+fn authorization(
+    deployment: &Deployment,
+    supplied: Option<&OpenAiHeaders>,
+) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
         .as_deref()
@@ -269,6 +275,7 @@ fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
             body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
+    body::headers::compatible_headers(&mut headers, supplied, deployment, key)?;
     Ok(headers)
 }
 

@@ -569,3 +569,63 @@ fn minimax_chat_keeps_the_key_over_extra_headers() {
     assert!(!body.contains("\"headers\""), "{body}");
     assert!(!body.contains("\"extra_headers\""), "{body}");
 }
+
+const COMPATIBLE_HEADERS_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#;
+
+#[test]
+fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization() {
+    let entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-extra").unwrap(), "two");
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer caller",
+        "the SDK path merges the caller's headers over the default bearer"
+    );
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}
+
+#[test]
+fn dashscope_chat_keeps_the_route_key_over_the_caller_in_the_base_handler() {
+    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .experimental_handler = true;
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the base handler writes its key over the caller's map"
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}

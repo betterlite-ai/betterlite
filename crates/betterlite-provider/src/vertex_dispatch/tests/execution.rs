@@ -40,6 +40,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use betterlite_vertex::token_refresh::CredentialRefresh;
 use futures_util::{StreamExt as _, stream};
+use http::HeaderMap;
 use http::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -106,6 +107,7 @@ struct CompletedChoice {
 #[derive(Clone)]
 struct Sent {
     authorization: Option<String>,
+    headers: HeaderMap,
     url: String,
     deadline: Duration,
 }
@@ -155,6 +157,7 @@ impl StreamTransport for FakeTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent {
                 authorization,
+                headers: request.headers.clone(),
                 url: request.url.to_string(),
                 deadline: request.deadline,
             });
@@ -348,6 +351,17 @@ pub(super) fn request(model: &str, stream: bool) -> VertexChatRequest {
 }
 
 // the resolution core hands the leaf: the legacy wrap is a literal true stream on a synchronous call
+fn supplied_request(model: &str, stream: bool) -> VertexChatRequest {
+    let mut call = request(model, stream);
+    let source: &[u8] = if stream {
+        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","authorization":"Bearer caller","content-type":"text/plain"}}"#
+    } else {
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","authorization":"Bearer caller","content-type":"text/plain"}}"#
+    };
+    call.request = ChatRequest::parse(source).expect("the supplied request parses");
+    call
+}
+
 pub(super) fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     let mut optional_params = Extra::new();
     if legacy_stream {
@@ -666,6 +680,57 @@ async fn an_agent_stream_carries_the_resolved_credentials() {
         "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/oracle-project/locations/us-central1/reasoningEngines/1234567890:streamQuery"
     );
     assert_eq!(seen[0].deadline, Duration::from_secs(30));
+}
+
+fn assert_agent_headers(sent: &Sent) {
+    let headers = &sent.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-extra").unwrap(), "two");
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer oracle-access-token"
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+}
+
+#[tokio::test]
+async fn an_agent_call_sends_the_supplied_headers_buffered() {
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    agent_with(
+        &composed(),
+        &supplied_request("agent_engine/1234567890", false),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent call answers");
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
+}
+
+#[tokio::test]
+async fn an_agent_stream_sends_the_supplied_headers() {
+    let chunk = b"data: {\"content\":{\"parts\":[{\"text\":\"hello\"}]}}\n\n".to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(chunk)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    let answer = agent_with(
+        &composed(),
+        &supplied_request("agent_engine/1234567890", true),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent stream opens");
+    assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
 }
 
 // the deadline wrapper reports the kind of the client it wraps, which the adapter compares with the call's own
