@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each test drives the route config factory and the wrapped provider through one fixture"
+)]
 
 use std::collections::BTreeMap;
 
