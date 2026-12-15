@@ -11,12 +11,15 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_management::team_member_budgets::error::{
+    MembershipDatabaseError, TeamMemberBudgetError,
+};
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use crate::startup_checks::stores::team_budgets::{DatabaseTeamBudgets, TeamUpdateFailure};
+use crate::startup_checks::stores::team_budgets::DatabaseTeamBudgets;
 use crate::startup_checks::stores::tests::support::{
     Caches, Case, FIXED_EPOCH_SECONDS, FixedClock, FixedIds, admin_token, cache_contains,
     fixed_now, memory_caches, query_bool, query_decimal, query_i64, query_text, seed_stale,
@@ -24,6 +27,7 @@ use crate::startup_checks::stores::tests::support::{
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 
 const TEAM_BUDGET_ID_SQL: &str = r#"SELECT "metadata"->>'team_member_budget_id' FROM "LiteLLM_TeamTable" WHERE "team_id" = 'team-1'"#;
+const BUDGET_UPDATED_SQL: &str = r#"SELECT "updated_at" > '2000-01-01'::timestamp FROM "LiteLLM_BudgetTable" WHERE "budget_id" = 'team-budget-1'"#;
 const COUNT_TEAM_BUDGETS_SQL: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_BudgetTable" WHERE "budget_id" LIKE 'team-%'"#;
 
@@ -38,8 +42,8 @@ VALUES ('user-old', 'team-1', 3.5, NULL), ('user-override', 'team-1', 1.0, 'cust
 "#;
 
 pub(super) const SEED_EXISTING_TEAM_BUDGET_SQL: &str = r#"
-INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "budget_duration", "created_by", "updated_by")
-VALUES ('team-budget-1', 25, '30d', 'seed', 'seed');
+INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "budget_duration", "created_by", "updated_by", "updated_at")
+VALUES ('team-budget-1', 25, '30d', 'seed', 'seed', '2000-01-01');
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
 VALUES ('team-1', 'Core Team', '{"team_member_budget_id":"team-budget-1"}'::jsonb,
     '[{"user_id":"user-new","role":"user"}]'::jsonb, '30d');
@@ -257,6 +261,7 @@ async fn default_team_budget_updates_the_existing_budget_row() {
         membership_budget(&case, "user-new").await.as_deref(),
         Some("team-budget-1")
     );
+    assert!(query_bool(&case.store, BUDGET_UPDATED_SQL).await);
     case.close().await;
 }
 
@@ -278,6 +283,7 @@ async fn default_team_budget_none_clears_the_budget_maximum() {
         membership_budget(&case, "user-new").await.as_deref(),
         Some("team-budget-1")
     );
+    assert!(query_bool(&case.store, BUDGET_UPDATED_SQL).await);
     case.close().await;
 }
 
@@ -421,10 +427,15 @@ async fn failed_membership_backfill_leaves_team_metadata_intact() {
     let source = error
         .source()
         .expect("the backfill failure is retained as the source");
-    let failure = source
-        .downcast_ref::<TeamUpdateFailure>()
-        .expect("the cause keeps the typed team update failure");
-    assert_eq!(failure.to_string(), "db error");
+    let Some(TeamMemberBudgetError::Database(MembershipDatabaseError::Query(driver))) =
+        source.downcast_ref::<TeamMemberBudgetError>()
+    else {
+        panic!("membership failure lost its database cause");
+    };
+    assert_eq!(
+        driver.as_db_error().unwrap().message(),
+        "membership backfill rejected"
+    );
     assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
     assert_eq!(team_metadata(&case, "owner").await.as_deref(), Some("ops"));
     assert_eq!(membership_budget(&case, "user-missing").await, None);
@@ -670,5 +681,38 @@ async fn empty_member_budget_id_clears_without_backfill() {
         .unwrap();
     assert_eq!(budget_decimal(&case, "", "max_budget").await, None);
     assert_eq!(membership_budget(&case, "user-new").await, None);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn clearing_a_limit_never_links_unbudgeted_members() {
+    let case = Case::new().await;
+    case.execute(SEED_EXISTING_TEAM_BUDGET_SQL).await;
+    case.execute(
+        r#"
+        UPDATE "LiteLLM_BudgetTable" SET "rpm_limit" = 8 WHERE "budget_id" = 'team-budget-1';
+        UPDATE "LiteLLM_TeamTable" SET "members_with_roles" =
+            '[{"user_id":"missing","role":"user"},{"user_id":"unlinked","role":"user"}]'::jsonb
+            WHERE "team_id" = 'team-1';
+        INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id") VALUES ('unlinked', 'team-1');
+    "#,
+    )
+    .await;
+    let caches = memory_caches();
+    team_budgets(&case, &caches)
+        .update_member_budget("team-1", None, &admin_token())
+        .await
+        .unwrap();
+    let absent = r#"SELECT COUNT(*) FROM "LiteLLM_TeamMembership" WHERE "user_id" = 'missing'"#;
+    assert_eq!(query_i64(&case.store, absent).await, 0_i64);
+    assert_eq!(membership_budget(&case, "unlinked").await, None);
+    assert_eq!(
+        budget_decimal(&case, "team-budget-1", "max_budget").await,
+        None
+    );
+    assert_eq!(
+        budget_decimal(&case, "team-budget-1", "rpm_limit").await,
+        Some(Decimal::new(8, 0))
+    );
     case.close().await;
 }

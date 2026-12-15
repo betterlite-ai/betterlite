@@ -2,7 +2,7 @@ use crate::startup_checks::stores::tests::support::{
     Case, admin_token, cache_contains, memory_caches, query_i64, seed_stale,
 };
 use crate::startup_checks::stores::tests::team::{
-    SEED_TEAM_SQL, budget_text, metadata_text, refreshed_team, team_budget_id, team_budgets,
+    SEED_TEAM_SQL, budget_decimal, metadata_text, refreshed_team, team_budget_id, team_budgets,
 };
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 use betterlite_auth::auth_cache::WriteOptions;
@@ -91,7 +91,7 @@ async fn clearing_member_budget_refreshes_stale_related_team() {
         .await
         .unwrap();
     assert_eq!(
-        budget_text(&case, "team-budget-1", "max_budget").await,
+        budget_decimal(&case, "team-budget-1", "max_budget").await,
         None
     );
     let refreshed = refreshed_team(&caches, &team_key).await;
@@ -110,8 +110,8 @@ async fn team_budget_update_reconciles_access_group_mirror_before_refresh() {
     case.execute(
         r#"
         UPDATE "LiteLLM_TeamTable" SET "access_group_ids" = ARRAY[]::TEXT[] WHERE "team_id" = 'team-1';
-        INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "assigned_key_ids", "assigned_team_ids")
-        VALUES ('group-1', ARRAY[]::TEXT[], ARRAY['team-1']::TEXT[]);
+        INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "assigned_key_ids", "assigned_team_ids")
+        VALUES ('group-1', 'core-group', ARRAY[]::TEXT[], ARRAY['team-1']::TEXT[]);
         "#,
     )
     .await;
@@ -139,6 +139,7 @@ async fn team_budget_update_reconciles_access_group_mirror_before_refresh() {
         .await
         .unwrap()
         .get(0);
+    drop(client);
     assert!(teams.is_empty());
     assert!(!cache_contains(&caches, &group_key).await);
     case.close().await;
