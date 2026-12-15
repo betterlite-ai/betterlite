@@ -37,6 +37,9 @@ scope:
     - crates/betterlite/src/db_object_sync/settings_reloads.rs
     - crates/betterlite/src/db_object_sync/settings_reloads/**
     - crates/betterlite-server-ops/src/db_settings_reload.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/ports.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/overrides.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/settings_value.rs
     - crates/betterlite-server-ops/src/db_settings_reload/tests/support.rs
     - crates/betterlite-server-ops/src/search_settings_routes/tests/reload.rs
     - deny.toml
@@ -60,6 +63,8 @@ deviations: []
 out_of_scope:
   - "The object loaders of DbObjectStore: B10286. initialize_pass_through: B10288. The DbObjectStore impl that delegates to both halves: B10299. get_config_param: B10288's CachedConfigParams."
   - "The semantic filter runtime itself: B138."
+  - "One live secret manager selection that every SecretLookup reads, so the gateway's lookups see a reloaded or removed Vault or CyberArk manager (SecretLookup copies its manager on clone, and production builds each lookup with manager None): B10365. Here the vault and CyberArk reloads replace or remove the manager in the SecretManagerSelection they hold, and B10365 points that selection at the shared one."
+  - "Statement deadlines inside the route readers that open their own sessions (vault_config_routes and cyberark_config_routes store.rs, cache_settings_read stored.rs, sso_mappings repository.rs): LiteLLM awaits these Prisma reads with no deadline, so the outer reload timeout here already goes past it."
 pitfalls:
   - "SettingsReloader's methods take `&mut self`; one shared value behind a tokio Mutex keeps the reloads serialized the way LiteLLM's single event loop does, and a second reloader would drop the warn-once memory."
 review_level: security
