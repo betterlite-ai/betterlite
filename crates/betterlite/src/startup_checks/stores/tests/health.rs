@@ -7,9 +7,14 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_server::health_shared::probe::{SharedHealthProbe as _, SharedProbeCall};
-use betterlite_server::health_status_routes::state::{HealthCycleState, RandomSource};
+use betterlite_server::health_status_routes::state::{
+    CycleCatalog, HealthCycleState, RandomSource,
+};
 use betterlite_server_management::health_cycle::ports::{
     ProbeFailure, ProbeRequest, ProbeResponse, ProviderHealth,
 };
@@ -21,6 +26,8 @@ use tokio_util::task::TaskTracker;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
 use crate::startup_checks::stores::tests::support::Case;
+
+const COMPLEXITY_ROUTER: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"leaf"}}}"#;
 
 struct RecordingProvider {
     failing: Vec<&'static str>,
@@ -100,6 +107,20 @@ fn health_probe(
 fn deployment_named(model: &str, id: &str) -> DeploymentSpec {
     let mut params = JsonObject::new();
     params.insert("model".to_owned(), Json::Text(model.to_owned()));
+    let mut info = JsonObject::new();
+    info.insert("id".to_owned(), Json::Text(id.to_owned()));
+    DeploymentSpec::new(
+        "gpt".to_owned(),
+        params,
+        info,
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap()
+}
+
+fn complexity_router_deployment(id: &str) -> DeploymentSpec {
+    let params: JsonObject = serde_json::from_str(COMPLEXITY_ROUTER).unwrap();
     let mut info = JsonObject::new();
     info.insert("id".to_owned(), Json::Text(id.to_owned()));
     DeploymentSpec::new(
@@ -237,6 +258,29 @@ async fn health_probe_evaluates_each_deployment_through_the_provider() {
     assert_eq!(calls.len(), 2_usize);
     assert!(calls.iter().any(|model| model == "openai/gpt-4o-mini"));
     assert!(calls.iter().any(|model| model == "openai/failing"));
+    case.close().await;
+}
+
+#[tokio::test]
+async fn health_probe_uses_the_cycle_catalog_for_strategy_router_verdicts() {
+    let case = Case::new().await;
+    let provider = recording_provider(Vec::new());
+    let mut probe = health_probe(&case, Arc::clone(&provider), Arc::new(SeededRandom(7_u64)));
+    probe.cycle.catalog = Some(CycleCatalog {
+        handle: Arc::new(CatalogHandle::from_pointee(DeploymentCatalog::default())),
+        aliases: Arc::new(AliasMap::new()),
+        routing_groups: Arc::new(RoutingGroupIndex::default()),
+        inferred_provider: Arc::new(|_: &str| None),
+    });
+    let models = [complexity_router_deployment("outer-id")];
+    let result = probe.probe(probe_call(&models)).await.unwrap();
+    assert!(result.healthy_endpoints.is_empty());
+    assert_eq!(result.unhealthy_endpoints.len(), 1_usize);
+    assert_eq!(
+        row_model_id(&result.unhealthy_endpoints[0]),
+        Some("outer-id")
+    );
+    assert!(provider.calls().is_empty());
     case.close().await;
 }
 
