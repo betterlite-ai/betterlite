@@ -5475,6 +5475,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
+ "betterlite-routes",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",

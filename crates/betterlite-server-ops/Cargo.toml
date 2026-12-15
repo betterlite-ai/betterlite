@@ -40,6 +40,7 @@ betterlite-rate-limit = { path = "../betterlite-rate-limit" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-routes = { path = "../betterlite-routes" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
