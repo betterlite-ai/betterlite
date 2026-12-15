@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -46,18 +45,6 @@ pub(super) fn source_name<'value>(key: &'value str, value: &'value ConfigValue) 
         | ConfigValue::List(_)
         | ConfigValue::Object(_) => key,
     }
-}
-
-pub(super) fn config_to_json_object(object: &ConfigObject) -> JsonObject {
-    object
-        .iter()
-        .map(|(key, value)| {
-            (
-                key.clone(),
-                config_to_resolved(value, false).render(Secrets::Visible),
-            )
-        })
-        .collect()
 }
 
 pub(super) fn config_map_to_json_value(

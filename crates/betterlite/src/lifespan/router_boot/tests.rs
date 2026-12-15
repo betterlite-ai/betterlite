@@ -783,24 +783,32 @@ fn router_plugin_boundary_shapes_are_allowed() {
 
 #[test]
 fn model_plugin_boundary_shapes_are_allowed() {
-    let absent_params = raw::config_to_json_object(&config_object(vec![]));
+    let absent_params = JsonObject::new();
     plugins::refuse_model(&absent_params).expect("absent params pass");
-    let text_params =
-        raw::config_to_json_object(&config_object(vec![("litellm_params", text("invalid"))]));
+    let text_params = JsonObject::from_iter([(
+        "litellm_params".to_owned(),
+        Json::Text("invalid".to_owned()),
+    )]);
     plugins::refuse_model(&text_params).expect("non-object params pass");
-    let text_config = raw::config_to_json_object(&config_object(vec![(
-        "litellm_params",
-        object(vec![("complexity_router_config", text("invalid"))]),
-    )]));
+    let text_config = JsonObject::from_iter([(
+        "litellm_params".to_owned(),
+        Json::Object(JsonObject::from_iter([(
+            "complexity_router_config".to_owned(),
+            Json::Text("invalid".to_owned()),
+        )])),
+    )]);
     plugins::refuse_model(&text_config).expect("non-object complexity configs pass");
-    let router_config = object(vec![
-        ("plugins", list(vec![])),
-        ("classifier_plugin", ConfigValue::Null),
-    ]);
-    let allowed = raw::config_to_json_object(&config_object(vec![(
-        "litellm_params",
-        object(vec![("complexity_router_config", router_config)]),
-    )]));
+    let router_config = Json::Object(JsonObject::from_iter([
+        ("plugins".to_owned(), Json::List(vec![])),
+        ("classifier_plugin".to_owned(), Json::Null),
+    ]));
+    let allowed = JsonObject::from_iter([(
+        "litellm_params".to_owned(),
+        Json::Object(JsonObject::from_iter([(
+            "complexity_router_config".to_owned(),
+            router_config,
+        )])),
+    )]);
     plugins::refuse_model(&allowed).expect("empty plugins and a null classifier pass");
 }
 

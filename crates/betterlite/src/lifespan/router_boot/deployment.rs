@@ -82,7 +82,7 @@ pub(super) struct Resolver<'secrets> {
     pub(super) masker: SensitiveDataMasker,
 }
 
-impl<'secrets> Resolver<'secrets> {
+impl Resolver<'_> {
     fn resolve(
         &self,
         value: &ConfigValue,
