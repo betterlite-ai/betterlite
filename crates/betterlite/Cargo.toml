@@ -81,7 +81,6 @@ betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
-betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 deadpool-postgres.workspace = true

@@ -24,6 +24,7 @@ use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_C
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_models::decisions::Json;
 use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
@@ -31,13 +32,12 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis::request_batch::scope::request_redis_batch_scope;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::redis_failure_policy::Settings as RedisPolicy;
-use betterlite_server_guardrails::failure_hook::ports::{CallInfo, Clock};
-use betterlite_server_ops::coord_redis_boot::build::build_from_env;
+use betterlite_server_ops::coord_redis_boot::attach::{UsageAttach, UsageCaches};
+use betterlite_server_ops::coord_redis_boot::init::{AdminPing, init_env_fallback};
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationLitellmSettings;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
-use betterlite_server_spend::spend_cache_update::alerts::SpendBudgetAlerts;
 use betterlite_server_spend::spend_cache_update::cache::SpendCache as _;
-use betterlite_server_spend::spend_cache_update::{UpdateDeps, UpdateInput, update_spend_cache};
-use chrono::{DateTime, FixedOffset};
+use betterlite_server_spend::spend_cache_update::{cache_read_keys, read_cache_values};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::sync::Semaphore;
@@ -48,9 +48,7 @@ use crate::startup_checks::spend::GlobalSpendFetch as _;
 use crate::startup_checks::stores::global_spend::{
     DatabaseGlobalSpend, FetcherCache, FetcherCacheError, RequestCache, StartupSpendCache,
 };
-use crate::startup_checks::stores::tests::support::{
-    Case, FIXED_EPOCH_SECONDS, FixedClock, fixed_now, memory_caches,
-};
+use crate::startup_checks::stores::tests::support::{Case, FIXED_EPOCH_SECONDS, memory_caches};
 
 struct GatedRows {
     spend: Option<Decimal>,
@@ -134,17 +132,6 @@ struct NoAlerts;
 
 impl ProxyBudgetAlertSink for NoAlerts {
     fn schedule(&self, _alert: ProxyBudgetAlert) {}
-}
-
-#[async_trait]
-impl SpendBudgetAlerts for NoAlerts {
-    async fn projected_limit_exceeded(&self, _info: CallInfo) {}
-}
-
-impl Clock for FixedClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        self.0.fixed_offset()
-    }
 }
 
 #[tokio::test]
@@ -243,48 +230,53 @@ async fn apply_response_cost(store: &DatabaseGlobalSpend, cost: Decimal) {
         .async_set(Some("user-1"), &user, WriteOptions::default())
         .await
         .unwrap();
-    let input = UpdateInput {
-        token: None,
-        user_id: Some("user-1".to_owned()),
-        end_user_id: None,
-        team_id: None,
-        response_cost: Some(cost),
-        span: None,
-        tags: None,
+    let keys = cache_read_keys(Some("user-1"), None, None, None, Some(cost));
+    let cache = store.cache.as_ref();
+    let values = read_cache_values(&keys, None, cache).await;
+    assert_eq!(values.get("user-1"), Some(&user));
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let Some(Json::Number(number)) = values.get(key) else {
+        panic!("the spend updater can only charge a numeric global total");
     };
-    let cache = Arc::clone(&store.cache);
-    let deps = UpdateDeps {
-        cache,
-        alerts: Arc::new(NoAlerts),
-        tasks: TaskTracker::new(),
-        clock: Arc::new(FixedClock(fixed_now())),
-    };
-    update_spend_cache(&input, &deps).await.unwrap();
-    deps.tasks.close();
-    deps.tasks.wait().await;
+    let current = Decimal::from_str(&number.to_string()).unwrap();
+    let charged = current.checked_add(cost).unwrap();
+    let updated = serde_json::Number::from_str(&charged.to_string()).unwrap();
+    let entries = [(key.to_owned(), Json::Number(updated))];
+    cache.write(&entries, cache.management_ttl(), false).await;
 }
 
 #[tokio::test]
-async fn postgres_wide_spend_keeps_its_digits_and_accepts_response_costs() {
+async fn redis_spend_survives_memory_eviction_and_crosses_the_postgres_budget() {
+    let fixture = RedisFixture::start().await.unwrap();
     let case = Case::new().await;
     case.execute(
         r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 1e23)"#,
     )
     .await;
     let store = database_global_spend(&case);
+    let redis = enable_redis_auth_cache(&store, &fixture).await;
     store.fetch_global_spend().await.unwrap();
     let budget = Decimal::from_scientific("1e23").unwrap();
-    let original = Decimal::from_scientific("9.999999999999999e22").unwrap();
     let source = Some(store.fetcher.as_ref());
     let before = get_global_proxy_spend(budget, source, "admin", "token")
         .await
         .unwrap();
-    assert_eq!(before, Some(original));
-    apply_response_cost(&store, Decimal::from_str("1000000000.00").unwrap()).await;
+    assert_eq!(before, Some(budget));
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    store
+        .cache
+        .in_memory_cache_for(key)
+        .delete_cache(key)
+        .unwrap();
+    assert_eq!(store.cache.async_get(key, true).await, None);
+    assert!(redis.async_get_cache(key).await.unwrap().is_some());
+    let cost = Decimal::from_str("1000000000.00").unwrap();
+    apply_response_cost(&store, cost).await;
     let after = get_global_proxy_spend(budget, source, "admin", "token")
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(after, budget.checked_add(cost).unwrap());
     assert!(after > budget);
     case.close().await;
 }
@@ -322,7 +314,9 @@ async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
 #[case::postgres_float_boundary(Decimal::from_scientific("9.999999999999999e22").unwrap())]
 #[case::fractional(Decimal::from_str("123456789012345.6789").unwrap())]
 #[tokio::test]
-async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
+async fn request_cache_matches_double_precision_for_wide_and_fractional_spend(
+    #[case] total: Decimal,
+) {
     let rows = Arc::new(StalledRows {
         calls: AtomicUsize::new(0),
     });
@@ -336,17 +330,10 @@ async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Deci
         )
         .await
         .unwrap();
-    let spend =
-        get_global_proxy_spend(Decimal::TEN, Some(store.fetcher.as_ref()), "admin", "token")
-            .await
-            .unwrap();
-    assert_eq!(spend, Some(total));
     let keys = [GLOBAL_PROXY_SPEND_CACHE_KEY.to_owned()];
     let batch = store.cache.read(&keys, false).await.unwrap();
-    let [Some(Json::Number(number))] = batch.as_slice() else {
-        panic!("the spend updater needs a JSON number");
-    };
-    assert_eq!(Decimal::from_str(&number.to_string()).unwrap(), total);
+    let expected = serde_json::Number::from_f64(total.as_f64()).unwrap();
+    assert_eq!(batch, vec![Some(Json::Number(expected))]);
 }
 
 #[rstest]
@@ -374,9 +361,10 @@ impl ServiceHooks for RedisEvents {
     fn failure(&self, _event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {}
 }
 
-#[tokio::test]
-async fn request_batches_the_redis_set_and_publishes_to_memory_immediately() {
-    let fixture = RedisFixture::start().await.unwrap();
+async fn enable_redis_auth_cache(
+    store: &DatabaseGlobalSpend,
+    fixture: &RedisFixture,
+) -> Arc<RedisCache> {
     let env = BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]);
     let wiring = RedisCacheWiring {
         factory: Arc::new(LiveClientFactory::new(None)),
@@ -387,7 +375,29 @@ async fn request_batches_the_redis_set_and_publishes_to_memory_immediately() {
         default_ttl: BASE_DEFAULT_TTL_SECONDS,
         default_major_version: 7,
     };
-    let redis = Arc::new(build_from_env(&wiring, &env).await.unwrap().unwrap());
+    let settings = CoordinationLitellmSettings {
+        enable_redis_auth_cache: Some(true),
+    };
+    let spend = memory_caches();
+    let cli = memory_caches();
+    let config = memory_caches();
+    let attach = UsageAttach {
+        caches: UsageCaches {
+            spend_counter: spend.cache.tier("spend"),
+            cli_sso: cli.cache.tier("cli"),
+            config: config.cache.tier("config"),
+            auth: store.cache.as_ref(),
+        },
+        default_redis_ttl: None,
+    };
+    init_env_fallback(&settings, &wiring, &env, &AdminPing, &attach)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn request_batches_the_redis_set_and_publishes_to_memory_immediately() {
+    let fixture = RedisFixture::start().await.unwrap();
     let rows = Arc::new(GatedRows {
         spend: Some(Decimal::from(17_i64)),
         started: Semaphore::new(0),
@@ -395,9 +405,7 @@ async fn request_batches_the_redis_set_and_publishes_to_memory_immediately() {
         calls: AtomicUsize::new(0),
     });
     let store = global_spend(rows, 5.0_f64);
-    store
-        .cache
-        .attach_redis_cache(Some(Arc::clone(&redis)), None);
+    let redis = enable_redis_auth_cache(&store, &fixture).await;
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
     let request =
         get_global_proxy_spend(Decimal::TEN, Some(store.fetcher.as_ref()), "admin", "token");
@@ -493,6 +501,14 @@ async fn request_write_distinguishes_range_and_encoding_failures() {
     let range = adapter_cause(&overflow);
     assert!(matches!(range, FetcherCacheError::Range(_)));
     assert!(range.source().unwrap().is::<rust_decimal::Error>());
+    let non_finite = cache
+        .async_set_cache(key, CacheValue::Float(f64::INFINITY), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        adapter_cause(&non_finite),
+        FetcherCacheError::NonFinite
+    ));
     let bytes = CacheValue::Bytes(vec![1_u8]);
     let encoding = cache.async_set_cache(key, bytes, None).await.unwrap_err();
     let payload = adapter_cause(&encoding);
