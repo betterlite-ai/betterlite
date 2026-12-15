@@ -116,8 +116,14 @@ fn failure(error: DispatchError) -> HelperResult {
             Listing(cause) => Some((cause.status_code(), None)),
             Content(Bedrock { status, .. }) => Some((Some(*status), None)),
             Job(BatchCallError::Client { status, code, .. }) => Some((Some(*status), code.clone())),
-            Content(ContentHeader(_)) | Job(_) | Retrieve(_) | PageLimit => Some((None, None)),
-            Upload(_) | Header | EndpointOverride | Parameters(_) | Create(_) | Transport(_)
+            Job(_) | Retrieve(_) | PageLimit => Some((None, None)),
+            Content(ContentHeader(_))
+            | Upload(_)
+            | Header
+            | EndpointOverride
+            | Parameters(_)
+            | Create(_)
+            | Transport(_)
             | Rejected(_) => None,
         };
         if let Some((status, code)) = row {
