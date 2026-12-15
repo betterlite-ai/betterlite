@@ -69,7 +69,7 @@ fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<Box<d
             Some(seconds.max(1)),
         ),
         SpendJobSchedule::MonthlyOnFirstDay => {
-            let trigger = match CronTrigger::from_crontab("0 0 1 * *", CronZone::Utc) {
+            let trigger = match CronTrigger::from_crontab("0 0 1 * *", CronZone::Local) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     tracing::error!("the monthly spend report crontab is invalid: {error}");

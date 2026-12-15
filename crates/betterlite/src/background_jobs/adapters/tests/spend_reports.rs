@@ -8,6 +8,7 @@ use betterlite_server::alerting::spend_report_jobs::{
     MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, SpendJobSettings, SpendJobTarget,
     USER_SPEND_ALERTS_JOB_ID, WEEKLY_SPEND_REPORT_JOB_ID,
 };
+use chrono::{Local, TimeDelta, TimeZone as _};
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::{Instant, advance, sleep, timeout};
@@ -281,10 +282,19 @@ async fn a_denied_lock_skips_the_report() {
     fixture.shutdown().await;
 }
 
+fn before_april() -> String {
+    Local
+        .with_ymd_and_hms(2026, 4, 1, 0, 0, 0)
+        .unwrap()
+        .checked_sub_signed(TimeDelta::seconds(1_425_600))
+        .unwrap()
+        .to_rfc3339()
+}
+
 #[tokio::test(start_paused = true)]
 async fn monthly_job_waits_for_the_first_of_next_month() {
     let fixture = Fixture::new(Some(true));
-    let reports = fixture.reports(true, "2026-03-15T12:00:00Z");
+    let reports = fixture.reports(true, &before_april());
     let monthly = job(
         MONTHLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::MonthlyOnFirstDay,
@@ -309,7 +319,8 @@ async fn monthly_job_waits_for_the_first_of_next_month() {
 #[tokio::test(start_paused = true)]
 async fn monthly_delay_rolls_over_december_into_january() {
     let fixture = Fixture::new(Some(true));
-    let reports = fixture.reports(true, "2026-12-31T23:00:00Z");
+    let origin = Local.with_ymd_and_hms(2026, 12, 31, 23, 0, 0).unwrap();
+    let reports = fixture.reports(true, &origin.to_rfc3339());
     let monthly = job(
         MONTHLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::MonthlyOnFirstDay,
@@ -338,12 +349,7 @@ async fn monthly_job_applies_an_explicit_stagger_offset() {
         identity: None,
         offsets,
     };
-    let reports = fixture.reports_with(
-        true,
-        "2026-03-15T12:00:00Z",
-        stagger,
-        default_job_defaults(),
-    );
+    let reports = fixture.reports_with(true, &before_april(), stagger, default_job_defaults());
     let monthly = job(
         MONTHLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::MonthlyOnFirstDay,
@@ -376,12 +382,7 @@ async fn monthly_job_ignores_offsets_when_staggering_is_disabled() {
         identity: None,
         offsets,
     };
-    let reports = fixture.reports_with(
-        true,
-        "2026-03-15T12:00:00Z",
-        stagger,
-        default_job_defaults(),
-    );
+    let reports = fixture.reports_with(true, &before_april(), stagger, default_job_defaults());
     let monthly = job(
         MONTHLY_SPEND_REPORT_JOB_ID,
         SpendJobSchedule::MonthlyOnFirstDay,
