@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_tokenizer::count::Counter;
+use tokio::time::Instant;
 
 use crate::proxy_logging::v3_limiter::HookPorts;
 use crate::proxy_router::handle::RouterHandle;
@@ -17,7 +18,7 @@ use self::estimation_ports::{OwnedResponsesInput, OwnedTranslation};
 use self::router_ports::{
     HandleDeploymentHealth, HandleDeploymentSnapshot, HandleModelGroups, HandleProviderResolution,
 };
-use self::tags::{HookTagResolver, StoreTagRows};
+use self::tags::{FALLBACK_DEADLINE, HookTagResolver, StoreTagRows};
 
 mod estimation_ports;
 mod router_ports;
@@ -37,7 +38,10 @@ pub struct HookPortInputs {
 
 #[must_use]
 pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
-    let deadline = Duration::try_from_secs_f64(inputs.deadline_seconds).unwrap_or(Duration::MAX);
+    let deadline = Duration::try_from_secs_f64(inputs.deadline_seconds)
+        .ok()
+        .filter(|deadline| Instant::now().checked_add(*deadline).is_some())
+        .unwrap_or(FALLBACK_DEADLINE);
     HookPorts {
         agents: inputs.agents,
         health: Arc::new(HandleDeploymentHealth {
@@ -49,7 +53,7 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
             tag_cache: inputs.tag_cache,
             rows: Arc::new(StoreTagRows {
                 store: inputs.store,
-                deadline_seconds: inputs.deadline_seconds,
+                deadline_seconds: deadline.as_secs_f64(),
             }),
             deadline,
         }),

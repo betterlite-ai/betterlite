@@ -82,6 +82,19 @@ impl OwnedTranslation {
             limits: SchemaLimits::default(),
         }
     }
+
+    #[must_use]
+    pub(super) fn select_resolution<Answer, Visit>(&self, visit: Visit) -> Answer
+    where
+        Visit: FnOnce(&ResolutionContext<'_>) -> Answer,
+    {
+        let Some(router) = self.router.get() else {
+            let owned_resolution = self.resolution.context();
+            return visit(&owned_resolution);
+        };
+        let router_resolution = router.lookup.resolution();
+        visit(&router_resolution)
+    }
 }
 
 impl GenAiTranslation for OwnedTranslation {
@@ -89,12 +102,9 @@ impl GenAiTranslation for OwnedTranslation {
         &self,
         request: &GenAiTranslationRequest<'_>,
     ) -> Option<TranslatedChat> {
-        let Some(router) = self.router.get() else {
-            let owned_resolution = self.resolution.context();
-            return translate(&owned_resolution, &self.capabilities, self.limits, request);
-        };
-        let router_resolution = router.lookup.resolution();
-        translate(&router_resolution, &self.capabilities, self.limits, request)
+        self.select_resolution(|resolution| {
+            translate(resolution, &self.capabilities, self.limits, request)
+        })
     }
 }
 

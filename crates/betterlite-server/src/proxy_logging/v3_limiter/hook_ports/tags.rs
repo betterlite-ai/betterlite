@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_cache::AuthCacheError;
+use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_read::adapter::AuthReadAdapter;
 use betterlite_auth::auth_read::repository::RepositoryTable;
 use betterlite_auth::auth_read::table::{AuthReadError, AuthReadTable, ReadContext};
 use betterlite_auth::auth_resource_grants::postgres::open_grant_rows;
 use betterlite_auth::auth_resource_grants::rows::RowError;
-use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
+use betterlite_auth::auth_tag_budgets::cache::{CachedValue, TagBudgetCache};
+use betterlite_auth::auth_tag_budgets::groups::ModelAccessGroupBudget;
 use betterlite_auth::auth_tag_budgets::rows::tag::TagBudgetTable;
 use betterlite_auth::auth_tag_budgets::rows::{BudgetRows, TagBudgetRowsFailure};
 use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
@@ -17,12 +20,15 @@ use betterlite_db::database_failures::gate::SystemClock;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::decisions::Json;
 use betterlite_rate_limit::identity_descriptors::tag_resolution::resolve_tag_rate_limits;
 use betterlite_rate_limit::limiter_records::{TagRateLimit, TagRateLimitResolver};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::task::TaskTracker;
 
 use crate::state::central_auth_checks::build::tracker;
+
+pub(super) const FALLBACK_DEADLINE: Duration = Duration::from_secs(60);
 
 pub(super) struct HookTagResolver {
     pub(super) database: bool,
@@ -34,26 +40,107 @@ pub(super) struct HookTagResolver {
 #[async_trait]
 impl TagRateLimitResolver for HookTagResolver {
     async fn resolve(&self, tag_names: &[String]) -> BTreeMap<String, TagRateLimit> {
+        let (deadline, seconds) = tag_deadline(self.deadline);
+        let cache = RecordingCache {
+            cache: self.tag_cache.as_ref(),
+            hits: Mutex::new(BTreeMap::new()),
+        };
         let rows = DeadlineRows {
             rows: self.rows.as_ref(),
-            deadline: Instant::now().checked_add(self.deadline),
-            seconds: self.deadline.as_secs_f64(),
+            deadline,
+            seconds,
         };
-        match resolve_tag_rate_limits(tag_names, self.database, self.tag_cache.as_ref(), &rows)
-            .await
-        {
-            Ok(limits) => limits,
-            Err(error) => {
+        let lookup = resolve_tag_rate_limits(tag_names, self.database, &cache, &rows);
+        match timeout_at(deadline, lookup).await {
+            Ok(Ok(limits)) => limits,
+            Ok(Err(error)) => {
                 tracing::debug!(error = %error, "Error resolving tag rate limits from database");
                 BTreeMap::new()
+            }
+            Err(_elapsed) => {
+                tracing::debug!(
+                    deadline_seconds = seconds,
+                    "Error resolving tag rate limits from database"
+                );
+                let hits = cache.hits.lock().unwrap_or_else(PoisonError::into_inner);
+                limits_from_tags(&hits)
             }
         }
     }
 }
 
+fn tag_deadline(deadline: Duration) -> (Instant, f64) {
+    let now = Instant::now();
+    if let Some(at) = now.checked_add(deadline) {
+        return (at, deadline.as_secs_f64());
+    }
+    let fallback = now.checked_add(FALLBACK_DEADLINE).unwrap_or(now);
+    (fallback, FALLBACK_DEADLINE.as_secs_f64())
+}
+
+fn limits_from_tags(tags: &BTreeMap<String, TagTable>) -> BTreeMap<String, TagRateLimit> {
+    let mut limits = BTreeMap::new();
+    for (name, tag) in tags {
+        let Some(budget) = tag.litellm_budget_table.as_ref() else {
+            continue;
+        };
+        if budget.rpm_limit.is_none() && budget.tpm_limit.is_none() {
+            continue;
+        }
+        limits.insert(
+            name.clone(),
+            TagRateLimit {
+                rpm_limit: budget.rpm_limit,
+                tpm_limit: budget.tpm_limit,
+            },
+        );
+    }
+    limits
+}
+
+struct RecordingCache<'cache> {
+    cache: &'cache dyn TagBudgetCache,
+    hits: Mutex<BTreeMap<String, TagTable>>,
+}
+
+#[async_trait]
+impl TagBudgetCache for RecordingCache<'_> {
+    async fn read_tag(&self, key: &str) -> Result<Option<TagTable>, PayloadError> {
+        let cached = self.cache.read_tag(key).await?;
+        if let Some(tag) = cached.as_ref() {
+            self.hits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(tag.tag_name.clone(), tag.clone());
+        }
+        Ok(cached)
+    }
+
+    async fn read_group(&self, key: &str) -> Result<Option<ModelAccessGroupBudget>, PayloadError> {
+        self.cache.read_group(key).await
+    }
+
+    async fn read_registry(&self, key: &str) -> Result<Option<Json>, AuthCacheError> {
+        self.cache.read_registry(key).await
+    }
+
+    async fn write(
+        &self,
+        key: &str,
+        value: CachedValue<'_>,
+        ttl: f64,
+    ) -> Result<(), AuthCacheError> {
+        self.cache.write(key, value, ttl).await
+    }
+
+    fn management_ttl(&self) -> f64 {
+        self.cache.management_ttl()
+    }
+}
+
 struct DeadlineRows<'rows> {
     rows: &'rows dyn BudgetRows<TagTable>,
-    deadline: Option<Instant>,
+    deadline: Instant,
     seconds: f64,
 }
 
@@ -63,10 +150,7 @@ impl DeadlineRows<'_> {
         Answer: Send,
         Lookup: Future<Output = Result<Answer, TagBudgetRowsFailure>> + Send,
     {
-        let Some(deadline) = self.deadline else {
-            return lookup.await;
-        };
-        match timeout_at(deadline, lookup).await {
+        match timeout_at(self.deadline, lookup).await {
             Ok(answer) => answer,
             Err(_elapsed) => Err(failing(AuthReadError::Lookup(DbLookupError::Deadline(
                 DbLookupDeadlineExceeded {
