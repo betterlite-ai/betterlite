@@ -14,6 +14,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::routes::CallType;
 use betterlite_db::database_faults::ErrorType;
+use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
@@ -58,6 +59,22 @@ async fn retains_the_deployment_cipher_and_warning_memory() {
     assert!(Arc::ptr_eq(&harness.warnings, &reloader.warnings));
     assert!(harness.warnings.first_stdio_flag());
     assert!(!reloader.warnings.first_stdio_flag());
+}
+
+#[tokio::test]
+async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let mut reloader = reloads.reloader.lock().await;
+    let reconnect = reloader.reconnect.as_mut().unwrap();
+    assert_eq!(reconnect.reconnect_timeout_seconds(), None);
+    assert_eq!(reconnect.reconnect_lock_timeout_seconds(), None);
+    let error = reconnect
+        .attempt_db_reconnect("settings", 2.0_f64, 0.1_f64)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_type, ErrorType::Connect);
 }
 
 #[tokio::test]
