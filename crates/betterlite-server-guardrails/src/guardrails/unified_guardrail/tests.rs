@@ -38,8 +38,8 @@ use crate::guardrails::unified_chat::chat::ChatTranslation;
 use crate::guardrails::unified_chat::responses::ResponsesTranslationError;
 use crate::guardrails::unified_guardrail::failures::AdapterFailure as _;
 use crate::guardrails::unified_guardrail::tests::support::{
-    DeliveringTranslation, FakeGuardrail, FixedStamp, NoHook, capture_logs, no_call, object,
-    principal, registry, registry_with_assembler, value,
+    DeliveringTranslation, FakeGuardrail, FixedStamp, NoHook, blocked, capture_logs, no_call,
+    object, principal, registry, registry_with_assembler, value,
 };
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
