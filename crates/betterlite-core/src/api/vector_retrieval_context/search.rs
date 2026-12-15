@@ -235,8 +235,9 @@ impl VectorStoreConfigs for OpenAi {
 }
 
 impl OptionalParamFilters for OpenAi {
-    fn create_params(&self, _params: &Params) -> Params {
-        Params::new()
+    // The search-only binding has no create config and leaves those arguments untouched.
+    fn create_params(&self, params: &Params) -> Params {
+        params.clone()
     }
     fn search_params(&self, params: &Params, _tag: VectorStoresConfigTag) -> Params {
         let mut requested = Params::new();

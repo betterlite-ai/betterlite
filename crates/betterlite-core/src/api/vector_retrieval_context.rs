@@ -10,6 +10,7 @@ use betterlite_openai::api::vector_store_records::records::vector::{
 use betterlite_openai::chat::ChatMessage;
 use betterlite_redact::secret::Redactor;
 use serde::{Deserialize, Serialize};
+use serde_with::{As, DefaultOnNull};
 use thiserror::Error;
 
 use self::search::{Search, Target};
@@ -35,8 +36,12 @@ pub struct Options {
     pub prompt_spec: Option<PromptSpec>,
     pub prompt_label: Option<String>,
     pub prompt_version: Option<i64>,
+    #[serde(deserialize_with = "As::<DefaultOnNull>::deserialize")]
     pub ignore_prompt_manager_model: bool,
-    #[serde(rename = "ignore_prompt_manager_optional_params")]
+    #[serde(
+        rename = "ignore_prompt_manager_optional_params",
+        deserialize_with = "As::<DefaultOnNull>::deserialize"
+    )]
     pub ignore_optional_params: bool,
     pub dynamic_callback_params: JsonObject,
 }

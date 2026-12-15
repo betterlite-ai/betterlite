@@ -9,6 +9,8 @@ use betterlite_config::api::vector_store_search::Settings;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::openai_credentials::Settings as Credentials;
 use betterlite_config::types::ProxyTrust;
+use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag as Tag;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -23,6 +25,7 @@ use betterlite_logging::logging_state::correlation::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_openai::chat::{ChatMessage, MessageContent};
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -30,14 +33,19 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use thiserror::Error;
 
-use super::search::{Direct, OpenAi, Search};
+use super::search::{Direct, OpenAi, Search, Target};
 use super::{Guardrails, Hook, HookError, Log, Options, Prompt};
+use crate::api::vector_search_execution::config::{EmbeddingEntry, Params, SearchQuery};
 use crate::api::vector_search_execution::openai::OpenAiSearchConfig;
+use crate::api::vector_store_registry::repository::VectorStoreDatabase;
 use crate::api::vector_store_registry::store::VectorStoreRegistry;
 use crate::api::vector_store_search::error::VectorStoreSearchError;
-use crate::api::vector_store_search::service::{Entry, SearchCall};
+use crate::api::vector_store_search::executor::EmbeddingExecutorSource as _;
+use crate::api::vector_store_search::service::{
+    Entry, OptionalParamFilters as _, SearchCall, VectorStoreConfigs as _,
+};
 use crate::api::vector_stores::{SEARCH_FAILURES, SEARCH_RESULTS};
-use crate::api::vector_tool_selection::database::PrismaVectorStoreSelection;
+use crate::api::vector_tool_selection::database::VectorStoreSelectionDatabase;
 
 const FIRST: &str = r#"{"data":[{"content":[{"type":"text","text":"a"}]}]}"#;
 const SECOND: &str = r#"{"data":[{"content":[{"type":"text","text":"b"}]}]}"#;
@@ -123,6 +131,7 @@ impl Search for Router<'_> {
 
 struct Fixture {
     registry: Option<VectorStoreRegistry>,
+    database: Option<Database>,
     prompt: Prompt,
     options: Options,
     mode: Option<Json>,
@@ -135,6 +144,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             registry: Some(VectorStoreRegistry::default()),
+            database: None,
             prompt: Prompt {
                 model: "gpt-4o".to_owned(),
                 messages: serde_json::from_str(r#"[{"role":"user","content":"q"}]"#).unwrap(),
@@ -169,23 +179,13 @@ impl Fixture {
     }
 
     async fn run(&mut self) -> Result<Prompt, HookError<Block>> {
-        let empty = BTreeMap::<String, String>::new();
-        let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &empty).unwrap();
-        let ports = OpenAi {
-            client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
-            config: Arc::new(OpenAiSearchConfig::new(
-                Credentials::default(),
-                LiteLlmGlobals::default(),
-                None,
-                None,
-            )),
-        };
+        let ports = ports_for_test();
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
         let mut state = logging_state(&redactor);
         let env = environment(&state, &redactor);
         let mut sdk = Direct {
             ports: &ports,
-            settings: Settings::load(&empty).unwrap(),
+            settings: Settings::load(&BTreeMap::<String, String>::new()).unwrap(),
             log: LogContext {
                 state: &mut state,
                 env: &env,
@@ -205,7 +205,7 @@ impl Fixture {
         };
         Hook {
             registry: self.registry.as_mut(),
-            database: None::<&PrismaVectorStoreSelection<'_>>,
+            database: self.database.as_ref(),
             direct,
             router,
             guardrails: &mut self.masks,
@@ -214,6 +214,20 @@ impl Fixture {
         }
         .prompt(self.prompt.clone(), &mut self.options, &mut self.log)
         .await
+    }
+}
+
+fn ports_for_test() -> OpenAi {
+    let empty = BTreeMap::<String, String>::new();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &empty).unwrap();
+    OpenAi {
+        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
+        config: Arc::new(OpenAiSearchConfig::new(
+            Credentials::default(),
+            LiteLlmGlobals::default(),
+            None,
+            None,
+        )),
     }
 }
 
@@ -238,7 +252,7 @@ fn environment<'env>(state: &LoggingState, redactor: &'env Redactor) -> PrePostE
             content: false,
             key_info: false,
         },
-        redactor: &redactor,
+        redactor,
         log: &TracingSink,
         input_callbacks: &[],
         sentry: None,
@@ -361,7 +375,11 @@ async fn retrieval_store_params_override() {
             serde_json::from_str(r#"{"team":"request"}"#).unwrap()
         ]
     );
-    let details = fixture.log.model_call_details;
+    assert_empty_and_failed(&fixture.log.model_call_details);
+    assert_eq!(fixture.masks.requests.len(), 1);
+}
+
+fn assert_empty_and_failed(details: &JsonObject) {
     assert_eq!(
         details.get(SEARCH_RESULTS),
         Some(&serde_json::from_str(r#"[{"data":[]}]"#).unwrap())
@@ -375,7 +393,6 @@ async fn retrieval_store_params_override() {
             .unwrap()
         )
     );
-    assert_eq!(fixture.masks.requests.len(), 1);
 }
 
 #[rstest]
@@ -403,23 +420,7 @@ async fn retrieval_failure_modes(#[case] mode: Option<&str>) {
             Json::Object(JsonObject::new())
         ]
     );
-    assert_eq!(
-        fixture.log.diagnostics.first().unwrap(),
-        "Vector store search failed for vector_store_id=vs_a, continuing without its context: down"
-    );
-    assert_eq!(
-        fixture.log.model_call_details.get(SEARCH_RESULTS),
-        Some(&Json::List(vec![serde_json::from_str(SECOND).unwrap()]))
-    );
-    assert_eq!(
-        fixture.log.model_call_details.get(SEARCH_FAILURES),
-        Some(
-            &serde_json::from_str(
-                r#"[{"vector_store_id":"vs_a","custom_llm_provider":"openai","error":"down"}]"#
-            )
-            .unwrap()
-        )
-    );
+    assert_mixed_log(&fixture.log);
     if mode == Some("error") {
         assert!(fixture.masks.requests.is_empty());
         assert_grounding_failure(&answer.unwrap_err());
@@ -544,4 +545,155 @@ fn override_store(registry: &mut VectorStoreRegistry) {
         "metadata".to_owned(),
         serde_json::from_str(r#"{"team":"store"}"#).unwrap(),
     );
+}
+
+fn assert_mixed_log(log: &Log) {
+    assert_eq!(
+        log.diagnostics.first().unwrap(),
+        "Vector store search failed for vector_store_id=vs_a, continuing without its context: down"
+    );
+    assert_eq!(
+        log.model_call_details.get(SEARCH_RESULTS),
+        Some(&Json::List(vec![serde_json::from_str(SECOND).unwrap()]))
+    );
+    assert_eq!(
+        log.model_call_details.get(SEARCH_FAILURES),
+        Some(
+            &serde_json::from_str(
+                r#"[{"vector_store_id":"vs_a","custom_llm_provider":"openai","error":"down"}]"#
+            )
+            .unwrap()
+        )
+    );
+}
+
+struct Database(LiteLlmManagedVectorStore);
+
+impl VectorStoreDatabase for Database {
+    async fn stores(&self) -> Result<Vec<LiteLlmManagedVectorStore>, TableError> {
+        Ok(vec![self.0.clone()])
+    }
+    async fn indexes(&self) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, TableError> {
+        Ok(Vec::new())
+    }
+}
+
+impl VectorStoreSelectionDatabase for Database {
+    async fn find_store(&self, id: &str) -> Result<Option<LiteLlmManagedVectorStore>, TableError> {
+        Ok(self
+            .0
+            .vector_store_id
+            .as_deref()
+            .filter(|stored| *stored == id)
+            .map(|_| self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn retrieval_database_fallback() {
+    let mut fixture = Fixture::new();
+    let first = fixture.store("vs_a", "200 OK", FIRST);
+    fixture.database = Some(Database(
+        fixture.registry.as_mut().unwrap().stores.pop().unwrap(),
+    ));
+    let answer = fixture.run().await.unwrap();
+    assert_eq!(answer.messages.len(), 2);
+    assert_eq!(
+        first.finish().unwrap().line,
+        "POST /v1/vector_stores/vs_a/search HTTP/1.1"
+    );
+    assert_eq!(fixture.registry.unwrap().stores.len(), 1);
+}
+
+#[derive(Default)]
+struct Defaults(Vec<String>);
+
+#[async_trait]
+impl Search for Defaults {
+    async fn search(
+        &mut self,
+        _registry: &VectorStoreRegistry,
+        call: SearchCall<'_>,
+    ) -> Result<Json, VectorStoreSearchError> {
+        self.0.push(call.vector_store_id.to_owned());
+        assert_eq!(call.custom_llm_provider, None);
+        assert_eq!(call.query, &SearchQuery::Text("q".to_owned()));
+        assert_eq!(
+            call.kwargs.get("metadata"),
+            Some(&Json::Object(JsonObject::new()))
+        );
+        Err(VectorStoreSearchError::InvalidEmbeddingExecutor)
+    }
+}
+
+#[tokio::test]
+async fn retrieval_store_defaults_and_ordered_failures() {
+    let mut search = Defaults::default();
+    let mut log = Log::default();
+    let target = Target {
+        registry: &VectorStoreRegistry::default(),
+        search: &mut search,
+        redactor: &Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
+    };
+    let stores =
+        serde_json::from_str(r#"[{},{"vector_store_id":"vs_b","litellm_params":null}]"#).unwrap();
+    let collected = target.collect(stores, "q", &mut log).await;
+    assert_eq!(search.0, ["", "vs_b"]);
+    let mode = Json::Text("error".to_owned());
+    let failure = collected
+        .record::<Block>("gpt-4o", Some(&mode), &mut log)
+        .unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        "litellm.BadRequestError: The request could not be grounded in every configured vector store. 2 vector store search(es) failed: : Invalid direct vector store embedding executor; vs_b: Invalid direct vector store embedding executor"
+    );
+    assert!(!log.model_call_details.contains_key(SEARCH_RESULTS));
+    let failures = serde_json::from_str::<Json>(r#"[{"vector_store_id":"","custom_llm_provider":null,"error":"Invalid direct vector store embedding executor"},{"vector_store_id":"vs_b","custom_llm_provider":null,"error":"Invalid direct vector store embedding executor"}]"#).unwrap();
+    assert_eq!(log.model_call_details.get(SEARCH_FAILURES), Some(&failures));
+}
+
+#[tokio::test]
+async fn retrieval_openai_search_options() {
+    let ports = ports_for_test();
+    assert!(ports.create_config(Tag::OpenAI).is_none());
+    assert!(ports.search_config(Tag::Gemini).is_none());
+    let params: Params = serde_json::from_str(
+        r#"{"query":"q","max_num_results":3,"ranking_options":{},"filters":null,"rewrite_query":false}"#,
+    ).unwrap();
+    assert_eq!(ports.create_params(&params), params);
+    assert_eq!(
+        ports.search_params(&params, Tag::OpenAI),
+        serde_json::from_str::<Params>(
+            r#"{"max_num_results":3,"ranking_options":{},"rewrite_query":false}"#
+        )
+        .unwrap()
+    );
+    let selected = ports.select(None, &params);
+    let error = selected
+        .as_executor()
+        .embed(EmbeddingEntry::Aembedding, "model", "q", &params)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "OpenAI vector stores embed the query remotely"
+    );
+}
+
+#[test]
+fn retrieval_option_defaults() {
+    let absent = Options::default();
+    assert!(absent.prompt_id.is_none());
+    assert!(absent.prompt_spec.is_none());
+    assert!(absent.prompt_version.is_none());
+    assert!(absent.prompt_label.is_none());
+    assert!(absent.prompt_variables.is_none());
+    assert!(!absent.ignore_prompt_manager_model);
+    assert!(!absent.ignore_optional_params);
+    let explicit: Options = serde_json::from_str(
+        r#"{"ignore_prompt_manager_model":null,"ignore_prompt_manager_optional_params":null}"#,
+    )
+    .unwrap();
+    assert!(!explicit.ignore_prompt_manager_model);
+    assert!(!explicit.ignore_optional_params);
 }
