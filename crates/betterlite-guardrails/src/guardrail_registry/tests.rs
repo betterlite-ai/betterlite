@@ -21,6 +21,7 @@ use secrecy::ExposeSecret;
 use super::build::GuardrailFactories;
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::classes::{ClassBuildError, ClassBuilder};
 use super::error::RegistryError;
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};

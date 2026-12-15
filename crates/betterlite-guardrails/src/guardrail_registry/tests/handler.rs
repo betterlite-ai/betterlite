@@ -544,3 +544,78 @@ fn handler_update_config_readers_hide_db_entries() {
     assert!(handler.get_config_guardrail_by_id(&config_id).is_some());
     assert!(handler.get_config_guardrail_by_id(&db_id).is_none());
 }
+
+#[derive(Default)]
+struct CountBuilds(Mutex<Vec<(String, usize)>>);
+
+impl ClassBuilder for CountBuilds {
+    fn build(
+        &self,
+        row: &Guardrail,
+        callbacks: &[GuardrailCallback],
+    ) -> Result<(), ClassBuildError> {
+        let id = row.guardrail_id.clone().unwrap();
+        self.0.lock().unwrap().push((id, callbacks.len()));
+        if row.guardrail_name == "unsupported" {
+            return Err(ClassBuildError::NotBuilt { kind: "bedrock" });
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn handler_calls_class_builder_once_per_initialize() {
+    let calls = Arc::new(CountBuilds::default());
+    let mut registry = InMemoryGuardrailHandler::new(
+        factories().with_classes(Arc::<CountBuilds>::clone(&calls)),
+        Box::new(BTreeMap::<String, String>::new()),
+        HandlerSettings::default(),
+    );
+    let source = GuardrailDefinitionLocation::Config;
+    let initial = guardrail(Some("first"), "pii", PRESIDIO_PARAMS);
+    registry
+        .initialize_guardrail(initial.clone(), source)
+        .unwrap();
+    registry
+        .initialize_guardrail(initial.clone(), source)
+        .unwrap();
+    registry
+        .update_in_memory_guardrail("first", initial, source)
+        .unwrap();
+    assert_eq!(*calls.0.lock().unwrap(), [("first".to_owned(), 3)]);
+    let rejected = guardrail(Some("first"), "unsupported", BEDROCK_PARAMS);
+    let error = registry
+        .reinitialize_guardrail(&rejected, GuardrailDefinitionLocation::Db)
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::InitFailed { .. }));
+    assert_restored_row(&registry);
+    let other = guardrail(Some("second"), "bedrock", BEDROCK_PARAMS);
+    registry.initialize_guardrail(other, source).unwrap();
+    assert_eq!(
+        registry.guardrail_ids().collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    assert_eq!(
+        *calls.0.lock().unwrap(),
+        [
+            ("first".to_owned(), 3),
+            ("first".to_owned(), 1),
+            ("first".to_owned(), 3),
+            ("second".to_owned(), 1)
+        ]
+    );
+}
+
+fn assert_restored_row(registry: &InMemoryGuardrailHandler) {
+    assert_eq!(
+        registry.get_source("first"),
+        Some(GuardrailDefinitionLocation::Config)
+    );
+    assert_eq!(
+        registry
+            .get_guardrail_by_id("first")
+            .unwrap()
+            .guardrail_name,
+        "pii"
+    );
+}

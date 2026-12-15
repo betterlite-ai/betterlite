@@ -74,8 +74,19 @@ impl InMemoryGuardrailHandler {
             return Ok(held);
         }
         resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
-        let callbacks = self.build_callbacks(&guardrail)?;
+        let mut callbacks = self.build_callbacks(&guardrail)?;
         let parsed = parsed_guardrail(&guardrail_id, &guardrail);
+        if let Some(classes) = &self.factories.classes {
+            classes.build(&parsed, &callbacks).map_err(|error| {
+                tracing::error!(guardrail = %name, %error, "guardrail initialization failed");
+                RegistryError::Class {
+                    guardrail_name: name,
+                    source: Box::new(error),
+                }
+            })?;
+        }
+        // Class construction needs the original TypeSafe arguments before the registry stores its marker.
+        mark_compression(&mut callbacks, parsed.litellm_params.guardrail.as_str());
         self.remember(guardrail_id, callbacks, parsed.clone(), source);
         Ok(parsed)
     }
@@ -164,6 +175,12 @@ impl InMemoryGuardrailHandler {
         self.guardrails.get(guardrail_id)
     }
 
+    pub fn guardrail_ids(&self) -> impl Iterator<Item = &str> {
+        self.guardrails
+            .values()
+            .filter_map(|row| row.guardrail_id.as_deref())
+    }
+
     pub fn all_callbacks(&self) -> impl Iterator<Item = &GuardrailCallback> {
         self.primary_callbacks()
             .chain(self.sibling_callbacks())
@@ -193,7 +210,6 @@ impl InMemoryGuardrailHandler {
             &guardrail.guardrail_name,
             self.settings.strict_modes,
         )?;
-        mark_compression(&mut callbacks, kind);
         for callback in &mut callbacks {
             configure_scoping(
                 callback,

@@ -1,6 +1,7 @@
 pub mod build;
 pub mod callback;
 pub mod changed;
+pub mod classes;
 mod env;
 pub mod error;
 pub mod handler;
