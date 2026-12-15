@@ -123,7 +123,7 @@ struct Fixture {
 fn fixture(general: &JsonValue, with_tool: bool) -> Fixture {
     let router = Arc::new(SearchToolList::default());
     let store = Arc::new(RecordingStore::new(with_tool));
-    let database: Arc<dyn DbObjectStore> = Arc::clone(&store);
+    let database: Arc<dyn DbObjectStore> = Arc::<RecordingStore>::clone(&store);
     let callbacks: Arc<AsyncMutex<dyn PromptCallbackManager + Send>> =
         Arc::new(AsyncMutex::new(NoopCallbacks));
     let sync = Arc::new(DbObjectSync {

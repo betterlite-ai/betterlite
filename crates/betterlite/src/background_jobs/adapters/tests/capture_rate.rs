@@ -243,9 +243,11 @@ impl CaptureFakes {
         env: Arc<AsyncMutex<BTreeMap<String, String>>>,
         now: &str,
     ) -> CaptureRate<AlertFailed> {
-        let http_get: Arc<dyn BillingHttpGet> = Arc::clone(&self.http);
-        let publisher: Arc<dyn CaptureRatePublisher> = Arc::clone(&self.publisher);
-        let alert: Arc<dyn CaptureRateAlert<Error = AlertFailed>> = Arc::clone(&self.alert);
+        let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeHttpGet>::clone(&self.http);
+        let publisher: Arc<dyn CaptureRatePublisher> =
+            Arc::<RecordingPublisher>::clone(&self.publisher);
+        let alert: Arc<dyn CaptureRateAlert<Error = AlertFailed>> =
+            Arc::<RecordingAlert>::clone(&self.alert);
         CaptureRate::new(CaptureRateParts {
             store,
             secrets: SecretLookup::environment_only(),
@@ -258,8 +260,7 @@ impl CaptureFakes {
     }
 
     fn lock_manager(&self) -> Arc<dyn SpendLockManager> {
-        let manager: Arc<dyn SpendLockManager> = Arc::clone(&self.lock_port);
-        manager
+        Arc::<RecordingSpendLock>::clone(&self.lock_port)
     }
 }
 

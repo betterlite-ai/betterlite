@@ -68,8 +68,9 @@ impl Fixture {
     }
 
     fn reports(&self, has_database: bool, now: &str) -> SpendReports {
-        let lock_manager: Arc<dyn SpendLockManager> = Arc::clone(&self.lock_port);
-        let target: Arc<dyn SpendJobTarget> = Arc::clone(&self.target);
+        let lock_manager: Arc<dyn SpendLockManager> =
+            Arc::<RecordingSpendLock>::clone(&self.lock_port);
+        let target: Arc<dyn SpendJobTarget> = Arc::<RecordingTarget>::clone(&self.target);
         SpendReports::new(SpendReportsParts {
             tasks: self.tasks.clone(),
             lock: lock_manager,

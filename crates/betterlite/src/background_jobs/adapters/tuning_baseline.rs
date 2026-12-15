@@ -22,7 +22,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::tuning::Deployment;
 use crate::startup_checks::tuning_baseline::{
-    BaselineWriteError, TUNING_BASELINE_PARAM_NAME, TuningBaselineStore, enforce_tuning_baseline,
+    BaselineWriteError, TuningBaselineStore, enforce_tuning_baseline,
 };
 
 const FIND_BASELINE_SQL: &str =
