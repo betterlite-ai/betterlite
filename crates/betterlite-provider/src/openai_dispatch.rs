@@ -140,12 +140,20 @@ fn chat_request(
         catalog,
         deployment,
     )?)?;
-    let supplied = chat
-        .request
-        .supplied_headers()
-        .map_err(header_helpers::supplied_error)?;
     let mut headers = chat_headers(deployment, stream)?;
-    header_helpers::chat_headers(&mut headers, supplied.as_ref(), deployment)?;
+    header_helpers::chat_headers(&mut headers, None, deployment)?;
+    header_helpers::insert_request_headers(&mut headers, &chat.request)?;
+    if header_helpers::is_experimental(deployment) {
+        let credential = deployment
+            .credential()
+            .ok_or(OperationError::MissingApiKey)?;
+        headers.insert(
+            AUTHORIZATION,
+            authorization_value(credential.expose_secret())?,
+        );
+    } else {
+        header_helpers::url_authorization(&mut headers, deployment)?;
+    }
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),

@@ -21,7 +21,10 @@ use super::Common;
 use super::error::FamilyError;
 use super::request::{http_headers, url};
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
-use crate::prepared::body::{self, headers::supplied_error};
+use crate::prepared::body::{
+    self,
+    headers::{mark_sensitive, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 
 // main.py's two Cohere chat defaults, which differ in host as well as version
@@ -63,9 +66,11 @@ pub fn prepare(
         deployment,
     )?;
     let decode = envelope(route, model, request.clone());
+    let mut wire_headers = http_headers(&headers)?;
+    mark_sensitive(&mut wire_headers);
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,
-        headers: http_headers(&headers)?,
+        headers: wire_headers,
         body: serde_json::to_vec(&Json::Object(body))?,
         timeout: common.timeout,
         stream,

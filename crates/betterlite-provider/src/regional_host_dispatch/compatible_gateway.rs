@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatMessage, ChatRequest};
-use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, RefuseDownloads};
+use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenAiObject};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object as OpenAiObject};
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
@@ -17,16 +17,20 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
-use crate::prepared::body::{self, headers::supplied_error};
+use crate::prepared::body::{
+    self, authorization_value,
+    headers::{compatible_headers, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
+use crate::regional_host_dispatch::gateway::prepare::content_error;
 use crate::regional_host_dispatch::logging as regional_logging;
 use crate::transform_retry::TransformRetry;
 
 use self::params::{mapped, merge_extra, supported_names};
 use super::gateway::{
     Call, CompatibleCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
-    empty_family_env, failure, provider_error, unavailable,
+    empty_family_env, failure, unavailable,
 };
 
 mod params;
@@ -258,7 +262,7 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
 fn authorization(
     deployment: &Deployment,
-    supplied: Option<&betterlite_openai::openai_base_config::Headers>,
+    supplied: Option<&Headers>,
 ) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
@@ -270,10 +274,10 @@ fn authorization(
     if let Some(secret) = key {
         headers.insert(
             AUTHORIZATION,
-            body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
+            authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
-    body::headers::compatible_headers(&mut headers, supplied, deployment, key)?;
+    compatible_headers(&mut headers, supplied, deployment, key)?;
     Ok(headers)
 }
 
@@ -287,12 +291,4 @@ pub(super) fn decode(
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         client,
     ))))
-}
-
-fn content_error(error: &ChatContentError) -> OperationError {
-    provider_error(
-        error.status_code(),
-        HeaderMap::new(),
-        error.to_string().into_bytes(),
-    )
 }

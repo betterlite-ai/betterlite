@@ -18,6 +18,7 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -62,7 +63,7 @@ pub(crate) struct Request {
     pub(crate) messages: Vec<Json>,
     pub(crate) params: IndexMap<String, JsonValue>,
     pub(crate) stream: bool,
-    pub(crate) supplied_headers: Option<betterlite_openai::openai_base_config::Headers>,
+    pub(crate) supplied_headers: Option<Headers>,
 }
 
 pub(crate) async fn execute(

@@ -72,7 +72,11 @@ fn chat_call(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<Call, OperationError> {
-    let body::ChatRequestFields { messages, params } = body::chat_request_fields(&chat.request)?;
+    let body::ChatRequestFields {
+        messages,
+        mut params,
+    } = body::chat_request_fields(&chat.request)?;
+    params.retain(|name, _value| name != "headers" && name != "extra_headers");
     let mut optional = mapped_params(params, deployment, catalog)?;
     if stream {
         apply_stream_options(&mut optional, deployment);

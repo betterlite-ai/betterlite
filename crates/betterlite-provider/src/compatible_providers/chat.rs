@@ -1,7 +1,10 @@
 use super::error::BindingError;
 use super::parameters::Parameters;
 use crate::operation::ChatOperation;
-use crate::prepared::body::{self, convert, drop_nested_paths, headers::supplied_error};
+use crate::prepared::body::{
+    convert, drop_nested_paths,
+    headers::{mark_sensitive, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -82,7 +85,8 @@ fn prepare_http(
     let mut optional = parameters.map(&listed)?;
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     let supplied = chat.request.supplied_headers().map_err(supplied_error)?;
-    let headers = super::wire::headers(provider, chat, deployment, supplied)?;
+    let mut headers = super::wire::headers(provider, chat, deployment, supplied)?;
+    mark_sensitive(&mut headers);
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;
     if chat.request.stream || STREAM_FALSE_PROVIDERS.contains(&provider) {

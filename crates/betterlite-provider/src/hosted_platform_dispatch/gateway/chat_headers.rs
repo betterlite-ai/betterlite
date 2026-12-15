@@ -10,8 +10,8 @@ use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
 use crate::prepared::body::headers::insert_headers;
 
-use super::HostedPlatform::{NvidiaNim, Perplexity};
-use super::{HostedPlatform, HostedSettings};
+use super::HostedPlatform::*;
+use super::HostedSettings;
 
 mod tests;
 
@@ -23,13 +23,10 @@ pub(super) fn headers(
 ) -> Result<HeaderMap, OperationError> {
     let key = match platform {
         // _complete_fireworks_ai and _complete_together_ai pass no key of their own, so litellm.api_key is next
-        HostedPlatform::FireworksAi | HostedPlatform::TogetherAi => {
+        FireworksAi | TogetherAi => {
             first_secret([call.api_key.as_ref(), settings.keys.api_key.as_ref()])
         }
-        HostedPlatform::Groq
-        | HostedPlatform::Cloudflare
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => call.api_key.clone(),
+        Groq | Cloudflare | Perplexity | NvidiaNim => call.api_key.clone(),
     }
     .ok_or(OperationError::MissingApiKey)?;
     let wire = wire_headers(platform, call, &key, settings.experimental_handler)?;
@@ -46,7 +43,7 @@ fn wire_headers(
     experimental: bool,
 ) -> Result<Headers, OperationError> {
     let wire = match platform {
-        HostedPlatform::FireworksAi => {
+        FireworksAi => {
             let session = SessionParams::default();
             let env = FireworksChatEnv::default();
             validate_environment(
@@ -57,15 +54,12 @@ fn wire_headers(
             )
             .map_err(|_error| OperationError::MissingApiKey)?
         }
-        HostedPlatform::Cloudflare => cloudflare_chat::validate_environment(
+        Cloudflare => cloudflare_chat::validate_environment(
             call.headers.clone().unwrap_or_default(),
             Some(key),
         )
         .map_err(|_error| OperationError::MissingApiKey)?,
-        HostedPlatform::TogetherAi
-        | HostedPlatform::Groq
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => {
+        TogetherAi | Groq | Perplexity | NvidiaNim => {
             let mut wire = call.headers.clone().unwrap_or_default();
             let sdk_caller = !experimental
                 && matches!(platform, NvidiaNim | Perplexity)

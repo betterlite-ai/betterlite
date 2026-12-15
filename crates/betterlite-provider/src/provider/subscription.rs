@@ -2,7 +2,7 @@ use std::fmt::{self, Display};
 use std::io;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::HeaderMap;
 use serde_json::Error as JsonError;
 
@@ -43,7 +43,7 @@ pub enum SubscriptionOperation {
     Embedding(Box<EmbeddingOperation>),
 }
 
-// What prepare keeps for the async half: the member, operation, stream flag, body and caller extra_headers.
+// What prepare keeps for the async half: the member, operation, stream flag and body.
 #[derive(Clone)]
 pub struct SubscriptionPrepared {
     pub member: Subscription,
@@ -51,7 +51,6 @@ pub struct SubscriptionPrepared {
     pub stream: bool,
     pub body: Vec<u8>,
     pub client_model: Option<String>,
-    pub extra_headers: Option<Headers>,
 }
 
 impl fmt::Debug for SubscriptionPrepared {

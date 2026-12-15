@@ -260,6 +260,29 @@ async fn host_authorization_override_policy(#[case] slug: &str) {
     );
 }
 
+#[test]
+fn empower_redacts_each_caller_credential_header() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "empower",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-api-key":"empower-sentinel","aUtHoRiZaTiOn":"Bearer mixed-sentinel"}}"#,
+    );
+    assert_eq!(
+        prepared.http.headers.get("x-api-key").unwrap(),
+        "empower-sentinel"
+    );
+    let authorization = prepared.http.headers.get("authorization").unwrap();
+    assert!(authorization.is_sensitive());
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("empower-sentinel"), "{printed}");
+    assert!(!printed.contains("mixed-sentinel"), "{printed}");
+}
+
 #[rstest]
 #[case::cometapi("cometapi", true)]
 #[case::compactifai("compactifai", true)]

@@ -5,7 +5,6 @@ use betterlite_core::api::copilot_chat::messages::{
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::Method;
 use indexmap::IndexMap;
@@ -31,13 +30,6 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
     let mut body = chat_fields(&operation.request, &operation.model, catalog, deployment)?;
-    let extra_headers =
-        operation
-            .request
-            .extra_headers()
-            .map_err(|source| OperationError::Parameters {
-                source: ParameterError::Encode { source },
-            })?;
     match member {
         // ChatGPTConfig.map_openai_params sets stream to false when the request leaves it out
         Subscription::Chatgpt => {
@@ -56,7 +48,6 @@ pub(super) fn prepare(
         stream,
         body: encode(body)?,
         client_model: operation.request.model.clone(),
-        extra_headers,
     };
     Ok(PreparedRequest::Subscription(prepared))
 }
@@ -98,14 +89,7 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
-    let authenticated = headers::chat(
-        prepared.member,
-        runtime,
-        deployment,
-        operation,
-        prepared.extra_headers.as_ref(),
-    )
-    .await?;
+    let authenticated = headers::chat(prepared.member, runtime, deployment, operation).await?;
     let url = Url::parse(&authenticated.url).map_err(|source| {
         failure(format!(
             "the subscription URL {} cannot be read: {source}",

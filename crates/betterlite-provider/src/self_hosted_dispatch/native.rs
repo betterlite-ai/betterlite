@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::Error as IoError;
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ pub enum NativeCall {
 }
 
 // One native chat request: the member's own transforms build the wire body at execute.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChatCall {
     pub(super) member: SelfHosted,
     pub(super) model: String,
@@ -56,6 +57,18 @@ pub struct ChatCall {
     // the text route names itself in the passthrough, and the Ollama prompt then comes from the messages' text
     pub(super) text_completion: bool,
     pub(super) request: ChatRequest,
+}
+
+impl fmt::Debug for ChatCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatCall")
+            .field("member", &self.member)
+            .field("model", &self.model)
+            .field("stream", &self.stream)
+            .field("api_base", &self.api_base)
+            .field("headers", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 // One native embedding request: the Ollama arm's own base and prompts, or Triton's input.

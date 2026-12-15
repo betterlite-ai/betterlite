@@ -3,7 +3,6 @@ use super::super::{
 };
 use super::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::headers::supplied_error;
 use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -28,16 +27,12 @@ pub(super) fn gateway_chat(
         .request
         .supplied_headers()
         .map_err(body::headers::supplied_error)?;
-    let call = dispatched(
-        regional,
-        DispatchedInput {
-            messages: &messages,
-            optional: &optional,
-            headers: supplied.as_ref(),
-        },
-        deployment,
-        named,
-    )?;
+    let input = DispatchedInput {
+        messages: &messages,
+        optional: &optional,
+        headers: supplied.as_ref(),
+    };
+    let call = dispatched(regional, &input, deployment, named)?;
     let prepared = if matches!(regional, Regional::Gigachat) {
         Call::Gigachat(Box::new(GigachatCall { call }))
     } else {

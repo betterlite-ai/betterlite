@@ -231,30 +231,44 @@ fn every_credential_header_is_sensitive_and_kept_on_the_wire() {
         ("Proxy-Authorization", "Basic proxy-sentinel"),
         ("x-api-key", "x-key-sentinel"),
         ("Api-Key", "api-key-sentinel"),
+        ("x-goog-api-key", "google-key-sentinel"),
+        ("Cookie", "cookie-sentinel"),
     ]);
     let mut headers = HeaderMap::new();
     body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
-    assert_sensitive(&headers, AUTHORIZATION, "Bearer auth-sentinel");
-    assert_sensitive(&headers, PROXY_AUTHORIZATION, "Basic proxy-sentinel");
+    assert_sensitive(&headers, &AUTHORIZATION, "Bearer auth-sentinel");
+    assert_sensitive(&headers, &PROXY_AUTHORIZATION, "Basic proxy-sentinel");
     assert_sensitive(
         &headers,
-        HeaderName::from_static("x-api-key"),
+        &HeaderName::from_static("x-api-key"),
         "x-key-sentinel",
     );
     assert_sensitive(
         &headers,
-        HeaderName::from_static("api-key"),
+        &HeaderName::from_static("api-key"),
         "api-key-sentinel",
+    );
+    assert_sensitive(
+        &headers,
+        &HeaderName::from_static("x-goog-api-key"),
+        "google-key-sentinel",
+    );
+    assert_sensitive(
+        &headers,
+        &HeaderName::from_static("cookie"),
+        "cookie-sentinel",
     );
     let printed = format!("{headers:?}");
     assert!(!printed.contains("auth-sentinel"), "{printed}");
     assert!(!printed.contains("proxy-sentinel"), "{printed}");
     assert!(!printed.contains("x-key-sentinel"), "{printed}");
     assert!(!printed.contains("api-key-sentinel"), "{printed}");
+    assert!(!printed.contains("google-key-sentinel"), "{printed}");
+    assert!(!printed.contains("cookie-sentinel"), "{printed}");
 }
 
-fn assert_sensitive(headers: &HeaderMap, name: HeaderName, expected: &str) {
-    let value = headers.get(&name).unwrap();
+fn assert_sensitive(headers: &HeaderMap, name: &HeaderName, expected: &str) {
+    let value = headers.get(name).unwrap();
     assert!(value.is_sensitive(), "{name} is sensitive");
     assert_eq!(value.to_str().unwrap(), expected);
 }
@@ -264,13 +278,16 @@ fn mark_sensitive_redacts_existing_credential_headers() {
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer existing"));
     headers.insert("x-api-key", HeaderValue::from_static("existing-key"));
-    headers.insert("x-other", HeaderValue::from_static("visible"));
+    let mut visible = HeaderValue::from_static("visible");
+    visible.set_sensitive(true);
+    headers.insert("x-other", visible);
     body::headers::mark_sensitive(&mut headers);
     assert!(headers.get(AUTHORIZATION).unwrap().is_sensitive());
     assert!(headers.get("x-api-key").unwrap().is_sensitive());
+    assert!(headers.get("x-other").unwrap().is_sensitive());
     let printed = format!("{headers:?}");
     assert!(!printed.contains("existing"), "{printed}");
-    assert!(printed.contains("visible"), "{printed}");
+    assert!(!printed.contains("visible"), "{printed}");
 }
 
 #[test]
@@ -308,10 +325,10 @@ fn filled_header_map() -> HeaderMap {
 }
 
 #[test]
-fn a_full_header_map_answers_an_encode_error() {
+fn a_full_header_map_answers_a_parameter_error() {
     let mut headers = filled_header_map();
     let extra = supplied(&[("x-over", "v")]);
     let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
-    assert!(matches!(error, OperationError::Encode { .. }));
+    assert!(matches!(error, OperationError::Parameters { .. }));
     assert!(error.to_string().contains("max size reached"));
 }

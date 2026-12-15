@@ -20,7 +20,7 @@ const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","creat
 fn supplied(model: &str) -> VertexChatRequest {
     let mut call = request(model, false);
     call.request = ChatRequest::parse(
-        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","X-Trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra"}}"#,
     )
     .expect("the request parses");
     call
@@ -45,6 +45,8 @@ fn assert_supplied(head: &str) {
     assert!(head.contains("x-body: one"), "{head}");
     assert!(head.contains("x-shared: extra"), "{head}");
     assert!(head.contains("x-extra: two"), "{head}");
+    assert_eq!(head.matches("x-trace: body").count(), 1, "{head}");
+    assert_eq!(head.matches("x-trace: extra").count(), 1, "{head}");
     assert!(
         head.contains("authorization: bearer oracle-access-token"),
         "{head}"
@@ -87,9 +89,10 @@ async fn gemini_and_partner_send_the_extra_headers() {
     partner_resolution.api_base = Some(partner_base);
     partner_resolution.optional_params =
         convert::options(&partner_call.request).expect("the partner options encode");
-    let partner_answer = partner::dispatch(&runtime, &partner_call, partner_resolution, &transport)
-        .await
-        .expect("the partner call answers");
+    let partner_answer =
+        partner::dispatch(&runtime, &partner_call, &partner_resolution, &transport)
+            .await
+            .expect("the partner call answers");
     assert!(matches!(partner_answer, VertexChatAnswer::Complete { .. }));
     let (partner_head, partner_body) = wire_parts(partner_server.finish().expect("the request"));
     assert_supplied(&partner_head);

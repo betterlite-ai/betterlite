@@ -3,6 +3,7 @@ use std::str::{self, Utf8Error};
 
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire;
@@ -20,11 +21,12 @@ use betterlite_prompts::message_content::Message;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
-use http::header::HeaderName;
 use http::{HeaderMap, Method};
+use indexmap::IndexMap;
 use url::Url;
 use uuid::Uuid;
 
+use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
@@ -57,30 +59,10 @@ pub(super) fn prepare(
         .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
-    let supported = params::SUPPORTED_OPENAI_PARAMS.to_vec();
-    let mapping =
-        body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
-    let standard: OpenAiObject = body::convert(mapping.standard)?;
-    let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
-    // the proxy names the stream flag on every call except the text route's buffered one
-    if let Some(chosen) = stream {
-        mapped.insert(String::from("stream"), serde_json::Value::Bool(chosen));
-    }
-    let mut optional: Object = body::convert(mapped)?;
-    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
+    let optional = mapped_optional(&fields.params, deployment, stream)?;
     let named = stream.unwrap_or(false);
     let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
-    let call = dispatched(
-        Regional::NlpCloud,
-        DispatchedInput {
-            messages: &messages,
-            optional: &optional,
-            headers: supplied.as_ref(),
-        },
-        deployment,
-        named,
-    )?;
+    let call = dispatched_call(&messages, &optional, supplied.as_ref(), deployment, named)?;
     let built = completion_request(&CompletionInput {
         model: &call.model,
         messages: &operation.request.messages,
@@ -103,6 +85,43 @@ pub(super) fn prepare(
     }))
 }
 
+fn dispatched_call(
+    messages: &[Message],
+    optional: &Object,
+    headers: Option<&Headers>,
+    deployment: &Deployment,
+    stream: bool,
+) -> Result<CompletionCall, OperationError> {
+    let input = DispatchedInput {
+        messages,
+        optional,
+        headers,
+    };
+    dispatched(Regional::NlpCloud, &input, deployment, stream)
+}
+
+fn mapped_optional(
+    fields: &IndexMap<String, JsonValue>,
+    deployment: &Deployment,
+    stream: Option<bool>,
+) -> Result<Object, OperationError> {
+    let (policy, _call_drop) = body::parameter_policy(fields, deployment)?;
+    let mapping = body::listed_parameters(
+        fields,
+        &params::SUPPORTED_OPENAI_PARAMS,
+        &deployment.model,
+        deployment,
+    )?;
+    let standard: OpenAiObject = body::convert(mapping.standard)?;
+    let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
+    if let Some(chosen) = stream {
+        mapped.insert(String::from("stream"), serde_json::Value::Bool(chosen));
+    }
+    let mut optional: Object = body::convert(mapped)?;
+    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
+    Ok(optional)
+}
+
 fn chat_call(
     built: &CompletionRequest,
     deployment: &Deployment,
@@ -115,12 +134,7 @@ fn chat_call(
         ))
     })?;
     let mut headers = HeaderMap::new();
-    for (name, value) in &built.headers {
-        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
-            failure(format!("the header name {name} cannot be sent: {source}"))
-        })?;
-        headers.insert(header_name, body::headers::header_value(value, name)?);
-    }
+    body::headers::insert_headers(&mut headers, Some(&built.headers))?;
     let encoded =
         serde_json::to_vec(&built.body).map_err(|source| OperationError::Encode { source })?;
     Ok(PreparedChat {

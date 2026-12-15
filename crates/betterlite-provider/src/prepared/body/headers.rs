@@ -1,10 +1,13 @@
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat_choices::endpoint;
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize as _;
 use serde_json::Error as JsonError;
 use std::{collections::HashSet, error::Error as StdError, io::Error as IoError};
 use thiserror::Error;
@@ -21,8 +24,25 @@ pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationEr
     value.set_sensitive(true);
     Ok(value)
 }
-#[rustfmt::skip]
-const SECRETS: [&str; 4] = ["authorization", "proxy-authorization", "x-api-key", "api-key"];
+pub(crate) fn is_credential_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "api-key"
+            | "x-auth-token"
+            | "x-access-token"
+            | "x-id-token"
+            | "x-refresh-token"
+            | "x-amz-security-token"
+    ) || name.contains("api-key")
+        || name.contains("access-token")
+}
 #[derive(Debug, Error)]
 #[error("the header name {name} is invalid: {source}")]
 struct HeaderNameError {
@@ -40,15 +60,53 @@ where
 }
 pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
     for (name, value) in headers.iter_mut() {
-        value.set_sensitive(SECRETS.contains(&name.as_str()));
+        value.set_sensitive(value.is_sensitive() || is_credential_header(name.as_str()));
     }
 }
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
     extra: Option<&Headers>,
 ) -> Result<(), OperationError> {
+    let entries = extra
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    insert_entries(headers, entries)
+}
+
+pub(crate) fn insert_request_headers(
+    headers: &mut HeaderMap,
+    request: &ChatRequest,
+) -> Result<(), OperationError> {
+    let _validated = request.supplied_headers().map_err(supplied_error)?;
+    let mut entries = Vec::new();
+    for key in ["headers", "extra_headers"] {
+        let Some(value) = request.passthrough.get(key) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let supplied: Headers = Headers::deserialize(value).map_err(supplied_error)?;
+        for (name, value) in supplied {
+            entries.retain(|(existing, _): &(String, String)| existing != &name);
+            entries.push((name, value));
+        }
+    }
+    insert_entries(
+        headers,
+        entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    )
+}
+
+fn insert_entries<'name>(
+    headers: &mut HeaderMap,
+    entries: impl IntoIterator<Item = (&'name str, &'name str)>,
+) -> Result<(), OperationError> {
     let mut replaced = HashSet::new();
-    for (name, value) in extra.into_iter().flatten() {
+    for (name, value) in entries {
         let field = HeaderName::try_from(name.as_str()).map_err(|source| {
             encode_error(HeaderNameError {
                 name: name.clone(),
@@ -56,24 +114,37 @@ pub(crate) fn insert_headers(
             })
         })?;
         let mut parsed = header_value(value, name)?;
-        parsed.set_sensitive(SECRETS.contains(&field.as_str()));
+        let already_sensitive = headers.get(&field).is_some_and(HeaderValue::is_sensitive);
+        parsed.set_sensitive(already_sensitive || is_credential_header(field.as_str()));
         if replaced.insert(field.clone()) {
             headers.remove(&field);
         }
-        let _appended = headers.try_append(field, parsed).map_err(encode_error)?;
+        let _appended = headers
+            .try_append(field, parsed)
+            .map_err(|error| supplied_error(JsonError::io(IoError::other(error))))?;
     }
     Ok(())
 }
-pub(crate) fn supplied_error(source: JsonError) -> OperationError {
+pub(crate) const fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
-fn is_experimental(deployment: &Deployment) -> bool {
+pub(crate) fn is_experimental(deployment: &Deployment) -> bool {
     deployment
         .regional
         .as_deref()
         .is_some_and(|runtime| runtime.hosted.experimental_handler)
+}
+
+pub(crate) fn url_authorization(
+    headers: &mut HeaderMap,
+    deployment: &Deployment,
+) -> Result<(), OperationError> {
+    if let Some(basic) = &deployment.authorization {
+        headers.insert(AUTHORIZATION, authorization_value(basic.expose_secret())?);
+    }
+    Ok(())
 }
 pub(crate) fn chat_headers(
     headers: &mut HeaderMap,
@@ -101,9 +172,7 @@ pub(crate) fn chat_headers(
         );
         return Ok(());
     }
-    if let Some(basic) = &deployment.authorization {
-        headers.insert(AUTHORIZATION, authorization_value(basic.expose_secret())?);
-    }
+    url_authorization(headers, deployment)?;
     Ok(())
 }
 pub(crate) fn sdk_headers(
@@ -119,9 +188,42 @@ pub(crate) fn sdk_headers(
         );
     }
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    insert_headers(&mut headers, supplied)?;
     if stream {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+    }
+    insert_headers(&mut headers, supplied)?;
+    Ok(headers)
+}
+
+pub(crate) fn self_hosted_sdk_headers(
+    api_key: Option<&SecretString>,
+    supplied: &Headers,
+    stream: bool,
+    deployment: &Deployment,
+) -> Result<HeaderMap, OperationError> {
+    let (key, supplied) = if is_experimental(deployment) {
+        (None, endpoint::validate_environment(api_key, supplied))
+    } else {
+        (api_key, supplied.clone())
+    };
+    let mut headers = sdk_headers(key, Some(&supplied), stream)?;
+    url_authorization(&mut headers, deployment)?;
+    Ok(headers)
+}
+
+pub(crate) fn self_hosted_validated_headers(
+    supplied: &Headers,
+    stream: bool,
+    deployment: &Deployment,
+) -> Result<HeaderMap, OperationError> {
+    let mut headers = HeaderMap::new();
+    insert_headers(&mut headers, Some(supplied))?;
+    mark_sensitive(&mut headers);
+    url_authorization(&mut headers, deployment)?;
+    if stream {
+        headers
+            .entry(ACCEPT)
+            .or_insert_with(|| HeaderValue::from_static("text/event-stream"));
     }
     Ok(headers)
 }
@@ -140,5 +242,6 @@ pub(crate) fn compatible_headers(
             authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
+    url_authorization(headers, deployment)?;
     Ok(())
 }

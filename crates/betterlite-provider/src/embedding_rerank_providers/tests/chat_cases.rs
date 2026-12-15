@@ -174,6 +174,30 @@ fn cohere_chat_sends_the_supplied_headers() {
 }
 
 #[test]
+fn cohere_chat_redacts_caller_api_keys_and_mixed_case_authorization() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-api-key":"cohere-api-sentinel","aUtHoRiZaTiOn":"Bearer mixed-sentinel"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-api-key").as_deref(),
+        Some("cohere-api-sentinel")
+    );
+    assert!(
+        prepared
+            .headers
+            .get("authorization")
+            .unwrap()
+            .is_sensitive()
+    );
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("cohere-api-sentinel"), "{printed}");
+    assert!(!printed.contains("mixed-sentinel"), "{printed}");
+}
+
+#[test]
 fn cohere_chat_uses_common_headers_when_the_request_has_none() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.setup.headers = Some(headers(&[

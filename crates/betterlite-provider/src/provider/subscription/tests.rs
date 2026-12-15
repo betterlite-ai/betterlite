@@ -388,7 +388,12 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
         .expect("a copilot answer");
     let request = serving.finish().expect("the request");
     assert_eq!(request.line, expected_chat_line(experimental));
-    assert_copilot_headers(&request.head);
+    if experimental {
+        assert_copilot_headers(&request.head);
+    } else {
+        assert!(request.head.contains("authorization: Bearer copilot-key"));
+        assert!(!request.head.contains("copilot-integration-id"));
+    }
     assert_caller_headers(&request.head);
     // only the experimental handler validates the environment, and it reads the roles before the body transform
     assert_initiator(&request.head, experimental);
@@ -836,7 +841,7 @@ async fn chatgpt_chat_sends_the_body_headers_map(#[case] experimental: bool) {
     );
     let operation = chat_operation(
         "gpt-4o",
-        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"}}"#,
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","aUtHoRiZaTiOn":"Bearer chatgpt-caller"}}"#,
         false,
     );
     let prepared = Subscription::Chatgpt
@@ -851,7 +856,9 @@ async fn chatgpt_chat_sends_the_body_headers_map(#[case] experimental: bool) {
     assert!(request.head.contains("x-body: one"), "{}", request.head);
     assert!(request.head.contains("x-shared: body"), "{}", request.head);
     assert!(
-        request.head.contains("authorization: Bearer chatgpt-token"),
+        request
+            .head
+            .contains("authorization: Bearer chatgpt-caller"),
         "{}",
         request.head
     );
@@ -881,7 +888,7 @@ async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimen
     );
     let operation = chat_operation(
         "gpt-4o",
-        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","Authorization":"Bearer copilot-caller"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
         false,
     );
     let prepared = Subscription::GithubCopilot
@@ -893,7 +900,15 @@ async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimen
         .await
         .expect("a copilot answer");
     let request = serving.finish().expect("the request");
-    assert_copilot_headers(&request.head);
+    assert!(
+        request
+            .head
+            .contains("authorization: Bearer copilot-caller")
+    );
+    assert_eq!(
+        request.head.contains("copilot-integration-id"),
+        experimental
+    );
     assert!(request.head.contains("x-body: one"), "{}", request.head);
     assert!(request.head.contains("x-shared: extra"), "{}", request.head);
     assert!(request.head.contains("x-extra: two"), "{}", request.head);
@@ -907,6 +922,47 @@ async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimen
         answer.choices[0].message.content.as_deref(),
         Some("hello from copilot")
     );
+}
+
+#[rstest]
+#[case::user_only(r#"[{"role":"user","content":"hi"}]"#, false)]
+#[case::image(r#"[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"https://images.test/cat.png"}}]}]"#, true)]
+#[tokio::test]
+async fn experimental_copilot_headers_override_caller_role_and_vision(
+    #[case] messages: &str,
+    #[case] has_image: bool,
+) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    copilot_key(root.path(), "copilot-key", &base);
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", true)),
+        "",
+    );
+    let request = format!(
+        r#"{{"messages":{messages},"headers":{{"X-Initiator":"agent","Copilot-Vision-Request":"caller-value"}}}}"#
+    );
+    let operation = chat_operation("gpt-4o", &request, false);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared Copilot call");
+    let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect("the Copilot response");
+    let request = serving.finish().expect("the upstream request");
+    assert!(
+        request.head.contains("x-initiator: user"),
+        "{}",
+        request.head
+    );
+    assert_eq!(
+        request.head.contains("copilot-vision-request: true"),
+        has_image,
+        "{}",
+        request.head
+    );
+    assert!(!request.head.contains("caller-value"), "{}", request.head);
+    let _answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
 }
 
 #[test]

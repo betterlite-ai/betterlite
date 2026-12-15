@@ -354,9 +354,9 @@ pub(super) fn request(model: &str, stream: bool) -> VertexChatRequest {
 fn supplied_request(model: &str, stream: bool) -> VertexChatRequest {
     let mut call = request(model, stream);
     let source: &[u8] = if stream {
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","authorization":"Bearer caller","content-type":"text/plain"}}"#
+        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#
     } else {
-        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","authorization":"Bearer caller","content-type":"text/plain"}}"#
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","X-Trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#
     };
     call.request = ChatRequest::parse(source).expect("the supplied request parses");
     call
@@ -692,6 +692,12 @@ fn assert_agent_headers(sent: &Sent) {
         "Bearer oracle-access-token"
     );
     assert_eq!(headers.get("content-type").unwrap(), "application/json");
+    let trace: Vec<&str> = headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(trace, vec!["body", "extra"]);
 }
 
 #[tokio::test]
