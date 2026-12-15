@@ -16,13 +16,10 @@ use betterlite_bedrock::agentcore_request::{
     url::complete_url as agentcore_url,
 };
 use betterlite_bedrock::claude_platform::resolve_api_key;
+use betterlite_bedrock::claude_platform_inputs::body::PlatformWarning;
 use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::invoke_agent::{
-    error::InvokeAgentRequestError,
-    payload,
-    policy::SHOULD_FAKE_STREAM,
-    signing as agent_signing,
-    url::{CompleteUrl, InvokeEnvironment, complete_url as agent_url},
+    error::InvokeAgentRequestError, payload, policy::SHOULD_FAKE_STREAM, signing as agent_signing,
 };
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::openai_invoke::Surface;
@@ -48,6 +45,7 @@ use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::time::Duration;
 use url::Url;
 
@@ -77,6 +75,7 @@ pub(crate) fn http( signed: AwsSignedRequest, deadline: Duration, ) -> Result<Pr
 
 pub(crate) struct Signed {
     pub(crate) request: AwsSignedRequest,
+    pub(crate) warnings: Vec<PlatformWarning>,
     pub(crate) fake: bool,
     pub(crate) json_mode: Option<bool>,
     pub(crate) plan: Option<Box<CallPlan>>,
@@ -84,18 +83,14 @@ pub(crate) struct Signed {
 #[rustfmt::skip]
 pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
     let runtime = inputs.runtime;
-    let settings = runtime
-        .settings
-        .deployments
-        .get(inputs.index)
-        .ok_or_else(unavailable)?;
+    let settings = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
     let region_inputs = regions(runtime, settings);
-    let (request, json_mode, fake) = if inputs.call.tag == Tag::AgentCore {
+    let (request, json_mode, fake, warnings) = if inputs.call.tag == Tag::AgentCore {
         let signed = agentcore(inputs, settings, region_inputs).await?;
-        (signed, None, false)
+        (signed, None, false, Vec::new())
     } else if inputs.call.tag == Tag::InvokeAgent {
         let signed = invoke_agent(inputs, settings, region_inputs).await?;
-        (signed, None, SHOULD_FAKE_STREAM)
+        (signed, None, SHOULD_FAKE_STREAM, Vec::new())
     } else {
         let call = inputs.call;
         let mantle = if call.target.is_none() {
@@ -109,17 +104,19 @@ pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         };
         let mantle_url = mantle.as_ref().map(|endpoint| complete_url(Some(&endpoint.api_base)));
         match shared.bedrock_payload(inputs, mantle).await? {
-            Payload::Body(body) => {
+            Payload::Body(mut body) => {
+                let warnings = take(&mut body.warnings);
                 let mode = body.json_mode;
                 let simulated = body.fake_stream;
                 let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
-                (signed, mode, simulated)
+                (signed, mode, simulated, warnings)
             }
             Payload::Signed(signed) => return Ok(signed),
         }
     };
     Ok(Signed {
         request,
+        warnings,
         plan: None,
         fake,
         json_mode,
@@ -245,7 +242,7 @@ async fn invoke_agent(
 ) -> Result<AwsSignedRequest, OperationError> {
     let call = inputs.call;
     let runtime = inputs.runtime;
-    let url = agent_endpoint(inputs, region_inputs)?;
+    let url = urls::agent_endpoint(inputs, region_inputs)?;
     let messages: Vec<_> = convert(&inputs.chat.request.messages)?;
     let mut data = payload::transform_request(&messages, &call.optional).map_err(rejected)?;
     if let Some(extra) = &call.extra_body {
@@ -277,23 +274,4 @@ async fn invoke_agent(
         }
         rejected(error)
     })
-}
-
-fn agent_endpoint(
-    inputs: &Inputs<'_>,
-    region_inputs: RegionInputs<'_>,
-) -> Result<String, OperationError> {
-    let call = inputs.call;
-    let runtime = inputs.runtime;
-    agent_url(CompleteUrl {
-        api_base: call.api_base.as_deref(),
-        model: &call.model,
-        optional_params: &call.optional,
-        environment: InvokeEnvironment {
-            runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
-            region_inputs,
-        },
-        generated_session_id: (runtime.sources.clock.next_id)(),
-    })
-    .map_err(rejected)
 }

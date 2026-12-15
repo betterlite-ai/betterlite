@@ -12,6 +12,7 @@ use betterlite_bedrock::agentcore_stream::{
     AgentCoreStream, AgentCoreStreamError, StreamDeps, StreamLogger, StreamRequest, adapter,
     transport::{HandlerKind, PostRequest, StreamHandler, StreamHead},
 };
+use betterlite_bedrock::claude_platform_inputs::body::PlatformWarning;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_http::{error::HttpError, proxy::UpstreamResponse};
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -34,9 +35,9 @@ pub enum Surface {
 pub struct BedrockAgentPrepared(Box<Prepared>);
 
 pub enum BedrockAgentResult {
-    Chat(BedrockChatResult),
+    Chat(BedrockChatResult, Vec<PlatformWarning>),
     AgentCore(Box<AgentCoreStream>),
-    Messages(UpstreamResponse),
+    Messages(Box<UpstreamResponse>, Vec<PlatformWarning>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -117,7 +118,7 @@ pub async fn dispatch(
     let data = serde_json::from_slice(&http.body).map_err(rejected)?;
     let head = post(http, stream, transport).await?;
     if stream && head.status < 400 {
-        return streaming(&inner, head, signed.json_mode);
+        return streaming(&inner, head, signed.json_mode, signed.warnings);
     }
     let state = Carried {
         json_mode: signed.json_mode,
@@ -126,23 +127,24 @@ pub async fn dispatch(
     };
     let raw = success(buffered(head, runtime.remote.client.limits.body_bytes).await?)?;
     if call.native.is_some() {
-        return Ok(BedrockAgentResult::Messages(raw));
+        return Ok(BedrockAgentResult::Messages(Box::new(raw), signed.warnings));
     }
     let body = reply::decode(&inputs, shared, &raw, data, &state)
         .boxed()
         .await?;
-    if call.stream.0 {
-        return Ok(BedrockAgentResult::Chat(BedrockChatResult::Stream(
-            frames::fake(&inner, &body)?,
-        )));
-    }
-    Ok(BedrockAgentResult::Chat(BedrockChatResult::Complete(body)))
+    let result = if call.stream.0 {
+        BedrockChatResult::Stream(frames::fake(&inner, &body)?)
+    } else {
+        BedrockChatResult::Complete(body)
+    };
+    Ok(BedrockAgentResult::Chat(result, signed.warnings))
 }
 
 fn streaming(
     inner: &Prepared,
     head: StreamHead,
     json_mode: Option<bool>,
+    warnings: Vec<PlatformWarning>,
 ) -> Result<BedrockAgentResult, DispatchError> {
     inner
         .carried
@@ -150,7 +152,10 @@ fn streaming(
         .unwrap_or_else(PoisonError::into_inner)
         .json_mode = json_mode;
     let frames = frames::stream(inner, head, "bedrock")?;
-    Ok(BedrockAgentResult::Chat(BedrockChatResult::Stream(frames)))
+    Ok(BedrockAgentResult::Chat(
+        BedrockChatResult::Stream(frames),
+        warnings,
+    ))
 }
 
 async fn post(

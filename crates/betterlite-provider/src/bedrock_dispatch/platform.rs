@@ -11,11 +11,8 @@ use betterlite_bedrock::claude_platform::{WorkspaceSources, chat, native};
 use betterlite_bedrock::claude_platform_inputs::{
     OVERRIDE_PARAMS_KEY, body::resolve_unsupported_override,
 };
-use betterlite_models::decisions::Json;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
-use indexmap::IndexMap;
-use std::collections::BTreeMap;
 
 #[rustfmt::skip]
 async fn validate<'env>( input: &Inputs<'_>, template: &ClaudeInvokeRequest<'_>, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<AnthropicHeaders, OperationError> {
@@ -68,7 +65,7 @@ fn overrides( input: &Inputs<'_>, template: &mut ClaudeInvokeRequest<'_>, ) -> R
     Ok(())
 }
 #[rustfmt::skip]
-pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, headers: &mut BTreeMap<String, String>, ) -> Result<IndexMap<String, Json>, OperationError> {
+pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<chat::ChatPrepared, OperationError> {
     let mut template = claude(input, shared)?;
     overrides(input, &mut template)?;
     let validated = validate(input, &template, env, catalogs).await?;
@@ -96,11 +93,9 @@ pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntim
         catalogs,
         prompts: &prompts,
     };
-    let transformed = chat::transform_request(&transform, &mut sources)
+    chat::transform_request(&transform, &mut sources)
         .await
-        .map_err(|error| classified(error.status_code(), error))?;
-    headers.extend(transformed.prepared.headers.values);
-    Ok(transformed.prepared.body)
+        .map_err(|error| classified(error.status_code(), error))
 }
 
 pub(super) async fn native<'env>(
@@ -108,7 +103,7 @@ pub(super) async fn native<'env>(
     shared: &AnthropicRuntime,
     env: &mut Environment<'env>,
     catalogs: &CatalogSources<'env>,
-    validate: NativeValidation,
+    validate_headers: NativeValidation,
 ) -> Result<Body, OperationError> {
     let mut template = claude(input, shared)?;
     overrides(input, &mut template)?;
@@ -118,7 +113,7 @@ pub(super) async fn native<'env>(
         optional_params: convert(template.optional_params)?,
         litellm_params: template.litellm_params,
     };
-    let headers = validate(&native::NativeHeadersRequest {
+    let headers = validate_headers(&native::NativeHeadersRequest {
         model: request.model,
         caller_headers: &template.headers.values,
         messages: &request.messages,
@@ -142,5 +137,6 @@ pub(super) async fn native<'env>(
         headers: headers.headers.into_iter().collect(),
         json_mode: None,
         fake_stream: false,
+        warnings: prepared.warnings,
     })
 }

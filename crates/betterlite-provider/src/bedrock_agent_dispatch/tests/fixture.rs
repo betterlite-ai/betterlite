@@ -16,10 +16,11 @@ use futures_util::{StreamExt as _, stream};
 use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use std::sync::{Arc, Mutex};
 
-struct Fixture {
-    sent: Mutex<Option<PostRequest>>,
-    media: &'static str,
-    bytes: Vec<u8>,
+pub(super) struct Fixture {
+    pub(super) status: u16,
+    pub(super) sent: Mutex<Option<PostRequest>>,
+    pub(super) media: &'static str,
+    pub(super) bytes: Vec<u8>,
 }
 #[async_trait]
 impl StreamHandler for Fixture {
@@ -32,7 +33,7 @@ impl StreamHandler for Fixture {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(self.media));
         let parts: Vec<_> = self.bytes.chunks(7).map(|part| Ok(part.to_vec())).collect();
         Ok(StreamHead {
-            status: 200,
+            status: self.status,
             headers,
             chunks: stream::iter(parts).boxed(),
         })
@@ -67,6 +68,7 @@ pub(super) async fn send(
         control: ControlOptions::default(),
     };
     let fixture = Arc::new(Fixture {
+        status: 200,
         sent: Mutex::new(None),
         media,
         bytes,

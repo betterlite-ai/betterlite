@@ -388,3 +388,38 @@ async fn invoke_prompt() {
         Some(&ParamValue::Text("[hello]".to_owned()))
     );
 }
+
+#[tokio::test]
+async fn gateway_agent_stream() {
+    let frames =
+        hex::decode(include_str!("../../bedrock_agent_dispatch/fixtures/trace.hex").trim())
+            .unwrap();
+    let media = [("content-type", "application/vnd.amazon.eventstream")];
+    let serving = serve(bytes_answer("200 OK", &media, &frames), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.model = "agent/ID/ALIAS".to_owned();
+    inputs.api_base = format!("http://{}", serving.address);
+    let adapter = BedrockChat::Runtime;
+    let prepared = with_params(&inputs, r#""sessionID":"s1""#, adapter, true);
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    assert!(
+        serving
+            .finish()
+            .unwrap()
+            .line
+            .contains("/sessions/s1/text ")
+    );
+    let OperationResult::BedrockChat(BedrockChatResult::Stream(chunks)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing agent stream")
+    };
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains("answer"));
+    assert!(text.contains(r#""total_tokens":3"#));
+    assert!(text.ends_with("data: [DONE]\n\n"));
+}

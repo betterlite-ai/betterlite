@@ -1,10 +1,12 @@
 use super::gateway::{classified, rejected};
 use super::runtime::{BedrockRuntime, mantle_globals};
+use super::transform::Inputs;
 use super::wire::signing;
 use super::{Call, Completion, Globals};
 use crate::operation::OperationError;
 use betterlite_bedrock::claude_platform_inputs::endpoint::{self, UrlInputs};
 use betterlite_bedrock::claude_platform_inputs::error::PlatformInputError;
+use betterlite_bedrock::invoke_agent::url::{self as agent, InvokeEnvironment as AgentEnvironment};
 use betterlite_bedrock::invoke_primitives::config::Params;
 use betterlite_bedrock::invoke_primitives::url::{
     CompleteUrl, InvokeEnvironment, invoke_model_url,
@@ -94,4 +96,23 @@ pub(super) fn mantle_endpoint(input: &mut Call, globals: &Globals) -> Result<(),
     let (_, model) = split_region_prefix(&plan.model);
     plan.model = model.to_owned();
     Ok(())
+}
+
+pub(super) fn agent_endpoint(
+    inputs: &Inputs<'_>,
+    region_inputs: RegionInputs<'_>,
+) -> Result<String, OperationError> {
+    let call = inputs.call;
+    let runtime = inputs.runtime;
+    agent::complete_url(agent::CompleteUrl {
+        api_base: call.api_base.as_deref(),
+        model: &call.model,
+        optional_params: &call.optional,
+        environment: AgentEnvironment {
+            runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
+            region_inputs,
+        },
+        generated_session_id: (runtime.sources.clock.next_id)(),
+    })
+    .map_err(rejected)
 }

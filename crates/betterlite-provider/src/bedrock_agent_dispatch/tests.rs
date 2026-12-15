@@ -1,5 +1,6 @@
 #![cfg(test)]
 mod fixture;
+mod limits;
 use super::{BedrockAgentResult, DispatchError, Surface};
 use crate::bedrock_dispatch::{BedrockChatResult, gateway::service_failure};
 use crate::operation::OperationError;
@@ -10,7 +11,7 @@ use betterlite_bedrock::{
     model_routes::{ParamMap, ParamValue},
 };
 use fixture::{inputs, send};
-use futures_util::StreamExt as _;
+use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ const CORE: &str = r#"{"messages":[{"role":"user","content":"hello"}],"runtimeSe
 const JSON: &str = r#"{"response":"answer"}"#;
 const SSE: &str = "data: {\"event\":{\"contentBlockDelta\":{\"delta\":{\"text\":\"answer\"}}}}\ndata: {\"event\":{\"metadata\":{\"usage\":{\"inputTokens\":3,\"outputTokens\":4,\"totalTokens\":7}}}}\n";
 const PLATFORM: &str = "claude_platform/claude-sonnet-4-5";
-const CLAUDE: &str = r#"{"messages":[{"role":"user","content":"hello"}],"max_tokens":5,"context_management":{},"extra_headers":{"x-api-key":"caller","anthropic-version":"caller","anthropic-workspace-id":"wrong"}}"#;
+const CLAUDE: &str = r#"{"messages":[{"role":"user","content":"hello"}],"max_tokens":5,"context_management":{"edits":[]},"extra_headers":{"x-api-key":"caller","anthropic-version":"caller","anthropic-workspace-id":"wrong"}}"#;
 const MESSAGE: &str = r#"{"type":"message","id":"msg_a","role":"assistant","model":"claude","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}"#;
 
 #[rstest]
@@ -45,10 +46,20 @@ async fn bedrock_agent_dispatch_unsupported_operation() {
     .await;
     assert!(sent.is_none());
     assert!(matches!(result, Err(DispatchError::Unsupported)));
+    let (absent, native) = send(
+        &inputs(ARN),
+        CORE,
+        Surface::Messages,
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert!(absent.is_none());
+    assert!(matches!(native, Err(DispatchError::Unsupported)));
 }
 
 fn answer(result: BedrockAgentResult) -> ModelResponse {
-    let BedrockAgentResult::Chat(BedrockChatResult::Complete(bytes)) = result else {
+    let BedrockAgentResult::Chat(BedrockChatResult::Complete(bytes), _) = result else {
         panic!("expected a completion")
     };
     let reply: ModelResponse = serde_json::from_slice(&bytes).unwrap();
@@ -93,11 +104,11 @@ async fn invoke() {
     let upstream = fake.unwrap();
     assert!(!upstream.stream);
     assert_eq!(upstream.body, request.body);
-    let BedrockAgentResult::Chat(BedrockChatResult::Stream(mut chunks)) = streamed.unwrap() else {
+    let BedrockAgentResult::Chat(BedrockChatResult::Stream(chunks), _) = streamed.unwrap() else {
         panic!("expected fake stream")
     };
-    let first = String::from_utf8(chunks.next().await.unwrap().unwrap()).unwrap();
-    assert!(first.contains("answer"));
+    let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
+    assert!(text.contains("answer"));
     invalid_agent(source, media).await;
 }
 async fn invalid_agent(source: &str, media: &'static str) {
@@ -208,14 +219,8 @@ async fn live() {
 async fn platform(surface: Surface) {
     let mut settings = inputs(PLATFORM);
     settings.api_key = Some(SecretString::from("resolved"));
-    let (sent, result) = send(
-        &settings,
-        CLAUDE,
-        surface,
-        "application/json",
-        MESSAGE.as_bytes().to_vec(),
-    )
-    .await;
+    let bytes = MESSAGE.as_bytes().to_vec();
+    let (sent, result) = send(&settings, CLAUDE, surface, "application/json", bytes).await;
     let request = sent.unwrap();
     assert_eq!(
         request.url.as_str(),
@@ -237,9 +242,10 @@ async fn platform(surface: Surface) {
     if surface == Surface::Messages {
         assert_eq!(key, "caller");
         assert_eq!(version, "caller");
-        let BedrockAgentResult::Messages(raw) = result.unwrap() else {
+        let BedrockAgentResult::Messages(raw, warnings) = result.unwrap() else {
             panic!("expected native message")
         };
+        assert_eq!(warnings.len(), 1);
         assert_eq!(raw.body, MESSAGE.as_bytes());
     } else {
         assert_eq!(key, "resolved");
