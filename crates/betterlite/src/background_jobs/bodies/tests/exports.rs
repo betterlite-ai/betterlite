@@ -41,12 +41,14 @@ use super::support::{
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::scheduled_job_stagger::Trigger;
+use crate::scheduled_job_stagger::Trigger as _;
+
+type ObservedDestination = (Option<String>, Option<String>, Option<String>);
 
 #[derive(Clone)]
 struct FakeFocusFactory {
     count: Arc<AtomicUsize>,
-    destination: Arc<Mutex<Option<(Option<String>, Option<String>, Option<String>)>>>,
+    destination: Arc<Mutex<Option<ObservedDestination>>>,
 }
 
 impl FakeFocusFactory {
@@ -57,7 +59,7 @@ impl FakeFocusFactory {
         }
     }
 
-    fn observed_destination(&self) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    fn observed_destination(&self) -> Option<ObservedDestination> {
         self.destination
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

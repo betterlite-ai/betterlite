@@ -601,7 +601,7 @@ fn duration_adapter_parses_and_rejects_specs() {
     };
     assert_eq!(adapter.duration_seconds("2h").unwrap(), 7200_i64);
     assert_eq!(adapter.duration_seconds("1d").unwrap(), 86_400_i64);
-    assert!(adapter.duration_seconds("not-a-duration").is_err());
+    adapter.duration_seconds("not-a-duration").unwrap_err();
 }
 
 #[tokio::test]
