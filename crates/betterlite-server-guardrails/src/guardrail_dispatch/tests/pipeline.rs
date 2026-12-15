@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
@@ -25,7 +25,10 @@ struct Spans(Mutex<Vec<GuardrailStatus>>);
 
 impl GuardrailSpanSink for Spans {
     fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
-        self.0.lock().unwrap().push(record.guardrail_status);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record.guardrail_status);
         Ok(())
     }
 }
@@ -78,6 +81,13 @@ fn denied_response() -> GuardrailValue {
     serde_json::from_str(r#"{"choices":[{"message":{"tool_calls":[{"id":"id","type":"function","function":{"name":"denied","arguments":"{}"}}]}}]}"#).unwrap()
 }
 
+fn assert_tool_blocked(failure: &GuardrailFailure) {
+    let GuardrailFailure::GuardrailRaised { status_code, .. } = failure else {
+        panic!("expected a guardrail intervention");
+    };
+    assert_eq!(*status_code, 400);
+}
+
 #[tokio::test]
 async fn pipeline_own_hooks() {
     let settings = ports();
@@ -115,14 +125,9 @@ async fn pipeline_own_hooks() {
             user_api_key_dict: &key,
             response: &mut response,
         })
-        .await;
-    assert!(matches!(
-        post,
-        Err(GuardrailFailure::GuardrailRaised {
-            status_code: 400,
-            ..
-        })
-    ));
+        .await
+        .unwrap_err();
+    assert_tool_blocked(&post);
 }
 
 #[tokio::test]
@@ -270,13 +275,7 @@ async fn pipeline_post_call_records_tool_permission_failure() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(
-        failure,
-        GuardrailFailure::GuardrailRaised {
-            status_code: 400,
-            ..
-        }
-    ));
+    assert_tool_blocked(&failure);
     assert_record(&data, "guard-one", "guardrail_intervened");
     assert_eq!(
         *spans.0.lock().unwrap(),
@@ -359,13 +358,7 @@ async fn pipeline_duplicate_name_post_call() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(
-        refused,
-        GuardrailFailure::GuardrailRaised {
-            status_code: 400,
-            ..
-        }
-    ));
+    assert_tool_blocked(&refused);
 }
 
 #[tokio::test]

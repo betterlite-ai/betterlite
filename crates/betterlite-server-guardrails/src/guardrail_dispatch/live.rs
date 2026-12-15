@@ -275,7 +275,7 @@ impl LiveGuardrail {
     ) -> Option<HttpException> {
         None
     }
-
+    #[must_use]
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub const fn response_headers(
         &self,

@@ -39,7 +39,7 @@ pub struct LiveCallback {
 
 impl LiveCallback {
     #[must_use]
-    pub const fn skip_flags(&self) -> GuardrailSkipFlags {
+    pub(super) const fn scoping_flags(&self) -> GuardrailSkipFlags {
         GuardrailSkipFlags {
             skip_system_message: self.scoping.skip_system_message,
             skip_tool_message: self.scoping.skip_tool_message,
@@ -113,7 +113,7 @@ impl GuardrailCallback for LiveCallback {
         }
     }
     fn skip_flags(&self) -> GuardrailSkipFlags {
-        LiveCallback::skip_flags(self)
+        self.scoping_flags()
     }
 }
 

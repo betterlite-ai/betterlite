@@ -218,7 +218,7 @@ impl PipelineGuardrail for LiveCallback {
         self.base.settings.scan_raw_request
     }
     fn skip_flags(&self) -> GuardrailSkipFlags {
-        LiveCallback::skip_flags(self)
+        self.scoping_flags()
     }
     fn live_callback(&self) -> Option<&LiveCallback> {
         Some(self)

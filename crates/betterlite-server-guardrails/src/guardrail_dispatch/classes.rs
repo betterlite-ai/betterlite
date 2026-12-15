@@ -122,12 +122,12 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             };
             let entry = Entry::reconcile(old.remove(&id), row, primary);
             let group = iter::once(primary).chain(siblings.by_ref().take(entry.siblings));
-            let mut builds = Vec::new();
-            for callback in group {
-                if entry.slot.current.get().is_none() {
-                    builds.push(self.prepare(callback, &entry.row));
-                }
-            }
+            // Consume siblings even on a cache hit so the next row starts at its own group.
+            let needs_build = entry.slot.current.get().is_none();
+            let builds = group
+                .filter(|_| needs_build)
+                .map(|callback| self.prepare(callback, &entry.row))
+                .collect();
             let pending = Pending {
                 name: entry.row.guardrail_name.clone(),
                 slot: Arc::clone(&entry.slot),
