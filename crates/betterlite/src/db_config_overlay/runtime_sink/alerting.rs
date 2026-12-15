@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
 use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
@@ -6,11 +7,13 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::structured::REDACTED;
 use betterlite_server::proxy_logging::state::{ProxyLoggingError, ProxyLoggingUpdate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Number;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub(super) enum AlertingError {
     #[error("the {field} setting could not be read")]
     Parse {
@@ -23,6 +26,22 @@ pub(super) enum AlertingError {
         #[source]
         source: ProxyLoggingError,
     },
+}
+
+impl fmt::Debug for AlertingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse { field, .. } => f
+                .debug_struct("AlertingError::Parse")
+                .field("field", field)
+                .field("source", &REDACTED)
+                .finish(),
+            Self::Apply { .. } => f
+                .debug_struct("AlertingError::Apply")
+                .field("source", &REDACTED)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -38,20 +57,6 @@ pub(super) struct AlertingInput<'value> {
     pub(super) alerting_args: Option<&'value JsonValue>,
     pub(super) alert_to_webhook_url: Option<&'value JsonValue>,
     pub(super) alert_type_config: Option<&'value JsonValue>,
-}
-
-impl AlertingInput<'_> {
-    #[must_use]
-    pub(super) const fn empty() -> Self {
-        Self {
-            alerting: None,
-            alerting_threshold: None,
-            alert_types: None,
-            alerting_args: None,
-            alert_to_webhook_url: None,
-            alert_type_config: None,
-        }
-    }
 }
 
 pub(super) struct Converted {
@@ -122,11 +127,20 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
     let Some(raw) = setting.filter(|entry| !entry.is_null()) else {
         return Ok(None);
     };
-    if let Ok(parsed) = RawAlertingArgs::deserialize(raw) {
-        return Ok(Some(parsed));
+    if !raw.is_object() {
+        return RawAlertingArgs::deserialize(raw)
+            .map(Some)
+            .map_err(|source| AlertingError::Parse {
+                field: "alerting_args",
+                source,
+            });
     }
-    let normalized = normalized_alerting_args(raw);
-    serde_json::from_value(normalized)
+    let text =
+        serde_json::to_string(&NormalizedArgs(raw)).map_err(|source| AlertingError::Parse {
+            field: "alerting_args",
+            source,
+        })?;
+    serde_json::from_str(&text)
         .map(Some)
         .map_err(|source| AlertingError::Parse {
             field: "alerting_args",
@@ -134,33 +148,60 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
         })
 }
 
-fn normalized_alerting_args(raw: &JsonValue) -> JsonValue {
-    let JsonValue::Object(fields) = raw else {
-        return raw.clone();
-    };
-    let entries = fields
-        .iter()
-        .map(|(key, entry)| {
-            let value = match entry {
-                JsonValue::Number(number) => normalized_alerting_number(key, number),
-                JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::String(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_) => entry.clone(),
-            };
-            (key.clone(), value)
-        })
-        .collect();
-    JsonValue::Object(entries)
+struct NormalizedArgs<'value>(&'value JsonValue);
+
+impl Serialize for NormalizedArgs<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let JsonValue::Object(fields) = self.0 else {
+            return self.0.serialize(serializer);
+        };
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            map.serialize_entry(key, &NormalizedField { key, value })?;
+        }
+        map.end()
+    }
 }
 
-fn normalized_alerting_number(key: &str, number: &Number) -> JsonValue {
-    if is_money_field(key) {
-        return JsonValue::String(number.to_string());
+struct NormalizedField<'value> {
+    key: &'value str,
+    value: &'value JsonValue,
+}
+
+impl Serialize for NormalizedField<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self.value {
+            JsonValue::Number(number) if is_money_field(self.key) => {
+                serializer.serialize_str(&number.to_string())
+            }
+            JsonValue::Number(number) if self.key == "log_to_console" => {
+                number.serialize(serializer)
+            }
+            JsonValue::Number(number) => normalized_number(number, serializer),
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_) => self.value.serialize(serializer),
+        }
     }
-    let canonical = number.as_f64().and_then(Number::from_f64);
-    canonical.map_or_else(|| JsonValue::Number(number.clone()), JsonValue::Number)
+}
+
+fn normalized_number<S>(number: &Number, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let text = match number.as_f64() {
+        Some(rounded) => rounded.to_string(),
+        None => number.to_string(),
+    };
+    serializer.serialize_str(&text)
 }
 
 fn is_money_field(key: &str) -> bool {
@@ -181,10 +222,22 @@ fn split_destinations(
     for name in names {
         match destination(name) {
             Some(parsed) => supported.push(parsed),
-            None => unsupported.push(UnsupportedDestinationError { name: name.clone() }),
+            None => unsupported.push(UnsupportedDestinationError {
+                name: redact_destination(name),
+            }),
         }
     }
     (supported, unsupported)
+}
+
+fn redact_destination(name: &str) -> String {
+    if name.contains("://") {
+        return REDACTED.to_owned();
+    }
+    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_or_else(
+        |_| REDACTED.to_owned(),
+        |redactor| redactor.redact_string(name),
+    )
 }
 
 fn destination(name: &str) -> Option<AlertDestination> {

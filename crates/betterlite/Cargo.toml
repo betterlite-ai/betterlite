@@ -36,7 +36,6 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
 betterlite-server-base = { path = "../betterlite-server-base" }
-betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-inference = { path = "../betterlite-server-inference" }
 betterlite-server-management = { path = "../betterlite-server-management" }
 betterlite-server-mcp = { path = "../betterlite-server-mcp" }

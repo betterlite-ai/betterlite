@@ -3,17 +3,21 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
-use betterlite_db::table_ops::{FailureFuture, FailureSink, TableFailureEvent};
+use betterlite_db::table_ops::{FailureFuture, FailureSink, TableFailureEvent, TableOpsError};
 use betterlite_db::tool_spend::RetryPause;
+use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
+use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::structured::REDACTED;
 use betterlite_server::proxy_logging::state::{ProxyLogging, values};
-use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
-use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use indexmap::IndexMap;
 
 use crate::config_boot::alerting::{AlertingPort, AlertingUpdate};
 use crate::config_boot::error::ConfigBootError;
@@ -49,8 +53,14 @@ impl LiveRuntimeSink {
     fn apply_alerting(&self, values: Vec<JsonValue>) {
         match parse_names(values) {
             Ok(names) => {
-                let mut input = AlertingInput::empty();
-                input.alerting = Some(names.as_slice());
+                let input = AlertingInput {
+                    alerting: Some(names.as_slice()),
+                    alerting_threshold: None,
+                    alert_types: None,
+                    alerting_args: None,
+                    alert_to_webhook_url: None,
+                    alert_type_config: None,
+                };
                 self.apply_alerting_input(&input);
             }
             Err(error) => tracing::error!("{error}"),
@@ -58,15 +68,32 @@ impl LiveRuntimeSink {
     }
 
     fn apply_alerting_field(&self, field: AlertingField, value: &JsonValue) {
-        let mut input = AlertingInput::empty();
-        match field {
-            AlertingField::Args => {
-                input.alerting_threshold = Some(self.alerting_threshold());
-                input.alerting_args = Some(value);
-            }
-            AlertingField::Types => input.alert_types = Some(value),
-            AlertingField::Webhook => input.alert_to_webhook_url = Some(value),
-        }
+        let input = match field {
+            AlertingField::Args => AlertingInput {
+                alerting: None,
+                alerting_threshold: Some(self.alerting_threshold()),
+                alert_types: None,
+                alerting_args: Some(value),
+                alert_to_webhook_url: None,
+                alert_type_config: None,
+            },
+            AlertingField::Types => AlertingInput {
+                alerting: None,
+                alerting_threshold: None,
+                alert_types: Some(value),
+                alerting_args: None,
+                alert_to_webhook_url: None,
+                alert_type_config: None,
+            },
+            AlertingField::Webhook => AlertingInput {
+                alerting: None,
+                alerting_threshold: None,
+                alert_types: None,
+                alerting_args: None,
+                alert_to_webhook_url: Some(value),
+                alert_type_config: None,
+            },
+        };
         self.apply_alerting_input(&input);
     }
 
@@ -131,9 +158,12 @@ pub struct DatabaseConfigRows {
     pub failures: Arc<dyn FailureSink<Infallible>>,
 }
 
-#[async_trait]
-impl ConfigRowReader for DatabaseConfigRows {
-    async fn config_param(&self, name: &str) -> Result<Option<JsonValue>, DbError<RowError>> {
+impl DatabaseConfigRows {
+    // The typed reader contract keeps TableOpsError, including the timed-out operation, as the cause.
+    pub async fn config_param_typed(
+        &self,
+        name: &str,
+    ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
         rows::read_config_param(
             self.store.as_ref(),
             name,
@@ -145,21 +175,57 @@ impl ConfigRowReader for DatabaseConfigRows {
     }
 }
 
-pub struct ProxyAlertsFailureSink {
-    pub alerts: Arc<ProxyAlerts>,
+#[async_trait]
+impl ConfigRowReader for DatabaseConfigRows {
+    async fn config_param(&self, name: &str) -> Result<Option<JsonValue>, DbError<RowError>> {
+        self.config_param_typed(name)
+            .await
+            .map_err(rows::into_db_error)
+    }
 }
 
-impl FailureSink<Infallible> for ProxyAlertsFailureSink {
+pub struct ProxyLoggingFailureSink {
+    pub logging: Arc<ProxyLogging>,
+}
+
+impl FailureSink<Infallible> for ProxyLoggingFailureSink {
     fn record(&self, event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
-        let error = ProxyHookError::Other(event.error.to_string());
-        let call_type = event.call_type.as_str();
-        let duration = event.duration;
-        let traceback = event.traceback;
+        if !self
+            .logging
+            .alert_types()
+            .contains(&AlertType::DbExceptions)
+        {
+            return Box::pin(async {});
+        }
+        let mut message = event.error.to_string();
+        message.extend(event.traceback.chars().take(1000));
+        let redacted = redact_failure_message(&message);
+        let alert_message = format!("DB read/write call failed: {redacted}");
+        let logging = Arc::clone(&self.logging);
         Box::pin(async move {
-            ProxyAlerts::failure_handler(&self.alerts, &error, duration, call_type, &traceback)
-                .await;
+            let metadata: IndexMap<String, Json> = IndexMap::new();
+            let alert = Alert {
+                message: &alert_message,
+                level: AlertLevel::High,
+                alert_type: AlertType::DbExceptions,
+                alerting_metadata: &metadata,
+                user_info: None,
+                request_model: None,
+                api_base: None,
+                kwargs: &metadata,
+            };
+            if let Err(error) = logging.slack_alerting().send_alert(alert).await {
+                tracing::error!("the db failure alert could not be sent: {error}");
+            }
         })
     }
+}
+
+fn redact_failure_message(text: &str) -> String {
+    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_or_else(
+        |_| REDACTED.to_owned(),
+        |redactor| redactor.redact_string(text),
+    )
 }
 
 pub struct ProxyLoggingAlerts {

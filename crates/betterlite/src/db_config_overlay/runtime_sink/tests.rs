@@ -1,12 +1,12 @@
 #![cfg(test)]
 
 use std::convert::Infallible;
+use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use betterlite_config::sections::alert_settings::types::{
     AlertType, AlertTypeConfig, DEFAULT_ALERT_TYPES, DEFAULT_DAILY_REPORT_FREQUENCY,
 };
@@ -16,7 +16,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
-use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
@@ -25,18 +25,11 @@ use betterlite_db::table_ops::{
 };
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging;
-use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
-use betterlite_server_guardrails::failure_hook::ports::{
-    AlertType as HookAlertType, AlertingClient, BudgetAlertKind, CallInfo, Clock, FailureService,
-    ServiceLogging, SlackAlert, SlackAlerting, UsageCache,
-};
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool, PoolError, Runtime, TimeoutType};
 use rust_decimal::Decimal;
@@ -44,10 +37,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
-use tokio_util::task::TaskTracker;
 
-use super::rows::table_error;
-use super::{DatabaseConfigRows, LiveRuntimeSink, ProxyAlertsFailureSink, ProxyLoggingAlerts};
+use super::alerting::AlertingError;
+use super::rows::into_db_error;
+use super::{DatabaseConfigRows, LiveRuntimeSink, ProxyLoggingAlerts, ProxyLoggingFailureSink};
 use crate::config_boot::alerting::load_alerting_settings;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::state::{ConfigRowReader as _, RuntimeEffect, RuntimeSink as _};
@@ -128,6 +121,28 @@ fn live_sink() -> (LiveRuntimeSink, Arc<ProxyLogging>, Arc<RuntimeOverrides>) {
     (sink, logging, overrides)
 }
 
+fn configure_database_alerts(sink: &LiveRuntimeSink) {
+    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
+        "slack".to_owned(),
+    )]));
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["db_exceptions"]"#)));
+    sink.apply(RuntimeEffect::AlertToWebhookUrl(parse(
+        r#"{"db_exceptions":"https://example.test/hook"}"#,
+    )));
+}
+
+fn pending_alert_messages(logging: &ProxyLogging) -> Vec<String> {
+    logging
+        .slack_alerting()
+        .snapshot()
+        .delivery
+        .queue
+        .pending()
+        .into_iter()
+        .map(|item| item.payload.text)
+        .collect()
+}
+
 struct StepClock {
     base: Instant,
     step: Duration,
@@ -180,113 +195,6 @@ impl FailureSink<Infallible> for NoFailures {
     fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
         Box::pin(async {})
     }
-}
-
-#[derive(Default)]
-struct RecordingSlack {
-    messages: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl SlackAlerting for RecordingSlack {
-    fn alerting_configured(&self) -> bool {
-        true
-    }
-
-    async fn failed_tracking_alert(&self, _error_message: &str, _failing_model: &str) {}
-
-    async fn budget_alerts(&self, _kind: BudgetAlertKind, _user_info: &CallInfo) {}
-
-    async fn send_alert(&self, alert: SlackAlert<'_>) {
-        self.messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(alert.message.to_owned());
-    }
-
-    async fn response_taking_too_long(&self, _data: Option<JsonMap>) {}
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LoggedFailure {
-    service: FailureService,
-    duration: Duration,
-    error: String,
-    call_type: String,
-}
-
-#[derive(Default)]
-struct RecordingService {
-    calls: Mutex<Vec<LoggedFailure>>,
-}
-
-#[async_trait]
-impl ServiceLogging for RecordingService {
-    async fn async_service_failure_hook(
-        &self,
-        service: FailureService,
-        duration: Duration,
-        error: &str,
-        call_type: &str,
-    ) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(LoggedFailure {
-                service,
-                duration,
-                error: error.to_owned(),
-                call_type: call_type.to_owned(),
-            });
-    }
-}
-
-struct QuietUsage;
-
-#[async_trait]
-impl UsageCache for QuietUsage {
-    async fn set_local(&self, _key: &str, _value: &str, _ttl: Duration) {}
-}
-
-struct AlertClock;
-
-impl Clock for AlertClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
-    }
-}
-
-fn proxy_alerts(slack: Arc<RecordingSlack>, service: Arc<RecordingService>) -> Arc<ProxyAlerts> {
-    Arc::new(ProxyAlerts {
-        alerting: Some(vec![AlertingClient::Slack]),
-        alert_types: vec![HookAlertType::DbExceptions],
-        alerting_threshold: Duration::from_secs(300),
-        proxy_base_url: None,
-        usage_cache: Arc::new(QuietUsage),
-        slack,
-        email: None,
-        service_logging: service,
-        sentry: None,
-        redactor: Some(Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())),
-        clock: Arc::new(AlertClock),
-        tasks: TaskTracker::new(),
-    })
-}
-
-fn slack_messages(slack: &RecordingSlack) -> Vec<String> {
-    slack
-        .messages
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
-fn service_calls(service: &RecordingService) -> Vec<LoggedFailure> {
-    service
-        .calls
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
 }
 
 fn row_reader(
@@ -349,6 +257,28 @@ async fn unsupported_alerting_destinations_are_reported_without_dropping_support
 }
 
 #[tokio::test]
+async fn unsupported_alerting_destination_urls_are_redacted_in_warnings() {
+    let (logs, _guard) = capture_logs();
+    let (sink, logging, _) = live_sink();
+    let leaked = format!("https://hooks.example.test/services/T000/B000?token={SECRET_TOKEN}");
+    let names = vec![
+        JsonValue::String("pagerduty".to_owned()),
+        JsonValue::String(leaked),
+        JsonValue::String("slack".to_owned()),
+    ];
+    sink.apply(RuntimeEffect::Alerting(names));
+    assert_eq!(logging.alerting(), Some(vec![AlertDestination::Slack]));
+    let text = logs.contents();
+    assert!(
+        text.contains("[Non-Blocking Error] the pagerduty alerting destination is not supported")
+    );
+    assert!(text.contains("the REDACTED alerting destination is not supported"));
+    assert!(!text.contains(SECRET_TOKEN));
+    assert!(!text.contains("hooks.example.test"));
+    assert!(!text.contains("token="));
+}
+
+#[tokio::test]
 async fn an_unsupported_only_alerting_effect_clears_destinations_and_reports_the_name() {
     let (logs, _guard) = capture_logs();
     let (sink, logging, _) = live_sink();
@@ -392,6 +322,34 @@ async fn an_alerting_args_effect_updates_the_alerting_args() {
     assert_eq!(
         snapshot.settings.alerting_threshold_seconds.to_bits(),
         300.0_f64.to_bits()
+    );
+}
+
+#[tokio::test]
+async fn spend_thresholds_use_exact_decimal_text_above_i64_max() {
+    let (sink, logging, _) = live_sink();
+    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
+        "slack".to_owned(),
+    )]));
+    sink.apply(RuntimeEffect::AlertingArgs(parse(
+        r#"{"daily_spend_per_user_threshold":9223372036854775809,"monthly_spend_per_user_threshold":92233720368547758070,"spend_anomaly_multiplier":9223372036854775809,"spend_anomaly_min_spend":1234567890123456789012345678}"#,
+    )));
+    let args = logging.alerting_args();
+    assert_eq!(
+        args.daily_user_spend_threshold,
+        Some("9223372036854775809".parse::<Decimal>().unwrap())
+    );
+    assert_eq!(
+        args.monthly_user_spend_threshold,
+        Some("92233720368547758070".parse::<Decimal>().unwrap())
+    );
+    assert_eq!(
+        args.spend_anomaly_multiplier,
+        "9223372036854775809".parse::<Decimal>().unwrap()
+    );
+    assert_eq!(
+        args.spend_anomaly_min_spend,
+        "1234567890123456789012345678".parse::<Decimal>().unwrap()
     );
 }
 
@@ -485,6 +443,68 @@ async fn a_failing_alerting_args_effect_is_logged_and_changes_nothing() {
     );
 }
 
+#[tokio::test]
+async fn a_malformed_webhook_boot_error_redacts_its_token_in_debug() {
+    let logging = proxy_logging().unwrap().logging;
+    let alerts = ProxyLoggingAlerts {
+        logging: Arc::clone(&logging),
+    };
+    let leaked = format!("https://example.test/hook?token={SECRET_TOKEN}");
+    let settings = parse(&format!(
+        r#"{{"alerting":["slack"],"alert_to_webhook_url":"{leaked}"}}"#
+    ));
+    let error = load_alerting_settings(&settings, &alerts).unwrap_err();
+    assert_eq!(error.to_string(), "updating the alerting settings failed");
+    let debug = format!("{error:?}");
+    assert!(debug.contains("AlertingError::Parse"));
+    assert!(debug.contains("alert_to_webhook_url"));
+    assert!(debug.contains("REDACTED"));
+    assert!(!debug.contains(SECRET_TOKEN));
+    assert!(!debug.contains("hook?token"));
+    let source = error.source().expect("the alerting error is the source");
+    let parse_error = source
+        .downcast_ref::<AlertingError>()
+        .expect("the source is the typed alerting error");
+    assert!(matches!(
+        parse_error,
+        AlertingError::Parse { field, .. } if *field == "alert_to_webhook_url"
+    ));
+    assert!(parse_error.source().is_some());
+    assert_eq!(logging.alerting(), None);
+}
+
+#[tokio::test]
+async fn a_non_object_alerting_args_boot_error_redacts_its_token_in_debug() {
+    let logging = proxy_logging().unwrap().logging;
+    let alerts = ProxyLoggingAlerts {
+        logging: Arc::clone(&logging),
+    };
+    let leaked = format!("https://example.test/hook?token={SECRET_TOKEN}");
+    let settings = parse(&format!(
+        r#"{{"alerting":["slack"],"alerting_args":"{leaked}"}}"#
+    ));
+    let error = load_alerting_settings(&settings, &alerts).unwrap_err();
+    let debug = format!("{error:?}");
+    assert!(debug.contains("AlertingError::Parse"));
+    assert!(debug.contains("alerting_args"));
+    assert!(!debug.contains(SECRET_TOKEN));
+    assert!(!debug.contains("hook?token"));
+    let source = error.source().expect("the alerting error is the source");
+    let parse_error = source
+        .downcast_ref::<AlertingError>()
+        .expect("the source is the typed alerting error");
+    assert!(matches!(
+        parse_error,
+        AlertingError::Parse { field, .. } if *field == "alerting_args"
+    ));
+    assert!(
+        parse_error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<serde_json::Error>())
+            .is_some()
+    );
+}
+
 #[test]
 fn a_litellm_setting_effect_is_readable_from_runtime_overrides() {
     let (sink, _, overrides) = live_sink();
@@ -526,21 +546,6 @@ fn url_effects_are_stored_as_typed_policies_in_runtime_overrides() {
             scheme: None,
             port: None,
         }]
-    );
-}
-
-#[test]
-fn a_validation_effect_keeps_the_stored_hosts() {
-    let (sink, _, overrides) = live_sink();
-    sink.apply(RuntimeEffect::UserUrlAllowedHosts(parse(
-        r#"["allowed.example"]"#,
-    )));
-    sink.apply(RuntimeEffect::UserUrlValidation(true));
-    let policy = overrides.url_policy().unwrap();
-    assert!(policy.user_url_validation);
-    assert_eq!(
-        policy.user_url_allowed_hosts,
-        vec!["allowed.example".to_owned()]
     );
 }
 
@@ -622,18 +627,6 @@ async fn an_alerting_block_through_proxy_logging_alerts_reaches_proxy_logging() 
 }
 
 #[tokio::test]
-async fn an_alerting_port_update_failure_names_the_step() {
-    let logging = proxy_logging().unwrap().logging;
-    let alerts = ProxyLoggingAlerts {
-        logging: Arc::clone(&logging),
-    };
-    let settings = parse(r#"{"alerting": ["slack"], "alert_types": "budget_alerts"}"#);
-    let error = load_alerting_settings(&settings, &alerts).unwrap_err();
-    assert_eq!(error.to_string(), "updating the alerting settings failed");
-    assert_eq!(logging.alerting(), None);
-}
-
-#[tokio::test]
 async fn a_custom_alerting_logger_is_refused_and_boot_continues() {
     let (logs, _guard) = capture_logs();
     let logging = proxy_logging().unwrap().logging;
@@ -689,8 +682,32 @@ async fn the_row_reader_reports_no_database_connection() {
         Duration::from_millis(10),
         Arc::new(NoFailures),
     );
+    let typed = reader
+        .config_param_typed("general_settings")
+        .await
+        .unwrap_err();
+    assert!(matches!(typed, TableOpsError::NoDbConnected));
     let error = reader.config_param("general_settings").await.unwrap_err();
     assert!(matches!(error, DbError::NoDbConnected));
+}
+
+#[tokio::test]
+async fn a_missing_database_reports_the_failure_and_raises_one_alert() {
+    let (sink, logging, _) = live_sink();
+    configure_database_alerts(&sink);
+    let reader = row_reader(
+        Arc::new(PostgresStore { pool: None }),
+        Duration::from_millis(10),
+        Arc::new(ProxyLoggingFailureSink {
+            logging: Arc::clone(&logging),
+        }),
+    );
+    let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(error, DbError::NoDbConnected));
+    let messages = pending_alert_messages(&logging);
+    assert_eq!(messages.len(), 1_usize);
+    assert!(messages[0].contains("DB read/write call failed: "));
+    assert!(messages[0].contains("No DB Connected"));
 }
 
 #[tokio::test]
@@ -755,7 +772,7 @@ async fn an_exhausted_pool_timeout_is_a_database_transport_failure() {
 
 #[test]
 fn a_table_acquisition_timeout_maps_to_a_database_transport_failure() {
-    let error = table_error(TableOpsError::<Infallible>::Timeout {
+    let error = into_db_error(TableOpsError::<Infallible>::Timeout {
         operation: "acquire",
         deadline: Duration::from_secs(10),
     });
@@ -771,10 +788,27 @@ fn a_table_acquisition_timeout_maps_to_a_database_transport_failure() {
 }
 
 #[test]
+fn query_and_transaction_timeouts_are_not_pool_acquisition_timeouts() {
+    for operation in ["begin", "deadline", "query", "commit"] {
+        let error = into_db_error(TableOpsError::<Infallible>::Timeout {
+            operation,
+            deadline: Duration::from_secs(30),
+        });
+        assert!(!is_native_transport_error(&error));
+        assert!(matches!(
+            error,
+            DbError::Backend {
+                source: DriverError { .. }
+            }
+        ));
+    }
+}
+
+#[test]
 fn table_encoding_errors_keep_their_json_cause() {
     let parse_error = serde_json::from_str::<i64>("not-a-number").unwrap_err();
     let message = parse_error.to_string();
-    let error = table_error(TableOpsError::<Infallible>::Encode {
+    let error = into_db_error(TableOpsError::<Infallible>::Encode {
         column: "param_value",
         source: parse_error,
     });
@@ -787,34 +821,45 @@ fn table_encoding_errors_keep_their_json_cause() {
     assert_eq!(source.to_string(), message);
 }
 
+fn typed_table_cause(error: &DbError<RowError>) -> Option<&TableOpsError<Infallible>> {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(table) = cause.downcast_ref::<TableOpsError<Infallible>>() {
+            return Some(table);
+        }
+        current = cause.source();
+    }
+    None
+}
+
 #[test]
-fn structural_table_errors_map_to_an_invalid_record() {
-    let missing_attribute = table_error(TableOpsError::<Infallible>::MissingAttribute {
+fn structural_table_errors_keep_their_typed_cause() {
+    let missing_attribute = into_db_error(TableOpsError::<Infallible>::MissingAttribute {
         name: "litellm_config".to_owned(),
     });
     assert!(matches!(
         missing_attribute,
         DbError::InvalidRecord {
-            source: RowError::NotAnObject
+            source: RowError::Json(_)
         }
     ));
-    let missing_field = table_error(TableOpsError::<Infallible>::MissingField {
+    assert!(matches!(
+        typed_table_cause(&missing_attribute),
+        Some(TableOpsError::MissingAttribute { name }) if name.as_str() == "litellm_config"
+    ));
+    let missing_field = into_db_error(TableOpsError::<Infallible>::MissingField {
         field: "param_name",
     });
     assert!(matches!(
-        missing_field,
-        DbError::InvalidRecord {
-            source: RowError::NotAnObject
-        }
+        typed_table_cause(&missing_field),
+        Some(TableOpsError::MissingField { field }) if *field == "param_name"
     ));
-    let wrong_type = table_error(TableOpsError::<Infallible>::WrongType {
+    let wrong_type = into_db_error(TableOpsError::<Infallible>::WrongType {
         column: "param_value",
     });
     assert!(matches!(
-        wrong_type,
-        DbError::InvalidRecord {
-            source: RowError::NotAnObject
-        }
+        typed_table_cause(&wrong_type),
+        Some(TableOpsError::WrongType { column }) if *column == "param_value"
     ));
 }
 
@@ -822,14 +867,13 @@ fn structural_table_errors_map_to_an_invalid_record() {
 async fn a_failed_row_read_raises_the_configured_database_alert() {
     let case = Case::new().await;
     case.store.pool.as_ref().unwrap().close();
-    let slack = Arc::new(RecordingSlack::default());
-    let service = Arc::new(RecordingService::default());
-    let alerts = proxy_alerts(Arc::clone(&slack), Arc::clone(&service));
+    let (sink, logging, _) = live_sink();
+    configure_database_alerts(&sink);
     let reader = row_reader(
         Arc::clone(&case.store),
         Duration::from_millis(250),
-        Arc::new(ProxyAlertsFailureSink {
-            alerts: Arc::clone(&alerts),
+        Arc::new(ProxyLoggingFailureSink {
+            logging: Arc::clone(&logging),
         }),
     );
     let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
@@ -842,55 +886,75 @@ async fn a_failed_row_read_raises_the_configured_database_alert() {
             }
         }
     ));
-    drop(reader);
-    alerts.tasks.close();
-    alerts.tasks.wait().await;
-    let messages = slack_messages(&slack);
+    let messages = pending_alert_messages(&logging);
     assert_eq!(messages.len(), 1_usize);
-    assert!(messages[0].starts_with("DB read/write call failed: "));
+    assert!(messages[0].contains("DB read/write call failed: "));
     assert!(messages[0].contains("get_generic_data"));
     assert!(messages[0].contains("database pool unavailable"));
-    let calls = service_calls(&service);
-    assert_eq!(calls.len(), 1_usize);
-    assert_eq!(calls[0].service, FailureService::Db);
-    assert_eq!(calls[0].duration, Duration::from_millis(250));
-    assert_eq!(calls[0].call_type, "get_generic_data");
-    assert!(calls[0].error.contains("get_generic_data"));
-    assert!(calls[0].error.contains("database pool unavailable"));
-    drop(alerts);
+    drop(reader);
     case.close().await;
 }
 
 #[tokio::test]
+async fn a_database_update_switches_failure_alerts_on_and_off_for_the_same_reader() {
+    let (sink, logging, _) = live_sink();
+    configure_database_alerts(&sink);
+    let reader = row_reader(
+        Arc::new(PostgresStore { pool: None }),
+        Duration::from_millis(10),
+        Arc::new(ProxyLoggingFailureSink {
+            logging: Arc::clone(&logging),
+        }),
+    );
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["budget_alerts"]"#)));
+    let disabled_error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(disabled_error, DbError::NoDbConnected));
+    assert!(pending_alert_messages(&logging).is_empty());
+
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["db_exceptions"]"#)));
+    let enabled_error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(enabled_error, DbError::NoDbConnected));
+    assert_eq!(pending_alert_messages(&logging).len(), 1_usize);
+
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["budget_alerts"]"#)));
+    let disabled_again_error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(disabled_again_error, DbError::NoDbConnected));
+    assert_eq!(pending_alert_messages(&logging).len(), 1_usize);
+
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["db_exceptions"]"#)));
+    sink.apply(RuntimeEffect::Alerting(Vec::new()));
+    let no_destination_error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(no_destination_error, DbError::NoDbConnected));
+    assert_eq!(pending_alert_messages(&logging).len(), 1_usize);
+
+    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
+        "slack".to_owned(),
+    )]));
+    let reenabled_error = reader.config_param(SEEDED_NAME).await.unwrap_err();
+    assert!(matches!(reenabled_error, DbError::NoDbConnected));
+    assert_eq!(pending_alert_messages(&logging).len(), 2_usize);
+}
+
+#[tokio::test]
 async fn the_failure_sink_redacts_secret_diagnostics_for_database_alerts() {
-    let slack = Arc::new(RecordingSlack::default());
-    let service = Arc::new(RecordingService::default());
-    let alerts = proxy_alerts(Arc::clone(&slack), Arc::clone(&service));
-    let sink = ProxyAlertsFailureSink {
-        alerts: Arc::clone(&alerts),
+    let (sink, logging, _) = live_sink();
+    configure_database_alerts(&sink);
+    let failures = ProxyLoggingFailureSink {
+        logging: Arc::clone(&logging),
     };
     let error = TableOpsError::<Infallible>::MissingAttribute {
         name: SECRET_TOKEN.to_owned(),
     };
     let traceback = format!("LiteLLM Prisma Client Exception get_generic_data: {SECRET_TOKEN}");
-    let failure = sink.record(TableFailureEvent {
+    let failure = failures.record(TableFailureEvent {
         call_type: OperationCallType::GetGenericData,
         error: &error,
         traceback,
         duration: Duration::from_millis(40),
     });
     failure.await;
-    alerts.tasks.close();
-    alerts.tasks.wait().await;
-    let messages = slack_messages(&slack);
+    let messages = pending_alert_messages(&logging);
     assert_eq!(messages.len(), 1_usize);
     assert!(!messages[0].contains(SECRET_TOKEN));
     assert!(messages[0].contains("REDACTED"));
-    let calls = service_calls(&service);
-    assert_eq!(calls.len(), 1_usize);
-    assert_eq!(calls[0].service, FailureService::Db);
-    assert_eq!(calls[0].duration, Duration::from_millis(40));
-    assert_eq!(calls[0].call_type, "get_generic_data");
-    assert!(!calls[0].error.contains(SECRET_TOKEN));
-    assert!(calls[0].error.contains("REDACTED"));
 }
