@@ -15,8 +15,11 @@ description: >-
   `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
-  filled once right after it opens); `database: Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same
-  store and availability Arcs; B8610's `db` is its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
+  filled once right after it opens); `failure_alerts: Arc<DbFailureAlerts>` (betterlite-server
+  state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
+  health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `database:
+  Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
+  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
   B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
   client that won: coordination block, database block or the response cache backend); `buffer_redis:
   Option<Arc<RedisCache>>`; `auth_cache: Arc<GatewayAuthCache>` (lifespan/auth_cache.rs, whose `cache` field becomes
@@ -52,7 +55,7 @@ description: >-
   Arc<std::sync::OnceLock<SpendProducerHandle>>` (betterlite-server spend::startup, empty; B8662 fills it); `spend_runtime:
   Arc<std::sync::OnceLock<Arc<SpendRuntime>>>` (betterlite-server spend::runtime, empty; B8662 fills it when it starts
   the spend runtime, and stop flushes the spend counters and drains the spend logs through it). Private
-  fields hold what only stop uses: the `Running` database, the registered scheduler and heartbeat, the model info job,
+  fields hold what only stop uses: the `Running` database and the `DatabaseLifecycle` open_database started, the registered scheduler and heartbeat, the model info job,
   the `Arc<DeploymentSync>` and the trace session.
 
 
@@ -65,9 +68,11 @@ description: >-
   `Arc<DualLocalCache>` (betterlite-context local_ttl_cache) with LiteLLM's tool permission cache TTLs, and `presidio`
   and `xecguard` from `config.sections.presidio_runtime` and `config.sections.xecguard_runtime`. Plan no port for the
   kinds B8666 answers NotBuilt for (Bedrock, Lakera, LakeraV2, Model Armor, the other vendors): B10300 to B10303 own
-  them. Right after B10296's start_configured (init_guardrails_v2, L7008-L7018), call
-  `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), ports)` once; its error stops startup with the
-  guardrail name, as a NotBuilt kind must. Wrap it in an Arc, hand `classes.callbacks()` (a live source that reads the
+  them. `build_classes` returns B8666's `Arc<ClassStore>` over the ports, built before B10296's boot_guardrails, which
+  hands it to the factories' `with_classes`; the registry then builds each class inside initialize_guardrail, so a
+  NotBuilt kind stops startup there with the guardrail name. Right after B10296's start_configured (init_guardrails_v2,
+  L7008-L7018), call `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), Arc::clone(&store))` once; it cannot
+  fail. Wrap it in an Arc, hand `classes.callbacks()` (a live source that reads the
   handler on every call) to B8399's `add_guardrail_callbacks` on the one ProxyLogging, and keep it in
   `Started.guardrail_classes`. The lifespan never calls init_callbacks.
 
@@ -138,7 +143,7 @@ out_of_scope:
   - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:
-  - "GuardrailClasses::new plans every callback the handler holds, so building it before start_configured sees an empty handler and lets a NotBuilt kind through."
+  - "The ClassStore must exist before boot_guardrails: a handler built without with_classes initializes guardrails with no class build, so a NotBuilt kind gets through."
   - "A second GuardrailClasses or ClassPorts built anywhere later splits the callback cache between ProxyLogging and the policy routes."
 review_level: security
 budget:

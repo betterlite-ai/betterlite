@@ -34,7 +34,7 @@ description: >-
   `shared.plugins` (B8230's PluginRegistry; the same Arc that B8595's field update re-registers and that
   plugin_routes reads, so an update shows on the next /api/plugins call), `shared.general_settings`,
   `shared.proxy_logging` (B8389's denial log), `shared.secrets` where B8596's alert resolution takes
-  it, and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
+  it and as the cell the production VaultControl and CyberArkControl (betterlite-server-ops vault_config_routes and cyberark_config_routes state.rs) select over, so a manager set through /config_overrides reaches every lookup (B10365), and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
   with B8381's add_deployment, and B8381's DeploymentSync lives in crates/betterlite, so pass the handle B8613 hands
   over as `shared.deployment_sync` (B10136's DeploymentSyncPort) to the routes functions that take it. The audit sink B10137's config_audit_log writes through is B2330's, over
   `shared.db`. config_fields::routes also takes `shared.config_overlay` (B8379's ConfigOverlayPort), the same Arc
