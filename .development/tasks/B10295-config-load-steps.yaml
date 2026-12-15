@@ -15,7 +15,7 @@ description: >-
 
   - `bootstrap_secrets`: B8873's `RawSecretManager::initialize` over the bootstrap settings, before any whole-config
   reference resolution, then B8612's `production_secret_lookup(env)` with that manager installed, returned as
-  `Arc<SecretLookup>`.
+  `Arc<SecretLookup>`. The RawSecretManager and the returned lookup share B10365's one manager cell, and every later consumer gets a clone of this lookup, so a manager the boot or a reload sets reaches all of them.
 
   - `resolve_environment`: B8590's `env_overlay` with that lookup, returned as the
   `Arc<tokio::sync::Mutex<BTreeMap<String, String>>>` every later holder clones.

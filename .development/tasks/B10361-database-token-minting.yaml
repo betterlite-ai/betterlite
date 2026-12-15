@@ -1,0 +1,183 @@
+id: B10361
+title: Mint RDS and Azure database tokens in production for the serving pools and the CLI
+description: >-
+  B712 built the database token strategies over two provider traits, `RdsTokenProvider` and `AzureProviderFactory`
+  (betterlite-db database_tokens/provider.rs), and only test fakes implement them, so nothing in production can mint a
+  database token. B10358 opens and refreshes the serving pools from any B854 `TokenMinter`, but open_database's callers
+  pass None for the credentials, so with IAM_TOKEN_DB_AUTH or AZURE_POSTGRESQL_AUTH on the proxy connects with the
+  configured password and never refreshes. The proxy CLI fails with "database token authentication" unavailable, since
+  `CliParts.tokens` has no production value. LiteLLM resolves the strategy from the two switches in
+  PrismaClient.__init__, turns it off for a pooled writer URL, mints with generate_iam_auth_token or the Entra provider
+  for the PostgreSQL scope, and its CLI writes the minted writer URL into DATABASE_URL before the migrations.
+
+
+  betterlite-server-ops, new database_startup/tokens.rs:
+
+  - `SdkRdsTokens` implements RdsTokenProvider. Each mint calls B2308's `generate_iam_auth_token(endpoint, None,
+  &inputs, sources)` (rds_credentials.rs) with the config's `rds_credentials` inputs and production sources (B2308's
+  EnvironmentSecrets over the process environment, the real filesystem, the default HTTPS client, the system clock and
+  the tokio sleep). No signer is kept, so every mint loads fresh credentials, as generate_iam_auth_token does when it
+  gets no client.
+
+  - `SdkAzureTokens` implements AzureProviderFactory. get_azure_ad_token_provider's provider borrows its grants, so
+  the provider `build` answers owns the production grants in an Arc and, on each token call, builds B677's provider
+  (betterlite-azure azure_default_chain/provider.rs) with the scope `build` received and no credential type and asks
+  it for a token, as SdkAzureGrants::default_credential does. AZURE_CREDENTIAL or the inferred credential decides, as
+  in build_azure_entra_token_provider. The grants are the `SdkAzureGrants` redis_cloud_auth/production.rs builds: move
+  that construction into one function both call.
+
+  - Both hold the runtime's `Handle` and block on it, as redis_cloud_auth's SdkAwsCredentials and AzureHttp do, so a
+  caller on the runtime must call them through `tokio::task::spawn_blocking`, as coord_redis_boot/env_refs.rs calls the
+  Redis Azure grants. B854's port (database_refresh_loop/port.rs) keeps its minter in an Arc and runs the mint of an
+  async refresh inside spawn_blocking with a clone of the endpoint, then assembles and publishes the URL as before; a
+  failed join answers a RefreshError that keeps the JoinError. B10358's MintedCredentials pre-mints the reader the same
+  way. The sync `minted_url` B713's operation_blocking calls off the runtime keeps the direct call.
+
+  - `pub fn production_credentials(config, environment, runtime)` answers B10358's `MintedCredentials` over B854's
+  `DatabaseTokenMinter` with these providers. It resolves the strategy with B712's `strategy::resolve` from
+  `config.sections.database_tokens.toggles`, keeps it for the reader, and turns it off for the writer when
+  `pooled_database_url` is set (utils.py L4437). Both switches on answer B712's Conflict error with
+  CONFLICTING_TOKEN_AUTH_MESSAGE, and an Azure credential that cannot be built answers its error, as resolve does at
+  startup. The writer endpoint is B854's WriterEndpoint over the config's database_urls endpoints.
+
+
+  betterlite-db:
+
+  - The expired-token check of B713's `operation` (database_refresh/access.rs: token_expired, the "expired during
+  database access" warning and schedule_refresh) moves into a function that `operation` and B10358's NativeConnector
+  both call. A serving loop with token auth on gives its pool's connector the port as the RefreshTrigger, so a session
+  opened while the token is expired logs the warning, schedules one background refresh and connects with the current
+  options, as PrismaWrapper.__getattr__ does inside a running loop. The connector never refreshes synchronously: every
+  session opens inside the runtime, so the no-loop path of __getattr__ has no counterpart here, and B713's
+  operation_blocking keeps it for PoolGeneration.
+
+
+  betterlite, startup_checks:
+
+  - database_steps/open.rs: when the caller passes None for the credentials, open builds them with
+  production_credentials over the config, the environment and the current runtime handle. A resolution error fails
+  open_database with DatabaseStepError::Prepare, as PrismaClient.__init__ raises.
+
+  - New database_tokens.rs: `EnvironmentTokens` implements the CLI's TokenAuthApplier (proxy_cli/deps/ports.rs). It
+  loads the database_urls, database_tokens and rds_credentials sections over the environment alone, calls B712's
+  `apply_writer_url_to_env` (database_tokens/urls.rs) with the toggles it is given, the pooled marker and TokenProviders
+  over the two production providers, and writes the updates into the environment, as proxy_cli.py runs
+  DatabaseURLSettings.from_env().apply_writer_url_to_env(). An assembly error answers a PortError that keeps its cause.
+
+
+  Tests. database_startup/tests/tokens.rs: `rds_tokens_sign_inside_the_runtime` (from a tokio test through
+  spawn_blocking, a DatabaseTokenMinter over SdkRdsTokens with a static access key, secret and region mints for an
+  endpoint without any network call, and the percent-decoded token names the host and port, Action=connect,
+  DBUser=<user> and an X-Amz-Credential that starts with the access key id);
+  `azure_tokens_request_the_postgresql_scope` (over SdkAzureGrants with the redis_cloud_auth tests' FakeIo answering a
+  token body and a client secret credential, a mint from a tokio
+  test through spawn_blocking answers that token and the one token request carries AZURE_POSTGRESQL_SCOPE);
+  `production_credentials_follow_the_token_switches` (IAM_TOKEN_DB_AUTH alone gives RDS auth to the writer and the
+  reader, LITELLM_PGBOUNCER_POOLED_DATABASE_URL=true leaves the reader's on and the writer's off, both switches answer the
+  Conflict error, and neither gives both off). database_refresh_loop/tests/serving.rs:
+  `refresh_mints_through_spawn_blocking` (on a current-thread test runtime, a minter that blocks on the runtime Handle
+  for a 10 ms tokio sleep mints, and the slot holds its URL);
+  `expired_token_schedules_a_refresh_on_a_new_session` (a serving loop with token auth on whose URL slot holds a URL
+  with an RDS token signed an hour ago with X-Amz-Expires=900: a new session connects, the warning is logged once, and
+  the slot then holds the minted URL). database_steps/tests/lifecycle_tests.rs:
+  `open_database_fails_on_conflicting_token_switches` (both switches true and None for the credentials fail
+  open_database with Prepare and the conflict message). database_tokens/tests.rs:
+  `environment_tokens_write_the_minted_writer_url` (IAM_TOKEN_DB_AUTH with DATABASE_HOST, DATABASE_USERNAME and
+  DATABASE_NAME and static AWS keys: apply leaves DATABASE_URL on the host with a minted RDS token as its password, and
+  the same with LITELLM_PGBOUNCER_POOLED_DATABASE_URL=true leaves the environment unchanged).
+scope:
+  paths:
+    - crates/betterlite-server-ops/src/database_startup/tokens.rs
+    - crates/betterlite-server-ops/src/database_startup/credentials.rs
+    - crates/betterlite-server-ops/src/database_startup/tests.rs
+    - crates/betterlite-server-ops/src/database_startup/tests/tokens.rs
+    - crates/betterlite-server-ops/src/redis_cloud_auth/production.rs
+    - crates/betterlite-server-ops/src/redis_cloud_auth/azure_production.rs
+    - crates/betterlite-server-ops/src/redis_cloud_auth/tests/**
+    - crates/betterlite-db/src/database_refresh/access.rs
+    - crates/betterlite-db/src/database_refresh/native_connect.rs
+    - crates/betterlite-db/src/database_refresh_loop/minting.rs
+    - crates/betterlite-db/src/database_refresh_loop/port.rs
+    - crates/betterlite-db/src/database_refresh_loop/serving.rs
+    - crates/betterlite-db/src/database_refresh_loop/tests/serving.rs
+    - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+    - crates/betterlite/src/startup_checks/database_tokens.rs
+    - crates/betterlite/src/startup_checks/database_tokens/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/token_auth.py#L176-L186
+    why: An RDS mint calls generate_iam_auth_token with the endpoint, and an Azure mint quotes the Entra provider's token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/token_auth.py#L239-L274
+    why: The Entra provider for the PostgreSQL scope, and the strategy resolved from the two switches with the conflict error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/rds_iam_token.py#L154-L173
+    why: Without a client every mint builds a fresh RDS client from the AWS_* settings and quotes the token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4426-L4437
+    why: PrismaClient resolves the strategy once and turns it off for the writer when LITELLM_PGBOUNCER_POOLED_DATABASE_URL is "true".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L808-L871
+    why: An expired token found on access schedules a refresh inside a running loop and lets the current call go on.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1174-L1185
+    why: The CLI normalizes the switches and writes the minted writer URL into the environment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_url_settings.py#L560-L578
+    why: apply_writer_url_to_env writes only the writer URL and the normalized switches.
+dod:
+  - text: The production RDS and Azure providers mint through spawn_blocking, the RDS one with fresh credentials per mint and the Azure one for the PostgreSQL scope, and every async mint runs off the runtime thread.
+    proof: [token-providers, blocking-mint]
+  - text: Startup resolves the token strategy from the switches, off for a pooled writer and on for the reader, and fails on conflicting switches.
+    proof: [token-resolution]
+  - text: A serving pool session opened with an expired token schedules one background refresh and still connects.
+    proof: [expired-fallback]
+  - text: The CLI's token applier writes the minted writer URL into the environment and leaves a pooled one alone.
+    proof: [cli-tokens]
+checks:
+  optional: []
+  commands:
+    - id: token-providers
+      why: a mint panics on the runtime, reuses stale AWS credentials, asks for the wrong Azure scope, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::tokens::rds_tokens_sign_inside_the_runtime$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::tokens::azure_tokens_request_the_postgresql_scope$/)'
+    - id: token-resolution
+      why: the pooled marker turns off the reader's token auth, the conflict passes, open_database ignores the switches, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::tokens::production_credentials_follow_the_token_switches$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::tests::lifecycle_tests::open_database_fails_on_conflicting_token_switches$/)'
+    - id: expired-fallback
+      why: an expired token blocks or fails the session, refreshes twice, never refreshes, or the named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::expired_token_schedules_a_refresh_on_a_new_session$/)'
+    - id: blocking-mint
+      why: an async refresh calls the minter on the runtime thread, or the named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::refresh_mints_through_spawn_blocking$/)'
+    - id: cli-tokens
+      why: the CLI applier mints with the pooled marker set, writes nothing for a token URL, or the named test is missing
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_tokens::tests::environment_tokens_write_the_minted_writer_url$/)'
+    - id: access-regression
+      why: moving the expired-token check changed B713's access fallback
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::/)'
+    - id: serving-regression
+      why: the connector's trigger broke B10358's serving refresh or B854's loop tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::/)'
+    - id: redis-auth-regression
+      why: sharing the Azure grants construction changed the Redis cloud auth tokens
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^redis_cloud_auth::/)'
+    - id: database-startup-regression
+      why: the providers or the credentials broke the database startup tests
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::/)'
+    - id: database-steps-regression
+      why: resolving credentials in open.rs broke open_database for a password database
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Installing EnvironmentTokens as `CliParts.tokens` in production_parts (proxy_cli/deps.rs): B8610, since it builds production_parts."
+  - "Reading the RDS inputs' os.environ/ references through AWS Secrets Manager and KMS: B10205. Here EnvironmentSecrets reads them as it does today."
+  - "Opening, refreshing and recreating the serving pools: B10358. Routing reads to the reader pool: B10360."
+pitfalls:
+  - "Call a production provider from async code only through spawn_blocking. Handle::block_on panics on a runtime thread, block_in_place panics on the current-thread runtimes B854's and B10358's tests use, and a thread blocked in a join starves a current-thread runtime's IO."
+  - "port.rs is near its 300-line cap after B10358. If the spawn_blocking mint would pass it, move the mint step into minting.rs."
+  - "Do not keep an RdsSigner from startup. Its credentials come from a role or a web identity token and expire, so each mint passes None as the client."
+  - "Do not reuse SdkAzureGrants::default_credential for the database: it forces DefaultAzureCredential, and LiteLLM's database provider passes no credential type."
+  - "Keep the writer's and the reader's token auth apart: LITELLM_PGBOUNCER_POOLED_DATABASE_URL=true turns token auth off for the writer only (utils.py L4437 against L4492)."
+  - "B10205 owns rds_credentials/secrets.rs, selection.rs and signer.rs: call EnvironmentSecrets and generate_iam_auth_token as they are and change none of them."
+  - "B3251 owns betterlite-server-ops Cargo.toml. aws-config, betterlite-azure and betterlite-db are already dependencies, so add none."
+  - "betterlite-server-ops database_startup/tests.rs is near its 1000-line cap: add only the `mod tokens;` line there."
+review_level: security
+budget:
+  max_changed_lines: 900
+  max_new_expects: 0
