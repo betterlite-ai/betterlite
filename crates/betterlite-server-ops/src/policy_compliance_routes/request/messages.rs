@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
-
-use betterlite_anthropic::cache_plan::wire::{Content, JsonObject, Ttl};
-use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+
+// JsonObject validates provider dictionaries without collecting their keys or values.
+use betterlite_anthropic::cache_plan::wire::{Content, JsonObject, Ttl};
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 
 // Guardrails and the agent need the original messages, including provider fields.
 pub(super) fn validate(rows: &[GuardrailMessage]) -> Result<(), serde_json::Error> {
@@ -248,8 +248,14 @@ enum AudioFormat {
 struct FilePart {
     #[serde(flatten)]
     _fields: FileFields,
-    #[serde(default, rename = "video_metadata")]
-    _metadata: BTreeMap<String, IgnoredAny>,
+    #[serde(default = "default_video_metadata", rename = "video_metadata")]
+    _metadata: JsonObject,
+}
+
+const fn default_video_metadata() -> JsonObject {
+    JsonObject {
+        entries: IgnoredAny,
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]

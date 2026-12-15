@@ -179,6 +179,9 @@ fn decode_rejects_bad_shapes(#[case] bytes: &[u8]) {
 #[case::video_metadata(
     r#"{"role":"user","content":[{"type":"file","file":{"video_metadata":[]}}]}"#
 )]
+#[case::null_video_metadata(
+    r#"{"role":"user","content":[{"type":"file","file":{"video_metadata":null}}]}"#
+)]
 #[case::provider_fields(r#"{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"provider_specific_fields":"bad"}}]}"#)]
 #[case::function_fields(
     r#"{"role":"assistant","function_call":{"provider_specific_fields":false}}"#
