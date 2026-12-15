@@ -129,24 +129,18 @@ struct RotationDeps {
     timezones: TimeZoneDatabase,
 }
 
-impl RotationDeps {
-    fn from_inputs(inputs: &JobBodyInputs) -> Self {
-        Self {
-            store: Arc::clone(&inputs.database.store),
-            regenerator: Arc::clone(&inputs.key_regenerator),
-            hook: Arc::clone(&inputs.rotated_hook),
-            settings: inputs.key_rotation_settings.clone(),
-            reset: inputs.rotation_reset_settings.clone(),
-            clock: Arc::clone(&inputs.rotation_clock),
-            timezones: inputs.timezones.clone(),
-        }
-    }
-}
-
 pub(in crate::background_jobs::bodies) fn key_rotation_factory(
     inputs: &JobBodyInputs,
 ) -> LockedJobFactory {
-    let factory_deps = Arc::new(RotationDeps::from_inputs(inputs));
+    let factory_deps = Arc::new(RotationDeps {
+        store: Arc::clone(&inputs.database.store),
+        regenerator: Arc::clone(&inputs.key_regenerator),
+        hook: Arc::clone(&inputs.rotated_hook),
+        settings: inputs.key_rotation_settings.clone(),
+        reset: inputs.rotation_reset_settings.clone(),
+        clock: Arc::clone(&inputs.rotation_clock),
+        timezones: inputs.timezones.clone(),
+    });
     Arc::new(move |lock| rotation_job(Arc::clone(&factory_deps), lock))
 }
 
@@ -241,17 +235,23 @@ struct CleanupJobDeps {
     timezones: TimeZoneDatabase,
 }
 
+impl CleanupJobDeps {
+    fn from_inputs(inputs: &JobBodyInputs) -> Self {
+        Self {
+            store: Arc::clone(&inputs.database.store),
+            lock: Arc::clone(&inputs.spend_lock),
+            current_settings: Arc::clone(&inputs.current_general_settings),
+            environment: inputs.environment.clone(),
+            partitions: Arc::clone(&inputs.cleanup_partitions),
+            registry: Arc::clone(&inputs.prometheus_registry),
+            timezone: inputs.cleanup_timezone.clone(),
+            timezones: inputs.timezones.clone(),
+        }
+    }
+}
+
 pub(in crate::background_jobs::bodies) fn cleanup_job(inputs: &JobBodyInputs) -> JobFn {
-    let cleanup_deps = Arc::new(CleanupJobDeps {
-        store: Arc::clone(&inputs.database.store),
-        lock: Arc::clone(&inputs.spend_lock),
-        current_settings: Arc::clone(&inputs.current_general_settings),
-        environment: inputs.environment.clone(),
-        partitions: Arc::clone(&inputs.cleanup_partitions),
-        registry: Arc::clone(&inputs.prometheus_registry),
-        timezone: inputs.cleanup_timezone.clone(),
-        timezones: inputs.timezones.clone(),
-    });
+    let cleanup_deps = Arc::new(CleanupJobDeps::from_inputs(inputs));
     deps_job(cleanup_deps, |deps| async move {
         run_cleanup_job(deps.as_ref()).await;
     })
