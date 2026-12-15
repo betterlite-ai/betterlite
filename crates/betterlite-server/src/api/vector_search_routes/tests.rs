@@ -6,7 +6,6 @@ mod regressions;
 mod transport;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;

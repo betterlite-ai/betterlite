@@ -10,7 +10,6 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]

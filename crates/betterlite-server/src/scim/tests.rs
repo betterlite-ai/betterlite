@@ -5,7 +5,6 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use rstest::rstest;
-use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[rstest]

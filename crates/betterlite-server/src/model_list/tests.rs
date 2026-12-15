@@ -7,7 +7,6 @@ use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use rstest::rstest;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
