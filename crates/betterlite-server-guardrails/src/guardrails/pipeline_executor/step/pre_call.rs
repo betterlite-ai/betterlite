@@ -23,6 +23,7 @@ where
     } else {
         let hook = OwnPreCall {
             guardrail_name: &call.step.guardrail,
+            callback: Some(call.guardrail),
             data,
             user_api_key_dict: setup.user_api_key_dict,
             call_type: setup.call_type,

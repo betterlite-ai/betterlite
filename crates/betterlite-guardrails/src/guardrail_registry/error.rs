@@ -5,10 +5,13 @@ use crate::guardrail_base::error::GuardrailBaseError;
 use crate::guardrail_initializers::error::InitializerError;
 use crate::hook_registry::error::HookRegistryError;
 
+use super::classes::ClassBuildError;
 use super::rows::RowsError;
 
 #[derive(Debug, Error)]
 pub enum RegistryError {
+    #[error(transparent)]
+    Class(Box<ClassBuildError>),
     #[error("Unsupported guardrail: {kind}")]
     Unsupported { kind: String },
     #[error("guardrail_type is required")]

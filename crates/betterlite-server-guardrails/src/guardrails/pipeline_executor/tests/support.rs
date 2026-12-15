@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, Guardrai
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_translation::{
     BaseTranslation, GuardrailToApply, TranslationCall,
 };
@@ -95,6 +96,7 @@ pub(crate) enum FakeFlag {
     ScanRaw,
     RecordsOwn,
     CoversFull,
+    SkipSystem,
 }
 
 pub(crate) struct FakeGuardrail {
@@ -173,6 +175,14 @@ impl PipelineGuardrail for FakeGuardrail {
 
     fn scan_raw_request(&self) -> bool {
         self.has(FakeFlag::ScanRaw)
+    }
+
+    fn skip_flags(&self) -> GuardrailSkipFlags {
+        GuardrailSkipFlags {
+            skip_system_message: self.has(FakeFlag::SkipSystem).then_some(true),
+            skip_tool_message: None,
+            scan_only_tool_results: None,
+        }
     }
 
     fn apply_guardrail(
@@ -322,6 +332,7 @@ fn answer_post(
 
 pub(crate) struct RecordedUnifiedPre {
     pub(crate) guardrail: Option<String>,
+    pub(crate) skip_flags: Option<GuardrailSkipFlags>,
     pub(crate) call_type: CallType,
     pub(crate) logging: bool,
     pub(crate) data: RequestData,
@@ -403,6 +414,7 @@ fn reply_unified_pre(
             guardrail: call
                 .guardrail
                 .map(|to_run| to_run.guardrail.name.to_owned()),
+            skip_flags: call.guardrail.map(|to_run| to_run.skip_flags),
             call_type: call.call_type,
             logging: call.request.logging_obj.is_some(),
             data: call.request.data.clone(),
@@ -569,6 +581,12 @@ impl Harness {
 
 pub(crate) fn guardrail(name: &str, unified: bool) -> Arc<dyn PipelineGuardrail> {
     Arc::new(FakeGuardrail::new(name, unified))
+}
+
+pub(crate) fn scoped_guardrail(name: &str, unified: bool) -> Arc<dyn PipelineGuardrail> {
+    let mut guardrail = FakeGuardrail::new(name, unified);
+    guardrail.flags.insert(FakeFlag::SkipSystem);
+    Arc::new(guardrail)
 }
 
 pub(crate) async fn execute(
