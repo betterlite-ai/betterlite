@@ -491,3 +491,42 @@ async fn pre_call_replacement_preserves_equal_invocations() {
     assert_eq!(entries[0], entries[1]);
     assert_eq!(entries[0]["guardrail_status"], "success");
 }
+
+#[tokio::test]
+async fn pre_call_replacement_preserves_distinct_single_record() {
+    let setup = harness();
+    let mut data = JsonMap::new();
+    let returned = map(
+        r#"{"metadata":{"standard_logging_guardrail_information":{"guardrail_name":"custom"}}}"#,
+    );
+    apply_replacement(&setup, returned, &mut data).await;
+    let Some(JsonValue::Array(entries)) =
+        metadata_field(&data, "standard_logging_guardrail_information")
+    else {
+        panic!("missing guardrail records");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["guardrail_name"], "custom");
+    assert_eq!(entries[1]["guardrail_name"], NAME);
+    assert_eq!(entries[1]["guardrail_status"], "success");
+}
+
+#[test]
+fn pre_call_replacement_preserves_single_record_in_other_bucket() {
+    let mut data = map(
+        r#"{"litellm_metadata":{"standard_logging_guardrail_information":{"guardrail_name":"existing"}}}"#,
+    );
+    let returned = map(r#"{"litellm_metadata":{"standard_logging_guardrail_information":null}}"#);
+    process_pre_call_response(
+        PreCallReturn::Data(returned),
+        &mut data,
+        CallType::Acompletion,
+    )
+    .unwrap();
+    assert_eq!(
+        data,
+        map(
+            r#"{"litellm_metadata":{"standard_logging_guardrail_information":[{"guardrail_name":"existing"}]}}"#
+        )
+    );
+}

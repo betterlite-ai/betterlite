@@ -208,7 +208,7 @@ pub fn process_pre_call_response(
 
 // Skip only the record prefix that the callback copied before the decorator ran.
 fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
-    let Some(JsonValue::Array(recorded)) = data
+    let Some(value) = data
         .get_mut(key)
         .and_then(JsonValue::as_object_mut)
         .and_then(|fields| fields.remove(RECORDS_KEY))
@@ -216,6 +216,10 @@ fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
         return;
     };
 
+    let recorded = record_list(value);
+    if recorded.is_empty() {
+        return;
+    }
     let bucket = replacement.entry(key.to_owned()).or_insert(JsonValue::Null);
     if !bucket.is_object() {
         *bucket = JsonValue::Object(JsonMap::new());
@@ -223,14 +227,26 @@ fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
     let Some(fields) = bucket.as_object_mut() else {
         return;
     };
-    if let Some(JsonValue::Array(existing)) = fields.get_mut(RECORDS_KEY) {
-        let copied = existing
-            .iter()
-            .zip(&recorded)
-            .take_while(|(old, new)| old == new)
-            .count();
-        existing.extend(recorded.into_iter().skip(copied));
-    } else {
-        fields.insert(RECORDS_KEY.to_owned(), JsonValue::Array(recorded));
+    let mut existing = fields
+        .remove(RECORDS_KEY)
+        .map(record_list)
+        .unwrap_or_default();
+    let copied = existing
+        .iter()
+        .zip(&recorded)
+        .take_while(|(old, new)| old == new)
+        .count();
+    existing.extend(recorded.into_iter().skip(copied));
+    fields.insert(RECORDS_KEY.to_owned(), JsonValue::Array(existing));
+}
+
+fn record_list(value: JsonValue) -> Vec<JsonValue> {
+    match value {
+        JsonValue::Null => Vec::new(),
+        JsonValue::Array(entries) => entries,
+        single @ (JsonValue::Object(_)
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)) => vec![single],
     }
 }
