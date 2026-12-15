@@ -330,6 +330,21 @@ async fn websocket_connection_lookalike_token_keeps_http_check() {
 }
 
 #[tokio::test]
+async fn websocket_missing_upgrade_header_keeps_http_check() {
+    let state = state_with_master_key();
+    let request = Request::get("/v1/realtime")
+        .header("connection", "Upgrade")
+        .header("sec-websocket-protocol", PROTOCOL_KEY)
+        .body(Body::empty())
+        .unwrap();
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn websocket_unconfigured_litellm_header_is_ignored() {
     let state = state_with_master_key();
     let response = upgrade_response(
