@@ -45,12 +45,8 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
-pub(crate) mod key_auth {
-    pub(crate) use crate::auth::auth_route_patterns::key_auth::with_key_auth;
-
-    #[path = "tests.rs"]
-    mod tests;
-}
+#[path = "routes/key_auth/mod.rs"]
+pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
 mod key_delete;
@@ -282,7 +278,8 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         routes: state.config.sections.auth_route_patterns.clone(),
     };
     // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
-    let outside_state = Arc::clone(&state);
+    // the extension layer takes the owned handle, so the calls after it reuse a clone
+    let router_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
         .merge(fallback_management::routes(&state))
@@ -290,18 +287,18 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
             auth,
             auth_route_patterns::stage,
         ))
-        .layer(Extension(outside_state));
+        .layer(Extension(state));
     let application = base_application()
-        .merge(model_routes(&state.config.model_list))
+        .merge(model_routes(&router_state.config.model_list))
         .merge(chat)
         .merge(embeddings)
-        .merge(stub_router!(&state))
-        .merge(scim_router(&state));
-    let mut router =
-        key_auth::with_key_auth(app::mount(application, &state), &state).merge(outside_gate);
-    router = router.merge(app::mount_public(Router::new(), &state));
-    router = router.merge(login::routes(&state));
-    app::wrap(router, &state)
+        .merge(stub_router!(&router_state))
+        .merge(scim_router(&router_state));
+    let mut router = key_auth::with_key_auth(app::mount(application, &router_state), &router_state)
+        .merge(outside_gate);
+    router = router.merge(app::mount_public(Router::new(), &router_state));
+    router = router.merge(login::routes(&router_state));
+    app::wrap(router, &router_state)
 }
 
 fn base_application() -> Router {
