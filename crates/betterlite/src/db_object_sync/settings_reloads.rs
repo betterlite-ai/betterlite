@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::OsNonces;
@@ -21,7 +20,7 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::beta_headers::reload_beta_headers;
-use self::rows::{DatabaseSettingsRows, availability_snapshot};
+use self::rows::{DatabaseSettingsRows, availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -109,10 +108,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     pub async fn reload_sso_settings(&self) {
         let mut reloader = self.reloader.lock().await;
-        let rows = DatabaseSsoSettings {
-            store: Arc::clone(&self.handle.store),
-            availability: availability_snapshot(&self.handle.availability),
-        };
+        let rows = sso_settings(&self.handle);
         reloader.reload_sso(&rows).await;
     }
 
