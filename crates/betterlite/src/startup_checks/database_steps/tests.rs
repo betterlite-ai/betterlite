@@ -148,6 +148,18 @@ async fn provision_fixture(statements: Vec<String>) -> PostgresFixture {
         .unwrap()
 }
 
+pub(super) fn stalled_handle() -> DatabaseHandle {
+    // A pool with no checkout permits keeps both probes waiting without network time.
+    let pool = Pool::builder(Manager::new(PgConfig::new(), NoTls))
+        .max_size(0)
+        .build()
+        .unwrap();
+    DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: Some(pool) }),
+        availability: Arc::new(Availability::default()),
+    }
+}
+
 pub(super) fn lifecycle_inputs() -> LifecycleInputs {
     LifecycleInputs {
         clock: SystemClock,

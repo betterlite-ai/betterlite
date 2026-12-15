@@ -35,9 +35,9 @@ use tokio::task::JoinSet;
 use super::super::open;
 use super::super::{DatabaseStepError, open_database};
 use super::super::{lifecycle, settings};
-use super::lifecycle_inputs;
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
+use super::{lifecycle_inputs, stalled_handle};
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
@@ -313,16 +313,19 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     let reporter = Arc::new(Reporter::default());
     let mut inputs = lifecycle_inputs();
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
-    let handle = unavailable_handle();
+    let handle = stalled_handle();
     let config = load_config("", &[]);
     let (active, failure) = lifecycle::start(&config, inputs, &handle).await;
-    assert!(failure.is_some());
+    assert!(matches!(
+        failure,
+        Some(lifecycle::LifecycleDatabaseError::Timeout)
+    ));
     active.stop().await;
     let events = reporter.0.lock().unwrap();
-    assert_eq!(events.len(), 3);
-    for failure in events.iter() {
-        assert_eq!(failure.message, "the database lifecycle operation failed");
-        assert_eq!(failure.duration, Duration::ZERO);
+    assert_eq!(events.len(), 2);
+    for event in events.iter() {
+        assert_eq!(event.message, "the database lifecycle operation timed out");
+        assert!((Duration::from_secs(5)..Duration::from_millis(5_010)).contains(&event.duration));
     }
 }
 
