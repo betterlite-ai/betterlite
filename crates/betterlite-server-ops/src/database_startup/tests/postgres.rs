@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
-use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_ledger::lock::JitterSource;
@@ -305,6 +305,52 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
         )
         .await;
         assert_eq!(remaining, 1);
+        drop(heartbeat);
+        pool.close();
+    })
+    .await;
+}
+
+async fn blocked_heartbeat_times_out(
+    database: &SchemaDatabase,
+    pool: &NativePool,
+    heartbeat: &PooledHeartbeat,
+) {
+    let mut blocker = database.pool.get().await.expect("a blocking connection");
+    let tx = blocker
+        .transaction()
+        .await
+        .expect("the blocking transaction");
+    tx.batch_execute(r#"LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .expect("the heartbeat table locks");
+    let outcome = timeout(
+        Duration::from_secs(10),
+        heartbeat.upsert("worker-blocked", "host-blocked"),
+    )
+    .await
+    .expect("the heartbeat times out at its deadline");
+    assert!(matches!(outcome, Err(NativePoolError::Timeout)));
+    let ready = fresh_session_ready(pool).await;
+    assert_eq!(ready, 1_i32);
+    tx.rollback()
+        .await
+        .expect("the blocking transaction rolls back");
+    drop(blocker);
+}
+
+async fn fresh_session_ready(pool: &NativePool) -> i32 {
+    timeout(Duration::from_secs(2), session_backend_pid(pool))
+        .await
+        .expect("the one-session pool answers after the blocked heartbeat times out")
+}
+
+#[tokio::test]
+async fn pooled_heartbeat_discards_a_blocked_session_before_the_next_checkout() {
+    with_schema(|database| async move {
+        create_heartbeat_table(&database).await;
+        let (pool, heartbeat) = heartbeat_pool(&database);
+        blocked_heartbeat_times_out(&database, &pool, &heartbeat).await;
         drop(heartbeat);
         pool.close();
     })

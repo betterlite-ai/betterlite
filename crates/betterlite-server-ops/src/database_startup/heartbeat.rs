@@ -3,111 +3,44 @@ use std::time::Duration;
 
 use betterlite_db::database_refresh::native::{NativePool, NativePoolError};
 use betterlite_db::worker_heartbeat::{
-    HEARTBEAT_INTERVAL_SECONDS, HeartbeatDatabase, HeartbeatFuture, PostgresDatabase,
-    ProxyWorkerHeartbeat,
+    HEARTBEAT_INTERVAL_SECONDS, HeartbeatDatabase, HeartbeatFuture, ProxyWorkerHeartbeat,
 };
-use deadpool_postgres::Client;
 use futures_util::future::{Either, select};
 use tokio::sync::Notify;
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::{sleep, timeout};
-
-const HEARTBEAT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, thiserror::Error)]
-pub enum PooledHeartbeatError {
-    #[error("the heartbeat database session could not be checked out")]
-    Checkout {
-        #[source]
-        source: NativePoolError,
-    },
-    #[error("the heartbeat database query failed")]
-    Query {
-        #[source]
-        source: tokio_postgres::Error,
-    },
-    #[error("the heartbeat database operation timed out")]
-    Timeout,
-}
-
-enum WriteCall<'database> {
-    Upsert(&'database str, &'database str),
-    Prune(f64),
-    Deregister(&'database str),
-}
+use tokio::time::sleep;
 
 pub struct PooledHeartbeat {
     pub(crate) pool: Arc<NativePool>,
 }
 
-impl PooledHeartbeat {
-    async fn database(&self) -> Result<PostgresDatabase<Client>, PooledHeartbeatError> {
-        let checkout = timeout(HEARTBEAT_CALL_TIMEOUT, self.pool.session());
-        let client = checkout
-            .await
-            .map_err(|_elapsed| PooledHeartbeatError::Checkout {
-                source: NativePoolError::Timeout,
-            })?
-            .map_err(|source| PooledHeartbeatError::Checkout { source })?;
-        Ok(PostgresDatabase { client })
-    }
-
-    fn record<'database>(
-        &'database self,
-        call: WriteCall<'database>,
-    ) -> HeartbeatFuture<'database, (), PooledHeartbeatError> {
-        Box::pin(async move {
-            let database = self.database().await?;
-            timeout(HEARTBEAT_CALL_TIMEOUT, async move {
-                match call {
-                    WriteCall::Upsert(worker, host) => database.upsert(worker, host).await,
-                    WriteCall::Prune(retention_seconds) => database.prune(retention_seconds).await,
-                    WriteCall::Deregister(worker) => database.deregister(worker).await,
-                }
-            })
-            .await
-            .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-            .map_err(|source| PooledHeartbeatError::Query { source })
-        })
-    }
-}
-
 impl HeartbeatDatabase for PooledHeartbeat {
-    type Error = PooledHeartbeatError;
+    type Error = NativePoolError;
 
     fn upsert<'database>(
         &'database self,
         worker_id: &'database str,
         hostname: &'database str,
     ) -> HeartbeatFuture<'database, (), Self::Error> {
-        self.record(WriteCall::Upsert(worker_id, hostname))
+        HeartbeatDatabase::upsert(self.pool.as_ref(), worker_id, hostname)
     }
 
     fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        self.record(WriteCall::Prune(retention_seconds))
+        HeartbeatDatabase::prune(self.pool.as_ref(), retention_seconds)
     }
 
     fn deregister<'database>(
         &'database self,
         worker_id: &'database str,
     ) -> HeartbeatFuture<'database, (), Self::Error> {
-        self.record(WriteCall::Deregister(worker_id))
+        HeartbeatDatabase::deregister(self.pool.as_ref(), worker_id)
     }
 
     fn count_live_workers(
         &self,
         window_seconds: f64,
     ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
-        Box::pin(async move {
-            let database = self.database().await?;
-            timeout(
-                HEARTBEAT_CALL_TIMEOUT,
-                database.count_live_workers(window_seconds),
-            )
-            .await
-            .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-            .map_err(|source| PooledHeartbeatError::Query { source })
-        })
+        HeartbeatDatabase::count_live_workers(self.pool.as_ref(), window_seconds)
     }
 }
 
