@@ -1,0 +1,18 @@
+task: B10293
+deviations:
+  - what: >-
+      The startup team budget update verifies the supplied admin token against the configured expected admin token and then applies TeamAccess::strongest_role with the configured startup caller. Only a caller holding ProxyAdmin or OrgAdmin may write or clear a budget. LiteLLM's startup caller carries only UserAPIKeyAuth(token=hash_token(master_key)), so update_team's strongest_role finds no role and the 403 is caught and logged as a skipped update.
+    why: >-
+      Writing without the admin-API access decision would let a configured entry change or clear an existing limit, and keeping only LiteLLM's token-only caller would deny every startup update. The constant-time token check makes the intended startup administrator explicit. A wrong token, a non-admin caller, a roster team admin, an org admin, an unknown team for a proxy admin and a missing team for a non-proxy-admin all follow the team access rules. Covered by unauthorized_admin_token_cannot_change_a_budget, non_admin_caller_cannot_change_a_budget, team_admin_cannot_change_a_budget, org_admin_can_change_a_budget, default_team_budget_for_an_unknown_team_is_an_error and default_team_budget_reaches_membership_row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10469-L10484
+  - what: >-
+      DatabaseHealthProbe exposes database readiness as its own bounded SELECT 1 method and delegates deployment verdicts to the shared health cycle with the injected provider, model catalog, alias lookup, random source and task tracker. Result persistence and routing state updates stay with the server background loop.
+    why: >-
+      A live database must not copy its readiness onto every deployment, since a failing provider is unhealthy while the database is fine. Reusing the health cycle keeps LiteLLM's deduplication by model id and per-deployment provider checks without duplicating them here. The store supplies only the injected dependencies; the server steps own the cycle state and persistence. Covered by database_ready_answers_healthy_on_a_live_pool, database_ready_answers_unconnected_without_a_pool, database_ready_answers_unhealthy_on_a_closed_pool, database_ready_reports_deadline_when_the_pool_is_exhausted, health_probe_evaluates_each_deployment_through_the_provider and health_probe_deduplicates_deployments_by_id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L910-L945
+  - what: >-
+      When the injected random source cannot seed, DatabaseHealthProbe returns every eligible deployment as an unhealthy probe outcome with status 500 and the message that the random source failed. The shared health cycle reports checked deployments individually rather than failing the whole call.
+    why: >-
+      SharedHealthError carries only the health cycle error, so a random source failure cannot travel as a cycle-level error through SharedHealthProbe. Marking each eligible deployment unhealthy with the failure message keeps the failure visible to the caller and still runs the same model filtering and id deduplication. Covered by health_probe_marks_deployments_unhealthy_when_random_source_fails.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L847-L945
+kept_bugs: []
