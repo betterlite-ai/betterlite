@@ -24,7 +24,7 @@ async fn team_budget_row_lock_failure_does_not_apply_after_release() {
     budgets.deadline_seconds = 0.05_f64;
     assert!(
         budgets
-            .update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token())
+            .update_member_budget("team-1", Some(Decimal::new(40, 0)), &admin_token())
             .await
             .is_err()
     );

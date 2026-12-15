@@ -11,7 +11,7 @@ use betterlite_auth::auth_model_budgets::global_spend::{
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_cache::backend::{BackendError, CacheBackend, Ttl};
-use betterlite_cache::coordinator::AsyncCacheProtocol;
+use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -171,9 +171,8 @@ impl DatabaseGlobalSpend {
             default_deadline_seconds: fetcher.default_deadline_seconds,
             tracker: fetcher.tracker.as_ref(),
         };
-        let tasks = &fetcher.tasks;
         let load = move || async move {
-            let spend = bounded_db_lookup(lookup, request, tasks)
+            let spend = bounded_db_lookup(lookup, request, &fetcher.tasks)
                 .await
                 .map_err(SpendReadError::Deadline)??;
             Ok::<_, SpendReadError>(spend.map_or_else(
@@ -189,7 +188,16 @@ impl DatabaseGlobalSpend {
             .coordinator
             .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &cache, load)
             .await
-            .map_err(PortError::from_error)?;
+            .map_err(|error| {
+                let CoordinatorError::Cache {
+                    source: FetcherCacheError::Deadline(expired),
+                    ..
+                } = error
+                else {
+                    return PortError::from_error(error);
+                };
+                PortError::from_error(expired)
+            })?;
         Ok(())
     }
 }
