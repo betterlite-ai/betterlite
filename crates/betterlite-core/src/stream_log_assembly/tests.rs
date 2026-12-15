@@ -3,17 +3,18 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler as _;
 use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
+use serde::Deserialize as _;
 use serde_json::{from_str, json, to_value};
 
 use super::{LoggedStreamAssembler, gemini};
@@ -30,11 +31,12 @@ const BODY: &str = r#"{"id":"msg_body","type":"message","role":"assistant","stop
 const GOOGLE: &str = r#"{"responseId":"genai","candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5,"trafficType":"ON_DEMAND"}}"#;
 
 fn state(call_type: &str, stream: Option<bool>) -> LoggingState {
-    let init = serde_json::from_value(json!({
-        "model":"requested", "messages":[], "call_type":call_type, "stream":stream,
-        "start_time":"2025-01-01T00:00:00Z", "litellm_call_id":"call","function_id":"fn"
-    }))
+    let mut init: LoggingInit = from_str(&format!(
+        r#"{{"model":"requested","messages":[],"call_type":"{call_type}",
+        "start_time":"2025-01-01T00:00:00Z","litellm_call_id":"call","function_id":"fn"}}"#
+    ))
     .unwrap();
+    init.stream = stream;
     LoggingState::new(
         init,
         CorrelationSetup {
@@ -127,8 +129,15 @@ fn responses_cost_survives_usage_failure() {
 fn interaction_nested_takes_precedence() {
     let result = assemble("create_interaction", r#"{"event_type":"interaction.completed","status":"completed","id":"outer","interaction":{"id":"inside","steps":[],"future":1}}"#).unwrap();
     assert_eq!(
-        to_value(result).unwrap(),
-        json!({"id":"inside","object":"interaction","model":null,"agent":null,"status":null,"created":null,"updated":null,"outputs":null,"steps":[],"usage":null,"future":1_i64})
+        result,
+        from_str::<Json>(
+            r#"{
+                "id":"inside","object":"interaction","model":null,"agent":null,
+                "status":null,"created":null,"updated":null,"outputs":null,
+                "steps":[],"usage":null,"future":1
+            }"#
+        )
+        .unwrap()
     );
 }
 
@@ -146,8 +155,15 @@ fn interaction_status_trims_event_fields(
     );
     let response = assemble(call, &source).unwrap();
     assert_eq!(
-        to_value(response).unwrap(),
-        json!({"id":"remain","status":"completed","object":"legacy","agent":"a","created":"now","updated":"then","model":"m","outputs":[],"steps":[],"usage":{"tokens":9_i64},"unknown":true})
+        response,
+        from_str::<Json>(
+            r#"{
+                "id":"remain","status":"completed","object":"legacy","agent":"a",
+                "created":"now","updated":"then","model":"m","outputs":[],"steps":[],
+                "usage":{"tokens":9},"unknown":true
+            }"#
+        )
+        .unwrap()
     );
 }
 
@@ -245,7 +261,10 @@ fn logged_anthropic_dict(#[case] streamed: Option<&str>, #[case] expected: &str)
     assert_eq!(value["model"], "claude");
     assert_eq!(value["choices"][0]["message"]["content"], "hello");
     assert_eq!(value["usage"]["speed"], "fast");
-    assert_eq!(value["_hidden_params"]["additional_headers"], json!({}));
+    assert_eq!(
+        Json::deserialize(&value["_hidden_params"]["additional_headers"]).unwrap(),
+        Json::Object(Extra::new())
+    );
     assert!(!logging.model_call_details.contains_key("original_response"));
 }
 
@@ -284,12 +303,17 @@ fn logged_anthropic_null_and_error() {
 fn logged_responses_translation(#[case] event: Option<&str>) {
     let mut logging = state(ANTHROPIC, None);
     let served = "resp_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpncHQtNG87cmVzcG9uc2VfaWQ6cmVzcF9h";
-    let response = json!({"id":served,"object":"response","model":"upstream","created_at":1_i64,"output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"_hidden_params":{"extra":true}});
+    let response = format!(
+        r#"{{"id":"{served}","object":"response","model":"upstream","created_at":1,
+        "output":[{{"type":"message","id":"msg_1","status":"completed","role":"assistant",
+        "content":[{{"type":"output_text","text":"hi","annotations":[]}}]}}],
+        "_hidden_params":{{"extra":true}}}}"#
+    );
     let raw = match event {
-        Some(kind) => json!({"type":kind,"response":response}),
+        Some(kind) => format!(r#"{{"type":"{kind}","response":{response}}}"#),
         None => response,
     };
-    let value = to_value(logged(&mut logging, &raw.to_string())).unwrap();
+    let value = to_value(logged(&mut logging, &raw)).unwrap();
     assert_eq!(value["id"], served);
     assert_eq!(value["model"], "requested");
     assert_eq!(value["choices"][0]["message"]["content"], "hi");
@@ -413,8 +437,8 @@ fn logged_reasoning_estimate_and_call_slots() {
     assert_eq!(message.get("tool_calls"), Some(&json!(null)));
     assert_eq!(message.get("function_call"), Some(&json!(null)));
     assert_eq!(
-        value["usage"]["completion_tokens_details"],
-        json!({"reasoning_tokens":2_i64,"text_tokens":1_i64})
+        Json::deserialize(&value["usage"]["completion_tokens_details"]).unwrap(),
+        from_str::<Json>(r#"{"reasoning_tokens":2,"text_tokens":1}"#).unwrap()
     );
 }
 
@@ -432,14 +456,18 @@ fn logged_genai_details_and_choices() {
     assert_eq!(choice["message"].get("tool_calls"), Some(&json!(null)));
     assert!(choice["message"].get("audio").is_none());
     assert_eq!(
-        value["usage"]["completion_tokens_details"],
-        json!({"text_tokens":3_i64})
+        Json::deserialize(&value["usage"]["completion_tokens_details"]).unwrap(),
+        from_str::<Json>(r#"{"text_tokens":3}"#).unwrap()
     );
     assert_eq!(
-        value["usage"]["prompt_tokens_details"],
-        json!({
-            "audio_tokens":null,"cached_tokens":null,"image_tokens":null,"text_tokens":null,"video_tokens":null
-        })
+        Json::deserialize(&value["usage"]["prompt_tokens_details"]).unwrap(),
+        from_str::<Json>(
+            r#"{
+                "audio_tokens":null,"cached_tokens":null,"image_tokens":null,
+                "text_tokens":null,"video_tokens":null
+            }"#
+        )
+        .unwrap()
     );
 }
 
@@ -465,11 +493,14 @@ fn logged_genai_blocked_prompt() {
     ));
     let value = to_value(logged(&mut logging, "null")).unwrap();
     assert_eq!(
-        value["usage"],
-        json!({
-            "prompt_tokens":4_i64, "completion_tokens":0_i64, "total_tokens":4_i64,
-            "prompt_tokens_details":null, "completion_tokens_details":null
-        })
+        Json::deserialize(&value["usage"]).unwrap(),
+        from_str::<Json>(
+            r#"{
+                "prompt_tokens":4, "completion_tokens":0, "total_tokens":4,
+                "prompt_tokens_details":null, "completion_tokens_details":null
+            }"#
+        )
+        .unwrap()
     );
 }
 
@@ -513,8 +544,11 @@ fn logged_empty_output_fallback_keeps_streamed_id() {
     assert_eq!(value["id"], "msg_live");
     assert_eq!(value["model"], "requested");
     assert_eq!(
-        value["choices"][0]["message"],
-        json!({"role":"assistant","content":null,"function_call":null,"tool_calls":null})
+        Json::deserialize(&value["choices"][0]["message"]).unwrap(),
+        from_str::<Json>(
+            r#"{"role":"assistant","content":null,"function_call":null,"tool_calls":null}"#
+        )
+        .unwrap()
     );
     assert!(value.get("usage").is_none());
 }

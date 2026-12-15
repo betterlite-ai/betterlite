@@ -94,11 +94,11 @@ impl Helper for Op {
         };
         let mut response = match input.step {
             Step::Assemble => {
-                let Some(assembled) = assembler.assemble(&logging, &result, SuccessMode::Async)
+                let Some(complete) = assembler.assemble(&logging, &result, SuccessMode::Async)
                 else {
                     return Ok(Value::Null);
                 };
-                assembled
+                complete
             }
             Step::LoggedResult => {
                 let Ok(logged) = assembler.logged_result(&mut logging, result) else {
