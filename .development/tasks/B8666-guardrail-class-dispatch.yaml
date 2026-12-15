@@ -122,6 +122,16 @@ scope:
     - crates/betterlite-server/src/proxy_logging/state/callbacks.rs
     - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
     - Cargo.lock
+    - deny.toml
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/hooks.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/unified.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/pre_call.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/arms.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/**
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/execute.rs
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py
@@ -177,5 +187,5 @@ pitfalls:
   - "This module must not name ServerState, Shared or anything under app::, since crates/betterlite builds it before the server state exists and app is private to the crate."
 review_level: security
 budget:
-  max_changed_lines: 1700
+  max_changed_lines: 2300
   max_new_expects: 0
