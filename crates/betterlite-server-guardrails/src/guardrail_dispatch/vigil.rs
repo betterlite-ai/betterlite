@@ -12,14 +12,17 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError as HttpTransportError;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::apply_policy;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt as _, Shared};
 use http::{HeaderMap, Method, StatusCode};
+use tokio::time;
 use url::Url;
+
+type ClientBuild = Shared<BoxFuture<'static, Result<ProxiedClient, TransportError>>>;
 
 pub(super) struct VigilPost {
     pub(super) base: ProxiedClient,
     pub(super) tls: TlsPolicy,
-    pub(super) cached: Mutex<Option<ProxiedClient>>,
+    pub(super) cached: Mutex<Option<(Duration, ClientBuild)>>,
 }
 
 impl VigilPost {
@@ -27,13 +30,16 @@ impl VigilPost {
         if connect == self.base.limits.connect_timeout {
             return Ok(self.base.clone());
         }
-        let cached = self
-            .cached
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(client) = cached.filter(|client| client.limits.connect_timeout == connect) {
-            return Ok(client);
+        self.client_build(connect).await
+    }
+
+    fn client_build(&self, connect: Duration) -> ClientBuild {
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((duration, build)) = cached.as_ref()
+            && *duration == connect
+            && !matches!(build.peek(), Some(Err(_)))
+        {
+            return build.clone();
         }
         let limits = TransportLimits {
             connect_timeout: connect,
@@ -42,7 +48,7 @@ impl VigilPost {
         let base = self.base.clone();
         let tls = self.tls.clone();
         // Loading a configured CA file can block. Keep the startup client's shutdown boundary.
-        let built = self
+        let pending = self
             .base
             .tracker
             .spawn_blocking(move || {
@@ -54,10 +60,12 @@ impl VigilPost {
                 client.tracker = base.tracker;
                 Ok::<_, TransportError>(client)
             })
-            .await
-            .map_err(|_error| TransportError::Other)??;
-        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(built.clone());
-        Ok(built)
+            .map(|joined| joined.unwrap_or(Err(TransportError::Other)))
+            .boxed()
+            .shared();
+        // Keep the build across caller timeouts. Dropping a join handle does not stop blocking work.
+        *cached = Some((connect, pending.clone()));
+        pending
     }
 }
 
@@ -107,7 +115,7 @@ impl AsyncPostHandler for VigilPost {
             }),
             (Err(_), _) | (_, Err(_)) => Err(TransportError::Other),
         };
-        Box::pin(async move {
+        let send = async move {
             let outbound = request?;
             let answer = self
                 .client(timeout.connect)
@@ -121,6 +129,11 @@ impl AsyncPostHandler for VigilPost {
                 status,
                 body: answer.body,
             })
+        };
+        Box::pin(async move {
+            time::timeout(timeout.total, send)
+                .await
+                .map_err(|_elapsed| TransportError::Timeout)?
         })
     }
 }

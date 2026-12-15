@@ -1,10 +1,10 @@
 #![cfg(test)]
 
-use std::fs;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use tempfile::tempdir;
+use tokio::fs;
 use tokio::sync::OnceCell;
 
 use super::super::classes::pending::{Pending, Slot};
@@ -67,7 +67,7 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
         .unwrap();
     let restored = source.callbacks().await;
     assert_eq!(restored.len(), 3);
-    fs::write(&path, "[]").unwrap();
+    fs::write(&path, "[]").await.unwrap();
     let later = source.callbacks().await;
     assert_eq!(later.len(), 3);
     assert!(
