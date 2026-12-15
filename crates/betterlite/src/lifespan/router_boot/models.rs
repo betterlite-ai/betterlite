@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -34,7 +35,11 @@ pub(super) fn run(
     if models.is_empty() {
         return Ok(Vec::new());
     }
-    let resolver = Resolver::new(secrets, environment);
+    let resolver = Resolver {
+        secrets,
+        environment,
+        masker: SensitiveDataMasker::default(),
+    };
     let mut deployments = Vec::with_capacity(models.len());
     for entry in models {
         deployments.push(Deployment {

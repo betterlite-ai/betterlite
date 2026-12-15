@@ -1,24 +1,29 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_env::number;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use serde_json::Number;
 
 use super::RouterBootError;
 use super::raw;
-use super::value::{ResolvedValue, Secrets};
+use super::value::{ResolvedValue, Secrets, number_error};
 
 const MODEL_NAME: &str = "model_name";
 const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
+const INTEGER_PARAMS: [&str; 4] = ["max_retries", "rpm", "tpm", "weight"];
+const FLOAT_PARAMS: [&str; 2] = ["timeout", "stream_timeout"];
 
 #[derive(Clone, Copy)]
 pub(super) enum Context {
     Plain,
+    ParamsRoot,
     Params,
     Secret,
     Root,
@@ -72,23 +77,12 @@ impl Deployment {
 }
 
 pub(super) struct Resolver<'secrets> {
-    secrets: &'secrets SecretLookup,
-    environment: &'secrets BTreeMap<String, String>,
-    masker: SensitiveDataMasker,
+    pub(super) secrets: &'secrets SecretLookup,
+    pub(super) environment: &'secrets BTreeMap<String, String>,
+    pub(super) masker: SensitiveDataMasker,
 }
 
 impl<'secrets> Resolver<'secrets> {
-    pub(super) fn new(
-        secrets: &'secrets SecretLookup,
-        environment: &'secrets BTreeMap<String, String>,
-    ) -> Self {
-        Self {
-            secrets,
-            environment,
-            masker: SensitiveDataMasker::default(),
-        }
-    }
-
     fn resolve(
         &self,
         value: &ConfigValue,
@@ -102,12 +96,22 @@ impl<'secrets> Resolver<'secrets> {
                 let sensitive = matches!(context, Context::Secret);
                 raw::resolve_text(text, sensitive, self.secrets, self.environment)
             }
+            // LiteLLM leaves non-mapping list members untouched, including os.environ/ strings.
             ConfigValue::List(items) => {
-                let mut resolved = Vec::with_capacity(items.len());
+                let mut output = Vec::with_capacity(items.len());
+                let sensitive = matches!(context, Context::Secret);
                 for item in items {
-                    resolved.push(self.resolve(item, context)?);
+                    let member = match item {
+                        ConfigValue::Object(entries) => self.resolve_object(entries, context)?,
+                        ConfigValue::Null
+                        | ConfigValue::Bool(_)
+                        | ConfigValue::Number(_)
+                        | ConfigValue::Text(_)
+                        | ConfigValue::List(_) => raw::config_to_resolved(item, sensitive),
+                    };
+                    output.push(member);
                 }
-                Ok(ResolvedValue::List(resolved))
+                Ok(ResolvedValue::List(output))
             }
             ConfigValue::Object(entries) => self.resolve_object(entries, context),
         }
@@ -118,12 +122,17 @@ impl<'secrets> Resolver<'secrets> {
         entries: &ConfigObject,
         context: Context,
     ) -> Result<ResolvedValue, RouterBootError> {
-        let mut resolved = Vec::with_capacity(entries.len());
+        let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            let child = self.child_context(context, key);
-            resolved.push((key.clone(), self.resolve(value, child)?));
+            let child = self.resolve(value, self.child_context(context, key))?;
+            let mapped = if matches!(context, Context::ParamsRoot) {
+                numeric_param(key, value, child)?
+            } else {
+                child
+            };
+            output.push((key.clone(), mapped));
         }
-        Ok(ResolvedValue::Object(resolved))
+        Ok(ResolvedValue::Object(output))
     }
 
     fn child_context(&self, context: Context, key: &str) -> Context {
@@ -132,12 +141,12 @@ impl<'secrets> Resolver<'secrets> {
             Context::Secret => Context::Secret,
             Context::Root => {
                 if key == LITELLM_PARAMS {
-                    Context::Params
+                    Context::ParamsRoot
                 } else {
                     Context::Plain
                 }
             }
-            Context::Params => {
+            Context::ParamsRoot | Context::Params => {
                 if self.masker.is_sensitive_key(key, &[]) {
                     Context::Secret
                 } else {
@@ -146,4 +155,38 @@ impl<'secrets> Resolver<'secrets> {
             }
         }
     }
+}
+
+fn numeric_param(
+    key: &str,
+    source: &ConfigValue,
+    resolved: ResolvedValue,
+) -> Result<ResolvedValue, RouterBootError> {
+    let numeric = INTEGER_PARAMS.contains(&key) || FLOAT_PARAMS.contains(&key);
+    if !numeric {
+        return Ok(resolved);
+    }
+    let text = match resolved {
+        ResolvedValue::Text(text) => text,
+        other @ (ResolvedValue::Null
+        | ResolvedValue::Bool(_)
+        | ResolvedValue::Number(_)
+        | ResolvedValue::Secret(_)
+        | ResolvedValue::List(_)
+        | ResolvedValue::Object(_)) => return Ok(other),
+    };
+    let name = raw::source_name(key, source);
+    if INTEGER_PARAMS.contains(&key) {
+        let Some(integer) = number::<u32>(name, &text)? else {
+            return Ok(ResolvedValue::Null);
+        };
+        return Ok(ResolvedValue::Number(Number::from(integer)));
+    }
+    let Some(seconds) = number::<f64>(name, &text)? else {
+        return Ok(ResolvedValue::Null);
+    };
+    Number::from_f64(seconds).map_or_else(
+        || Err(number_error(name)),
+        |converted| Ok(ResolvedValue::Number(converted)),
+    )
 }

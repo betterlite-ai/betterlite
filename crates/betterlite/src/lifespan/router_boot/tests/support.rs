@@ -11,6 +11,7 @@ use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::scalars::{FloatOrText, IntOrText};
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -276,10 +277,38 @@ pub(crate) fn cache_clock() -> Clock {
 }
 
 fn overrides(port: u16) -> RedisOverrides {
-    let source = format!(
-        r#"{{"host": "127.0.0.1", "port": {port}, "socket_timeout": 1.0, "socket_connect_timeout": 1.0}}"#
-    );
-    serde_json::from_str(&source).expect("the overrides are valid")
+    RedisOverrides {
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(IntOrText::Value(i64::from(port))),
+        db: None,
+        username: None,
+        password: None,
+        url: None,
+        ssl: None,
+        socket_timeout: Some(FloatOrText::Value(1.0_f64)),
+        socket_connect_timeout: Some(FloatOrText::Value(1.0_f64)),
+        socket_keepalive: None,
+        max_connections: None,
+        health_check_interval: None,
+        credential_provider: false,
+        startup_nodes: None,
+        sentinel_nodes: None,
+        sentinel_password: None,
+        service_name: None,
+        ssl_password: None,
+        gcp_service_account: None,
+        gcp_ssl_ca_certs: None,
+        azure_redis_ad_token: None,
+        azure_client_id: None,
+        azure_tenant_id: None,
+        azure_client_secret: None,
+        aws_iam_auth: None,
+        aws_iam_user_name: None,
+        aws_iam_cache_name: None,
+        aws_iam_region: None,
+        aws_iam_serverless: None,
+        passthrough: BTreeMap::new(),
+    }
 }
 
 pub(crate) fn refused_port() -> RefusedPort {

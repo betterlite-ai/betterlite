@@ -1,8 +1,17 @@
+use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::REDACTED;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
+
+use super::RouterBootError;
+
+pub(super) fn number_error(name: &str) -> RouterBootError {
+    RouterBootError::Environment(EnvError::Number {
+        name: name.to_owned(),
+    })
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Secrets {

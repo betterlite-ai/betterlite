@@ -9,26 +9,55 @@ use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::RouterBootError;
-use super::value::ResolvedValue;
+use super::value::{ResolvedValue, Secrets};
 
 pub(super) const ENVIRONMENT_PREFIX: &str = "os.environ/";
 const LITELLM_SETTINGS: &str = "litellm_settings";
 
-pub(super) fn config_to_json(value: &ConfigValue) -> Json {
+pub(super) fn config_to_resolved(value: &ConfigValue, sensitive: bool) -> ResolvedValue {
     match value {
-        ConfigValue::Null => Json::Null,
-        ConfigValue::Bool(flag) => Json::Bool(*flag),
-        ConfigValue::Number(number) => Json::Number(number.clone()),
-        ConfigValue::Text(text) => Json::Text(text.clone()),
-        ConfigValue::List(items) => Json::List(items.iter().map(config_to_json).collect()),
-        ConfigValue::Object(entries) => Json::Object(config_to_json_object(entries)),
+        ConfigValue::Null => ResolvedValue::Null,
+        ConfigValue::Bool(flag) => ResolvedValue::Bool(*flag),
+        ConfigValue::Number(number) => ResolvedValue::Number(number.clone()),
+        ConfigValue::Text(text) if sensitive => {
+            ResolvedValue::Secret(SecretString::from(text.clone()))
+        }
+        ConfigValue::Text(text) => ResolvedValue::Text(text.clone()),
+        ConfigValue::List(items) => ResolvedValue::List(
+            items
+                .iter()
+                .map(|item| config_to_resolved(item, sensitive))
+                .collect(),
+        ),
+        ConfigValue::Object(entries) => ResolvedValue::Object(
+            entries
+                .iter()
+                .map(|(key, child)| (key.clone(), config_to_resolved(child, sensitive)))
+                .collect(),
+        ),
+    }
+}
+
+pub(super) fn source_name<'value>(key: &'value str, value: &'value ConfigValue) -> &'value str {
+    match value {
+        ConfigValue::Text(text) => text.strip_prefix(ENVIRONMENT_PREFIX).unwrap_or(key),
+        ConfigValue::Null
+        | ConfigValue::Bool(_)
+        | ConfigValue::Number(_)
+        | ConfigValue::List(_)
+        | ConfigValue::Object(_) => key,
     }
 }
 
 pub(super) fn config_to_json_object(object: &ConfigObject) -> JsonObject {
     object
         .iter()
-        .map(|(key, value)| (key.clone(), config_to_json(value)))
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                config_to_resolved(value, false).render(Secrets::Visible),
+            )
+        })
         .collect()
 }
 
@@ -37,7 +66,8 @@ pub(super) fn config_map_to_json_value(
 ) -> Result<BTreeMap<String, JsonValue>, RouterBootError> {
     let mut converted = BTreeMap::new();
     for (key, value) in object {
-        converted.insert(key.clone(), serde_json::to_value(config_to_json(value))?);
+        let rendered = config_to_resolved(value, false).render(Secrets::Visible);
+        converted.insert(key.clone(), serde_json::to_value(rendered)?);
     }
     Ok(converted)
 }

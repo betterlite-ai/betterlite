@@ -290,7 +290,9 @@ fn resolve_params_resolves_environment_references() {
         ("missing", text("os.environ/MISSING")),
         ("plain", text("literal")),
     ]);
-    let params = cache::resolve_cache_entries(&entries, &secrets, &vars).expect("params resolve");
+    let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .expect("params resolve")
+        .into_params();
     assert_eq!(
         params.get("password"),
         Some(&Json::Text("resolved".to_owned()))
@@ -312,7 +314,9 @@ fn resolve_params_converts_non_string_values_without_resolving_them() {
         ("items", list(vec![text("os.environ/UNTOUCHED"), number(2)])),
         ("nested", nested),
     ]);
-    let params = cache::resolve_cache_entries(&entries, &secrets, &vars).expect("params resolve");
+    let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .expect("params resolve")
+        .into_params();
     assert_eq!(
         params.get("count"),
         Some(&Json::Number(Number::from(7_i64)))

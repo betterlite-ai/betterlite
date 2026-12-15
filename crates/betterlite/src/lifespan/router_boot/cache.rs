@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
-use betterlite_env::{EnvError, number};
+use betterlite_env::number;
 use betterlite_models::decisions::Json;
+use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_server_ops::cache_settings_update::manager::CacheParams;
@@ -10,7 +12,7 @@ use serde_json::Number;
 
 use super::RouterBootError;
 use super::raw;
-use super::value::Secrets;
+use super::value::{ResolvedValue, Secrets, number_error};
 
 pub(super) const CACHE_KEY: &str = "cache";
 pub(super) const AUTH_CACHE_KEY: &str = "enable_redis_auth_cache";
@@ -22,6 +24,34 @@ const FLOAT_OPTIONS: [&str; 4] = [
     "default_redis_ttl",
 ];
 const FLUSH_OPTION: &str = "redis_flush_size";
+
+pub(super) struct ResolvedCacheEntries {
+    items: Vec<(String, ResolvedValue)>,
+}
+
+// The resolved entries keep secrets as SecretString values until the CacheParams handoff.
+impl fmt::Debug for ResolvedCacheEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rendered: Vec<(&str, Json)> = self
+            .items
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.render(Secrets::Redacted)))
+            .collect();
+        f.debug_struct("ResolvedCacheEntries")
+            .field("items", &rendered)
+            .finish()
+    }
+}
+
+impl ResolvedCacheEntries {
+    pub(super) fn into_params(self) -> CacheParams {
+        let mut params = CacheParams::with_capacity(self.items.len());
+        for (key, value) in self.items {
+            params.insert(key, value.render(Secrets::Visible));
+        }
+        params
+    }
+}
 
 pub(super) fn flag(settings: Option<&ConfigObject>, key: &str) -> bool {
     match settings.and_then(|object| object.get(key)) {
@@ -45,7 +75,7 @@ pub(super) fn params(
     let value = settings.and_then(|object| object.get(CACHE_PARAMS_KEY));
     match value {
         Some(ConfigValue::Object(object)) if !object.is_empty() => {
-            resolve_cache_entries(object, secrets, environment)
+            Ok(resolve_cache_entries(object, secrets, environment)?.into_params())
         }
         Some(ConfigValue::Object(_) | ConfigValue::Null) | None => {
             redis_env_params(secrets, environment)
@@ -74,7 +104,7 @@ fn redis_env_params(
     if let Some(value) = password {
         insert_secret(&mut defaults, "password", Some(value));
     }
-    resolve_cache_entries(&defaults, secrets, environment)
+    Ok(resolve_cache_entries(&defaults, secrets, environment)?.into_params())
 }
 
 fn insert_secret(object: &mut ConfigObject, key: &str, value: Option<SecretValue>) {
@@ -90,68 +120,64 @@ pub(super) fn resolve_cache_entries(
     entries: &ConfigObject,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
-) -> Result<CacheParams, RouterBootError> {
-    let mut params = CacheParams::with_capacity(entries.len());
+) -> Result<ResolvedCacheEntries, RouterBootError> {
+    let masker = SensitiveDataMasker::default();
+    let mut resolved = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        let Some(rendered) = resolve_cache_entry(key, value, secrets, environment)? else {
+        let sensitive = masker.is_sensitive_key(key, &[]);
+        let Some(item) = resolve_cache_entry(key, value, sensitive, secrets, environment)? else {
             continue;
         };
-        params.insert(key.clone(), rendered);
+        resolved.push((key.clone(), item));
     }
-    Ok(params)
+    Ok(ResolvedCacheEntries { items: resolved })
 }
 
 fn resolve_cache_entry(
     key: &str,
     value: &ConfigValue,
+    sensitive: bool,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
-) -> Result<Option<Json>, RouterBootError> {
+) -> Result<Option<ResolvedValue>, RouterBootError> {
     let ConfigValue::Text(text) = value else {
-        return Ok(Some(raw::config_to_json(value)));
+        return Ok(Some(raw::config_to_resolved(value, false)));
     };
-    let from_environment = text.strip_prefix(raw::ENVIRONMENT_PREFIX);
-    let rendered = raw::resolve_text(text, false, secrets, environment)?.render(Secrets::Visible);
-    match from_environment {
-        Some(name) => convert_cache_option(key, rendered, name),
-        None => Ok(Some(rendered)),
+    let resolved = raw::resolve_text(text, sensitive, secrets, environment)?;
+    if !text.starts_with(raw::ENVIRONMENT_PREFIX) {
+        return Ok(Some(resolved));
     }
+    convert_cache_option(key, resolved, raw::source_name(key, value))
 }
 
 fn convert_cache_option(
     key: &str,
-    value: Json,
+    value: ResolvedValue,
     name: &str,
-) -> Result<Option<Json>, RouterBootError> {
+) -> Result<Option<ResolvedValue>, RouterBootError> {
     if !FLOAT_OPTIONS.contains(&key) && key != FLUSH_OPTION {
         return Ok(Some(value));
     }
     let text = match value {
-        Json::Text(text) => text,
-        Json::Bool(_) => {
-            return Err(RouterBootError::Environment(EnvError::Number {
-                name: name.to_owned(),
-            }));
-        }
-        other @ (Json::Null | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            return Ok(Some(other));
-        }
+        ResolvedValue::Text(text) => text,
+        ResolvedValue::Bool(_) => return Err(number_error(name)),
+        other @ (ResolvedValue::Null
+        | ResolvedValue::Number(_)
+        | ResolvedValue::Secret(_)
+        | ResolvedValue::List(_)
+        | ResolvedValue::Object(_)) => return Ok(Some(other)),
     };
     if key == FLUSH_OPTION {
         let Some(size) = number::<usize>(name, &text)? else {
             return Ok(None);
         };
-        return Ok(Some(Json::Number(Number::from(size))));
+        return Ok(Some(ResolvedValue::Number(Number::from(size))));
     }
     let Some(parsed) = number::<f64>(name, &text)? else {
         return Ok(None);
     };
     Number::from_f64(parsed).map_or_else(
-        || {
-            Err(RouterBootError::Environment(EnvError::Number {
-                name: name.to_owned(),
-            }))
-        },
-        |seconds| Ok(Some(Json::Number(seconds))),
+        || Err(number_error(name)),
+        |seconds| Ok(Some(ResolvedValue::Number(seconds))),
     )
 }

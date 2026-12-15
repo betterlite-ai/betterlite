@@ -1,10 +1,11 @@
 use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_redact::structured::REDACTED;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::model_rate_limits::deployment::{ModelLimits, model_limits};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use jiff::tz::TimeZoneDatabase;
@@ -167,7 +168,11 @@ fn resolved_secret_deployment() -> Deployment {
         ("model_name", text("secret-model")),
         ("litellm_params", params),
     ]);
-    let resolver = Resolver::new(&secrets, &vars);
+    let resolver = Resolver {
+        secrets: &secrets,
+        environment: &vars,
+        masker: SensitiveDataMasker::default(),
+    };
     let entry = resolver
         .resolve_object(&source_entry, Context::Root)
         .expect("the model resolves");
@@ -239,8 +244,9 @@ fn cache_options_convert_environment_backed_numbers_and_keep_text() {
         ("redis_flush_size", text("os.environ/FLUSH")),
         ("password", text("os.environ/PASSWORD")),
     ]);
-    let params =
-        cache::resolve_cache_entries(&entries, &secrets, &vars).expect("the cache options resolve");
+    let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .expect("the cache options resolve")
+        .into_params();
     let expected_seconds = Json::Number(Number::from_f64(90.0_f64).expect("finite"));
     assert_eq!(params.get("ttl"), Some(&expected_seconds));
     assert_eq!(params.get("default_in_memory_ttl"), Some(&expected_seconds));
@@ -295,6 +301,109 @@ fn invalid_environment_backed_cache_numbers_stop_startup() {
         &bool_error,
         RouterBootError::Environment(EnvError::Number { name }) if name == "TTL"
     ));
+}
+
+#[test]
+fn scalar_list_members_stay_literal_in_the_installed_deployment() {
+    let source = "model_list:\n  - model_name: tagged\n    litellm_params:\n      model: openai/gpt-4o\n      tags:\n        - literal-tag\n        - os.environ/TEAM_TAG\n      tag_regex:\n        - os.environ/PATTERN\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the deployment installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    let spec = &snapshot.models[0];
+    assert_eq!(
+        spec.litellm_params["tags"],
+        Json::List(vec![
+            Json::Text("literal-tag".to_owned()),
+            Json::Text("os.environ/TEAM_TAG".to_owned()),
+        ])
+    );
+    assert_eq!(
+        spec.litellm_params["tag_regex"],
+        Json::List(vec![Json::Text("os.environ/PATTERN".to_owned())])
+    );
+}
+
+fn assert_numeric_params(params: &JsonObject) {
+    assert_eq!(params["rpm"], Json::Number(Number::from(60_u32)));
+    assert_eq!(params["tpm"], Json::Number(Number::from(9000_u32)));
+    assert_eq!(params["weight"], Json::Number(Number::from(2_u32)));
+    assert_eq!(params["max_retries"], Json::Number(Number::from(3_u32)));
+    assert_eq!(
+        params["timeout"],
+        Json::Number(Number::from_f64(30.5_f64).expect("finite"))
+    );
+    assert_eq!(
+        params["stream_timeout"],
+        Json::Number(Number::from_f64(12.5_f64).expect("finite"))
+    );
+}
+
+#[test]
+fn environment_backed_numeric_deployment_params_reach_rate_limits() {
+    let source = "model_list:\n  - model_name: numeric\n    litellm_params:\n      model: openai/gpt-4o\n      timeout: os.environ/TIMEOUT\n      stream_timeout: os.environ/STREAM_TIMEOUT\n      max_retries: os.environ/RETRIES\n      rpm: os.environ/RPM\n      tpm: os.environ/TPM\n      weight: os.environ/WEIGHT\n";
+    let pairs = [
+        ("TIMEOUT", "30.5"),
+        ("STREAM_TIMEOUT", "12.5"),
+        ("RETRIES", "3"),
+        ("RPM", "60"),
+        ("TPM", "9000"),
+        ("WEIGHT", "2"),
+    ];
+    let env = BootEnv::new(environment(&pairs));
+    let mut config = config_with_lookup(source, &pairs);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    let spec = &snapshot.models[0];
+    assert_numeric_params(&spec.litellm_params);
+    assert_eq!(
+        model_limits(spec).expect("the limits parse"),
+        ModelLimits {
+            tpm: Some(9000),
+            rpm: Some(60),
+        }
+    );
+}
+
+#[test]
+fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[
+        ("AZURE_TOKEN", "azure-cache-token"),
+        ("S3_TOKEN", "s3-session-token"),
+    ]);
+    let entries = config_object(vec![
+        ("type", text("redis")),
+        ("azure_redis_ad_token", text("os.environ/AZURE_TOKEN")),
+        ("s3_aws_session_token", text("os.environ/S3_TOKEN")),
+        ("s3_aws_secret_access_key", text("literal-s3-secret")),
+    ]);
+    let resolved =
+        cache::resolve_cache_entries(&entries, &secrets, &vars).expect("the cache options resolve");
+    let shown = format!("{resolved:?}");
+    assert!(shown.contains("ResolvedCacheEntries"), "{shown}");
+    assert!(shown.contains(REDACTED), "{shown}");
+    assert!(!shown.contains("azure-cache-token"), "{shown}");
+    assert!(!shown.contains("s3-session-token"), "{shown}");
+    assert!(!shown.contains("literal-s3-secret"), "{shown}");
+    let params = resolved.into_params();
+    assert_eq!(
+        params["azure_redis_ad_token"],
+        Json::Text("azure-cache-token".to_owned())
+    );
+    assert_eq!(
+        params["s3_aws_session_token"],
+        Json::Text("s3-session-token".to_owned())
+    );
+    assert_eq!(
+        params["s3_aws_secret_access_key"],
+        Json::Text("literal-s3-secret".to_owned())
+    );
+    assert_eq!(params["type"], Json::Text("redis".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
