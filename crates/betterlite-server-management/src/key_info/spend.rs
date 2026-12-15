@@ -231,3 +231,37 @@ fn cached_spend(value: &Json) -> CachedSpend {
         Json::Bool(_) | Json::Null | Json::List(_) | Json::Object(_) => CachedSpend::Unreadable,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use betterlite_auth::budget_primitives::window_start::DurationParser;
+    use betterlite_db::postgres_store::session::PostgresStore;
+    use jiff::tz::TimeZoneDatabase;
+    use rust_decimal::Decimal;
+    use tokio_util::task::TaskTracker;
+
+    use super::{DatabaseSpend, KeySpend as _, OwnedDurations, WindowSpendRequest};
+
+    #[tokio::test]
+    async fn window_spend_returns_fallback() {
+        let parser: Arc<dyn DurationParser + Send + Sync> = Arc::new(OwnedDurations {
+            zones: TimeZoneDatabase::from_env(),
+        });
+        let spend =
+            DatabaseSpend::new(PostgresStore { pool: None }, parser, TaskTracker::new()).unwrap();
+        let amount = spend
+            .window_spend(WindowSpendRequest {
+                counter_key: "spend:user:u1".to_owned(),
+                fallback_spend: Decimal::from(4_i32),
+                max_budget: None,
+                entity_id: "u1",
+                duration: "1d",
+                start: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(amount, Decimal::from(4_i32));
+    }
+}
