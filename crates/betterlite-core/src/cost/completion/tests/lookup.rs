@@ -1,24 +1,24 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, pending, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-
-use std::collections::{BTreeMap, BTreeSet};
-
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
-use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
+
+use rstest::rstest;
 
 use super::rig::dec;
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
@@ -247,7 +247,7 @@ fn configured<Client: ModelInfoClient>(client: Client) -> CatalogLookup<Client> 
 }
 
 fn mapped() -> (CatalogLookup<MapHf>, Arc<Mutex<Vec<String>>>) {
-    let urls = Arc::default();
+    let urls = Arc::new(Mutex::new(Vec::new()));
     let client = MapHf {
         replies: BTreeMap::from([(
             CONFIG.to_owned(),
@@ -278,6 +278,7 @@ fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
 async fn prefetch_fills_hf_metadata() {
     let (catalog, urls) = mapped();
     catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert_hf(&catalog, Some(4096));
     let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
     assert!(
@@ -296,7 +297,15 @@ async fn refusing_transport_stays_soft() {
 #[tokio::test]
 async fn pending_transport_answers_soft() {
     let catalog = configured(PendingHf);
+    catalog
+        .prefetch_model_info("no-such-model", None, None)
+        .await;
     assert_hf(&catalog, None);
+    assert!(
+        catalog
+            .effective_model_info("huggingface/org/model", None)
+            .is_none()
+    );
     assert!(
         catalog
             .effective_model_info("unknown", Some("openai"))
@@ -340,4 +349,20 @@ async fn prefetch_uses_the_price_key() {
         urls.lock().unwrap().as_slice(),
         ["https://huggingface.co/huggingface/org/model/raw/main/config.json"]
     );
+}
+
+#[rstest]
+#[case::zero(br#"{"max_position_embeddings":0}"#, Some(0))]
+#[case::null(br#"{"max_position_embeddings":null}"#, None)]
+#[case::malformed(b"not json", None)]
+#[tokio::test]
+async fn config_limit(#[case] body: &[u8], #[case] expected: Option<i64>) {
+    let urls = Arc::new(Mutex::new(Vec::new()));
+    let catalog = configured(MapHf {
+        replies: BTreeMap::from([(CONFIG.to_owned(), body.to_vec())]),
+        urls: Arc::clone(&urls),
+    });
+    catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_hf(&catalog, expected);
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }

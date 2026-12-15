@@ -15,6 +15,7 @@ use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::provider_model_sets::ProviderModelSets;
@@ -87,9 +88,10 @@ struct Bound<'bound, Formulas> {
     resolution: ResolutionContext<'bound>,
 }
 
-impl<Formulas> CostService<Formulas>
+impl<Formulas, Client> CostService<Formulas, Client>
 where
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
 {
     pub fn new(
         lookup: CatalogLookup,
@@ -97,26 +99,10 @@ where
         policies: Policies<Formulas>,
         database: TimeZoneDatabase,
     ) -> Result<Self, CostServiceError> {
-        Self::build(lookup, adjustments, policies, database, None)
-    }
-}
-
-impl<Formulas, Client> CostService<Formulas, Client>
-where
-    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-    Client: ModelInfoClient + 'static,
-{
-    pub(crate) fn build(
-        lookup: CatalogLookup,
-        adjustments: &AdjustmentSettings,
-        policies: Policies<Formulas>,
-        database: TimeZoneDatabase,
-        hf: Option<HfConfigClient<Client>>,
-    ) -> Result<Self, CostServiceError> {
         let mut models = ProviderModelSets::default();
         models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
-            hf,
+            hf: None,
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -125,6 +111,17 @@ where
             discount: adjustments.cost_discount_config.clone(),
             margin: adjustments.cost_margin_config.clone(),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn with_model_info(
+        mut self,
+        hf: HfConfigClient<Client>,
+        cache: ModelInfoCache,
+    ) -> Self {
+        self.lookup = self.lookup.with_cache(cache);
+        self.hf = Some(hf);
+        self
     }
 
     async fn prefetch_model_info(&self, billing: &CompletionBillingInput<'_>) {

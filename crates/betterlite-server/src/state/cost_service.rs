@@ -77,17 +77,16 @@ fn build(
             .default_max_lru_cache_size,
     );
     let lookup = CatalogLookup::new(&bytes, Arc::clone(&shared.bundled_catalog), settings)
-        .map_err(CostServiceError::Lookup)?
-        .with_cache(cache);
+        .map_err(CostServiceError::Lookup)?;
     let hf = HfConfigClient {
         client: shared.http.clone(),
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
-    Ok(CostService::build(
+    Ok(CostService::new(
         lookup,
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
-        Some(hf),
-    )?)
+    )?
+    .with_model_info(hf, cache))
 }

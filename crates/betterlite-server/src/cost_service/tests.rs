@@ -99,7 +99,7 @@ fn configured_service<Client: ModelInfoClient + 'static>(
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    CostService::build(
+    CostService::new(
         CatalogLookup::new(
             CATALOG.as_bytes(),
             Arc::new(
@@ -108,17 +108,19 @@ fn configured_service<Client: ModelInfoClient + 'static>(
             ),
             settings,
         )
-        .expect("the fixture catalog parses")
-        .with_cache(ModelInfoCache::new(capacity)),
+        .expect("the fixture catalog parses"),
         adjustments,
         Policies::native(),
         TimeZoneDatabase::from_env(),
-        Some(HfConfigClient {
-            client,
-            base_url: HF_CONFIG_BASE_URL.to_owned(),
-        }),
     )
     .expect("the fixture catalog parses")
+    .with_model_info(
+        HfConfigClient {
+            client,
+            base_url: HF_CONFIG_BASE_URL.to_owned(),
+        },
+        ModelInfoCache::new(capacity),
+    )
 }
 
 struct Counter;
@@ -495,4 +497,46 @@ async fn disabled_cache_keeps_the_soft_record() {
         .unwrap();
     assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn eviction_leaves_a_soft_record_until_the_next_charge() {
+    let (service, calls) = hf_service(1);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    service
+        .lookup
+        .prefetch_model_info("gpt-4o", Some("openai"), None)
+        .await;
+    let record = service
+        .lookup
+        .effective_model_info("org/model", Some("huggingface"))
+        .unwrap();
+    assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn absent_billing_model_skips_the_fetch() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage);
+    let mut args = hf_args(&response);
+    args.billing.model = None;
+    service.prefetch_model_info(&args.billing).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

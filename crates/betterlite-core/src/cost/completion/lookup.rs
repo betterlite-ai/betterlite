@@ -227,6 +227,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             &self.hf,
         )
         .now_or_never();
+        drop(keys);
         match result {
             Some(answer) => answer.ok(),
             None if provider == Some("huggingface") => huggingface_model_info(model, None).ok(),
