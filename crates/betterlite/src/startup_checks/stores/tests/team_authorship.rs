@@ -7,7 +7,6 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use rust_decimal::Decimal;
-use std::sync::Arc;
 fn proxy_admin_caller(user_id: Option<String>) -> TeamCaller {
     TeamCaller {
         user_id,

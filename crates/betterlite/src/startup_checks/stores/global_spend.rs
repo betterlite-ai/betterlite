@@ -141,11 +141,18 @@ async fn bounded_cache_operation<Output, Work>(
     work: Work,
 ) -> Result<Output, FetcherCacheError>
 where
-    Work: Future<Output = Result<Output, BackendError>>,
+    Work: CacheOperation<Output>,
 {
     within_deadline(operation, deadline_seconds, work)
         .await?
         .map_err(FetcherCacheError::from)
+}
+
+trait CacheOperation<Output>: Future<Output = Result<Output, BackendError>> + Send {}
+
+impl<Output, Work> CacheOperation<Output> for Work where
+    Work: Future<Output = Result<Output, BackendError>> + Send
+{
 }
 
 impl DatabaseGlobalSpend {

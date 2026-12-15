@@ -113,28 +113,38 @@ impl BudgetRows<'_> {
                             &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
                         )
                         .await
-                        .map_err(backend)
+                        .map_err(backend::<std::convert::Infallible>)
                         .map_err(PortError::from_error)?;
                 }
                 BudgetRowWrite::Update(_) => {
-                    let changed = transaction
-                        .execute(
-                            "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
-                            &[&budget_id, &budget_text, &actor],
-                        )
-                        .await
-                        .map_err(backend)
-                        .map_err(PortError::from_error)?;
-                    if changed == 0 {
-                        return Err(PortError::new(BUDGET_ROW_MISSING));
-                    }
+                    update_budget_row(&transaction, &budget_id, &budget_text, &actor).await?;
                 }
             }
-            transaction.commit().await.map_err(backend).map_err(PortError::from_error)
+            transaction.commit().await.map_err(backend::<std::convert::Infallible>).map_err(PortError::from_error)
         })
         .await
         .map_err(PortError::from_error)?
     }
+}
+
+async fn update_budget_row(
+    transaction: &tokio_postgres::Transaction<'_>,
+    budget_id: &str,
+    budget_text: &Option<String>,
+    actor: &str,
+) -> Result<(), PortError> {
+    let changed = transaction
+        .execute(
+            "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
+            &[&budget_id, budget_text, &actor],
+        )
+        .await
+        .map_err(backend::<std::convert::Infallible>)
+        .map_err(PortError::from_error)?;
+    if changed == 0 {
+        return Err(PortError::new(BUDGET_ROW_MISSING));
+    }
+    Ok(())
 }
 
 fn validate_amount(max_budget: Option<Decimal>) -> Result<(), PortError> {

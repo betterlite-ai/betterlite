@@ -8,6 +8,7 @@ use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::auth_invalidation::keys::InvalidationKey;
 use betterlite_models::decisions::Json;
+use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use rust_decimal::Decimal;
 const SEED_LINKED_TEAM_SQL: &str = r#"
 INSERT INTO "LiteLLM_ModelTable" ("id", "created_by", "updated_by") VALUES (7, 'seed', 'seed');

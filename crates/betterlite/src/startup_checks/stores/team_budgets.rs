@@ -181,7 +181,8 @@ impl DatabaseTeamBudgets {
             repository.find_by_id(&updated_team_id),
         )
         .await
-        .map_err(PortError::from_error)??
+        .map_err(PortError::from_error)?
+        .map_err(PortError::from_error)?
         .ok_or_else(|| PortError::new("Team doesn't exist. Got=None"))?;
         let synced = within_deadline(
             "team budget access group sync",
