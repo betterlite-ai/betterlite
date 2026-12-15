@@ -1,4 +1,6 @@
+use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::{Arc, Mutex, PoisonError};
+use subtle::{Choice, ConstantTimeEq as _};
 use tokio::sync::OnceCell;
 
 use betterlite_config::sections::guardrail_params::records::Guardrail;
@@ -9,12 +11,36 @@ use betterlite_guardrails::guardrail_registry::changed::params_changed;
 use super::pending::Slot;
 
 pub(super) struct Entry {
+    // Only the credential-free row is passed to the registry's serialization helpers.
     pub(super) row: Guardrail,
+    pub(super) api_key: Option<SecretString>,
+    credentials: Option<SecretString>,
     pub(super) slot: Arc<Slot>,
     pub(super) siblings: usize,
 }
 
-fn same_guardrail(entry: &Entry, row: &Guardrail) -> bool {
+fn same_secret(left: Option<&SecretString>, right: Option<&SecretString>) -> Choice {
+    match (left, right) {
+        (Some(a), Some(b)) => a
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(b.expose_secret().as_bytes()),
+        (None, None) => Choice::from(1_u8),
+        (Some(_), None) | (None, Some(_)) => Choice::from(0_u8),
+    }
+}
+
+fn same_guardrail(
+    entry: &Entry,
+    row: &Guardrail,
+    api_key: Option<&SecretString>,
+    credentials: Option<&SecretString>,
+) -> bool {
+    let secrets_match = same_secret(entry.api_key.as_ref(), api_key)
+        & same_secret(entry.credentials.as_ref(), credentials);
+    if !bool::from(secrets_match) {
+        return false;
+    }
     if params_changed(Some(&entry.row), row).unwrap_or_else(|error| {
         tracing::error!(%error, "cannot compare guardrails, replacing instance");
         true
@@ -39,11 +65,16 @@ fn same_guardrail(entry: &Entry, row: &Guardrail) -> bool {
 impl Entry {
     pub(super) fn reconcile(
         previous: Option<Self>,
-        row: Guardrail,
+        mut row: Guardrail,
         callback: &GuardrailCallback,
     ) -> Self {
+        let fields = &mut row.litellm_params.base.fields;
+        let api_key = fields.api_key.take();
+        let credentials = fields.credentials.take();
         let saved = match previous {
-            Some(entry) if same_guardrail(&entry, &row) => return entry,
+            Some(entry) if same_guardrail(&entry, &row, api_key.as_ref(), credentials.as_ref()) => {
+                return entry;
+            }
             Some(entry) => {
                 let slot = entry.slot;
                 let fallback = slot.previous.lock().unwrap_or_else(PoisonError::into_inner);
@@ -65,6 +96,8 @@ impl Entry {
         };
         Self {
             row,
+            api_key,
+            credentials,
             slot: Arc::new(Slot {
                 current: OnceCell::new(),
                 previous: Mutex::new(saved),

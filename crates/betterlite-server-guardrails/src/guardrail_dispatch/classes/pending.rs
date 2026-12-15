@@ -22,41 +22,68 @@ pub(in crate::guardrail_dispatch) struct Pending<'ports> {
 }
 
 impl Pending<'_> {
+    pub(super) fn matches_name(&self, name: &str) -> bool {
+        if self.name == name {
+            return true;
+        }
+        let previous = self
+            .slot
+            .previous
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.slot
+            .current
+            .get()
+            .unwrap_or(&previous)
+            .iter()
+            .any(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
+    }
+
     pub(in crate::guardrail_dispatch) async fn resolve(self) -> Callbacks {
         if let Some(ready) = self.slot.current.get() {
             return ready.clone();
         }
-        // Presidio's primary and output hooks must become visible in the same generation.
+        // Publish the entire group together, including the fallback for a rejected revision.
         let result = self
             .slot
             .current
-            .get_or_try_init(|| async move {
-                let mut callbacks = Vec::with_capacity(self.builds.len());
-                for build in self.builds {
-                    callbacks.push(build.await?);
-                }
-                Ok::<_, DispatchError>(callbacks)
-            })
+            .get_or_try_init(|| self.slot.initialize(&self.name, self.builds))
             .await;
-        match result {
-            Ok(ready) => {
-                self.slot
-                    .previous
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clear();
-                ready.clone()
+        let Ok(ready) = result else {
+            return Vec::new();
+        };
+        self.slot
+            .previous
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        ready.clone()
+    }
+}
+
+impl Slot {
+    async fn initialize(
+        &self,
+        name: &str,
+        builds: Vec<BuildCallback<'_>>,
+    ) -> Result<Callbacks, DispatchError> {
+        let mut callbacks = Vec::with_capacity(builds.len());
+        for build in builds {
+            let error = match build.await {
+                Ok(callback) => {
+                    callbacks.push(callback);
+                    continue;
+                }
+                Err(error) => error,
+            };
+            tracing::error!(guardrail = %name, %error, "guardrail initialization failed");
+            let previous = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+            // A first build may have raced the lifespan installing the embedder.
+            if previous.is_empty() {
+                return Err(error);
             }
-            Err(error) => {
-                tracing::error!(guardrail = %self.name, %error, "guardrail initialization failed");
-                // A concurrent retry may have published a new set and cleared the fallback.
-                let previous = self
-                    .slot
-                    .previous
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                self.slot.current.get().unwrap_or(&previous).clone()
-            }
+            return Ok(previous.clone());
         }
+        Ok(callbacks)
     }
 }

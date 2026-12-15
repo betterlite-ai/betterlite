@@ -3,7 +3,6 @@ use std::iter;
 use std::mem;
 use std::sync::Arc;
 
-use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::guardrail_registry::handler::InMemoryGuardrailHandler;
 use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
@@ -86,10 +85,19 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         Some(Arc::clone(&callbacks.first()?.live))
     }
     pub(super) async fn selected(&self, name: &str) -> Option<Arc<LiveCallback>> {
-        self.resolved()
-            .await
-            .into_iter()
-            .find(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
+        for (_id, pending) in self.pending().await {
+            if !pending.matches_name(name) {
+                continue;
+            }
+            let callbacks = pending.resolve().await;
+            if let Some(found) = callbacks
+                .into_iter()
+                .find(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
+            {
+                return Some(found);
+            }
+        }
+        None
     }
     #[must_use]
     // ast-grep-ignore: no-padded-one-line-functions - the task names GuardrailClasses::by_name for B3682 get_initialized_guardrail_callback
@@ -126,7 +134,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             let needs_build = entry.slot.current.get().is_none();
             let builds = group
                 .filter(|_| needs_build)
-                .map(|callback| self.prepare(callback, &entry.row))
+                .map(|callback| self.prepare(callback, &entry))
                 .collect();
             let pending = Pending {
                 name: entry.row.guardrail_name.clone(),
@@ -142,14 +150,20 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     fn prepare<'ports>(
         &'ports self,
         callback: &GuardrailCallback,
-        row: &Guardrail,
+        entry: &Entry,
     ) -> BuildCallback<'ports> {
         // TypeSafe's compression marker still builds its compactor from the resolved row.
         let build: Build<'ports> = if matches!(
             callback.spec,
             CallbackSpec::Compression(CompressionKind::Typesafe)
         ) {
-            let args = initialize_typesafe(&row.litellm_params, Some(&row.guardrail_name));
+            let row = &entry.row;
+            let args = initialize_typesafe(&row.litellm_params, Some(&row.guardrail_name)).map(
+                |mut args| {
+                    args.api_key.clone_from(&entry.api_key);
+                    args
+                },
+            );
             let settings = callback.base.clone();
             Box::pin(async move { self.ports.typesafe(&args?, settings) })
         } else {

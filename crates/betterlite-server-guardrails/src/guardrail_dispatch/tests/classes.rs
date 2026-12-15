@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+use std::fs;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
+use tempfile::tempdir;
 use tokio::sync::OnceCell;
 
 use super::super::classes::pending::{Pending, Slot};
@@ -32,7 +34,7 @@ async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure
         ],
     };
     let restored = pending.resolve().await;
-    assert!(slot.current.get().is_none());
+    assert_eq!(slot.current.get().unwrap().len(), 2);
     assert_eq!(restored.len(), 2);
     assert!(restored.iter().all(|item| Arc::ptr_eq(item, &previous)));
 }
@@ -51,13 +53,13 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
     let source = classes.callbacks();
     let initial = source.callbacks().await;
     assert_eq!(initial.len(), 3);
-    let broken = row(
-        "pii",
-        concat!(
-            r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","#,
-            r#""presidio_ad_hoc_recognizers":"missing-recognizers.json"}"#
-        ),
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recognizers.json");
+    let file = serde_json::to_string(&path).unwrap();
+    let params = format!(
+        r#"{{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","presidio_ad_hoc_recognizers":{file}}}"#
     );
+    let broken = row("pii", &params);
     held.handler()
         .write()
         .await
@@ -65,10 +67,13 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
         .unwrap();
     let restored = source.callbacks().await;
     assert_eq!(restored.len(), 3);
+    fs::write(&path, "[]").unwrap();
+    let later = source.callbacks().await;
+    assert_eq!(later.len(), 3);
     assert!(
         initial
             .iter()
-            .zip(&restored)
+            .zip(&later)
             .all(|(old, current)| Arc::ptr_eq(old, current))
     );
 }
@@ -95,4 +100,32 @@ async fn classes_repeated_updates_release_superseded_instances() {
     assert!(current.overrides().request.pre_call);
     assert!(first.upgrade().is_none());
     assert!(second.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn classes_credential_rotation_replaces_only_changed_instances() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "guard", POLICY).await;
+    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let mut previous = classes.live("guard").await.unwrap();
+    for fields in [
+        r#","api_key":"key-a""#,
+        r#","api_key":"key-b""#,
+        r#","api_key":"key-b","credentials":"credential-a""#,
+        r#","api_key":"key-b","credentials":"credential-b""#,
+        r#","credentials":"credential-b""#,
+        "",
+    ] {
+        let config = format!(r#"{{"guardrail":"tool_policy","mode":"pre_call"{fields}}}"#);
+        held.handler()
+            .write()
+            .await
+            .reinitialize_guardrail(&row("guard", &config), GuardrailDefinitionLocation::Db)
+            .unwrap();
+        let current = classes.live("guard").await.unwrap();
+        assert!(!Arc::ptr_eq(&previous, &current));
+        assert!(Arc::ptr_eq(&current, &classes.live("guard").await.unwrap()));
+        previous = current;
+    }
 }

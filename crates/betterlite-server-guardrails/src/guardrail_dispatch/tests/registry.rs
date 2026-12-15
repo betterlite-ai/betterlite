@@ -12,7 +12,8 @@ use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::{
-    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, install, ports, row, row_named, runtime,
+    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, install, install_named, ports, row,
+    row_named, runtime,
 };
 use crate::guardrails::callback_caps::traits::GuardrailEvent;
 use crate::guardrails::pipeline_executor::hooks::PipelineGuardrailLookup as _;
@@ -346,11 +347,11 @@ async fn classes_failed_rename_restores_the_original_name() {
         .unwrap();
     assert!(Arc::ptr_eq(
         &original,
-        &classes.live("tools").await.unwrap()
+        &classes.by_name("guard-tools").await.unwrap()
     ));
     assert!(Arc::ptr_eq(
         &original,
-        &classes.by_name("guard-tools").await.unwrap()
+        &classes.live("tools").await.unwrap()
     ));
     assert!(classes.by_name("renamed").await.is_none());
     let listed = classes.callbacks().callbacks().await;
@@ -427,4 +428,26 @@ async fn classes_typesafe_unreachable_fallback_reinit() {
         refused,
         GuardrailFailure::HttpObject { status: 502, .. }
     ));
+}
+
+#[tokio::test]
+async fn classes_by_name_only_builds_until_the_first_match() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "routing", SEMANTIC).await;
+    install(&held, "tools", PERMISSION).await;
+    install_named(&held, "duplicate", "guard-tools", SEMANTIC).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let tool = classes.live("tools").await.unwrap();
+    let embedder = Arc::new(Embeddings::default());
+    classes
+        .embedder()
+        .set(Arc::<Embeddings>::clone(&embedder))
+        .unwrap_or_else(|_error| panic!("fresh slot was occupied"));
+    assert!(classes.by_name("missing").await.is_none());
+    let found = classes.by_name("guard-tools").await.unwrap();
+    assert!(Arc::ptr_eq(&tool, &found));
+    assert!(embedder.batches.lock().unwrap().is_empty());
+    assert!(classes.by_name("guard-routing").await.is_some());
+    assert_eq!(embedder.batches.lock().unwrap().len(), 2);
 }
