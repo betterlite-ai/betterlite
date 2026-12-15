@@ -1,3 +1,4 @@
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -69,8 +70,8 @@ impl Script {
 }
 
 impl Callbacks for Script {
-    async fn callbacks(&self) -> RegisteredGuardrails {
-        RegisteredGuardrails(self.entries.clone())
+    fn callbacks(&self) -> impl Future<Output = RegisteredGuardrails> + Send {
+        ready(RegisteredGuardrails(self.entries.clone()))
     }
 }
 
@@ -112,9 +113,9 @@ impl PipelineGuardrail for Mask {
     fn apply_guardrail<'guardrail>(
         &'guardrail self,
         mut inputs: GuardrailApiInputs,
-        _data: &'guardrail mut Object,
-        _kind: GuardrailInputType,
-        _log: Option<&'guardrail mut GuardrailLogTarget>,
+        _request_data: &'guardrail mut Object,
+        _input_type: GuardrailInputType,
+        _logging_obj: Option<&'guardrail mut GuardrailLogTarget>,
     ) -> HookFuture<'guardrail, Result<GuardrailApiInputs, GuardrailFailure>> {
         Box::pin(async move {
             let name = self.guardrail_name().unwrap_or_default();

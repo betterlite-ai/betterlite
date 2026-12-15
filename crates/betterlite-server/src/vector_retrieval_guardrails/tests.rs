@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
@@ -55,16 +56,16 @@ impl PipelineGuardrail for Held {
     fn apply_guardrail<'guardrail>(
         &'guardrail self,
         mut inputs: GuardrailApiInputs,
-        data: &'guardrail mut Object,
-        kind: GuardrailInputType,
-        _log: Option<&'guardrail mut GuardrailLogTarget>,
+        request_data: &'guardrail mut Object,
+        input_type: GuardrailInputType,
+        _logging_obj: Option<&'guardrail mut GuardrailLogTarget>,
     ) -> HookFuture<'guardrail, Result<GuardrailApiInputs, GuardrailFailure>> {
         Box::pin(async move {
-            assert_eq!(kind, GuardrailInputType::Request);
-            assert!(data.contains_key("messages"));
-            assert!(data.contains_key("litellm_metadata"));
-            assert!(!data.contains_key("input"));
-            assert!(!data.contains_key("tools"));
+            assert_eq!(input_type, GuardrailInputType::Request);
+            assert!(request_data.contains_key("messages"));
+            assert!(request_data.contains_key("litellm_metadata"));
+            assert!(!request_data.contains_key("input"));
+            assert!(!request_data.contains_key("tools"));
             if self.guardrail_name() == Some("block") {
                 return Err(GuardrailFailure::Http {
                     status: 400,
@@ -80,7 +81,7 @@ impl PipelineGuardrail for Held {
 
 struct Registry;
 impl Callbacks for Registry {
-    async fn callbacks(&self) -> RegisteredGuardrails {
+    fn callbacks(&self) -> impl Future<Output = RegisteredGuardrails> + Send {
         let mut entries = Vec::new();
         for name in ["disabled", "mask", "block"] {
             let mut base = GuardrailBase::new(GuardrailSettings::default(), true).unwrap();
@@ -88,7 +89,7 @@ impl Callbacks for Registry {
             base.settings.event_hook = Some(LitellmParamsMode::One("pre_call".to_owned()));
             entries.push(RegisteredEntry(Arc::new(Held(Arc::new(base)))));
         }
-        RegisteredGuardrails(entries)
+        ready(RegisteredGuardrails(entries))
     }
 }
 

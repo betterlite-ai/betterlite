@@ -116,11 +116,14 @@ impl GuardrailContract for Applied<'_> {
     async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
-        data: &mut Object,
-        kind: GuardrailInputType,
-        log: Option<&mut GuardrailLogTarget>,
+        request_data: &mut Object,
+        input_type: GuardrailInputType,
+        logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        self.0.0.apply_guardrail(inputs, data, kind, log).await
+        self.0
+            .0
+            .apply_guardrail(inputs, request_data, input_type, logging_obj)
+            .await
     }
     fn messages_cover_full_request(&self) -> bool {
         self.0.0.messages_cover_full_request()
