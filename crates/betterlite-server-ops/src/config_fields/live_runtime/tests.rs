@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::{JsonValue, Section};
+use betterlite_env::EnvError;
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackFuture,
     AuditCallbackRegistry, AuditLogCallback, AuditTaskSpawner,
@@ -228,6 +229,20 @@ struct TestEnv {
     store: Arc<RecordingStore>,
 }
 
+fn prompt_caching_env(
+    prompt_caching: Option<&str>,
+    prompt_caching_ttl: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut environment = BTreeMap::new();
+    if let Some(value) = prompt_caching {
+        environment.insert(PROMPT_CACHING_ENV.to_owned(), value.to_owned());
+    }
+    if let Some(value) = prompt_caching_ttl {
+        environment.insert(PROMPT_CACHING_TTL_ENV.to_owned(), value.to_owned());
+    }
+    environment
+}
+
 fn test_env(loaded_settings: BTreeMap<String, JsonValue>) -> TestEnv {
     environment_test_env(loaded_settings, None, None)
 }
@@ -237,24 +252,25 @@ fn environment_test_env(
     prompt_caching: Option<&str>,
     prompt_caching_ttl: Option<&str>,
 ) -> TestEnv {
-    temp_env::with_vars(
-        [
-            (PROMPT_CACHING_ENV, prompt_caching),
-            (PROMPT_CACHING_TTL_ENV, prompt_caching_ttl),
-        ],
-        || build_test_env(loaded_settings),
-    )
+    let environment = prompt_caching_env(prompt_caching, prompt_caching_ttl);
+    build_test_env(loaded_settings, &environment)
 }
 
-fn build_test_env(loaded_settings: BTreeMap<String, JsonValue>) -> TestEnv {
+fn build_test_env(
+    loaded_settings: BTreeMap<String, JsonValue>,
+    environment: &BTreeMap<String, String>,
+) -> TestEnv {
     let overrides = Arc::new(RuntimeOverrides::default());
     let store = Arc::new(RecordingStore::default());
     let store_port: Arc<dyn ConfigStateDatabase> = Arc::<RecordingStore>::clone(&store);
     let rows: Arc<dyn ConfigFieldRows> = Arc::new(StoredRows {
         litellm_settings: None,
     });
+    let runtime =
+        LiveFieldRuntime::from_startup(Arc::clone(&overrides), loaded_settings, environment)
+            .expect("startup settings");
     TestEnv {
-        runtime: LiveFieldRuntime::new(Arc::clone(&overrides), loaded_settings),
+        runtime,
         overrides,
         state: ProxyConfigState::new(PathBuf::from("/nonexistent/config.yaml"), true),
         database: ConfigFieldDatabase {
@@ -367,7 +383,7 @@ fn live_runtime_every_ui_field_is_stored_in_the_overrides() {
         runtime.set_ui_litellm_field(field, expected.clone());
         let stored_value = overrides.get(field.name);
         let live_value = runtime.ui_litellm_field(field);
-        stored_value == Some(expected.clone()) && live_value == expected
+        stored_value.as_ref() == Some(&expected) && live_value == expected
     });
     assert!(all_stored, "every UI field is stored and read back");
 }
@@ -420,8 +436,8 @@ fn live_runtime_prompt_caching_env_trims_shared_parser_values() {
 }
 
 #[test]
-fn live_runtime_prompt_caching_env_ignores_unusable_values() {
-    let runtime = runtime_with_environment(BTreeMap::new(), Some("maybe"), Some("10m"));
+fn live_runtime_prompt_caching_env_treats_empty_flag_and_unknown_ttl_as_unset() {
+    let runtime = runtime_with_environment(BTreeMap::new(), Some("  "), Some("10m"));
     assert_eq!(
         runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
         json!(false)
@@ -430,6 +446,25 @@ fn live_runtime_prompt_caching_env_ignores_unusable_values() {
         runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
         JsonValue::Null
     );
+}
+
+#[test]
+fn live_runtime_invalid_prompt_caching_env_is_an_error() {
+    let environment = prompt_caching_env(Some("maybe"), None);
+    let Err(error) = LiveFieldRuntime::from_startup(
+        Arc::new(RuntimeOverrides::default()),
+        BTreeMap::new(),
+        &environment,
+    ) else {
+        panic!("an invalid flag is an error");
+    };
+    assert_eq!(
+        error,
+        EnvError::Bool {
+            name: PROMPT_CACHING_ENV.to_owned(),
+        }
+    );
+    assert!(error.to_string().contains(PROMPT_CACHING_ENV));
 }
 
 #[test]
@@ -468,13 +503,9 @@ fn live_runtime_override_replaces_prompt_caching_env() {
     let overrides = Arc::new(RuntimeOverrides::default());
     overrides.set("enable_anthropic_prompt_caching", json!(false));
     overrides.set("anthropic_prompt_caching_ttl", json!("5m"));
-    let runtime = temp_env::with_vars(
-        [
-            (PROMPT_CACHING_ENV, Some("true")),
-            (PROMPT_CACHING_TTL_ENV, Some("1h")),
-        ],
-        || LiveFieldRuntime::new(overrides, BTreeMap::new()),
-    );
+    let environment = prompt_caching_env(Some("true"), Some("1h"));
+    let runtime = LiveFieldRuntime::from_startup(overrides, BTreeMap::new(), &environment)
+        .expect("startup settings");
     assert_eq!(
         runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
         json!(false)
