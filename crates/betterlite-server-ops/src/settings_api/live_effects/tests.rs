@@ -660,14 +660,12 @@ async fn live_effects_save_config_uses_staged_snapshot_without_baseline() {
     timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the database save reaches the gate");
-    {
-        let mut live_state = setup.config.lock().await;
-        let Some(JsonValue::Object(settings)) = live_state.snapshot.get_mut("litellm_settings")
-        else {
-            panic!("the live snapshot carries litellm_settings");
-        };
-        settings.insert(SWITCH_KEY.to_owned(), JsonValue::Bool(true));
-    }
+    let mut live_state = setup.config.lock().await;
+    let Some(JsonValue::Object(settings)) = live_state.snapshot.get_mut("litellm_settings") else {
+        panic!("the live snapshot carries litellm_settings");
+    };
+    settings.insert(SWITCH_KEY.to_owned(), JsonValue::Bool(true));
+    drop(live_state);
     release.notify_one();
     save.await.unwrap();
     let state = setup.config.lock().await;
