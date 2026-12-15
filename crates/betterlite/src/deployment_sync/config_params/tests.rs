@@ -378,6 +378,9 @@ async fn stored_json_converts_every_variant() {
     )
     .unwrap();
     assert_eq!(converted, expected);
+    let cached = params.get_config_param("shapes").await.unwrap();
+    assert_eq!(cached, Some(expected));
+    assert_eq!(store.param_reads(), 1);
 
     store.add("null_value", JsonData::Null);
     let null_result = params.read("null_value").await.unwrap();

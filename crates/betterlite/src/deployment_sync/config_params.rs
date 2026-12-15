@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
@@ -161,7 +160,9 @@ impl<Store: ConfigParamStore> CachedConfigParams<Store> {
     ) -> Result<Option<JsonValue>, ConfigParamCacheError<Store::ClientError>> {
         let cache = self.view();
         let row = cache.get(&self.store, name).await?;
-        Ok(row.map(|found| json_data_to_value(found.param_value)))
+        row.map(|found| serde_json::to_value(found.param_value))
+            .transpose()
+            .map_err(|source| ConfigParamCacheError::Decode { source })
     }
 
     pub async fn get_config_param(
@@ -192,24 +193,6 @@ impl<Store: ConfigParamStore + Send + Sync + 'static> ConfigParams for CachedCon
             Ok(value) => Ok(value),
             Err(source) => Err(ConfigParamError { name: name.to_owned(), source: Box::new(source) }),
         }
-    }
-}
-
-fn json_data_to_value(value: JsonData) -> JsonValue {
-    match value {
-        JsonData::Null => JsonValue::Null,
-        JsonData::Bool(flag) => JsonValue::Bool(flag),
-        JsonData::Number(number) => JsonValue::Number(number),
-        JsonData::String(text) => JsonValue::String(text),
-        JsonData::Array(items) => {
-            JsonValue::Array(items.into_iter().map(json_data_to_value).collect())
-        }
-        JsonData::Object(entries) => JsonValue::Object(
-            entries
-                .into_iter()
-                .map(|(key, item)| (key, json_data_to_value(item)))
-                .collect(),
-        ),
     }
 }
 
