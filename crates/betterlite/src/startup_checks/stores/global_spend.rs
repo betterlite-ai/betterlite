@@ -1,23 +1,22 @@
-use std::future::Future;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_cache::backend::AuthCacheTier;
-use betterlite_auth::auth_cache::{AuthCache, WriteOptions, WriteTtl};
+use betterlite_auth::auth_cache::backend::AuthCacheTier as _;
+use betterlite_auth::auth_cache::{AuthCache, AuthCacheError, WriteOptions, WriteTtl};
 use betterlite_auth::auth_model_budgets::global_spend::{
     GlobalSpendFetcher, PROXY_BUDGET_LOOKUP, ProxyBudgetRows,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
-use betterlite_cache::backend::{BackendError, CacheBackend, Ttl};
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::backend::{BackendError, Ttl};
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
+use betterlite_cache::dual_cache::{DualCache, cache_from_json};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
 use betterlite_models::decisions::Json;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::Number;
 use thiserror::Error;
 
@@ -28,95 +27,38 @@ use crate::startup_checks::stores::deadline::{
 
 pub struct DatabaseGlobalSpend {
     pub fetcher: Arc<GlobalSpendFetcher>,
+    pub cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
 }
 
-pub struct SharedAuthCacheBackend<T: AuthCacheTier> {
-    pub(crate) cache: Arc<AuthCache<T>>,
-}
-
-#[async_trait]
-impl<T: AuthCacheTier + 'static> CacheBackend for SharedAuthCacheBackend<T> {
-    fn default_ttl(&self) -> i64 {
-        60_i64
-    }
-
-    async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, BackendError> {
-        self.cache.async_get(key, false).await.map_or_else(
-            || Ok(None),
-            |value| decode_shared_cache_value(value).map(Some),
-        )
-    }
-
-    #[rustfmt::skip]
-    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), BackendError> {
-        set_shared_auth_cache(&self.cache, key, value, ttl).await
-    }
-}
-
-fn decode_shared_cache_value(value: Json) -> Result<CacheValue, BackendError> {
-    if let Json::Number(number) = &value {
-        return Ok(CacheValue::Text(number.to_string()));
-    }
-    serialized_cache_value(value, "shared auth cache decode")
-}
-
-fn encode_shared_cache_value(value: CacheValue) -> Result<Json, BackendError> {
-    if let CacheValue::Text(text) = &value {
-        return Number::from_str(text)
-            .map(Json::Number)
-            .map_err(|_source| BackendError::Unsupported("shared auth cache number"));
-    }
-    serialized_cache_value(value, "shared auth cache encode")
-}
-
-fn serialized_cache_value<Input, Output>(
-    value: Input,
-    error: &'static str,
-) -> Result<Output, BackendError>
-where
-    Input: Serialize,
-    Output: DeserializeOwned,
-{
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|_source| BackendError::Unsupported(error))
-}
-
-async fn set_shared_auth_cache<T>(
-    cache: &AuthCache<T>,
-    key: &str,
-    value: CacheValue,
-    ttl: Ttl,
-) -> Result<(), BackendError>
-where
-    T: AuthCacheTier + 'static,
-{
-    let json = encode_shared_cache_value(value)?;
-    cache
-        .async_set(
-            Some(key),
-            &json,
-            WriteOptions {
-                ttl: ttl.map(|seconds| WriteTtl { seconds }),
-                local_only: false,
-                refresh_ttl: false,
-            },
-        )
-        .await
-        .map_err(|_source| BackendError::Unsupported("shared auth cache write"))
-}
-
-struct FetcherCache<'cache> {
-    cache: &'cache dyn CacheBackend,
-    deadline_seconds: f64,
-}
+// The request fetcher owns its memory cache and the coordinator. Startup also
+// warms the gateway auth cache, whose writes have a separate, typed error.
+pub(super) struct FetcherCache<'store>(pub(super) &'store DatabaseGlobalSpend);
 
 #[derive(Debug, Error)]
-enum FetcherCacheError {
-    #[error(transparent)]
+pub(super) enum FetcherCacheError {
+    #[error("the global spend cache value is not a decimal")]
+    Number(#[source] serde_json::Error),
+    #[error("the global spend cache value could not be serialized")]
+    Payload(#[source] serde_json::Error),
+    #[error("encoding or writing the global spend cache entry failed")]
+    Write(#[from] AuthCacheError),
+    #[error("the request spend cache failed")]
     Backend(#[from] BackendError),
     #[error(transparent)]
     Deadline(#[from] StoreDeadlineError),
+}
+
+fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
+    if let CacheValue::Text(text) = value {
+        return Number::from_str(&text)
+            .map(Json::Number)
+            .map_err(FetcherCacheError::Number);
+    }
+    // A request that led the load may have left an arbitrary-precision
+    // JSON number in the memory cache's object representation.
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(FetcherCacheError::Payload)
 }
 
 #[async_trait]
@@ -124,41 +66,81 @@ impl AsyncCacheProtocol for FetcherCache<'_> {
     type Error = FetcherCacheError;
 
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, Self::Error> {
-        bounded_cache_operation(
+        within_deadline(
             "global spend cache read",
-            self.deadline_seconds,
-            self.cache.async_get_cache(key),
+            self.0.fetcher.default_deadline_seconds,
+            self.0.cached_spend(key),
         )
-        .await
-    }
-
-    #[rustfmt::skip]
-    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Self::Error> {
-        bounded_cache_operation("global spend cache write", self.deadline_seconds, self.cache.async_set_cache(key, value, ttl)).await
-    }
-}
-
-async fn bounded_cache_operation<Output, Work>(
-    operation: &'static str,
-    deadline_seconds: f64,
-    work: Work,
-) -> Result<Output, FetcherCacheError>
-where
-    Work: CacheOperation<Output>,
-{
-    within_deadline(operation, deadline_seconds, work)
         .await?
-        .map_err(FetcherCacheError::from)
-}
+    }
 
-trait CacheOperation<Output>: Future<Output = Result<Output, BackendError>> + Send {}
-
-impl<Output, Work> CacheOperation<Output> for Work where
-    Work: Future<Output = Result<Output, BackendError>> + Send
-{
+    async fn async_set_cache(
+        &self,
+        key: &str,
+        value: CacheValue,
+        ttl: Ttl,
+    ) -> Result<(), Self::Error> {
+        let payload = spend_payload(value)?;
+        within_deadline(
+            "global spend cache write",
+            self.0.fetcher.default_deadline_seconds,
+            self.0.publish_spend(key, &payload, ttl),
+        )
+        .await??;
+        Ok(())
+    }
 }
 
 impl DatabaseGlobalSpend {
+    async fn cached_spend(&self, key: &str) -> Result<Option<CacheValue>, FetcherCacheError> {
+        if let Some(payload) = self.cache.async_get(key, false).await {
+            let value = cache_from_json(&payload).map_err(AuthCacheError::from)?;
+            let stored = self.cache_request_spend(key, value, None).await?;
+            return Ok(Some(stored));
+        }
+        let Some(value) = self.fetcher.cache.async_get_cache(key).await? else {
+            return Ok(None);
+        };
+        let payload = spend_payload(value)?;
+        let stored = self.publish_spend(key, &payload, None).await?;
+        Ok(Some(stored))
+    }
+
+    async fn publish_spend(
+        &self,
+        key: &str,
+        payload: &Json,
+        ttl: Ttl,
+    ) -> Result<CacheValue, FetcherCacheError> {
+        let value = cache_from_json(payload).map_err(AuthCacheError::from)?;
+        self.cache
+            .async_set(
+                Some(key),
+                payload,
+                WriteOptions {
+                    ttl: ttl.map(|seconds| WriteTtl { seconds }),
+                    local_only: false,
+                    refresh_ttl: false,
+                },
+            )
+            .await?;
+        self.cache_request_spend(key, value, ttl).await
+    }
+
+    async fn cache_request_spend(
+        &self,
+        key: &str,
+        value: CacheValue,
+        ttl: Ttl,
+    ) -> Result<CacheValue, FetcherCacheError> {
+        let expiry = ttl.or_else(|| self.cache.tier(key).memory_ttl());
+        self.fetcher
+            .cache
+            .async_set_cache(key, value.clone(), expiry)
+            .await?;
+        Ok(value)
+    }
+
     pub(super) async fn fetch_rows(&self) -> Result<(), PortError> {
         let fetcher = self.fetcher.as_ref();
         deadline_budget(PROXY_BUDGET_LOOKUP, fetcher.default_deadline_seconds)
@@ -180,13 +162,9 @@ impl DatabaseGlobalSpend {
                 |amount| CacheValue::Text(amount.to_string()),
             ))
         };
-        let cache = FetcherCache {
-            cache: fetcher.cache.as_ref(),
-            deadline_seconds: fetcher.default_deadline_seconds,
-        };
         let _loaded = fetcher
             .coordinator
-            .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &cache, load)
+            .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &FetcherCache(self), load)
             .await
             .map_err(spend_fetch_error)?;
         Ok(())

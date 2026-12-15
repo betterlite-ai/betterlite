@@ -120,16 +120,30 @@ fn memory_cache() -> Arc<dyn CacheBackend> {
     Arc::new(MemoryCache { operations })
 }
 
-#[test]
-fn auth_cache_write_errors_keep_the_backend_cause() {
-    let source = AuthCacheError::from(DualCacheError::UnrepresentableValue);
-    let error = FetcherCacheError::from(source);
+#[tokio::test]
+async fn auth_cache_write_errors_keep_the_backend_cause() {
+    let case = Case::new().await;
+    let store = database_global_spend(&case);
+    let wide = CacheValue::Text(u64::MAX.to_string());
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let error = FetcherCache(&store)
+        .async_set_cache(key, wide, None)
+        .await
+        .unwrap_err();
     let auth = error
         .source()
         .unwrap()
         .downcast_ref::<AuthCacheError>()
         .unwrap();
-    assert!(matches!(auth, AuthCacheError::Backend(_)));
+    let AuthCacheError::Backend(cause) = auth else {
+        panic!("the unsupported numeric range should come from the backend");
+    };
+    assert!(matches!(
+        cause.as_ref(),
+        DualCacheError::UnrepresentableValue
+    ));
+    assert_eq!(store.cache.async_get(key, false).await, None);
+    case.close().await;
 }
 
 #[tokio::test]
@@ -144,6 +158,10 @@ async fn spend_encoding_preserves_number_and_serialization_errors() {
             .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, value, None)
             .await
             .unwrap_err();
+        assert!(matches!(
+            error,
+            FetcherCacheError::Number(_) | FetcherCacheError::Payload(_)
+        ));
         assert!(error.source().unwrap().is::<serde_json::Error>());
     }
     assert_eq!(
