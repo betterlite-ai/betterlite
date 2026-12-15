@@ -101,10 +101,7 @@ impl BudgetRows<'_> {
                         .update(RowWrite(row), budget_id)
                         .await
                         .map_err(PortError::from_error)?;
-                    match updated {
-                        Some(_row) => Ok(()),
-                        None => Err(PortError::new(BUDGET_ROW_MISSING)),
-                    }
+                    updated.map_or_else(|| Err(PortError::new(BUDGET_ROW_MISSING)), |_row| Ok(()))
                 }
             }
         })
