@@ -2,48 +2,43 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessError;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::usage_sum::{PromptTokensDetails, Usage};
-use betterlite_vertex::gemini_response::complete::{
-    CompleteRequest, CompleteResponse, assemble_complete_response,
-};
-use betterlite_vertex::gemini_response::decode::decode_generate_content;
-use betterlite_vertex::gemini_response_parts::projection::CallMode;
-use http::HeaderMap;
+use serde::Serialize;
 use serde_json::Number;
-use uuid::Uuid;
 
 use super::{chat, convert};
 
-pub(super) fn generate(state: &LoggingState) -> Result<Json, SuccessError> {
+pub struct Request<'call> {
+    pub body: &'call [u8],
+    pub model: &'call str,
+    pub now: i64,
+    pub legacy_functions: bool,
+}
+
+pub type Transform = fn(&Request<'_>) -> Result<Json, SuccessError>;
+
+pub(super) fn generate(state: &LoggingState, transform: Transform) -> Result<Json, SuccessError> {
     let upstream = state.httpx_response.as_ref().ok_or_else(|| {
         SuccessError::LoggedResult(
             "Google GenAI Generate Content: httpx_response is None".to_owned(),
         )
     })?;
-    let request = CompleteRequest {
+    transform(&Request {
+        body: &upstream.body,
         model: &state.model,
         now: state
             .completion_start_time
             .unwrap_or(state.start_time)
             .timestamp(),
-        call_mode: if matches!(state.optional_params.get("functions"), Some(Json::List(_))) {
-            CallMode::LegacyFunction
-        } else {
-            CallMode::Tools
-        },
-    };
-    // GenAI passes a fresh HTTP 200 without headers to the Gemini transform.
-    let response = decode_generate_content(&upstream.body)
-        .and_then(|body| {
-            assemble_complete_response(&body, &HeaderMap::new(), &request, &mut Uuid::new_v4)
-        })
-        .map_err(|_error| {
-            SuccessError::LoggedResult("Could not transform the GenAI response".to_owned())
-        })?;
-    project(response, request.now)
+        legacy_functions: matches!(state.optional_params.get("functions"), Some(Json::List(_))),
+    })
 }
 
-fn project(response: CompleteResponse, created: i64) -> Result<Json, SuccessError> {
-    let mut choices: Vec<Extra> = convert(&response.choices)?;
+pub fn project<Choices: Serialize>(
+    candidates: &Choices,
+    usage: &Usage,
+    created: i64,
+) -> Result<Extra, SuccessError> {
+    let mut choices: Vec<Extra> = convert(candidates)?;
     for choice in &mut choices {
         if let Some(Json::Text(native)) = choice.shift_remove("native_finish_reason") {
             let fields = Extra::from([("native_finish_reason".to_owned(), Json::Text(native))]);
@@ -56,7 +51,7 @@ fn project(response: CompleteResponse, created: i64) -> Result<Json, SuccessErro
             chat::format_message(message);
         }
     }
-    let mut fields = Extra::from([
+    Ok(Extra::from([
         (
             "object".to_owned(),
             Json::Text("chat.completion".to_owned()),
@@ -67,39 +62,8 @@ fn project(response: CompleteResponse, created: i64) -> Result<Json, SuccessErro
             "choices".to_owned(),
             Json::List(choices.into_iter().map(Json::Object).collect()),
         ),
-        ("usage".to_owned(), usage_fields(&response.usage)),
-    ]);
-    insert_metadata(&mut fields, response);
-    Ok(Json::Object(fields))
-}
-
-fn insert_metadata(fields: &mut Extra, response: CompleteResponse) {
-    fields.insert("model".to_owned(), Json::Text(response.model));
-    fields.insert("id".to_owned(), Json::Text(response.id));
-    let mut hidden = Extra::new();
-    if let Some(metadata) = response.metadata {
-        for (key, values) in [
-            ("vertex_ai_grounding_metadata", metadata.grounding_metadata),
-            (
-                "vertex_ai_url_context_metadata",
-                metadata.url_context_metadata,
-            ),
-            ("vertex_ai_safety_results", metadata.safety_results),
-            ("vertex_ai_citation_metadata", metadata.citation_metadata),
-        ] {
-            fields.insert(key.to_owned(), Json::List(values.clone()));
-            hidden.insert(key.to_owned(), Json::List(values));
-        }
-    }
-    if let Some(provider) = response.provider_specific_fields {
-        let specific =
-            Extra::from([("traffic_type".to_owned(), Json::Text(provider.traffic_type))]);
-        hidden.insert(
-            "provider_specific_fields".to_owned(),
-            Json::Object(specific),
-        );
-    }
-    fields.insert("_hidden_params".to_owned(), Json::Object(hidden));
+        ("usage".to_owned(), usage_fields(usage)),
+    ]))
 }
 
 fn usage_fields(usage: &Usage) -> Json {

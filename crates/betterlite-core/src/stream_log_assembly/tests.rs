@@ -16,10 +16,14 @@ use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use serde_json::{from_str, json, to_value};
 
-use super::LoggedStreamAssembler;
+use super::{LoggedStreamAssembler, gemini};
+
+#[path = "vertex.rs"]
+mod vertex;
 
 const ASSEMBLER: LoggedStreamAssembler = LoggedStreamAssembler {
     chat: ChatStreamAssembler,
+    gemini: vertex::transform,
 };
 const ANTHROPIC: &str = "anthropic_messages";
 const BODY: &str = r#"{"id":"msg_body","type":"message","role":"assistant","stop_sequence":null,"model":"claude","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}"#;

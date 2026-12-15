@@ -11,13 +11,14 @@ use serde::de::DeserializeOwned;
 
 mod anthropic;
 mod chat;
-mod gemini;
+pub mod gemini;
 mod responses;
 mod served;
 mod tests;
 
 pub struct LoggedStreamAssembler {
     pub chat: ChatStreamAssembler,
+    pub gemini: gemini::Transform,
 }
 
 impl StreamAssembler for LoggedStreamAssembler {
@@ -61,7 +62,7 @@ impl StreamAssembler for LoggedStreamAssembler {
                 Ok(SuccessResult::Chat(logged))
             }
             "generate_content" | "agenerate_content" => {
-                gemini::generate(state).map(SuccessResult::Chat)
+                gemini::generate(state, self.gemini).map(SuccessResult::Chat)
             }
             "send_message" | "asend_message" => {
                 let (SuccessResult::Other(response)

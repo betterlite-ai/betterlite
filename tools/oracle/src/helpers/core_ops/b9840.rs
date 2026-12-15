@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
+use betterlite_core::stream_log_assembly::{LoggedStreamAssembler, gemini};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
@@ -17,6 +17,9 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[path = "../../../../../crates/betterlite-core/src/stream_log_assembly/vertex.rs"]
+mod vertex;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +86,7 @@ impl Helper for Op {
         let mut logging = logging_state(input)?;
         let assembler = LoggedStreamAssembler {
             chat: ChatStreamAssembler,
+            gemini: vertex::transform,
         };
         let result = match input.result_kind {
             ResultKind::Chat => SuccessResult::Chat(input.result.clone()),
