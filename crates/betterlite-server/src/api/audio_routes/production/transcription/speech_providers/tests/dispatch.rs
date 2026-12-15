@@ -45,6 +45,7 @@ struct Captured {
 #[derive(Clone)]
 struct Upstream {
     calls: Arc<Mutex<Vec<Captured>>>,
+    status: StatusCode,
     body: &'static str,
     media: &'static str,
 }
@@ -67,7 +68,7 @@ async fn respond(State(upstream): State<Upstream>, request: Request) -> Response
         body: body.to_vec(),
     });
     Response::builder()
-        .status(StatusCode::OK)
+        .status(upstream.status)
         .header("content-type", upstream.media)
         .body(Body::from(response))
         .unwrap()
@@ -93,6 +94,10 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
         ),
         (String::from("AWS_REGION_NAME"), String::from("eu-west-1")),
         (String::from("WATSONX_TOKEN"), String::from("envtoken")),
+        (
+            String::from("WATSONX_PROJECT_ID"),
+            String::from("unused-env-project"),
+        ),
     ]);
     let config = ConfigLoader { lookup: environment.clone() }
         .load(&format!("model_list:\n  - model_name: model\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: key, timeout: 5}}\n"))
@@ -165,6 +170,7 @@ async fn speech_providers_live_speech(
 ) {
     let upstream = Upstream {
         calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::OK,
         body: "audio",
         media: "audio/mpeg",
     };
@@ -251,6 +257,7 @@ async fn speech_providers_live_transcription(
 ) {
     let upstream = Upstream {
         calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::OK,
         body,
         media: "application/json",
     };
@@ -311,11 +318,170 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
             "Bearer envtoken"
         );
         let body = str::from_utf8(&first.body).unwrap();
-        assert!(body.contains("name=\"model\""));
-        assert!(body.contains("whisper-large-v3-turbo"));
+        assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+        assert!(body.contains("name=\"language\"\r\n\r\nen"));
         assert!(!body.contains("name=\"project_id\""));
+        assert!(!body.contains("name=\"space_id\""));
     }
     drop(captured);
+}
+
+#[tokio::test]
+async fn watsonx_transcription_route_forwards_form_fields_and_project() {
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::OK,
+        body: r#"{"text":"hello","usage":{"type":"usage","total_tokens":3},"model":"ignored-upstream-model","duration":1,"segments":[]}"#,
+        media: "application/json",
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let operations = ProductionCalls {
+        executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+    };
+    let data: JsonObject = serde_json::from_str(
+        r#"{"model":"model","language":"en","prompt":"hello","response_format":"verbose_json","timestamp_granularities":["word"],"temperature":1,"project_id":"project-fixture","space_id":"space-fixture","user":"default_user_id"}"#,
+    )
+    .unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("sample.wav"),
+        file_content: b"audio-bytes".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let reply = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some("hello"));
+    let extra = &reply.response.extra;
+    assert_eq!(extra.len(), 3);
+    assert!(!extra.contains_key("model"));
+    assert!(extra.get("usage").is_some_and(|usage| usage.is_object()));
+    assert_eq!(
+        extra.get("duration").and_then(|value| value.as_i64()),
+        Some(1)
+    );
+    assert!(
+        extra
+            .get("segments")
+            .and_then(|value| value.as_array())
+            .is_some_and(Vec::is_empty)
+    );
+    let captured = upstream.calls.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    let first = captured.first().unwrap();
+    assert_eq!(first.path, "/ml/v1/audio/transcriptions");
+    assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+    assert_eq!(
+        first.headers.get("authorization").unwrap(),
+        "Bearer envtoken"
+    );
+    assert!(
+        first
+            .headers
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    let body = str::from_utf8(&first.body).unwrap();
+    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+    assert!(body.contains("name=\"project_id\"\r\n\r\nproject-fixture"));
+    assert!(!body.contains("name=\"space_id\""));
+    assert!(body.contains("name=\"language\"\r\n\r\nen"));
+    assert!(body.contains("name=\"prompt\"\r\n\r\nhello"));
+    assert!(body.contains("name=\"response_format\"\r\n\r\nverbose_json"));
+    assert!(body.contains("name=\"temperature\"\r\n\r\n1"));
+    assert!(body.contains("name=\"timestamp_granularities\"\r\n\r\nword"));
+    assert!(body.contains("name=\"file\""));
+    assert!(body.contains("audio-bytes"));
+    drop(captured);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn watsonx_transcription_route_forwards_only_space() {
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::OK,
+        body: r#"{"text":"hello","usage":{"total_tokens":3}}"#,
+        media: "application/json",
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let operations = ProductionCalls {
+        executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+    };
+    let data: JsonObject =
+        serde_json::from_str(r#"{"model":"model","space_id":"space-fixture"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("sample.wav"),
+        file_content: b"audio-bytes".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let reply = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some("hello"));
+    let captured = upstream.calls.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    let first = captured.first().unwrap();
+    assert_eq!(first.path, "/ml/v1/audio/transcriptions");
+    assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+    let body = str::from_utf8(&first.body).unwrap();
+    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+    assert!(body.contains("name=\"space_id\"\r\n\r\nspace-fixture"));
+    assert!(!body.contains("name=\"project_id\""));
+    assert!(!body.contains("name=\"language\""));
+    drop(captured);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn watsonx_transcription_route_preserves_provider_error_mapping() {
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::BAD_REQUEST,
+        body: r#"{"errors":[{"code":"bad_request","message":"model is required"}]}"#,
+        media: "application/json",
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let operations = ProductionCalls {
+        executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+    };
+    let data: JsonObject = serde_json::from_str(r#"{"model":"model"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("sample.wav"),
+        file_content: b"audio-bytes".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let Err(failure) = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await
+    else {
+        panic!("the provider refusal fails the call");
+    };
+    let AudioFailure::Other(error) = failure else {
+        panic!("the audio route answers a provider refusal with the proxy envelope");
+    };
+    assert_eq!(error.error_type, "");
+    assert!(error.param.is_none());
+    assert_eq!(error.code, "400");
+    assert!(error.message.contains("model is required"));
+    assert_eq!(upstream.calls.lock().unwrap().len(), 1);
+    server.shutdown().await;
 }
 
 struct RecordingCalls {

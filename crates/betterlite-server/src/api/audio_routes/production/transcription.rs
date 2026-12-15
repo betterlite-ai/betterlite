@@ -150,6 +150,9 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         provider: &str,
         config: Option<AudioTranscriptionConfigTag>,
     ) -> Option<&dyn OptionalParamsMapper> {
+        if config == Some(AudioTranscriptionConfigTag::IBMWatsonX) {
+            return Some(&watsonx::WATSONX_MAPPER);
+        }
         self.mappers.select(provider, config)
     }
 

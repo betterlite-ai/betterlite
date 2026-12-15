@@ -1,9 +1,13 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_core::api::transcription_call::target::InjectedTranscription;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_openai::watsonx_audio::request::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
@@ -14,6 +18,31 @@ use super::ServerTranscription;
 use super::error::DispatchFailure;
 use super::http;
 use crate::api::audio_routes::production::support::pre_post_env;
+
+pub(super) struct WatsonxMapper;
+
+pub(super) static WATSONX_MAPPER: WatsonxMapper = WatsonxMapper;
+
+impl OptionalParamsMapper for WatsonxMapper {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_OPENAI_PARAMS.map(str::to_owned).to_vec()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        mut optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        for name in SUPPORTED_OPENAI_PARAMS {
+            if let Some(value) = non_default_params.get(name) {
+                optional_params.insert(String::from(name), value.clone());
+            }
+        }
+        Ok(optional_params)
+    }
+}
 
 pub(super) async fn watsonx(
     server: &ServerTranscription<'_>,
