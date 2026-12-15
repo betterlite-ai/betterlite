@@ -259,7 +259,9 @@ fn empty_router_ports() -> HookPorts {
     )
 }
 
-fn translation_request<'request>(contents: &'request Json) -> GenAiTranslationRequest<'request> {
+const fn translation_request<'request>(
+    contents: &'request Json,
+) -> GenAiTranslationRequest<'request> {
     GenAiTranslationRequest {
         model: "gemini-2.5-flash",
         contents,
@@ -272,7 +274,7 @@ fn translation_request<'request>(contents: &'request Json) -> GenAiTranslationRe
     }
 }
 
-fn token_request<'request>(
+const fn token_request<'request>(
     messages: Option<&'request [Json]>,
     text: Option<&'request Json>,
 ) -> TokenCounterRequest<'request> {
