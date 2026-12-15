@@ -40,12 +40,14 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
 betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-inference = { path = "../betterlite-server-inference" }
 betterlite-server-management = { path = "../betterlite-server-management" }
 betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
+betterlite-websearch = { path = "../betterlite-websearch" }
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 croner = "2.2.0"

@@ -5,11 +5,15 @@ use super::super::{
 };
 use crate::db_settings_reload::{
     SettingsReloader,
-    ports::{SecretManagerSelection, SettingsRows, WebsearchInterception},
+    ports::{
+        ConfigReadError, OverrideReadError, SecretManagerSelection, SettingsRows,
+        WebsearchInterception,
+    },
 };
 use async_trait::async_trait;
 use betterlite_config::sections::{settings::JsonValue, websearch_request_hooks::Settings};
-use betterlite_db::{database_faults::DbError, stored_cipher::DbCipher};
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, diagnostics::TracingDiagnostics,
@@ -35,11 +39,14 @@ struct Ports {
 }
 #[async_trait]
 impl SettingsRows for Ports {
-    async fn litellm_settings(&self) -> Result<Option<JsonValue>, DbError> {
+    async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(None)
     }
-    async fn config_override(&self, _kind: OverrideKind) -> Result<Option<JsonValue>, DbError> {
+    async fn config_override(
+        &self,
+        _kind: OverrideKind,
+    ) -> Result<Option<JsonValue>, OverrideReadError> {
         panic!("search reloads do not load secret managers")
     }
 }
@@ -74,24 +81,25 @@ async fn adapter_invokes_b8383() {
     let ports = Arc::new(Ports::default());
     let reload = Reloads::<()> {
         reloader: Mutex::new(SettingsReloader {
-            cipher: DbCipher {
+            cipher: Arc::new(DbCipher {
                 settings: CipherSettings {
                     signing_key: None,
                     algorithm: Algorithm::XSalsa20Poly1305,
                 },
                 nonces: OsNonces,
                 diagnostics: TracingDiagnostics,
-            },
+            }),
             environment: RuntimeEnvironment::default(),
             control: Box::new(Ports {
                 reads: AtomicUsize::new(0),
                 unexpected: Arc::clone(&ports.unexpected),
             }),
-            warnings: Warnings::default(),
+            warnings: Arc::new(Warnings::default()),
             state: OverrideRuntimeState::default(),
             reconnect: None,
             last_websearch: None,
             last_semantic_filter: None,
+            semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
         }),
         rows: Arc::<Ports>::clone(&ports),
         filter: None,
