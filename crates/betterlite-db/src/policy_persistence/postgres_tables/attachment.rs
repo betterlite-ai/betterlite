@@ -61,9 +61,11 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
     ) -> Result<Option<AttachmentRow>, PostgresTableError> {
         let (sql, binds) = select_sql(AttachmentBinding::TABLE, PROJECTION, &filter)?;
         let params = bind_params(&binds);
-        self.store
-            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, WriteMode::Read)
-            .await
+        let rows = self
+            .store
+            .rows(AttachmentBinding, &sql, &params, WriteMode::Read)
+            .await?;
+        Ok(decode_rows::<AttachmentRow>(&rows)?.pop())
     }
 
     async fn find_many(
@@ -132,9 +134,11 @@ impl PolicyTable<AttachmentRow> for PostgresAttachmentTable<'_> {
             AttachmentBinding::TABLE
         );
         let params = bind_params(&binds);
-        self.store
-            .one::<_, AttachmentRow>(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
-            .await
+        let rows = self
+            .store
+            .rows(AttachmentBinding, &sql, &params, WriteMode::IfChanged)
+            .await?;
+        Ok(decode_rows::<AttachmentRow>(&rows)?.pop())
     }
 
     async fn delete_many(&self, filter: PolicyClause) -> Result<usize, PostgresTableError> {
