@@ -16,8 +16,8 @@ const ADDITIONAL_HEADERS: &str = "additional_headers";
 const BATCH_OBJECT: &str = "batch";
 
 pub fn read_request_data(data: &JsonMap) -> Result<RequestData, ConvertError> {
-    let value = JsonValue::Object(data.clone());
-    serde_json::from_value(value).map_err(ConvertError::Read)
+    serde_json::from_value::<RequestData>(JsonValue::Object(data.clone()))
+        .map_err(ConvertError::Read)
 }
 
 pub fn write_request_data(request: &RequestData, data: &mut JsonMap) -> Result<(), ConvertError> {
@@ -44,7 +44,9 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 
 #[must_use]
 pub fn data_field_usage(data: &JsonMap, field: &str) -> Option<Usage> {
-    let value = data.get(field)?;
+    let Some(value) = data.get(field) else {
+        return None;
+    };
     usage_from_value(value)
 }
 
