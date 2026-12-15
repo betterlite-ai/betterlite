@@ -7,12 +7,16 @@ use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_create::deps::{
     ConfigRequest, CreateCapabilities as _, CreateConfigFactory as _,
 };
+use betterlite_core::api::responses_create_http::config::{
+    CreateConfig as _, CreateParams, ExtraBodyRequest,
+};
 use betterlite_core::api::responses_parameters::provider::ResponsesParamProvider as _;
 use betterlite_core::api::responses_provider_selection::provider_config::ConfigLookup as _;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -83,6 +87,12 @@ fn databricks_gpt_models_select_the_databricks_provider(#[case] model: &str) {
     assert_eq!(provider.name(), "databricks");
     assert!(provider.supports_native_file_search());
     assert!(!provider.should_fake_stream(model, Some(true), "databricks"));
+    assert!(
+        provider
+            .supported_params(model)
+            .expect("the params")
+            .is_some_and(|names| names.iter().any(|name| name == "max_output_tokens"))
+    );
     let mapped = provider
         .map_params(&low, model, false)
         .expect("the params map");
@@ -131,6 +141,12 @@ fn openai_delegates_to_the_core_responses_config() {
         .expect("the provider exists");
     assert!(matches!(&provider, RouteProvider::Core(_)));
     assert_eq!(provider.name(), "openai");
+    assert!(
+        provider
+            .supported_params("gpt-4o")
+            .expect("the params")
+            .is_some_and(|names| names.iter().any(|name| name == "max_output_tokens"))
+    );
     let lookup = configs
         .responses_api_config("gpt-4o", "openai", None)
         .expect("the config lookup");
@@ -147,4 +163,81 @@ fn openai_delegates_to_the_core_responses_config() {
         mapped.get("max_output_tokens"),
         Some(&JsonValue::Number(serde_json::Number::from(16_i32)))
     );
+}
+
+#[test]
+fn extra_body_is_preserved_for_databricks_and_core_providers() {
+    let fixture = fixture();
+    let configs = route_configs(&fixture);
+    let model_info = JsonValue::Null;
+    let databricks_request = ConfigRequest {
+        model: "databricks-gpt-5-nano",
+        provider: "databricks",
+        api_base: None,
+        model_info: &model_info,
+    };
+    let databricks = configs
+        .create_config(&databricks_request)
+        .expect("the databricks provider exists");
+    let openai_request = ConfigRequest {
+        model: "gpt-4o",
+        provider: "openai",
+        api_base: None,
+        model_info: &model_info,
+    };
+    let openai = configs
+        .create_config(&openai_request)
+        .expect("the core provider exists");
+    let mut extra = Object::new();
+    extra.insert(
+        String::from("metadata"),
+        PromptJson::Text(String::from("preserved")),
+    );
+    let request = Object::new();
+    let params = CreateParams::default();
+    let databricks_body = databricks
+        .transform_extra_body(&ExtraBodyRequest {
+            extra_body: &extra,
+            request: &request,
+            model: "databricks-gpt-5-nano",
+            params: &params,
+        })
+        .expect("the databricks extra body maps");
+    assert_eq!(databricks_body, extra);
+    let openai_body = openai
+        .transform_extra_body(&ExtraBodyRequest {
+            extra_body: &extra,
+            request: &request,
+            model: "gpt-4o",
+            params: &params,
+        })
+        .expect("the core extra body maps");
+    assert_eq!(openai_body, extra);
+}
+
+#[test]
+fn only_copilot_routes_keep_stream_item_ids() {
+    let fixture = fixture();
+    let configs = route_configs(&fixture);
+    let model_info = JsonValue::Null;
+    let copilot_request = ConfigRequest {
+        model: "gpt-4o",
+        provider: "github_copilot",
+        api_base: None,
+        model_info: &model_info,
+    };
+    let copilot = configs
+        .create_config(&copilot_request)
+        .expect("the copilot provider exists");
+    assert!(copilot.stream_item_ids().is_some());
+    let databricks_request = ConfigRequest {
+        model: "databricks-gpt-5-nano",
+        provider: "databricks",
+        api_base: None,
+        model_info: &model_info,
+    };
+    let databricks = configs
+        .create_config(&databricks_request)
+        .expect("the databricks provider exists");
+    assert!(databricks.stream_item_ids().is_none());
 }

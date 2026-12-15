@@ -28,7 +28,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_provider::data_cloud_dispatch::error::DispatchError;
 use betterlite_provider::databricks_auth::error::{DatabricksError, SDK_API_BASE, SDK_CREDENTIALS};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -246,9 +246,12 @@ fn request_transform_strips_the_databricks_prefix() {
         .expect("the request transforms");
     assert_eq!(
         body.get("model"),
-        Some(&Json::Text(String::from("databricks-gpt-5-nano")))
+        Some(&PromptJson::Text(String::from("databricks-gpt-5-nano")))
     );
-    assert_eq!(body.get("input"), Some(&Json::Text(String::from("hello"))));
+    assert_eq!(
+        body.get("input"),
+        Some(&PromptJson::Text(String::from("hello")))
+    );
 }
 
 #[test]
@@ -302,7 +305,11 @@ fn provider_metadata_and_default_hooks_reach_the_databricks_operation() {
     assert!(!request.should_fake_stream("databricks-gpt-5-nano", Some(true), "databricks"));
     let headers = Headers::from([(String::from("x-one"), String::from("1"))]);
     let optional = RequestParams::new();
-    let body = Object::new();
+    let mut body = Object::new();
+    body.insert(
+        String::from("input"),
+        PromptJson::Text(String::from("hello")),
+    );
     let call_params = params(None, Some("pat-key"));
     let signed = request
         .sign_request(&CreateSignRequest {
@@ -341,19 +348,22 @@ fn normalize_request_uses_the_configured_normalizer() {
         test_client(),
         SecretLookup::environment_only(),
         |mut data| {
-            data.insert(String::from("normalized"), Json::Bool(true));
+            data.insert(String::from("normalized"), PromptJson::Bool(true));
             Ok(data)
         },
     );
     let mut body = Object::new();
-    body.insert(String::from("input"), Json::Text(String::from("hello")));
+    body.insert(
+        String::from("input"),
+        PromptJson::Text(String::from("hello")),
+    );
     let mapped = request
         .normalize_request(body)
         .expect("the request normalizes");
-    assert_eq!(mapped.get("normalized"), Some(&Json::Bool(true)));
+    assert_eq!(mapped.get("normalized"), Some(&PromptJson::Bool(true)));
     assert_eq!(
         mapped.get("input"),
-        Some(&Json::Text(String::from("hello")))
+        Some(&PromptJson::Text(String::from("hello")))
     );
 }
 

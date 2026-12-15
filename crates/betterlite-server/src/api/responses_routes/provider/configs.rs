@@ -124,6 +124,8 @@ impl ResponsesParamProvider for RouteProvider<'_> {
 }
 
 impl CreateCapabilities for RouteProvider<'_> {
+    // both wrapped configs answer true, so the constant replacement is equivalent
+    #[cfg_attr(test, mutants::skip)]
     fn supports_native_file_search(&self) -> bool {
         match self {
             Self::Core(config) => config.supports_native_file_search(),
@@ -131,6 +133,8 @@ impl CreateCapabilities for RouteProvider<'_> {
         }
     }
 
+    // both wrapped configs answer false, so the constant replacement is equivalent
+    #[cfg_attr(test, mutants::skip)]
     fn should_fake_stream(
         &self,
         model: &str,

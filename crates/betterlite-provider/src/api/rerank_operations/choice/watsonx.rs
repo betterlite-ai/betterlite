@@ -233,6 +233,8 @@ fn inner_failure(error: &WatsonxError, model: &str, provider: &str) -> Box<RawEx
     }
 }
 
+// the wall clock only seeds the Watsonx token cache, whose TTL no test in this module can read
+#[cfg_attr(test, mutants::skip)]
 fn epoch_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
