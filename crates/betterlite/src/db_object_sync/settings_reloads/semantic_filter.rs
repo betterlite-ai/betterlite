@@ -6,12 +6,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
-use betterlite_server::proxy_logging::state::{ProxyCallbackSource, ProxyLogging};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_guardrails::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HeadersContext, HookOverrides, PostCallHooks, PreCallReturn,
-    ProxyCallback, RequestHooks, StreamingHooks,
+    ProxyCallback, ProxyCallbackSource, RequestHooks, StreamingHooks,
 };
 use betterlite_server_ops::db_settings_reload::ports::{
     SemanticFilterConfig, SemanticFilterReload,

@@ -11,12 +11,12 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as RequestObject;
 use betterlite_prompts::arguments::json::Object as HookObject;
+use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
-use betterlite_server::proxy_logging::state::{ProxyCallbackSource, ProxyLogging};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_guardrails::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback,
-    RequestHooks, StreamingHooks,
+    ProxyCallbackSource, RequestHooks, StreamingHooks,
 };
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
 use betterlite_websearch::websearch_request_hooks::WebSearchInterceptionLogger;
