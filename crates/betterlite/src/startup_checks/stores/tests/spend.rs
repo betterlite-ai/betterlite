@@ -41,7 +41,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::spend::GlobalSpendFetch as _;
 use crate::startup_checks::stores::global_spend::{
-    DatabaseGlobalSpend, FetcherCache, FetcherCacheError, StartupSpendCache,
+    DatabaseGlobalSpend, FetcherCache, FetcherCacheError, StartupSpendCache, request_write,
 };
 use crate::startup_checks::stores::tests::support::{Case, FIXED_EPOCH_SECONDS, memory_caches};
 
@@ -187,6 +187,13 @@ async fn cold_request_receives_spend_above_the_signed_integer_limit() {
         .await
         .unwrap();
     assert_eq!(spend, Some(total));
+    assert!(matches!(
+        store
+            .cache
+            .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, true)
+            .await,
+        Some(Json::Number(_))
+    ));
     case.execute(r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#)
         .await;
     let hit = get_global_proxy_spend(Decimal::TEN, source, "admin", "token")
@@ -196,14 +203,17 @@ async fn cold_request_receives_spend_above_the_signed_integer_limit() {
     case.close().await;
 }
 
+#[rstest]
+#[case::unsigned_max(Decimal::from(u64::MAX))]
+#[case::decimal_max(Decimal::MAX)]
+#[case::signed_max(Decimal::from(i64::MAX))]
 #[tokio::test]
-async fn request_cache_preserves_every_digit_of_a_wide_total() {
+async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
     let rows = Arc::new(StalledRows {
         calls: AtomicUsize::new(0),
     });
     let store = global_spend(rows, 5.0_f64);
     let cache = &store.fetcher.cache;
-    let total = Decimal::from(u64::MAX);
     cache
         .async_set_cache(
             GLOBAL_PROXY_SPEND_CACHE_KEY,
@@ -312,6 +322,11 @@ async fn request_cache_rejects_bad_spend_without_replacing_the_total() {
         .await
         .unwrap();
     let invalid = CacheValue::Text("bad".to_owned());
+    let cause = request_write(&store.cache, key, invalid.clone(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(cause, FetcherCacheError::Number(_)));
+    assert!(cause.source().unwrap().is::<serde_json::Error>());
     let error = cache.async_set_cache(key, invalid, None).await.unwrap_err();
     let BackendError::NotNumeric { key: rejected } = error else {
         panic!("request spend must report the invalid number");
@@ -319,6 +334,25 @@ async fn request_cache_rejects_bad_spend_without_replacing_the_total() {
     assert_eq!(rejected, key);
     let remaining = cache.async_get_cache(key).await.unwrap();
     assert_eq!(remaining, Some(CacheValue::Text("12.5".to_owned())));
+}
+
+#[tokio::test]
+async fn request_write_distinguishes_range_and_encoding_failures() {
+    let caches = memory_caches();
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let wide = CacheValue::Text(format!("{}0", Decimal::MAX));
+    let range = request_write(&caches.cache, key, wide, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(range, FetcherCacheError::Range(_)));
+    assert!(range.source().unwrap().is::<rust_decimal::Error>());
+    let bytes = CacheValue::Bytes(vec![1_u8]);
+    let payload = request_write(&caches.cache, key, bytes, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(payload, FetcherCacheError::Payload(_)));
+    assert!(payload.source().unwrap().is::<serde_json::Error>());
+    assert_eq!(caches.cache.async_get(key, true).await, None);
 }
 
 #[tokio::test]
