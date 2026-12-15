@@ -102,7 +102,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Calling arm_deferred_stream_dispatch and handing RequestParking to the stream wrapper and the cleanup: B8633. The deferred fire in the stream hooks: B8632."
+  - "Calling arm_deferred_stream_dispatch and handing RequestParking to the stream wrapper and the cleanup: B8633 for chat, B10351 for /v1/messages and /v1/responses. The deferred fire in the stream hooks: B8632."
   - "The chat stream's own end-of-stream success dispatch that calls park_assembled: B8633."
 pitfalls:
   - "take_deferred must empty both fields before the work runs, so a second fire from the cleanup path finds nothing."

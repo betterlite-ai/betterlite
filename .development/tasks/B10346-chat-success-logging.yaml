@@ -87,7 +87,7 @@ deviations: []
 out_of_scope:
   - "The /v1/messages exits: B10347 for full replies and B10348 for streams. The /v1/responses exits: B10349."
   - "The end-of-stream assembly and parking of a chat stream: B8633 and B10334; this task only hands them the state."
-  - "Success logging on the text completion and embeddings routes: B8803 gives them a pre-call state, and no task logs their success yet; the architect assigns it."
+  - "Success and failure logging on the text completion and embeddings routes: B10350. Failure logging on the chat route: B10353."
   - "The HTTP cases that read what the log writes: B071, B072, B9250 and B110."
 pitfalls:
   - "A std MutexGuard cannot cross the dispatch's await inside a tracker task; keep the way B8633's dispatch holds the state and do not lock across an await."

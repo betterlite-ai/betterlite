@@ -33,9 +33,15 @@ description: >-
   stream that ends without a terminal event logs nothing.
 
 
+  Polling. A background create (polling.rs) runs processing::respond, so it reaches the same handler and stream code,
+  as LiteLLM's background task runs the same wrapper and iterator (response_api_endpoints/endpoints.py L280-L355).
+  Wire nothing extra there; one test proves the path logs.
+
+
   Tests. In api/responses_routes/tests/ (names start with `responses_success_log_`), with a recording success logger:
   a full create reaches it once with the response id and the request's litellm_call_id; a streamed create reaches it
-  once with the terminal event's response; a stream cut before its terminal event and an upstream 500 reach it never.
+  once with the terminal event's response; a background create reaches it once when its stream completes; a stream
+  cut before its terminal event and an upstream 500 reach it never.
 scope:
   paths:
     - crates/betterlite-server/src/api/responses_routes/answer.rs
@@ -51,8 +57,10 @@ references:
     why: A streamed create logs its terminal event once, or parks it when deferred logging is armed.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
     why: The success exit a full aresponses reply takes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L280-L355
+    why: A background create runs the same call and stream, so it logs the same way.
 dod:
-  - text: A full /v1/responses create logs success once on the request's own state.
+  - text: A full /v1/responses create logs success once on the request's own state, and a background create logs once through polling.
     proof: [responses-success-tests]
   - text: A streamed create logs its terminal event once through the core log_completed_response port, and a stream without one logs nothing.
     proof: [responses-success-tests]
@@ -66,8 +74,8 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The shared exit, its deferral rule and the tracker spawn: B10346."
-  - "Arming deferred logging for /v1/responses streams (B10334's Native producer): no task arms it for this route yet; the architect assigns it. This task only reads whether it is armed."
-  - "Success logging on the background polling path (polling.rs): no task logs it yet; the architect assigns it."
+  - "Arming deferred logging for /v1/responses streams and moving the parked log into RequestParking: B10351. This task only reads whether it is armed."
+  - "Failure logging on this route, the polling path included: B10354."
   - "The Responses terminal event conversion for logging: B9840."
 pitfalls:
   - "Put the state back into the Pipeline slot on the error path too, or a failed call loses it before the failure logging can read it."
