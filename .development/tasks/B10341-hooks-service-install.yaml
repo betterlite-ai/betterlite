@@ -20,16 +20,32 @@ description: >-
     balancer a RouterGuardrailBalancer (hook_execution/balancer.rs) over B8610's `shared.guardrails.router_list` with
     callbacks_by_id from the guardrail callbacks state::callbacks::callbacks lists at install, keyed by guardrail id, and a
     seeded StdRng; bases from B10345;
-    recorder MetadataGuardrailRecorder; metrics None (see out_of_scope); sensitive_routing what
+    recorder MetadataGuardrailRecorder; metrics the LiveGuardrailMetrics below when `state.callback_loggers.prometheus()` (B111) answers a value, else None; sensitive_routing what
     `ProxyLogging::sensitive_routing()` answers (B10336); sink catalog_apply::ports::NoSpans, the production sink B10300 puts in ClassPorts.
 
   - PipelineExecution over a PipelineExecutor: lookup B10345's LiveGuardrails, unified B10343's pipeline_hooks(), own_hooks B8666's
     GuardrailClasses (its pipeline.rs impl), pre_call_token a PreCallToken drawn once from uuid4, and record_applied a
     fn that calls MetadataGuardrailRecorder's record, LiteLLM's add_guardrail_to_applied_guardrails_header.
 
-  - HookParts (proxy_logging/adapters.rs L97-L107): those two, service_logging None, deferral (B10345's, over the
+  - HookParts (proxy_logging/adapters.rs L97-L107): those two, service_logging the ServiceLogPreCall below, deferral (B10345's, over the
     policy handle of B9320's PolicyRuntime in Shared), deployments,
     pipeline_callbacks and a2a_text from B10345, stream_translation B10342's RegistryTranslations, failure from B10344's failure_hook.
+
+  - Guardrail metrics, in hooks_service/metrics.rs. LiteLLM's _emit_guardrail_metrics walks litellm.callbacks on every
+    emission and records only through a PrometheusLogger it finds there (proxy/utils.py L2700-L2716). `LiveGuardrailMetrics`
+    implements B3878's GuardrailMetrics: it holds a Weak<ProxyLogging> and one PrometheusGuardrails built at install over
+    clones of the litellm_guardrail_latency_metric, litellm_guardrail_requests_total and litellm_guardrail_errors_total
+    handles of the shared PrometheusHooks' collectors. record looks in B10345's `listed_callbacks()` for a callback whose
+    class_name is "PrometheusLogger" (B111 registers it only for litellm_settings.callbacks, as LiteLLM fills litellm.callbacks)
+    and records only when one is there. PrometheusHooks keeps its collectors pub(crate), so add
+    `pub fn collectors(&self) -> &PrometheusCollectors` to it (crates/betterlite-server-ops/src/prometheus_hooks/hooks.rs).
+
+  - Pre-call service events, in hooks_service/service_events.rs. `ServiceLogPreCall` holds the Arc<ServicePipeline> of
+    `logging_wiring::Slot::wiring(state).pipeline` (B10313) and implements PreCallServiceLogging (betterlite-server-guardrails
+    pre_call_hook/walk/ports.rs L54-L58): async_service_success_hook records one ServiceEvent with an empty call_id (LiteLLM's
+    service hook takes none, as logging_service_events/pod_lock.rs does), start and end times from the event, and a payload
+    with is_error false, error None, service ServiceType::ProxyPreCall, duration in seconds, call_type the event's class_name,
+    caller None and event_metadata None (_service_logger.py L213-L245). The 10 ms threshold stays in the walk.
 
   - `pub async fn install_hooks(state: &Arc<ServerState>) -> Result<(), HooksServiceError>` builds HookParts and calls a new
     `ProxyLogging::install_hook_parts(&self, parts: HookParts)` in proxy_logging/state.rs. That method assembles the
@@ -51,7 +67,10 @@ description: >-
   answers the data with the guardrail in applied_guardrails; cache_control_check (B10336) answers 403 for a no-cache
   request from a key without the permission; post_call_failure_hook runs B10344's failure hook once; and a
   ProxyLogging built without install_hooks answers the request unchanged; after install_hooks, stream_parts() holds the
-  same PipelineExecution the hooks service runs.
+  same PipelineExecution the hooks service runs. Also `hooks_service_metrics_`: with prometheus in litellm_settings.callbacks a blocked
+  pre_call guardrail leaves one litellm_guardrail_requests_total sample on the shared collectors, and with prometheus only
+  in success_callback it leaves none; and `hooks_service_service_events_`: a pre-call hook slower than 10 ms queues one
+  proxy_pre_call service event with its class name on the pipeline.
 scope:
   paths:
     - crates/betterlite-server/src/proxy_logging/hooks_service.rs
@@ -59,6 +78,7 @@ scope:
     - crates/betterlite-server/src/proxy_logging.rs
     - crates/betterlite-server/src/proxy_logging/state.rs
     - crates/betterlite-server/src/app/callbacks.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/hooks.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1194-L1232
@@ -67,6 +87,8 @@ dod:
   - text: Startup installs one hooks service built from production ports only, after init_callbacks and before the listener opens.
     proof: [hooks-service-tests]
   - text: route_hooks::pre_call_hook runs the registered proxy hooks and a pre_call guardrail, blocking or recording it as LiteLLM does.
+    proof: [hooks-service-tests]
+  - text: A guardrail run records LiteLLM's three guardrail series only while PrometheusLogger is a listed callback, and a slow pre-call hook queues one proxy_pre_call service event.
     proof: [hooks-service-tests]
 checks:
   optional: []
@@ -78,12 +100,12 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The ports this assembly takes: B10342 (registry, stream translation), B10343 (unified hooks, clock), B10344 (failure hook), B10345 (held guardrail lookup, bases, deferral, deployments, pipeline callbacks, A2A text)."
-  - "HookExecution.metrics: no task builds B3878's PrometheusGuardrails over the prometheus logger's series yet; the architect assigns it."
-  - "HookParts.service_logging: no task gives PreCallServiceLogging a production impl over the service callbacks yet; the architect assigns it."
-  - "Putting B9320's PolicyRuntime in Shared: the architect attaches it with B9320."
+  - "The prometheus slot accessor and registering PrometheusLogger as a proxy hook: B111. The service callbacks the pipeline delivers to: B3858 and B10313."
+  - "Putting B9320's PolicyRuntime in Started and Shared: B8613."
   - "The HTTP guardrail cases on the chat routes: B8803 and B8804."
 pitfalls:
   - "Install after init_callbacks; the hooks service reads the registered callbacks per request, but the balancer's callbacks_by_id is taken at install."
+  - "LiveGuardrailMetrics checks the listed callbacks on every record, not once at install, since a config update can add or drop prometheus."
 review_level: standard
 budget:
   max_changed_lines: 1500

@@ -86,7 +86,7 @@ out_of_scope:
   - "The failure hook ports: B10344."
   - "Assembling HookExecution, PipelineExecution and HookParts and installing the hooks service: B10341."
   - "The own pre-call and post-call hooks of a non-unified guardrail: B8666's pipeline.rs."
-  - "Putting B9320's PolicyRuntime in Shared: the architect attaches it with B9320; B10341 reads it there."
+  - "Putting B9320's PolicyRuntime in Started and Shared: B8613; B10341 reads it there."
 pitfalls:
   - "Never block on the async callback list inside a sync port; read listed_callbacks."
   - "Hold ProxyLogging through a Weak; the ports live inside ProxyLogging, so an Arc would never drop."

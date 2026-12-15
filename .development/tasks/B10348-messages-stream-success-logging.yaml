@@ -1,0 +1,75 @@
+id: B10348
+title: /v1/messages streams log success at the end of the stream through the messages stream logging port
+description: >-
+  A native Anthropic /v1/messages stream logs itself in LiteLLM. BaseAnthropicMessagesStreamingIterator collects
+  the raw upstream SSE bytes, stamps the first chunk's time and, when the stream ends, hands the bytes to
+  PassThroughStreamingHandler's route_streaming_logging_to_handler with the pass-through success handler on the
+  logging worker, or parks that work when deferred logging is armed (pass_through/messages/streaming_iterator.py
+  L382-L430). A client that leaves early still gets billed from what was collected (stream_teardown). B2436 ported
+  that iterator as MessagesStreamLogging (crates/betterlite-core/src/api/messages_stream_logging.rs:
+  record_first_chunk, handle_streaming_logging, bill_collected_chunks, dispatch_pending_logging), and B3608 ported the
+  handler as StreamLoggingRouter (crates/betterlite-logging/src/passthrough_stream_logging/router.rs). Nothing builds
+  either for the gateway: no StreamSeams impl exists, and the native stream in
+  routes/anthropic_messages/gateway/port/stream.rs (HostSseStream) hands chunks on and logs nothing. Paths without a
+  crate are under crates/betterlite-server/src/.
+
+
+  Production seams, in routes/anthropic_messages/gateway/stream_logging.rs and stream_logging/. `GatewayStreamSeams`
+  implements StreamSeams: route_streaming_logging returns the future of the server's one StreamLoggingRouter
+  (`state.shared.pass_through_logging`, B8640's PassThroughRuntime, its streaming.router) over a StreamLoggingInput
+  built from the RouteStreamingLogging fields, as LiteLLM routes the anthropic endpoint type. The gateway never calls
+  streaming_response_iterator, since B3609's relay owns chunk_processor, so its Response type is std::convert::Infallible. StreamDeps takes that seams value, one
+  `LoggingWorker<LoggingJob>` started once with the gateway host and stopped with the server's other logging workers,
+  fresh StreamSlots per request, the runtime's clock and its PassThroughEndpointLogging.
+
+
+  The request's state. The StreamLoggingObject the port builds for a stream logs the request's own LoggingState,
+  the one B10347 records upstream_request and httpx_response on: its call id, model, metadata and the pre-call's
+  writes must reach the payload. B7980's injector reads that state during the stream, so hand it to the
+  StreamLoggingObject only once the upstream stream has ended, after the last chunk went through the generator.
+
+
+  The stream. HostSseStream keeps every raw upstream chunk (bytes as received, before any translation) and calls
+  record_first_chunk on the first one. When the upstream ends without an error, it calls
+  handle_streaming_logging(chunks, false) once. When the client drops the body first, it calls
+  bill_collected_chunks(chunks, true) once, on `state.shared.http.tracker`. An upstream error logs no success.
+
+
+  Tests in routes/anthropic_messages/gateway/stream_logging/tests.rs (names start with `stream_logging_`): a native
+  stream from a local mock reaches a recording success logger once with the assembled message, its usage and the
+  request's litellm_call_id; a client that drops after two chunks is billed once from those chunks; an upstream error
+  mid-stream logs nothing; and the seams answer the anthropic endpoint type with the messages route.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L382-L430
+    why: The messages stream collects raw bytes and routes them to the pass-through streaming handler at the end.
+dod:
+  - text: A native /v1/messages stream logs success once on the request's own state when it ends, and an early client drop bills the collected chunks once.
+    proof: [stream-logging-tests]
+checks:
+  optional: []
+  commands:
+    - id: stream-logging-tests
+      why: a finished messages stream never logs success, logs it twice, or logs a fresh state instead of the request's
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::stream_logging::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The request's state on the port and httpx_response for the stream: B10347."
+  - "Arming deferred logging for /v1/messages streams when post-call guardrails are active (B10334's Native producer) and firing it: no task arms it for this route yet; the architect assigns it."
+  - "A bridged /v1/messages stream (a non-Anthropic deployment through bridge.rs): LiteLLM logs it through the chat stream wrapper, and no task wires that here yet; the architect assigns it."
+  - "The prediction and tracing cases that read this log: B9280 and B110."
+pitfalls:
+  - "Collect the upstream bytes, not the translated client frames; the pass-through handler parses Anthropic SSE."
+  - "A dropped body and a clean end must not both bill; whichever comes first wins."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
