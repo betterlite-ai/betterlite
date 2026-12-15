@@ -165,7 +165,8 @@ async fn cache_evictor_deletes_the_prefixed_key() {
 
 #[tokio::test]
 async fn semantic_filter_slot_builds_with_the_resolved_config() {
-    let slot = SemanticFilterSlotReload::default();
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
     let runtime = Arc::new(FakeRuntime::new(false));
     let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let config = SemanticFilterConfig {
@@ -182,12 +183,16 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
     assert_eq!(built[0].embedding_model, "embed");
     assert_eq!(built[0].top_k, 7_usize);
     assert_eq!(built[0].similarity_threshold.to_bits(), 0.8_f64.to_bits());
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].class_name(), "SemanticToolFilterHook");
 }
 
 #[tokio::test]
 async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
     let (logs, _guard) = capture_logs();
-    let slot = SemanticFilterSlotReload::default();
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
     let runtime = Arc::new(FakeRuntime::new(false));
     let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let mut config = SemanticFilterConfig {
@@ -197,8 +202,10 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
         similarity_threshold: None,
     };
     assert!(slot.rebuild(&config, Some(&router)).await);
+    assert_eq!(callbacks::callbacks(proxy.logging.as_ref()).await.len(), 1);
     assert!(!slot.rebuild(&config, None).await);
     assert!(!slot.is_ready());
+    assert!(callbacks::callbacks(proxy.logging.as_ref()).await.is_empty());
     config.enabled = false;
     assert!(!slot.rebuild(&config, Some(&router)).await);
     assert!(!slot.is_ready());
@@ -212,7 +219,8 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
 #[tokio::test]
 async fn semantic_filter_slot_reports_a_failed_build() {
     let (logs, _guard) = capture_logs();
-    let slot = SemanticFilterSlotReload::default();
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
     let runtime = Arc::new(FakeRuntime::new(true));
     let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let config = SemanticFilterConfig {
@@ -223,6 +231,7 @@ async fn semantic_filter_slot_reports_a_failed_build() {
     };
     assert!(!slot.rebuild(&config, Some(&router)).await);
     assert!(!slot.is_ready());
+    assert!(callbacks::callbacks(proxy.logging.as_ref()).await.is_empty());
     assert_eq!(runtime.builds(), 1);
     assert!(
         logs.contents()

@@ -90,7 +90,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             config_cache: parts.config_cache,
             semantic_filter_router: parts.semantic_filter_router,
             websearch,
-            semantic_filter: SemanticFilterSlotReload::default(),
+            semantic_filter: SemanticFilterSlotReload::new(parts.proxy_logging.as_ref()),
             reloader: AsyncMutex::new(reloader),
         }
     }
