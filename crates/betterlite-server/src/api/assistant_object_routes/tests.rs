@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::io;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;

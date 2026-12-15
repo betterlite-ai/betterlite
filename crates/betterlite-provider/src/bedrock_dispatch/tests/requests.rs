@@ -748,3 +748,33 @@ async fn mantle_drops_stream(#[case] stream: bool) {
     assert!(!body.contains_key("stream"));
     assert!(body.contains_key("max_tokens"));
 }
+
+#[tokio::test]
+async fn moonshot_invoke_body() {
+    let mut inputs = deployment();
+    inputs.model = "invoke/moonshot/kimi-thinking-preview".to_owned();
+    let prepared = with_params(
+        &inputs,
+        r#""tool_choice":"required","max_completion_tokens":6,"temperature":1.5"#,
+        BedrockChat::Runtime,
+        false,
+    );
+    let (url, headers, body) = signed_call(&inputs, prepared).await;
+    assert!(url.ends_with("/invoke"));
+    assert_eq!(headers.get("x-merged").unwrap(), "trusted");
+    assert_eq!(
+        body["model"],
+        ParamValue::Text("kimi-thinking-preview".to_owned())
+    );
+    assert_eq!(
+        body["max_tokens"],
+        serde_json::from_str::<ParamValue>("6").unwrap()
+    );
+    assert_eq!(
+        body["temperature"],
+        serde_json::from_str::<ParamValue>("1").unwrap()
+    );
+    assert!(!body.contains_key("tool_choice"));
+    let expected=serde_json::from_str::<ParamValue>(r#"[{"role":"user","content":"hello"},{"role":"user","content":"Please select a tool to handle the current issue."}]"#).unwrap();
+    assert_eq!(body["messages"], expected);
+}

@@ -10,7 +10,6 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::sync::{Arc, atomic::AtomicBool};
 use tower::ServiceExt as _;
 
 #[rstest]
@@ -25,12 +24,7 @@ use tower::ServiceExt as _;
 async fn seven_paths_are_mounted_once(#[case] method: Method, #[case] path: &str) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("master"));
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .clone()
         .oneshot(

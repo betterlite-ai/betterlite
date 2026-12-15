@@ -23,6 +23,7 @@ use betterlite_bedrock::invoke_request::{
 };
 use betterlite_bedrock::mantle_chat::request;
 use betterlite_bedrock::model_routes::ParamMap;
+use betterlite_bedrock::moonshot;
 use betterlite_bedrock::openai_invoke::{
     Surface,
     body::{TransformMode, transform_request},
@@ -119,7 +120,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
     let settings = call_settings(&effective, shared);
     #[rustfmt::skip]
     let data = match mapped.tag {
-        Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
+        Tag::Moonshot | Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
         Tag::Mantle if mapped.target.is_none() => openai(&effective, shared).boxed().await?,
         Tag::ClaudePlatform => {
             let body = platform(&effective, shared, env, catalogs, fake_stream).boxed().await?;
@@ -127,7 +128,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
         }
         Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(&effective)?,
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude
-        | Tag::Llama | Tag::Ai21 | Tag::Cohere | Tag::Mistral
+        | Tag::Llama | Tag::DeepSeekR1 | Tag::Ai21 | Tag::Cohere | Tag::Mistral
         | Tag::TwelveLabs | Tag::Nova | Tag::Invoke => {
             invoke(&effective, shared, env, catalogs, settings)
                 .boxed().await?
@@ -136,7 +137,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
             .boxed()
             .await
             .map(Payload::Signed),
-        Tag::InvokeAgent | Tag::AgentCore | Tag::Moonshot | Tag::DeepSeekR1 => {
+        Tag::InvokeAgent | Tag::AgentCore => {
             return Err(unavailable());
         }
     };
@@ -161,6 +162,12 @@ async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, ) -> Result<Inde
         ..parent
     };
 
+    if call.tag == Tag::Moonshot {
+        let catalog = moonshot::Catalog { openai: &input.runtime.catalog, models: &shared.catalog };
+        let body = moonshot::transform_request(&catalog, &ready, Mode::AsyncSubclass)
+            .map_err(rejected)?;
+        return convert(body);
+    }
     if call.tag == Tag::Mantle {
         return convert(
             ready
