@@ -12,9 +12,11 @@ use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::backend::{BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, Ttl};
+use betterlite_cache::backend::{
+    BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
+};
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -120,24 +122,26 @@ impl CacheBackend for RequestCache {
         Ok(hit.and_then(spend_text))
     }
 
-    async fn async_set_cache(
-        &self,
-        key: &str,
-        value: CacheValue,
-        ttl: Ttl,
-    ) -> Result<(), BackendError> {
-        let (payload, options) = prepare_spend(value, ttl).map_err(|source| {
-            tracing::debug!(error = %source, "invalid request spend");
-            BackendError::NotNumeric {
-                key: key.to_owned(),
-            }
-        })?;
-        self.auth
-            .tier(key)
-            .async_set(Some(key), &payload, options.cache_options())
-            .await;
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+        let (payload, options) = request_write(key, value, ttl)?;
+        let tier = self.auth.tier(key);
+        tier.async_set(Some(key), &payload, options).await;
         Ok(())
     }
+}
+
+fn request_write(
+    key: &str,
+    value: CacheValue,
+    ttl: Ttl,
+) -> Result<(Json, CacheOptions), BackendError> {
+    let (payload, options) = prepare_spend(value, ttl).map_err(|source| {
+        tracing::debug!(error = %source, "invalid request spend");
+        BackendError::NotNumeric {
+            key: key.to_owned(),
+        }
+    })?;
+    Ok((payload, options.cache_options()))
 }
 
 #[async_trait]
