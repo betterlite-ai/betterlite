@@ -1,8 +1,11 @@
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
-use betterlite_auth::auth_user_lookup::ports::BudgetResetCalculator;
+use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use rust_decimal::Decimal;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::presence::DatabasePresence;
@@ -206,5 +209,83 @@ async fn proxy_budget_deadline_bounds_an_exhausted_pool() {
         backfill_error.message
     );
     drop(held);
+    case.close().await;
+}
+
+async fn assert_unrepresentable_deadline(
+    request: impl Future<Output = Result<(), PortError>>,
+    operation: &str,
+) {
+    let error = timeout(Duration::from_secs(1), request)
+        .await
+        .expect("an unrepresentable deadline does not wait on the exhausted pool")
+        .unwrap_err();
+    let prefix = format!("{operation} has an unrepresentable deadline");
+    assert!(error.message.contains(prefix.as_str()), "{}", error.message);
+}
+
+#[tokio::test]
+async fn proxy_budget_rejects_an_unrepresentable_deadline() {
+    let case = Case::new().await;
+    let store = DatabaseProxyBudget {
+        database: case.handle(),
+        reset: proxy_reset(),
+        deadline_seconds: 1.0e30_f64,
+    };
+    let held = {
+        let pool = case.store.pool.as_ref().unwrap();
+        (pool.get().await.unwrap(), pool.get().await.unwrap())
+    };
+    assert_unrepresentable_deadline(
+        store.upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(50, 0), "30d"),
+        "proxy budget upsert",
+    )
+    .await;
+    assert_unrepresentable_deadline(
+        store.backfill_null_budget_reset(LITELLM_PROXY_BUDGET_NAME, fixed_reset()),
+        "proxy budget reset backfill",
+    )
+    .await;
+    drop(held);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn proxy_budget_deadline_rolls_back_a_row_locked_write() {
+    let case = Case::new().await;
+    case.execute(SEED_SCHEDULED_PROXY_ROW_SQL).await;
+    let holder = case.store.session().await.unwrap();
+    holder.batch_execute("BEGIN").await.unwrap();
+    holder
+        .batch_execute(
+            r#"SELECT 1 FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget' FOR UPDATE"#,
+        )
+        .await
+        .unwrap();
+    let store = DatabaseProxyBudget {
+        database: case.handle(),
+        reset: proxy_reset(),
+        deadline_seconds: 0.05_f64,
+    };
+    let error = timeout(
+        Duration::from_secs(1),
+        store.upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(90, 0), "30d"),
+    )
+    .await
+    .expect("the row-locked write stops at the deadline")
+    .unwrap_err();
+    assert!(
+        error.message.contains("proxy budget upsert") || error.message == "db error",
+        "{}",
+        error.message
+    );
+    sleep(Duration::from_millis(100)).await;
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
+        Some(Decimal::new(25, 0))
+    );
+    drop(holder);
     case.close().await;
 }

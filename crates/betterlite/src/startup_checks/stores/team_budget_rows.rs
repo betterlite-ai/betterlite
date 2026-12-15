@@ -7,7 +7,6 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_repository::table::RowWrite;
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
@@ -31,6 +30,7 @@ pub(super) struct BudgetRows<'state> {
     pub(super) reset: &'state BudgetResetSettings,
     pub(super) zones: &'state TimeZoneDatabase,
     pub(super) now: DateTime<Utc>,
+    pub(super) actor: &'state str,
     pub(super) deadline_seconds: f64,
 }
 
@@ -54,7 +54,7 @@ impl BudgetRows<'_> {
             budget_duration: budget_duration.map(str::to_owned),
         };
         let reset_at = reset_at_for(&fields, clock).map_err(PortError::from_error)?;
-        let row = create_row(budget_id, max_budget, budget_duration, reset_at)?;
+        let row = create_row(self.actor, budget_id, max_budget, budget_duration, reset_at)?;
         self.submit(None, row).await
     }
 
@@ -72,7 +72,7 @@ impl BudgetRows<'_> {
         row.insert(String::from("max_budget"), amount);
         row.insert(
             String::from("updated_by"),
-            JsonData::String(LITELLM_PROXY_ADMIN_NAME.to_owned()),
+            JsonData::String(self.actor.to_owned()),
         );
         self.submit(Some(budget_id.to_owned()), row).await
     }
@@ -82,10 +82,9 @@ impl BudgetRows<'_> {
         target: Option<String>,
         row: BTreeMap<String, JsonData>,
     ) -> Result<(), PortError> {
-        let database = self.database.clone();
         let deadline_seconds = self.deadline_seconds;
         within_deadline("team budget submit", deadline_seconds, async move {
-            let table = budget_table(Some(database.client()))
+            let table = budget_table(Some(self.database.client()))
                 .table()
                 .map_err(PortError::from_error)?;
             match target {
@@ -111,6 +110,7 @@ impl BudgetRows<'_> {
 }
 
 fn create_row(
+    actor: &str,
     budget_id: &str,
     max_budget: Decimal,
     budget_duration: Option<&str>,
@@ -133,11 +133,11 @@ fn create_row(
     }
     row.insert(
         String::from("created_by"),
-        JsonData::String(LITELLM_PROXY_ADMIN_NAME.to_owned()),
+        JsonData::String(actor.to_owned()),
     );
     row.insert(
         String::from("updated_by"),
-        JsonData::String(LITELLM_PROXY_ADMIN_NAME.to_owned()),
+        JsonData::String(actor.to_owned()),
     );
     Ok(row)
 }
@@ -165,7 +165,6 @@ fn validate_duration(duration: Option<&str>, clock: &BudgetClock<'_>) -> Result<
 
 fn money(value: Decimal) -> Result<JsonData, PortError> {
     let text = value.normalize().to_string();
-    let number = Number::from_str(&text)
-        .map_err(|_error| PortError::new("the budget amount cannot be stored"))?;
+    let number = Number::from_str(&text).map_err(PortError::from_error)?;
     Ok(JsonData::Number(number))
 }

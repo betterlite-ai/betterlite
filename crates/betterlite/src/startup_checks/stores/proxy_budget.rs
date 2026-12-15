@@ -3,11 +3,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::Timestamp;
+use betterlite_db::postgres_store::session::PostgresStore;
 use rust_decimal::Decimal;
 
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::proxy_budget::ProxyBudgetStore;
-use crate::startup_checks::stores::deadline::within_deadline;
+use crate::startup_checks::stores::deadline::{
+    deadline_budget, statement_timeout_millis, within_deadline,
+};
 
 const UPSERT_PROXY_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend", "max_budget", "budget_duration", "budget_reset_at", "models")
     VALUES ($1, 0.0, $2::text::double precision, $3, $4::text::timestamp, ARRAY[]::TEXT[])
@@ -26,6 +29,78 @@ pub struct DatabaseProxyBudget {
     pub deadline_seconds: f64,
 }
 
+enum ProxyWrite<'write> {
+    Upsert {
+        user_id: &'write str,
+        max_budget: &'write str,
+        budget_duration: &'write str,
+        reset: &'write str,
+    },
+    BackfillReset {
+        user_id: &'write str,
+        reset: &'write str,
+    },
+}
+
+impl DatabaseProxyBudget {
+    async fn execute_write(
+        &self,
+        operation: &'static str,
+        write: ProxyWrite<'_>,
+    ) -> Result<(), PortError> {
+        let limit =
+            deadline_budget(operation, self.deadline_seconds).map_err(PortError::from_error)?;
+        let timeout_ms = statement_timeout_millis(limit);
+        let store = self.database.store.as_ref();
+        within_deadline(
+            operation,
+            self.deadline_seconds,
+            run_transaction(store, timeout_ms, write),
+        )
+        .await
+        .map_err(PortError::from_error)?
+    }
+}
+
+async fn run_transaction(
+    store: &PostgresStore,
+    timeout_ms: u32,
+    write: ProxyWrite<'_>,
+) -> Result<(), PortError> {
+    let mut client = store.session().await.map_err(PortError::from_error)?;
+    let transaction = client.transaction().await.map_err(PortError::from_error)?;
+    let limits = format!(
+        "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
+    );
+    transaction
+        .batch_execute(&limits)
+        .await
+        .map_err(PortError::from_error)?;
+    match write {
+        ProxyWrite::Upsert {
+            user_id,
+            max_budget,
+            budget_duration,
+            reset,
+        } => {
+            transaction
+                .execute(
+                    UPSERT_PROXY_BUDGET_SQL,
+                    &[&user_id, &max_budget, &budget_duration, &reset],
+                )
+                .await
+                .map_err(PortError::from_error)?;
+        }
+        ProxyWrite::BackfillReset { user_id, reset } => {
+            transaction
+                .execute(BACKFILL_PROXY_RESET_SQL, &[&user_id, &reset])
+                .await
+                .map_err(PortError::from_error)?;
+        }
+    }
+    transaction.commit().await.map_err(PortError::from_error)
+}
+
 #[async_trait]
 impl ProxyBudgetStore for DatabaseProxyBudget {
     async fn upsert_proxy_budget(
@@ -37,20 +112,16 @@ impl ProxyBudgetStore for DatabaseProxyBudget {
         let reset_at = self.reset.reset_time(budget_duration)?;
         let reset = timestamp_text(reset_at);
         let amount = max_budget.normalize().to_string();
-        let store = Arc::clone(&self.database.store);
-        within_deadline("proxy budget upsert", self.deadline_seconds, async move {
-            let client = store.session().await.map_err(PortError::from_error)?;
-            client
-                .execute(
-                    UPSERT_PROXY_BUDGET_SQL,
-                    &[&user_id, &amount, &budget_duration, &reset],
-                )
-                .await
-                .map_err(PortError::from_error)?;
-            Ok::<(), PortError>(())
-        })
+        self.execute_write(
+            "proxy budget upsert",
+            ProxyWrite::Upsert {
+                user_id,
+                max_budget: &amount,
+                budget_duration,
+                reset: &reset,
+            },
+        )
         .await
-        .map_err(PortError::from_error)?
     }
 
     async fn backfill_null_budget_reset(
@@ -59,21 +130,14 @@ impl ProxyBudgetStore for DatabaseProxyBudget {
         reset_at: Timestamp,
     ) -> Result<(), PortError> {
         let reset = timestamp_text(reset_at);
-        let store = Arc::clone(&self.database.store);
-        within_deadline(
+        self.execute_write(
             "proxy budget reset backfill",
-            self.deadline_seconds,
-            async move {
-                let client = store.session().await.map_err(PortError::from_error)?;
-                client
-                    .execute(BACKFILL_PROXY_RESET_SQL, &[&user_id, &reset])
-                    .await
-                    .map_err(PortError::from_error)?;
-                Ok::<(), PortError>(())
+            ProxyWrite::BackfillReset {
+                user_id,
+                reset: &reset,
             },
         )
         .await
-        .map_err(PortError::from_error)?
     }
 }
 

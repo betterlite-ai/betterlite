@@ -10,6 +10,7 @@ use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
+use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -170,7 +171,7 @@ impl BudgetResetCalculator for FixedReset {
 pub(super) struct Caches {
     pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub(super) invalidation: Arc<AuthInvalidation>,
-    pub(super) inflight: Arc<MembershipInflight<()>>,
+    pub(super) inflight: Arc<MembershipInflight<MembershipLoad>>,
 }
 
 fn dual_settings(settings: &AuthCacheSettings) -> DualCacheSettings {

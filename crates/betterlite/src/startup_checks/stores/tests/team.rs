@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,7 +8,6 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
@@ -16,7 +16,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use crate::startup_checks::stores::team_budgets::DatabaseTeamBudgets;
+use crate::startup_checks::stores::team_budgets::{DatabaseTeamBudgets, TeamUpdateFailure};
 use crate::startup_checks::stores::tests::support::{
     Caches, Case, FIXED_EPOCH_SECONDS, FixedClock, FixedIds, admin_token, cache_contains,
     fixed_now, memory_caches, query_bool, query_decimal, query_i64, query_text, seed_stale,
@@ -27,7 +27,7 @@ const TEAM_BUDGET_ID_SQL: &str = r#"SELECT "metadata"->>'team_member_budget_id' 
 const COUNT_TEAM_BUDGETS_SQL: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_BudgetTable" WHERE "budget_id" LIKE 'team-%'"#;
 
-const SEED_TEAM_SQL: &str = r#"
+pub(super) const SEED_TEAM_SQL: &str = r#"
 INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by")
 VALUES ('custom-budget', 'seed', 'seed');
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
@@ -37,7 +37,7 @@ INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "spend", "budget_id"
 VALUES ('user-old', 'team-1', 3.5, NULL), ('user-override', 'team-1', 1.0, 'custom-budget');
 "#;
 
-const SEED_EXISTING_TEAM_BUDGET_SQL: &str = r#"
+pub(super) const SEED_EXISTING_TEAM_BUDGET_SQL: &str = r#"
 INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "budget_duration", "created_by", "updated_by")
 VALUES ('team-budget-1', 25, '30d', 'seed', 'seed');
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
@@ -47,7 +47,7 @@ INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "spend", "budget_id"
 VALUES ('user-new', 'team-1', 1.5, 'team-budget-1');
 "#;
 
-const SEED_ORG_TEAM_SQL: &str = r#"
+pub(super) const SEED_ORG_TEAM_SQL: &str = r#"
 INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by")
 VALUES ('org-budget', 'seed', 'seed');
 INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by")
@@ -84,7 +84,7 @@ impl OrgRoles for FixedOrgRoles {
     }
 }
 
-fn team_access(org_admin: bool) -> Arc<TeamAccess> {
+pub(super) fn team_access(org_admin: bool) -> Arc<TeamAccess> {
     Arc::new(TeamAccess {
         org_roles: Arc::new(FixedOrgRoles {
             is_admin: org_admin,
@@ -101,7 +101,7 @@ fn admin_caller() -> TeamCaller {
     }
 }
 
-fn team_budgets(case: &Case, caches: &Caches) -> DatabaseTeamBudgets {
+pub(super) fn team_budgets(case: &Case, caches: &Caches) -> DatabaseTeamBudgets {
     DatabaseTeamBudgets {
         database: case.handle(),
         reset: BudgetResetSettings::default(),
@@ -117,32 +117,32 @@ fn team_budgets(case: &Case, caches: &Caches) -> DatabaseTeamBudgets {
     }
 }
 
-async fn membership_budget(case: &Case, user_id: &str) -> Option<String> {
+pub(super) async fn membership_budget(case: &Case, user_id: &str) -> Option<String> {
     let sql = format!(
         r#"SELECT "budget_id" FROM "LiteLLM_TeamMembership" WHERE "team_id" = 'team-1' AND "user_id" = '{user_id}'"#
     );
     query_text(&case.store, &sql).await
 }
 
-async fn team_metadata(case: &Case, key: &str) -> Option<String> {
+pub(super) async fn team_metadata(case: &Case, key: &str) -> Option<String> {
     let sql = format!(
         r#"SELECT "metadata"->>'{key}' FROM "LiteLLM_TeamTable" WHERE "team_id" = 'team-1'"#
     );
     query_text(&case.store, &sql).await
 }
 
-async fn team_budget_id(case: &Case) -> String {
+pub(super) async fn team_budget_id(case: &Case) -> String {
     query_text(&case.store, TEAM_BUDGET_ID_SQL).await.unwrap()
 }
 
-async fn budget_decimal(case: &Case, budget_id: &str, column: &str) -> Option<Decimal> {
+pub(super) async fn budget_decimal(case: &Case, budget_id: &str, column: &str) -> Option<Decimal> {
     let sql = format!(
         r#"SELECT "{column}"::text FROM "LiteLLM_BudgetTable" WHERE "budget_id" = '{budget_id}'"#
     );
     query_decimal(&case.store, &sql).await
 }
 
-async fn budget_text(case: &Case, budget_id: &str, column: &str) -> Option<String> {
+pub(super) async fn budget_text(case: &Case, budget_id: &str, column: &str) -> Option<String> {
     let sql = format!(
         r#"SELECT "{column}" FROM "LiteLLM_BudgetTable" WHERE "budget_id" = '{budget_id}'"#
     );
@@ -170,11 +170,11 @@ async fn assert_team_budget_row(case: &Case, budget_id: &str, amount: Decimal) {
     assert!(budget_reset_is_set(case, budget_id).await);
     assert_eq!(
         budget_text(case, budget_id, "created_by").await.as_deref(),
-        Some(LITELLM_PROXY_ADMIN_NAME)
+        Some("admin")
     );
 }
 
-async fn refreshed_team(caches: &Caches, key: &str) -> LiteLLMTeamTableCachedObj {
+pub(super) async fn refreshed_team(caches: &Caches, key: &str) -> LiteLLMTeamTableCachedObj {
     caches
         .cache
         .async_get_typed::<LiteLLMTeamTableCachedObj>(key, true)
@@ -183,7 +183,10 @@ async fn refreshed_team(caches: &Caches, key: &str) -> LiteLLMTeamTableCachedObj
         .expect("the refreshed team is cached")
 }
 
-fn metadata_text<'meta>(team: &'meta LiteLLMTeamTableCachedObj, key: &str) -> Option<&'meta str> {
+pub(super) fn metadata_text<'meta>(
+    team: &'meta LiteLLMTeamTableCachedObj,
+    key: &str,
+) -> Option<&'meta str> {
     let value = team.team.fields.base.metadata.as_ref()?.get(key)?;
     match value {
         JsonData::String(text) => Some(text.as_str()),
@@ -247,7 +250,7 @@ async fn default_team_budget_updates_the_existing_budget_row() {
         budget_text(&case, "team-budget-1", "updated_by")
             .await
             .as_deref(),
-        Some(LITELLM_PROXY_ADMIN_NAME)
+        Some("admin")
     );
     assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 1_i64);
     assert_eq!(
@@ -389,6 +392,18 @@ async fn org_admin_can_change_a_budget() {
         budget_decimal(&case, &budget_id, "max_budget").await,
         Some(Decimal::new(25, 0))
     );
+    assert_eq!(
+        budget_text(&case, &budget_id, "created_by")
+            .await
+            .as_deref(),
+        Some("org-admin")
+    );
+    assert_eq!(
+        budget_text(&case, &budget_id, "updated_by")
+            .await
+            .as_deref(),
+        Some("org-admin")
+    );
     case.close().await;
 }
 
@@ -401,8 +416,15 @@ async fn failed_membership_backfill_leaves_team_metadata_intact() {
         .update_member_budget("team-1", Some(Decimal::new(40, 0)), &admin_token())
         .await
         .unwrap_err();
-    // tokio-postgres prints a database error as its kind only, so the trigger text stays in the cause chain
+    // tokio-postgres prints a database error as its kind only; the typed adapter is retained as the cause
     assert_eq!(error.message, "db error");
+    let cause = error
+        .source()
+        .expect("the backfill failure is retained as the cause");
+    let failure = cause
+        .downcast_ref::<TeamUpdateFailure>()
+        .expect("the cause keeps the typed team update failure");
+    assert_eq!(failure.to_string(), "db error");
     assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
     assert_eq!(team_metadata(&case, "owner").await.as_deref(), Some("ops"));
     assert_eq!(membership_budget(&case, "user-missing").await, None);
@@ -516,13 +538,13 @@ async fn default_team_budget_without_team_duration_leaves_reset_unset() {
         budget_text(&case, &budget_id, "created_by")
             .await
             .as_deref(),
-        Some(LITELLM_PROXY_ADMIN_NAME)
+        Some("admin")
     );
     assert_eq!(
         budget_text(&case, &budget_id, "updated_by")
             .await
             .as_deref(),
-        Some(LITELLM_PROXY_ADMIN_NAME)
+        Some("admin")
     );
     case.close().await;
 }

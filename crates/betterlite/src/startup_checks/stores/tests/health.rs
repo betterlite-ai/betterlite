@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::health_probe_policy::Settings as ProbePolicy;
@@ -21,6 +22,7 @@ use betterlite_server_management::health_cycle::ports::{
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError};
 use tokio::task::yield_now;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -226,6 +228,37 @@ async fn database_ready_reports_deadline_when_the_pool_is_exhausted() {
     let error = probe.database_ready().await.unwrap_err();
     assert_eq!(error.status_code, 500_u16);
     assert_eq!(error.message, "database health did not finish within 0.05s");
+    drop(held);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn database_ready_rejects_an_unrepresentable_deadline() {
+    let case = Case::new().await;
+    let mut probe = health_probe(
+        &case,
+        recording_provider(Vec::new()),
+        Arc::new(SeededRandom(7_u64)),
+    );
+    probe.deadline_seconds = 1.0e30_f64;
+    let held = {
+        let pool = case.store.pool.as_ref().unwrap();
+        let first = pool.get().await.unwrap();
+        let second = pool.get().await.unwrap();
+        (first, second)
+    };
+    let error = timeout(Duration::from_secs(1), probe.database_ready())
+        .await
+        .expect("an unrepresentable deadline fails before polling the pool")
+        .unwrap_err();
+    assert_eq!(error.status_code, 500_u16);
+    assert!(
+        error
+            .message
+            .contains("database health has an unrepresentable deadline"),
+        "{}",
+        error.message
+    );
     drop(held);
     case.close().await;
 }
