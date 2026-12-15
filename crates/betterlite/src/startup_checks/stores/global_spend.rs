@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -9,10 +10,13 @@ use betterlite_auth::auth_model_budgets::global_spend::{
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
+use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::backend::{BackendError, Ttl};
+use betterlite_cache::backend::{
+    BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
+};
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::{DualCache, cache_from_json};
+use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -27,11 +31,39 @@ use crate::startup_checks::stores::deadline::{
 
 pub struct DatabaseGlobalSpend {
     pub fetcher: Arc<GlobalSpendFetcher>,
-    pub cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
 }
 
-// Startup shares the request coordinator but needs the auth cache's typed write errors.
-pub(super) struct FetcherCache<'store>(pub(super) &'store DatabaseGlobalSpend);
+#[async_trait]
+pub(super) trait StartupSpendCache: SourceSpendCache {
+    async fn write_spend(
+        &self,
+        key: &str,
+        amount: &Json,
+        options: WriteOptions,
+    ) -> Result<(), AuthCacheError>;
+}
+
+#[async_trait]
+impl StartupSpendCache for AuthCache<DualCache<LocalMemoryOps>> {
+    async fn write_spend(
+        &self,
+        key: &str,
+        amount: &Json,
+        options: WriteOptions,
+    ) -> Result<(), AuthCacheError> {
+        self.async_set(Some(key), amount, options).await
+    }
+}
+
+pub(super) struct FetcherCache<'store> {
+    pub(super) cache: &'store dyn StartupSpendCache,
+    pub(super) deadline_seconds: f64,
+}
+
+struct RequestCache {
+    auth: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+}
 
 #[derive(Debug, Error)]
 pub(super) enum FetcherCacheError {
@@ -39,24 +71,65 @@ pub(super) enum FetcherCacheError {
     Number(#[source] serde_json::Error),
     #[error("the global spend cache value could not be serialized")]
     Payload(#[source] serde_json::Error),
-    #[error("encoding or writing the global spend cache entry failed")]
+    #[error("the global spend integer exceeds the cache range")]
+    Wide(#[from] TryFromIntError),
+    #[error("writing the global spend cache entry failed")]
     Write(#[from] AuthCacheError),
-    #[error("the request spend cache failed")]
-    Backend(#[from] BackendError),
     #[error(transparent)]
     Deadline(#[from] StoreDeadlineError),
 }
 
 fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
     if let CacheValue::Text(text) = value {
-        return Number::from_str(&text)
-            .map(Json::Number)
-            .map_err(FetcherCacheError::Number);
+        let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
+        if let Some(unsigned) = number.as_u64() {
+            let whole = i64::try_from(unsigned)?;
+            return Ok(Json::Number(Number::from(whole)));
+        }
+        return Ok(Json::Number(number));
     }
-    // The request cache can represent arbitrary-precision JSON numbers as objects.
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(FetcherCacheError::Payload)
+}
+
+fn spend_text(value: Json) -> Option<CacheValue> {
+    match value {
+        Json::Number(number) => Some(CacheValue::Text(number.to_string())),
+        Json::Text(text) => Some(CacheValue::Text(text)),
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+#[async_trait]
+impl CacheBackend for RequestCache {
+    fn default_ttl(&self) -> i64 {
+        BASE_DEFAULT_TTL_SECONDS
+    }
+
+    async fn async_get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
+        let hit = self.auth.cached(key).await;
+        Ok(hit.and_then(spend_text))
+    }
+
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+        let payload = spend_payload(value).map_err(|source| {
+            tracing::debug!(error = %source, "invalid request spend");
+            BackendError::NotNumeric {
+                key: key.to_owned(),
+            }
+        })?;
+        let options = CacheOptions {
+            ttl,
+            local_only: false,
+            refresh_ttl: false,
+        };
+        self.auth
+            .tier(key)
+            .async_set(Some(key), &payload, options)
+            .await;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -64,12 +137,13 @@ impl AsyncCacheProtocol for FetcherCache<'_> {
     type Error = FetcherCacheError;
 
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, Self::Error> {
-        within_deadline(
+        let hit = within_deadline(
             "global spend cache read",
-            self.0.fetcher.default_deadline_seconds,
-            self.0.cached_spend(key),
+            self.deadline_seconds,
+            self.cache.cached(key),
         )
-        .await?
+        .await?;
+        Ok(hit.and_then(spend_text))
     }
 
     async fn async_set_cache(
@@ -79,62 +153,37 @@ impl AsyncCacheProtocol for FetcherCache<'_> {
         ttl: Ttl,
     ) -> Result<(), Self::Error> {
         let payload = spend_payload(value)?;
+        let options = WriteOptions {
+            ttl: ttl.map(|seconds| WriteTtl { seconds }),
+            local_only: false,
+            refresh_ttl: false,
+        };
         within_deadline(
             "global spend cache write",
-            self.0.fetcher.default_deadline_seconds,
-            self.0.publish_spend(key, &payload, ttl, SpendTarget::Both),
+            self.deadline_seconds,
+            self.cache.write_spend(key, &payload, options),
         )
         .await??;
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-enum SpendTarget {
-    Request,
-    Both,
-}
-
 impl DatabaseGlobalSpend {
-    async fn cached_spend(&self, key: &str) -> Result<Option<CacheValue>, FetcherCacheError> {
-        let auth_total = self.cache.async_get(key, false).await;
-        let (payload, target) = if let Some(hit) = auth_total {
-            (hit, SpendTarget::Request)
-        } else {
-            let Some(value) = self.fetcher.cache.async_get_cache(key).await? else {
-                return Ok(None);
-            };
-            (spend_payload(value)?, SpendTarget::Both)
+    #[must_use]
+    pub fn new<Build>(cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>, build: Build) -> Self
+    where
+        Build: FnOnce(Arc<dyn CacheBackend>) -> GlobalSpendFetcher,
+    {
+        let requests = RequestCache {
+            auth: Arc::clone(&cache),
         };
-        let stored = self.publish_spend(key, &payload, None, target).await?;
-        Ok(Some(stored))
-    }
-
-    async fn publish_spend(
-        &self,
-        key: &str,
-        payload: &Json,
-        ttl: Ttl,
-        target: SpendTarget,
-    ) -> Result<CacheValue, FetcherCacheError> {
-        let value = cache_from_json(payload).map_err(AuthCacheError::from)?;
-        if matches!(target, SpendTarget::Both) {
-            let options = WriteOptions {
-                ttl: ttl.map(|seconds| WriteTtl { seconds }),
-                local_only: false,
-                refresh_ttl: false,
-            };
-            self.cache.async_set(Some(key), payload, options).await?;
+        Self {
+            fetcher: Arc::new(build(Arc::new(requests))),
+            cache,
         }
-        let expiry = ttl.or_else(|| self.cache.tier(key).memory_ttl());
-        self.fetcher
-            .cache
-            .async_set_cache(key, value.clone(), expiry)
-            .await?;
-        Ok(value)
     }
 
-    pub(super) async fn fetch_rows(&self) -> Result<(), PortError> {
+    pub(super) async fn fetch_rows(&self, cache: &dyn StartupSpendCache) -> Result<(), PortError> {
         let fetcher = self.fetcher.as_ref();
         deadline_budget(PROXY_BUDGET_LOOKUP, fetcher.default_deadline_seconds)
             .map_err(PortError::from_error)?;
@@ -155,9 +204,13 @@ impl DatabaseGlobalSpend {
                 |amount| CacheValue::Text(amount.to_string()),
             ))
         };
+        let startup = FetcherCache {
+            cache,
+            deadline_seconds: fetcher.default_deadline_seconds,
+        };
         let _loaded = fetcher
             .coordinator
-            .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &FetcherCache(self), load)
+            .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &startup, load)
             .await
             .map_err(spend_fetch_error)?;
         Ok(())
@@ -178,6 +231,6 @@ fn spend_fetch_error(error: CoordinatorError<FetcherCacheError, SpendReadError>)
 #[async_trait]
 impl GlobalSpendFetch for DatabaseGlobalSpend {
     async fn fetch_global_spend(&self) -> Result<(), PortError> {
-        self.fetch_rows().await
+        self.fetch_rows(self.cache.as_ref()).await
     }
 }

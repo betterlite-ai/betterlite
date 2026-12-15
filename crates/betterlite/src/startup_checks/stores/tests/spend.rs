@@ -1,5 +1,6 @@
 use std::error::Error as _;
 use std::future::pending;
+use std::num::TryFromIntError;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -155,18 +156,8 @@ async fn wide_number_conversion_fails_before_the_cache_write() {
     .async_set_cache(key, wide, None)
     .await
     .unwrap_err();
-    let auth = error
-        .source()
-        .unwrap()
-        .downcast_ref::<AuthCacheError>()
-        .unwrap();
-    let AuthCacheError::Backend(backend) = auth else {
-        panic!("the unsupported numeric range should come from the backend");
-    };
-    assert!(matches!(
-        backend.as_ref(),
-        DualCacheError::UnrepresentableValue
-    ));
+    assert!(matches!(error, FetcherCacheError::Wide(_)));
+    assert!(error.source().unwrap().is::<TryFromIntError>());
     assert_eq!(store.cache.async_get(key, false).await, None);
     case.close().await;
 }
@@ -514,6 +505,13 @@ async fn exact_tenth_at_the_budget_limit_is_not_an_overrun() {
     .await;
     let store = database_global_spend(&case);
     store.fetch_global_spend().await.unwrap();
+    let cached = store
+        .fetcher
+        .cache
+        .async_get_cache(GLOBAL_PROXY_SPEND_CACHE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(cached, Some(CacheValue::Text("0.1".to_owned())));
     let limit = Decimal::new(1, 1);
     let spend = get_global_proxy_spend(limit, Some(store.fetcher.as_ref()), "admin", "token")
         .await
