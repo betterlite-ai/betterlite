@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::{Future, ready};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -156,15 +158,40 @@ fn lock_python() -> MutexGuard<'static, ()> {
 }
 
 fn site_packages() -> PathBuf {
-    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle/litellm/.venv/lib");
-    let listing = fs::read_dir(&lib).expect("oracle venv lib folder");
-    for entry in listing {
-        let folder = entry.expect("venv lib entry").path().join("site-packages");
-        if folder.is_dir() {
-            return folder;
-        }
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle/litellm");
+    let lib = project.join(".venv/lib");
+    // Nextest runs separate processes and the merge queue starts without the task's uv sync.
+    let lock = fs::File::open(project.join("uv.lock")).expect("oracle lockfile");
+    lock.lock().expect("serialize oracle environment setup");
+    if let Some(folder) = restricted_python_dir(&lib) {
+        return folder;
     }
-    panic!("the oracle venv has no site-packages folder");
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut owned = Command::new("setpriv");
+        owned.args(["--pdeathsig", "KILL", "--", "uv"]);
+        owned
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut command = Command::new("uv");
+    let status = command
+        .args(["sync", "--locked", "--inexact"])
+        .current_dir(project)
+        .status()
+        .expect("start uv sync for the oracle environment");
+    assert!(status.success(), "oracle uv sync failed: {status}");
+    restricted_python_dir(&lib).expect("RestrictedPython in the synced oracle environment")
+}
+
+fn restricted_python_dir(lib: &Path) -> Option<PathBuf> {
+    let listing = match fs::read_dir(lib) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => panic!("cannot read oracle venv library directory: {error}"),
+    };
+    listing
+        .map(|entry| entry.expect("venv lib entry").path().join("site-packages"))
+        .find(|folder| folder.join("RestrictedPython/__init__.py").is_file())
 }
 
 fn host_with<S>(source: S, mode: ReplyMode) -> PythonModuleHost<FakeTransport>
