@@ -4,8 +4,8 @@ use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
+use super::super::super::inputs::CurrentGeneralSettings;
 use super::super::adapters::RowsAdapter;
-use super::super::inputs::CurrentGeneralSettings;
 use super::super::ports::ReloadRowsPort;
 use crate::job_scheduler::JobFn;
 

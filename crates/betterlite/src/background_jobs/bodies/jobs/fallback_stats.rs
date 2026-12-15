@@ -1,14 +1,10 @@
 use std::sync::Arc;
 
-use betterlite_server_management::model_alerts::{
-    ModelAlertSender,
-    fallback_stats::{FallbackMetricSource, FallbackStatsAlerts},
-};
+use betterlite_server_management::model_alerts::fallback_stats::FallbackStatsAlerts;
 
 use super::super::super::{inputs::LockedJobFactory, ports::SpendLockManager};
 use super::super::adapters::{AlertSenderAdapter, FallbackSourceAdapter};
 use super::super::ports::{FallbackMetricPort, ModelAlertPort};
-use crate::job_scheduler::JobFn;
 use crate::scheduled_job_stagger::FALLBACK_STATS_JOB_ID;
 
 const FALLBACK_LOCK_TTL_SECONDS: i64 = 3600;

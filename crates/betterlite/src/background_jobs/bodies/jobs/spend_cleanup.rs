@@ -13,14 +13,17 @@ use jiff::tz::TimeZoneDatabase;
 use tokio::time::Instant;
 
 use super::super::super::inputs::CurrentGeneralSettings;
+use super::super::super::ports::SpendLockManager;
 use super::super::adapters::{DurationAdapter, PartitionsAdapter};
 use super::super::inputs::JobBodyInputs;
 use super::super::locks::SharedJobLock;
-use super::super::ports::{PartitionPort, SpendLockManager};
+use super::super::ports::PartitionPort;
 use super::deps_job;
 use crate::job_scheduler::JobFn;
 
-pub(in crate::background_jobs::bodies) struct SharedCleanupClock(Arc<dyn CleanupClock>);
+pub(in crate::background_jobs::bodies) struct SharedCleanupClock(
+    pub(in crate::background_jobs::bodies) Arc<dyn CleanupClock>,
+);
 
 impl MonotonicClock for SharedCleanupClock {
     fn now(&self) -> Instant {

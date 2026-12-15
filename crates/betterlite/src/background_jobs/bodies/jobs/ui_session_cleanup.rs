@@ -8,11 +8,9 @@ use betterlite_server_management::ui_session_cleanup::ports::{
 use betterlite_server_management::ui_session_cleanup::postgres::PostgresExpiredSessionKeys;
 
 use super::super::super::inputs::LockedJobFactory;
-use super::super::inputs::JobBodyInputs;
+use super::super::super::ports::SpendLockManager;
 use super::super::locks::SharedJobLock;
-use super::super::ports::SpendLockManager;
 use super::deps_job;
-use crate::job_scheduler::JobFn;
 
 struct UiCleanupDeps {
     store: Arc<PostgresStore>,

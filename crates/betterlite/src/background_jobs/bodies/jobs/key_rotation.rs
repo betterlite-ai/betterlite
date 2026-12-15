@@ -11,9 +11,9 @@ use betterlite_server_management::key_rotation::postgres::PostgresRotationStore;
 use jiff::tz::TimeZoneDatabase;
 
 use super::super::super::inputs::LockedJobFactory;
+use super::super::super::ports::SpendLockManager;
 use super::super::inputs::JobBodyInputs;
 use super::super::locks::SharedJobLock;
-use super::super::ports::SpendLockManager;
 use super::deps_job;
 use crate::job_scheduler::JobFn;
 
