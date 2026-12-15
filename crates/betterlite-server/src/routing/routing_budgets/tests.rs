@@ -1,0 +1,291 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
+use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_core::candidates::CandidateSet;
+use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
+use betterlite_router::routing_budget_state::spend_redis::{
+    SpendRead, SpendRedis as _, set_local_spend,
+};
+use betterlite_router::routing_budgets::{BudgetError, ProviderLookup as _};
+use indexmap::IndexMap;
+use rstest::rstest;
+use rust_decimal::Decimal;
+use tokio::task::yield_now;
+use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
+
+use super::{Providers, filter};
+use crate::cost_estimate_route::deployments::DeploymentSet;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+use crate::state::audit_sink::Slot;
+
+async fn shutdown(tasks: &TaskTracker) {
+    tasks.close();
+    timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn routing_budgets_shutdown() {
+    let mut config = empty_config();
+    let off = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&off, &tasks).await;
+    assert!(off.routing_budgets.get().unwrap().is_none());
+    config.sections.routing_budgets.enabled = true;
+    let state = state_for(&config);
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    yield_now().await;
+    assert!(!runtime.flushes.is_closed());
+    assert!(runtime.increments.cache.redis.is_none());
+    shutdown(&tasks).await;
+    assert!(runtime.flushes.is_closed());
+}
+
+async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>, TaskTracker) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
+    }
+    .load(source)
+    .unwrap();
+    let state = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    installed.runtime.cancel_sync_task();
+    (state, tasks)
+}
+
+#[tokio::test]
+async fn routing_budgets_spend() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, tasks) = redis_state(
+        &fixture,
+        "router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}",
+    ).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    let redis = runtime.increments.cache.redis.as_ref().unwrap();
+    let key = "provider_spend:openai:1d".to_owned();
+    let keys = [key.clone()];
+    let policy = filter(&state, None).unwrap();
+    let expected = |amount| SpendRead::Values(BTreeMap::from([(key.clone(), Some(amount))]));
+    assert_eq!(
+        policy.cache.read_spends(&keys).await,
+        expected(Decimal::ZERO)
+    );
+    let event = SuccessEvent {
+        call_type: CallType::Absent,
+        response_cost: Decimal::ONE,
+        model_id: None,
+        custom_llm_provider: Some("openai"),
+        tags: &[],
+    };
+    runtime.log_success(&event).await.unwrap();
+    assert_eq!(
+        policy.cache.read_spends(&keys).await,
+        expected(Decimal::ONE)
+    );
+    shutdown(&tasks).await;
+    assert_eq!(redis.read_spends(&keys).await, expected(Decimal::ONE));
+    runtime.increments.cache.memory.lock().unwrap().delete(&key);
+    assert_eq!(
+        policy.cache.read_spends(&keys).await,
+        expected(Decimal::ONE)
+    );
+}
+
+fn candidate() -> CandidateSet {
+    let params = IndexMap::from([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
+    let row = DeploymentSpec::new(
+        "gpt".to_owned(),
+        params,
+        IndexMap::new(),
+        IndexMap::new(),
+        || "a".to_owned(),
+    )
+    .unwrap();
+    CandidateSet {
+        deployments: vec![row],
+    }
+}
+
+#[tokio::test]
+async fn routing_budgets_failed_batch() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, tasks) = redis_state(
+        &fixture,
+        "router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}",
+    ).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    let cache = runtime.increments.cache.as_ref();
+    set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
+    let policy = filter(&state, None).unwrap();
+    let mut tags = vec!["stale".to_owned()];
+    assert!(matches!(
+        policy.filter(candidate(), &tags).await,
+        Err(BudgetError::Exceeded)
+    ));
+    tags.push("missing".to_owned());
+    assert!(matches!(
+        policy.filter(candidate(), &tags).await,
+        Err(BudgetError::Exceeded)
+    ));
+    drop(fixture);
+    assert_eq!(
+        policy.filter(candidate(), &tags).await.unwrap(),
+        candidate()
+    );
+    shutdown(&tasks).await;
+}
+
+#[rstest]
+#[case::environment("true", false, "litellm_proxy")]
+#[case::global("false", true, "litellm_proxy")]
+#[case::direct("false", false, "openai")]
+#[tokio::test]
+async fn routing_budgets_provider(
+    #[case] environment: &str,
+    #[case] global: bool,
+    #[case] provider: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("USE_LITELLM_PROXY".to_owned(), environment.to_owned())]),
+    }
+    .load(&format!("litellm_settings: {{use_litellm_proxy: {global}}}\nrouter_settings:\n  provider_budget_config:\n    {provider}: {{budget_limit: 1, time_period: 1mo}}"))
+    .unwrap();
+    let mut state = state_for(&config);
+    let server = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let runtime = &installed.runtime;
+    let providers = runtime.windows.provider.as_ref().unwrap();
+    let budget = providers.get(provider).unwrap();
+    assert_eq!(
+        budget.period.as_ref().unwrap().seconds,
+        Duration::from_hours(696)
+    );
+    let key = format!("provider_spend:{provider}:1mo");
+    set_local_spend(runtime.increments.cache.as_ref(), &key, Decimal::ONE).unwrap();
+    let policy = filter(&state, None).unwrap();
+    assert!(installed.providers.resolution.registry.exists("helicone"));
+    assert!(matches!(
+        policy.filter(candidate(), &[]).await,
+        Err(BudgetError::Exceeded)
+    ));
+    shutdown(&tasks).await;
+}
+
+#[tokio::test]
+async fn routing_budgets_local_provider() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:
+  - model_name: group
+    model_info: {id: declared}
+    litellm_params: {model: first, custom_llm_provider: acme}
+router_settings:
+  provider_budget_config:
+    acme: {budget_limit: 1, time_period: 1d}",
+    )
+    .unwrap();
+    let state = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let cache = installed.runtime.increments.cache.as_ref();
+    set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();
+    let mut deployments = DeploymentSet::from_config(&config).unwrap().catalog.models;
+    assert_eq!(deployments.len(), 1);
+    // A later deployment uses the same prefix without declaring a provider.
+    let prefixed = DeploymentSpec::new(
+        "group".to_owned(),
+        IndexMap::from([("model".to_owned(), Json::Text("acme/second".to_owned()))]),
+        IndexMap::new(),
+        IndexMap::new(),
+        || "prefixed".to_owned(),
+    )
+    .unwrap();
+    deployments.push(prefixed.clone());
+    let policy = filter(&state, None).unwrap();
+    let pool = CandidateSet { deployments };
+    let kept = policy.filter(pool, &[]).await.unwrap();
+    assert_eq!(kept.deployments, [prefixed]);
+    shutdown(&tasks).await;
+}
+
+#[rstest]
+#[case::proxy(
+    "openai/gpt-4o",
+    "use_litellm_proxy",
+    Json::Bool(true),
+    "litellm_proxy"
+)]
+#[case::oauth("other", "custom_llm_provider", Json::Text("chatgpt".to_owned()), "chatgpt")]
+#[case::custom("vendor/chat", "use_litellm_proxy", Json::Bool(false), "vendor")]
+#[case::endpoint("other", "api_base", Json::Text("https://api.groq.com/openai/v1".to_owned()), "groq")]
+#[case::before_inference("*", "api_base", Json::Text("https://api.groq.com/openai/v1".to_owned()), "groq")]
+fn routing_budgets_identity(
+    #[case] model: &str,
+    #[case] key: &str,
+    #[case] value: Json,
+    #[case] expected: &str,
+) {
+    let mut providers = Providers::default();
+    providers
+        .resolution
+        .custom_providers
+        .insert("vendor".to_owned());
+    let mut rows = candidate().deployments;
+    let params = &mut rows.first_mut().unwrap().litellm_params;
+    params.insert("model".to_owned(), Json::Text(model.to_owned()));
+    params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://api.groq.com/openai/v1".to_owned()),
+    );
+    params.insert(key.to_owned(), value);
+    let names = providers.lookup(&rows);
+    assert_eq!(names, [Some(expected.to_owned())]);
+}
+
+#[test]
+fn routing_budgets_duplicate_ids() {
+    let providers = Providers::default();
+    let direct = candidate().deployments.pop().unwrap();
+    let mut endpoint = direct.clone();
+    endpoint
+        .litellm_params
+        .insert("model".to_owned(), Json::Text("other".to_owned()));
+    endpoint.litellm_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://api.groq.com/openai/v1".to_owned()),
+    );
+    let mut anonymous = endpoint.clone();
+    anonymous.model_info.clear();
+    anonymous
+        .litellm_params
+        .insert("use_litellm_proxy".to_owned(), Json::Bool(true));
+    let names = providers.lookup(&[direct, endpoint, anonymous]);
+    assert_eq!(
+        names,
+        [
+            Some("openai".to_owned()),
+            Some("groq".to_owned()),
+            Some("litellm_proxy".to_owned()),
+        ]
+    );
+}

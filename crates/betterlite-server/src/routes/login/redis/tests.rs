@@ -1,11 +1,13 @@
 #![cfg(test)]
-use super::{LoginCacheEvents, SetupError, redis_family};
+use super::{SetupError, redis_family};
 use crate::routes::tests::state_for;
+use crate::state::shared::CacheEvents;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_redis::redis_client_reuse::{
     service_event::ServiceEvent, service_hooks::ServiceHooks as _, transport::RedisCacheFamily,
 };
 use betterlite_redis_fixture::server::RedisFixture;
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::io::Error;
@@ -36,8 +38,10 @@ fn redis_family_selection() {
     );
 }
 
-#[test]
-fn redis_failure_logs_without_credentials() {
+#[rstest]
+#[case::login("login Redis operation failed")]
+#[case::routing_budgets("routing budget Redis operation failed")]
+fn redis_failure_logs_without_credentials(#[case] message: &'static str) {
     let captured = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -50,10 +54,10 @@ fn redis_failure_logs_without_credentials() {
             duration: Duration::ZERO,
             key: Some("secret-code".to_owned()),
         };
-        LoginCacheEvents.failure(&event, &Error::other("secret-password"));
+        CacheEvents(message).failure(&event, &Error::other("secret-password"));
     });
     let text = read_to_string(captured.path()).unwrap();
-    assert!(text.contains("login Redis operation failed"));
+    assert!(text.contains(message));
     assert!(!text.contains("secret-code"));
     assert!(!text.contains("secret-password"));
 }
@@ -77,13 +81,16 @@ async fn inferred_redis_failure_falls_back() {
     ));
 }
 
+#[rstest]
+#[case::login("{}")]
+#[case::routing_budgets("router_settings: {redis_url: os.environ/REDIS_URL}")]
 #[tokio::test]
-async fn inferred_redis_reachable_is_selected() {
+async fn inferred_redis_reachable_is_selected(#[case] source: &str) {
     let fixture = RedisFixture::start().await.unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]),
     }
-    .load("{}")
+    .load(source)
     .unwrap();
     let state = state_for(&config);
     let cache = super::build(&state).await.unwrap().unwrap();

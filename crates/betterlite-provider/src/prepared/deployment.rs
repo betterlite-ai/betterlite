@@ -14,6 +14,7 @@ use url::Url;
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
+use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -51,6 +52,17 @@ pub struct Deployment {
 }
 
 impl Deployment {
+    pub(crate) fn bedrock(
+        &self,
+    ) -> Result<(&AnthropicRuntime, &BedrockRuntime, usize), OperationError> {
+        let missing = || OperationError::UnavailableAdapter {
+            provider: "bedrock".to_owned(),
+        };
+        let shared = self.anthropic.as_deref().ok_or_else(missing)?;
+        let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
+        let index = identity(&runtime.ids, self.model_id.as_deref()).ok_or_else(missing)?;
+        Ok((shared, runtime, index))
+    }
     #[must_use]
     pub fn from_chat(deployment: &ChatDeployment) -> Self {
         let model = match &deployment.provider {

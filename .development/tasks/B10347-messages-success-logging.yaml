@@ -1,0 +1,90 @@
+id: B10347
+title: /v1/messages full replies log success on the request's state, with the upstream request and response recorded on it
+description: >-
+  LiteLLM's anthropic_messages call goes through the same @client exit as chat (utils.py L1347-L1432), and its native
+  handler writes the upstream exchange onto the request's logging object first: pre_call records the request body,
+  api_base and headers (llm_http_handler.py L2240-L2262), and `model_call_details["httpx_response"]` keeps the
+  response (L2276). B9840's logged_result turns an anthropic_messages result into the logged chat response from that
+  httpx_response, and B10340's prompt-cache logger reads the request and status from it. In betterlite, B10282
+  carries the request's `Arc<Mutex<LoggingState>>` from api/anthropic_messages_routes/pipeline.rs down to
+  gateway/service.rs's dispatch_with, but the native port never sees it: GatewayNativePort is built per call in
+  native_entry without it, answered() in routes/anthropic_messages/gateway/port.rs builds a throwaway state with
+  host::logging_state only for transform_response, and pipeline.rs keeps only the call id after the call. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  The port. GatewayNativePort gains `logging: Option<Arc<Mutex<LoggingState>>>`, filled in native_entry with the state
+  B10282 hands dispatch_with. send() records B10340's `upstream_request` (the outbound url, headers and body) on it
+  before the request goes out. answered() records `httpx_response` (status, headers and body of the UpstreamResponse,
+  B9840's field) and runs transform_response on the request's state; host::logging_state stays only for a call that
+  has no request state (the advisor sub-calls and tests). answer_stream records httpx_response with the stream's
+  status and headers before it hands the stream on, as LiteLLM stores the streaming response. Lock the std Mutex only
+  around each write and around transform_response; that call is sync.
+
+
+  The pipeline. MessagesPipeline holds no ServerState, so MessagesRouteParts and MessagesPipeline
+  (api/anthropic_messages_routes/state.rs) gain `success: SuccessExit` (B10346); routes/anthropic_messages.rs builds it
+  from the server state and tests/support.rs over a recording handler. In pipeline.rs, a MessagesOutcome::Message runs B10346's full-reply exit with
+  `SuccessResult::Other(body)` on the request's state, with the same deferral rule B10346 applies around this
+  route's post_call_success_hook; the guardrail check reads the ProxyLogging the SuccessExit carries. A Stream outcome is B10348's. A failed call logs no success. A bridged deployment logs the same
+  Anthropic body: LiteLLM's bridge hands its logging object to the inner acompletion (pass_through/adapters/handler.py
+  L571-L574, L667), whose wrapper claims the log first with the chat ModelResponse, and B9840's logged_result turns
+  the Anthropic body back into a chat response here.
+
+
+  Tests. In routes/anthropic_messages/gateway/tests/ (names start with `gateway_logging_`): after a native call
+  against a local mock, the request's state holds upstream_request with the mock url and the sent body, and
+  httpx_response with the mock's status and body; transform_response's writes land on that state, not a throwaway
+  one; a call with no request state still answers. In api/anthropic_messages_routes/tests/ (names start with
+  `messages_success_log_`): a full reply reaches a recording CallbackLogger once with the request's
+  litellm_call_id, and B10340's SuccessCall.upstream is Some for a native Anthropic deployment.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline/**
+    - crates/betterlite-server/src/api/anthropic_messages_routes/state.rs
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2240-L2277
+    why: The native messages handler records the request and keeps httpx_response on the logging object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
+    why: The success exit every @client call takes, anthropic_messages included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L571-L574
+    why: The messages bridge hands its logging object to the inner acompletion, whose wrapper logs the chat reply first.
+dod:
+  - text: A native /v1/messages call records its upstream request and response on the request's own logging state, and transform_response writes there.
+    proof: [gateway-logging-tests]
+  - text: A full /v1/messages reply logs success once on the request's state, and the prompt-cache logger sees the upstream exchange.
+    proof: [messages-success-tests]
+checks:
+  optional: []
+  commands:
+    - id: gateway-logging-tests
+      why: the port still logs into a throwaway state or never records the upstream request
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::.*gateway_logging_/)'
+    - id: messages-success-tests
+      why: a full /v1/messages reply never logs success or logs it without the upstream exchange
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::anthropic_messages_routes::tests::.*messages_success_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared exit and its deferral rule: B10346. Streamed /v1/messages success logging: B10348."
+  - "The upstream_request field, SuccessCall.upstream and the prompt-cache logger: B10340. The anthropic_messages result conversion: B9840."
+  - "Carrying the state through the pipeline, messages_call.rs and gateway/service.rs's dispatch_with: B10282."
+  - "The prediction cases over HTTP: B9280. The compaction charge case: B072."
+  - "Logging a bridged call's inner chat reply itself, in place of the Anthropic body, and the compaction summary call's own log: B10352. Failure logging on this route: B10355."
+pitfalls:
+  - "Record upstream_request before send_following, so a call that fails upstream still leaves it for the failure path."
+  - "A bridged deployment (a non-Anthropic model through bridge.rs) gets no httpx_response, as LiteLLM's adapter path sets none."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

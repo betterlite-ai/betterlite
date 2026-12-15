@@ -2234,6 +2234,7 @@ dependencies = [
  "betterlite-test-ports",
  "bytes",
  "crc32fast",
+ "encoding_rs",
  "futures-util",
  "h2",
  "hex",
@@ -4253,6 +4254,7 @@ dependencies = [
 name = "betterlite-provider"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "async-trait",
  "aws-lc-rs",
  "aws-smithy-async",
@@ -4276,6 +4278,7 @@ dependencies = [
  "betterlite-paths",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-reporting",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-streaming",
@@ -4305,6 +4308,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_repr",
  "serde_with",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror",
  "tokio",
@@ -5556,7 +5560,6 @@ dependencies = [
  "betterlite-vertex",
  "bytes",
  "chrono",
- "encoding_rs",
  "futures-util",
  "http 1.5.0",
  "icu_properties",
