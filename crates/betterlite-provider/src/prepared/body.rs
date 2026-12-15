@@ -1,5 +1,5 @@
-use std::io::Error as IoError;
-
+use crate::operation::{OperationError, success};
+use crate::prepared::deployment::Deployment;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
@@ -14,18 +14,13 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_paths::paths::delete::remove;
 use betterlite_paths::paths::{Document, PathLimits};
-use http::HeaderValue;
+use http::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Error as JsonError;
-
-use crate::operation::{OperationError, success};
-use crate::prepared::deployment::Deployment;
-
-// LiteLLM's DEFAULT_CHAT_COMPLETION_PARAM_VALUES: these go through the OpenAI parameter policy, the rest are forwarded
+use std::io::Error as IoError;
 const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream stream_options stop max_tokens max_completion_tokens modalities prediction audio presence_penalty frequency_penalty logit_bias user model custom_llm_provider response_format seed tools tool_choice max_retries logprobs top_logprobs extra_headers api_version parallel_tool_calls drop_params allowed_openai_params additional_drop_params messages reasoning_effort verbosity thinking web_search_options include_server_side_tool_invocations service_tier safety_identifier prompt_cache_key prompt_cache_retention store metadata context_management";
-// LiteLLM reads these call kwargs itself, so they never reach the provider body
 const REMOVED_KEYS: [&str; 5] = [
     "model",
     "stream",
@@ -33,21 +28,18 @@ const REMOVED_KEYS: [&str; 5] = [
     "mock_tool_calls",
     "stream_chunk_size",
 ];
-// get_non_default_completion_params drops LiteLLM's own kwargs before the check, and metadata is one of them
-const OWNED_PARAMETER_NAMES: [&str; 1] = ["metadata"];
-// the same bounds the responses side gives its drop paths (crates/betterlite-core/src/api/responses_parameters/nested.rs)
+// get_non_default_completion_params drops LiteLLM's own kwargs before the check, and metadata and headers are among them
+const OWNED_PARAMETER_NAMES: [&str; 2] = ["metadata", "headers"];
 const DROP_PATH_LIMITS: PathLimits = PathLimits {
     max_path_bytes: 512,
     max_depth: 32,
     max_selectors: 32,
     max_visits: 4096,
 };
-
 pub(crate) struct ChatRequestFields {
     pub(crate) messages: JsonValue,
     pub(crate) params: IndexMap<String, JsonValue>,
 }
-
 pub(crate) fn chat_request_fields(
     request: &ChatRequest,
 ) -> Result<ChatRequestFields, OperationError> {
@@ -61,7 +53,6 @@ pub(crate) fn chat_request_fields(
         params: requested,
     })
 }
-
 pub(crate) fn chat_fields(
     request: &ChatRequest,
     model: &str,
@@ -76,12 +67,12 @@ pub(crate) fn chat_fields(
         settings: OpenAiSettings::default(),
     };
     let supported = policy.supported_params(model, catalog);
-    // _check_valid_arg runs before the body is built, so an unsupported name answers 400 here
     let mapping = listed_parameters(&params, &supported, model, deployment)?;
     let (drop_policy, _call_drop) = parameter_policy(&params, deployment)?;
     let (known, mut forwarded): (IndexMap<String, JsonValue>, IndexMap<String, JsonValue>) = params
         .into_iter()
         .partition(|(name, _value)| KNOWN_PARAMS.split(' ').any(|known| known == name));
+    forwarded.retain(|name, _value| !OWNED_PARAMETER_NAMES.contains(&name.as_str()));
     let mut optional: IndexMap<String, JsonValue> = known
         .into_iter()
         .filter(|(name, _value)| mapping.standard.contains_key(name))
@@ -100,8 +91,6 @@ pub(crate) fn chat_fields(
     }
     Ok(body)
 }
-
-// add_provider_specific_params_to_optional_params: the provider-specific params move under extra_body, filtered by model and the drop names, before the nested delete (utils.py L5065-L5079)
 fn provider_extra_body(
     forwarded: &mut IndexMap<String, JsonValue>,
     mapping: &ParameterMapping,
@@ -111,11 +100,10 @@ fn provider_extra_body(
     if drops.iter().any(|name| name == "extra_body") {
         return IndexMap::new();
     }
-    let mut extra = if let Some(JsonValue::Object(base)) = forwarded.shift_remove("extra_body") {
-        base
-    } else {
-        IndexMap::new()
-    };
+    let mut extra = IndexMap::new();
+    if let Some(JsonValue::Object(base)) = forwarded.shift_remove("extra_body") {
+        extra = base;
+    }
     for (name, value) in forwarded.drain(..) {
         if value != JsonValue::Null && !mapping.dropped_fields.contains(&name) {
             extra.insert(name, value);
@@ -124,7 +112,6 @@ fn provider_extra_body(
     extra.retain(|name, _value| name != "model" && !drops.contains(name));
     extra
 }
-// get_optional_params at the pin: the request's kwargs and the deployment's policy decide which names the provider gets.
 pub(crate) fn listed_parameters(
     fields: &IndexMap<String, JsonValue>,
     supported: &[&'static str],
@@ -132,7 +119,6 @@ pub(crate) fn listed_parameters(
     deployment: &Deployment,
 ) -> Result<ParameterMapping, OperationError> {
     let (mut policy, _call_drop) = parameter_policy(fields, deployment)?;
-    // a nested path is not a parameter name: it stays out of the flat check and drop_nested_paths applies it later
     policy
         .additional_drop_params
         .retain(|name| !name.contains('.') && !name.contains('['));
@@ -146,7 +132,6 @@ pub(crate) fn listed_parameters(
     )
     .map_err(|source| OperationError::Parameters { source })
 }
-// get_optional_params deletes every nested additional_drop_params path from the mapped parameters last (utils.py L5035-L5041)
 pub(crate) fn drop_nested_paths<T>(
     optional: &mut IndexMap<String, T>,
     additional_drop_params: &[String],
@@ -181,7 +166,6 @@ where
         })?;
     Ok(())
 }
-
 // The router spreads the deployment's litellm_params under the request's kwargs, so a value the request sends wins.
 pub(crate) fn parameter_policy(
     fields: &IndexMap<String, JsonValue>,
@@ -200,14 +184,12 @@ pub(crate) fn parameter_policy(
         Some(value) => convert(value)?,
     };
     let policy = ParameterPolicy {
-        // _check_valid_arg reads the global flag and the call's flag as an OR
         drop_params: call_drop == Some(true) || deployment.global_drop_params,
         additional_drop_params: dropped,
         allowed_openai_params: allowed,
     };
     Ok((policy, call_drop == Some(true)))
 }
-
 fn chat_parameters(fields: &IndexMap<String, JsonValue>) -> Result<ChatParameters, OperationError> {
     let listed = fields
         .iter()
@@ -219,7 +201,6 @@ fn chat_parameters(fields: &IndexMap<String, JsonValue>) -> Result<ChatParameter
         .collect();
     convert(JsonValue::Object(listed))
 }
-
 pub(crate) fn convert<T, U>(value: T) -> Result<U, OperationError>
 where
     T: Serialize,
@@ -230,12 +211,10 @@ where
         source: ParameterError::Encode { source },
     })
 }
-
 pub(crate) fn encode(fields: IndexMap<String, JsonValue>) -> Result<Vec<u8>, OperationError> {
     serde_json::to_vec(&JsonValue::Object(fields))
         .map_err(|source| OperationError::Encode { source })
 }
-
 fn append_stream_options(request: &ChatRequest, optional: &mut IndexMap<String, JsonValue>) {
     if !request.stream {
         return;
@@ -244,14 +223,10 @@ fn append_stream_options(request: &ChatRequest, optional: &mut IndexMap<String, 
     if optional.contains_key("stream_options") {
         return;
     }
-    let mut stream_options = IndexMap::new();
-    stream_options.insert(String::from("include_usage"), JsonValue::Bool(true));
-    optional.insert(
-        String::from("stream_options"),
-        JsonValue::Object(stream_options),
-    );
+    let stream_options = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
+    let contents = JsonValue::Object(stream_options);
+    optional.insert(String::from("stream_options"), contents);
 }
-
 pub(crate) fn request_fields<T>(
     request: &T,
     label: &'static str,
@@ -272,7 +247,6 @@ where
     };
     Ok(fields)
 }
-
 pub(crate) fn parse<T>(
     response: UpstreamResponse,
     operation: &'static str,
@@ -284,17 +258,43 @@ where
     serde_json::from_slice(&checked.body)
         .map_err(|source| OperationError::Decode { operation, source })
 }
-
 pub(crate) fn header_value(text: &str, name: &str) -> Result<HeaderValue, OperationError> {
     HeaderValue::try_from(text).map_err(|source| OperationError::InvalidHeader {
         name: name.to_owned(),
         source,
     })
 }
-
 // The credential is marked sensitive so the Debug text of a prepared request never prints it
 pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationError> {
     let mut value = header_value(text, "authorization")?;
     value.set_sensitive(true);
     Ok(value)
+}
+pub(crate) fn insert_headers(
+    headers: &mut HeaderMap,
+    extra: Option<&OpenAiHeaders>,
+) -> Result<(), OperationError> {
+    for (name, value) in extra.into_iter().flatten() {
+        let field =
+            HeaderName::try_from(name.as_str()).map_err(|source| OperationError::Encode {
+                source: JsonError::io(IoError::other(format!(
+                    "the header name {name} is invalid: {source}"
+                ))),
+            })?;
+        if name.eq_ignore_ascii_case("authorization") {
+            headers.insert(field, authorization_value(value)?);
+        } else {
+            headers.insert(field, header_value(value, name)?);
+        }
+    }
+    Ok(())
+}
+pub(crate) fn supplied_headers(
+    request: &ChatRequest,
+) -> Result<Option<OpenAiHeaders>, OperationError> {
+    request
+        .supplied_headers()
+        .map_err(|source| OperationError::Parameters {
+            source: ParameterError::Encode { source },
+        })
 }

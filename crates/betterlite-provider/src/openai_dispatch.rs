@@ -12,7 +12,8 @@ use crate::operation::{
     OperationResult, RequestKind, success,
 };
 use crate::prepared::body::{
-    authorization_value, chat_fields, encode, header_value, parse, request_fields,
+    authorization_value, chat_fields, encode, header_value, insert_headers, parse, request_fields,
+    supplied_headers,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
@@ -141,10 +142,13 @@ fn chat_request(
         catalog,
         deployment,
     )?)?;
+    let supplied = supplied_headers(&chat.request)?;
+    let mut headers = chat_headers(deployment, stream)?;
+    insert_headers(&mut headers, supplied.as_ref())?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: chat_headers(deployment, stream)?,
+        headers,
         body,
         deadline: deployment.timeout,
         body_limit: None,

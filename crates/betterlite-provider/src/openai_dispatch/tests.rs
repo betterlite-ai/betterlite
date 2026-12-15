@@ -9,6 +9,7 @@ mod experimental_handler;
 mod explicit_param_before_config;
 mod http_dispatch;
 mod preview_metadata;
+mod request_headers;
 mod secret_safe_failure;
 mod support;
 mod text_chat_projection;

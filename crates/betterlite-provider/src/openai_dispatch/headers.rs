@@ -4,7 +4,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value};
+use crate::prepared::body::{authorization_value, header_value, insert_headers};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -98,25 +98,6 @@ fn insert_organization(
         HeaderName::from_static("openai-organization"),
         header_value(organization_id, "openai-organization")?,
     );
-    Ok(())
-}
-
-fn insert_headers(
-    headers: &mut HeaderMap,
-    extra: Option<&Headers>,
-) -> Result<(), OpenAiProviderError> {
-    let Some(extra_headers) = extra else {
-        return Ok(());
-    };
-    for (name, value) in extra_headers {
-        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
-            OpenAiProviderError::HeaderName {
-                name: name.clone(),
-                source,
-            }
-        })?;
-        headers.insert(header_name, header_value(value, name)?);
-    }
     Ok(())
 }
 

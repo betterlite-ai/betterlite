@@ -9,6 +9,12 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
+use std::collections::BTreeSet;
+
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+
+use super::body;
 use super::deployment::{Deployment, DeploymentError};
 
 fn text(value: &str) -> JsonValue {
@@ -158,3 +164,36 @@ fn provider_framework_tests_behavior(
 
 mod drop_policy;
 mod identity;
+
+#[test]
+fn owned_headers_key_stays_out_of_the_fields() {
+    let deployment =
+        Deployment::from_params(params(&[("model", text("gpt-4"))])).expect("the deployment");
+    let catalog = CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    };
+    let request = ChatRequest::parse(
+        br#"{"model":"gpt-4","messages":[],"temperature":0.5,"headers":{"x-body":"one"},"extra_headers":{"x-extra":"two"}}"#,
+    )
+    .expect("the chat request");
+    let fields = body::chat_request_fields(&request).expect("the request fields");
+    assert!(
+        fields.params.contains_key("headers"),
+        "azure still reads the headers map from chat_request_fields"
+    );
+    let mapping = body::listed_parameters(&fields.params, &["temperature"], "gpt-4", &deployment)
+        .expect("the parameters map");
+    assert!(!mapping.standard.contains_key("headers"));
+    assert!(!mapping.provider_fields.contains_key("headers"));
+    let body = body::chat_fields(&request, "gpt-4", &catalog, &deployment).expect("the chat body");
+    assert_eq!(
+        body.get("temperature"),
+        Some(&JsonValue::Number(Number::from_f64(0.5).expect("a number")))
+    );
+    assert!(
+        body.get("headers").is_none(),
+        "headers stays out of the body"
+    );
+    assert!(body.get("extra_headers").is_none());
+}
