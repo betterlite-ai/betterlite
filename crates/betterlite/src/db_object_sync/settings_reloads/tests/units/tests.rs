@@ -2,8 +2,11 @@
 
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::config_override_support::models::OverrideKind;
+use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::error::Error as _;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -425,4 +428,49 @@ async fn websearch_callbacks_install_a_request_hook() {
     websearch.apply(None);
     assert!(!websearch.is_registered());
     assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+}
+
+#[tokio::test]
+async fn read_failures_retain_the_cache_and_override_sources() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let cache = reloads.read_settings().await.unwrap_err();
+    assert!(cache.source().unwrap().is::<ConfigParamCacheError>());
+    let failed = reloads
+        .read_override(OverrideKind::CyberArk)
+        .await
+        .unwrap_err();
+    assert!(failed.source().unwrap().is::<TableOpsError<Infallible>>());
+    assert_eq!(failed.database.error_type, ErrorType::Other);
+}
+
+#[tokio::test]
+async fn override_read_classifies_pool_failures_without_losing_the_source() {
+    let harness = Harness::start(None).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    harness
+        .database()
+        .handle
+        .store
+        .pool
+        .as_ref()
+        .unwrap()
+        .close();
+    let failed = reloads
+        .read_override(OverrideKind::HashicorpVault)
+        .await
+        .unwrap_err();
+    assert_eq!(failed.database.error_type, ErrorType::Connect);
+    let source = failed
+        .source()
+        .unwrap()
+        .downcast_ref::<TableOpsError<Infallible>>()
+        .unwrap();
+    assert!(matches!(
+        source.database_source(),
+        Some(NativeDbError::Pool { .. })
+    ));
+    harness.close().await;
 }

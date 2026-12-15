@@ -85,6 +85,19 @@ pub(crate) struct Database {
     pub(crate) handle: DatabaseHandle,
 }
 
+fn fixture_pool(fixture: &PostgresFixture, capacity: usize) -> Pool {
+    let config = fixture
+        .options
+        .url
+        .expose_secret()
+        .parse()
+        .expect("the URL parses");
+    Pool::builder(Manager::new(config, NoTls))
+        .max_size(capacity)
+        .build()
+        .expect("the pool builds")
+}
+
 impl Database {
     async fn new() -> Self {
         let url = Environment::parse_from(["settings-reloads-tests"])
@@ -95,21 +108,17 @@ impl Database {
             .resolve()
             .await
             .expect("the fixture provisions");
-        let config = fixture
-            .options
-            .url
-            .expose_secret()
-            .parse()
-            .expect("the URL parses");
-        let pool = Pool::builder(Manager::new(config, NoTls))
-            .max_size(4)
-            .build()
-            .expect("the pool builds");
+        let pool = fixture_pool(&fixture, 4);
         let handle = DatabaseHandle {
             store: Arc::new(PostgresStore { pool: Some(pool) }),
             availability: Arc::new(Availability::default()),
         };
         Self { fixture, handle }
+    }
+
+    pub(crate) fn single_connection_store(&self) -> Arc<PostgresStore> {
+        let pool = fixture_pool(&self.fixture, 1);
+        Arc::new(PostgresStore { pool: Some(pool) })
     }
 
     async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {

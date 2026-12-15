@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,7 +43,7 @@ impl DbReconnect for PoolReconnect {
                 session
                     .simple_query("SELECT 1")
                     .await
-                    .map_err(|source| native_fault(&backend(source)))?;
+                    .map_err(|source| native_fault(&backend::<Infallible>(source)))?;
                 Ok(true)
             };
             timeout(deadline, probe)

@@ -530,12 +530,21 @@ async fn stalled_override_read_releases_the_reloader() {
         .batch_execute(r#"LOCK TABLE "LiteLLM_ConfigOverrides" IN ACCESS EXCLUSIVE MODE"#)
         .await
         .unwrap();
-    reloads.read_timeout = Duration::from_millis(50);
+    let reader = harness.database().single_connection_store();
+    reloads.handle.store = Arc::clone(&reader);
+    reloads.ports.settings.query_timeout = Duration::from_millis(100);
     timeout(Duration::from_secs(2), reloads.reload_vault_config())
         .await
         .unwrap();
     assert!(logs.contents().contains("config override read timed out"));
     drop(reloads.reloader.try_lock().unwrap());
+    timeout(Duration::from_secs(2), async {
+        let other = reader.session().await.unwrap();
+        other.simple_query("SELECT 1").await.unwrap();
+    })
+    .await
+    .unwrap();
+    reader.pool.as_ref().unwrap().close();
     transaction.rollback().await.unwrap();
     drop(session);
     harness.close().await;

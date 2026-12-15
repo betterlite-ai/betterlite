@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
+use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
+use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_user_writes::retry::WriteClock;
@@ -28,7 +30,7 @@ use super::DatabaseSettingsReloads;
 use super::evictor::CacheEvictor;
 use crate::deployment_sync::ports::DatabaseHandle;
 
-const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE];
+const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
 
 #[derive(Default)]
 struct ZeroJitter;
