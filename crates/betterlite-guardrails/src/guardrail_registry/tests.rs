@@ -147,10 +147,8 @@ include!("tests/stable_id.rs");
 include!("tests/build.rs");
 include!("tests/scoping.rs");
 include!("tests/rows.rs");
-mod postgres {
-    use super::*;
-    include!("tests/postgres.rs");
-}
+#[path = "tests/postgres.rs"]
+mod postgres;
 include!("tests/registry.rs");
 include!("tests/handler.rs");
 include!("tests/changed.rs");

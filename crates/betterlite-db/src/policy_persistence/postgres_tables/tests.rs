@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{GenericClient as _, Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
 use crate::auxiliary_repository::repository::{PrismaClient, TableError};
@@ -84,7 +85,7 @@ impl Case {
 
     async fn close(self) {
         self.store.pool.unwrap().close();
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.fixture.close_async().await.unwrap();
     }
 }
@@ -232,7 +233,7 @@ async fn postgres_sources_read_seeded_rows_with_clause_filters() {
     assert_eq!(found_attachment.keys, Vec::<String>::new());
     assert_eq!(found_attachment.models, vec![String::from("gpt-4")]);
     assert_eq!(found_attachment.tags, vec![String::from("prod")]);
-    assert_eq!(found_attachment.priority, Some(5));
+    assert_eq!(found_attachment.priority, Some(5_i32));
     assert!(found_attachment.is_default);
     assert_eq!(found_attachment.created_at, at("2026-01-02T00:00:00Z"));
     let attachment_listed = attachment
@@ -284,7 +285,7 @@ async fn postgres_policy_table_creates_updates_and_deletes_rows() {
         .await
         .unwrap();
     assert!(!generated.policy_id.is_empty());
-    assert_eq!(generated.version_number, Some(1));
+    assert_eq!(generated.version_number, Some(1_i32));
     assert_eq!(generated.version_status.as_deref(), Some("production"));
     assert_eq!(generated.is_latest, Some(true));
     assert_eq!(generated.condition, Some(JsonObject::new()));
@@ -559,7 +560,8 @@ async fn postgres_sources_feed_policy_and_attachment_sync() {
             Some("masks pii")
         );
         assert!(loaded_policies.policies_by_id.contains_key("p-2"));
-    }
+        drop(loaded_policies);
+    };
     let attachments = Mutex::new(AttachmentRegistry::default());
     let attachment_store = AttachmentStore {
         client: &tables,
@@ -572,7 +574,7 @@ async fn postgres_sources_feed_policy_and_attachment_sync() {
         assert!(loaded_attachments.initialized);
         assert_eq!(loaded_attachments.attachments.len(), 2);
         assert_eq!(loaded_attachments.attachments[0].policy, "pii");
-        assert_eq!(loaded_attachments.attachments[0].priority, Some(5));
+        assert_eq!(loaded_attachments.attachments[0].priority, Some(5_i32));
         assert!(loaded_attachments.attachments[0].default);
         assert_eq!(
             loaded_attachments.attachments[0].scope.as_deref(),
@@ -582,6 +584,7 @@ async fn postgres_sources_feed_policy_and_attachment_sync() {
             loaded_attachments.attachments[0].teams,
             Some(vec![String::from("team-a")])
         );
-    }
+        drop(loaded_attachments);
+    };
     case.close().await;
 }

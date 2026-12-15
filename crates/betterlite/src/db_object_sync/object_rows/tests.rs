@@ -320,7 +320,8 @@ async fn guardrail_poll_adds_a_row_seeded_after_the_first_poll() {
             first_handler.get_source("g-1"),
             Some(GuardrailDefinitionLocation::Db)
         );
-    }
+        drop(first_handler);
+    };
     case.seed(GUARDRAIL_ROW_TWO).await;
     harness.rows.sync_guardrails_from_db().await;
     {
@@ -346,7 +347,8 @@ async fn guardrail_poll_adds_a_row_seeded_after_the_first_poll() {
                 .map(|guardrail| guardrail.guardrail_name.as_str()),
             Some("toxicity-guard")
         );
-    }
+        drop(second_handler);
+    };
     case.close().await;
 }
 
@@ -374,7 +376,8 @@ async fn policy_and_attachment_sync_load_seeded_rows() {
             .expect("the model condition");
         assert_eq!(model.patterns().to_vec(), words(&["gpt-4"]));
         assert!(policy_guard.policies_by_id.contains_key("p-2"));
-    }
+        drop(policy_guard);
+    };
     {
         let attachment_guard = harness.attachments.lock().unwrap();
         assert!(attachment_guard.initialized);
@@ -386,9 +389,12 @@ async fn policy_and_attachment_sync_load_seeded_rows() {
         assert_eq!(first.keys, None);
         assert_eq!(first.models, Some(words(&["gpt-4"])));
         assert_eq!(first.tags, Some(words(&["prod"])));
-        assert_eq!(first.priority, Some(5));
+        assert_eq!(first.priority, Some(5_i32));
         assert!(first.default);
-        let second = attachment_guard.attachments.get(1).unwrap();
+        let second = attachment_guard
+            .attachments
+            .get(1)
+            .expect("second attachment");
         assert_eq!(second.policy, "pii");
         assert_eq!(second.scope.as_deref(), Some("*"));
         assert_eq!(second.teams, None);
@@ -397,7 +403,8 @@ async fn policy_and_attachment_sync_load_seeded_rows() {
         assert_eq!(second.tags, None);
         assert_eq!(second.priority, None);
         assert!(!second.default);
-    }
+        drop(attachment_guard);
+    };
     case.close().await;
 }
 
@@ -527,7 +534,7 @@ async fn agent_loader_converts_seeded_rows_and_surfaces_decode_failures() {
         .unwrap(),
         BTreeMap::from([(String::from("server-a"), words(&["tool-a", "tool-b"]))])
     );
-    let older = loaded.get(1).unwrap();
+    let older = loaded.get(1).expect("second agent");
     assert_eq!(older.agent_name, "older");
     assert!(older.identity.is_none());
     assert!(older.object_permission.is_none());
@@ -638,7 +645,7 @@ async fn search_tools_loader_returns_rows_newest_first() {
         info.get("source"),
         Some(&JsonValue::String(String::from("seed")))
     );
-    let older = tools.get(1).unwrap();
+    let older = tools.get(1).expect("second search tool");
     assert_eq!(older.search_tool_id.as_deref(), Some("tool-old"));
     assert_eq!(older.search_tool_name, "old-search");
     assert_eq!(older.litellm_params.search_provider, "duckduckgo");
@@ -695,7 +702,8 @@ async fn tool_policy_sync_loads_policies_and_blocked_tools() {
             Some(0)
         );
         assert_eq!(registry.blocked_tools_by_permission.len(), 2);
-    }
+        drop(registry);
+    };
     case.close().await;
 }
 

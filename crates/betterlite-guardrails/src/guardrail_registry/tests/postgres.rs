@@ -8,9 +8,11 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::config_sync::publish::PublishFuture;
 use clap::Parser;
 use deadpool_postgres::{GenericClient as _, Manager, Pool};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
+use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
+use super::*;
 use crate::guardrail_startup::poll::poll_database;
 use crate::guardrail_startup::runtime::GuardrailRuntime;
 
@@ -53,7 +55,7 @@ impl Case {
 
     async fn close(self) {
         self.store.pool.unwrap().close();
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.fixture.close_async().await.unwrap();
     }
 }
