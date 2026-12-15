@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::error::Error as _;
 use std::sync::Arc;
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
@@ -8,6 +9,7 @@ use betterlite_auth::model_budget_values::candidates::{
     BedrockCatalog as _, budget_model_candidates,
 };
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
+use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -137,7 +139,21 @@ fn production_budget_without_database_and_reservations_enabled_fails() {
         Ok(_budget) => panic!("the build needs a settlement backend"),
         Err(error) => error,
     };
-    assert_eq!(error, BudgetServicesError::MissingSettlementBackend);
+    assert!(matches!(
+        error,
+        BudgetServicesError::MissingSettlementBackend
+    ));
+}
+
+#[test]
+fn production_budget_cache_error_preserves_backend_source() {
+    let error = BudgetServicesError::Cache(BackendError::Unsupported("memory cache"));
+    assert_eq!(error.to_string(), "the spend cache could not be built");
+    let preserved = error.source().expect("the backend error source");
+    assert_eq!(
+        preserved.to_string(),
+        "the memory cache operation is not implemented by this cache backend"
+    );
 }
 
 #[tokio::test]

@@ -98,9 +98,8 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
 fn counter_cache(
     spend_clock: Clock,
 ) -> Result<Arc<DualCache<LocalMemoryOps>>, BudgetServicesError> {
-    // a fixed size and no ttl make LocalMemoryOps::new infallible; the error enum has one variant
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, spend_clock)
-        .map_err(|_error| BudgetServicesError::MissingSettlementBackend)?;
+        .map_err(BudgetServicesError::Cache)?;
     Ok(Arc::new(DualCache::new(
         Arc::new(memory),
         None,
