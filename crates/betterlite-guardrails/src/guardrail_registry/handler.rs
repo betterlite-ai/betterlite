@@ -1,24 +1,19 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use super::build::GuardrailFactories;
 use super::callback::{CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::env::resolve_env;
 use super::error::RegistryError;
 use super::integrations::compression_kind;
 use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
-
-const MISSING_ENV: &str = "None";
-const ENVIRONMENT_PREFIX: &str = "os.environ/";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HandlerSettings {
@@ -269,32 +264,4 @@ pub(super) fn mark_compression(callbacks: &mut [GuardrailCallback], provider: &s
     for callback in callbacks {
         callback.spec = CallbackSpec::Compression(kind);
     }
-}
-
-fn resolve_env(params: &mut LitellmParams, env: &dyn EnvironmentLookup) {
-    let fields = &mut params.base.fields;
-    if let Some(current) = fields
-        .api_key
-        .as_ref()
-        .map(|key| key.expose_secret().to_owned())
-        && let Cow::Owned(secret) = resolved_value(&current, env)
-    {
-        fields.api_key = Some(SecretString::from(secret));
-    }
-    if let Some(current) = fields.api_base.clone()
-        && let Cow::Owned(base) = resolved_value(&current, env)
-    {
-        fields.api_base = Some(base);
-    }
-}
-
-fn resolved_value<'reference>(
-    value: &'reference str,
-    env: &dyn EnvironmentLookup,
-) -> Cow<'reference, str> {
-    let Some(name) = value.strip_prefix(ENVIRONMENT_PREFIX) else {
-        return Cow::Borrowed(value);
-    };
-    let resolved = env.lookup(name).unwrap_or_else(|| MISSING_ENV.to_owned());
-    Cow::Owned(resolved)
 }
