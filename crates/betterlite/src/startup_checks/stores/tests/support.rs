@@ -184,39 +184,25 @@ fn dual_settings(settings: &AuthCacheSettings) -> DualCacheSettings {
     }
 }
 
-fn memory_auth_cache(
-    settings: &AuthCacheSettings,
-    clock: &Clock,
-) -> Arc<AuthCache<DualCache<LocalMemoryOps>>> {
-    let ordinary = LocalMemoryOps::new(1024_i64, Arc::clone(clock)).unwrap();
-    let key_objects = LocalMemoryOps::new(1024_i64, Arc::clone(clock)).unwrap();
-    Arc::new(gateway_cache(
-        Arc::new(ordinary),
-        Arc::new(key_objects),
-        None,
-        dual_settings(settings),
-        settings.management_object_ttl,
-    ))
-}
-
-fn memory_spend_cache(
-    settings: &AuthCacheSettings,
-    clock: &Clock,
-) -> Arc<DualCache<LocalMemoryOps>> {
-    let memory = LocalMemoryOps::new(1024_i64, Arc::clone(clock)).unwrap();
-    Arc::new(DualCache::new(
-        Arc::new(memory),
-        None,
-        dual_settings(settings),
-    ))
-}
-
 pub(super) fn memory_caches() -> Caches {
     let settings = AuthCacheSettings::default();
     let clock: Clock = Arc::new(|| FIXED_EPOCH_SECONDS);
-    let cache = memory_auth_cache(&settings, &clock);
+    let ordinary = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap());
+    let key_objects = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap());
+    let spend_memory = LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap();
+    let cache = Arc::new(gateway_cache(
+        ordinary,
+        key_objects,
+        None,
+        dual_settings(&settings),
+        settings.management_object_ttl,
+    ));
     let auth: Arc<dyn AuthInvalidationCache> = Arc::clone(&cache);
-    let spend: Arc<dyn SpendCounterCache> = memory_spend_cache(&settings, &clock);
+    let spend: Arc<dyn SpendCounterCache> = Arc::new(DualCache::new(
+        Arc::new(spend_memory),
+        None,
+        dual_settings(&settings),
+    ));
     let invalidation = Arc::new(AuthInvalidation {
         auth,
         usage: None,

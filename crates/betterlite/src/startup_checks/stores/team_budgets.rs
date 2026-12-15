@@ -66,13 +66,13 @@ pub struct DatabaseTeamBudgets {
 }
 
 impl DatabaseTeamBudgets {
-    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, PortError> {
+    async fn load_authorized_team(&self, team_id: &str) -> Result<LiteLLMTeamTable, PortError> {
         let store = self.database.store.as_ref();
         let database = TeamDatabase {
             db: store,
             writer_db: store,
         };
-        within_deadline("team budget find team", self.deadline_seconds, async move {
+        let loaded = within_deadline("team budget find team", self.deadline_seconds, async move {
             TeamRepository {
                 database,
                 use_writer: true,
@@ -82,11 +82,8 @@ impl DatabaseTeamBudgets {
             .map_err(PortError::from_error)
         })
         .await
-        .map_err(PortError::from_error)?
-    }
-
-    async fn load_authorized_team(&self, team_id: &str) -> Result<LiteLLMTeamTable, PortError> {
-        let Some(team) = self.find_team(team_id).await? else {
+        .map_err(PortError::from_error)?;
+        let Some(team) = loaded? else {
             if self.caller.user_role != Some(UserRole::ProxyAdmin) {
                 return Err(PortError::from_error(TeamAccessError::Denied));
             }
@@ -103,15 +100,6 @@ impl DatabaseTeamBudgets {
             Some(TeamRole::ProxyAdmin | TeamRole::OrgAdmin) => Ok(team),
             Some(TeamRole::TeamAdmin) | None => Err(PortError::from_error(TeamAccessError::Denied)),
         }
-    }
-
-    async fn write_member_budget(
-        &self,
-        team: &LiteLLMTeamTable,
-        amount: Decimal,
-    ) -> Result<String, PortError> {
-        let existing = team_default_budget_id(team.fields.base.metadata.as_ref());
-        self.write_budget(existing, team, amount).await
     }
 
     async fn write_budget(
@@ -223,26 +211,6 @@ impl DatabaseTeamBudgets {
         backfilled.map_err(|error| PortError::new(error.message()))
     }
 
-    async fn evict_memberships(&self, team_id: &str, roster: &[Member]) -> Result<(), PortError> {
-        let user_ids = member_user_ids(roster);
-        if user_ids.is_empty() {
-            return Ok(());
-        }
-        let eviction = AuthMembershipEviction {
-            invalidation: self.invalidation.as_ref(),
-            inflight: self.inflight.as_ref(),
-        };
-        let evicted = within_deadline(
-            "team budget evict memberships",
-            self.deadline_seconds,
-            // ast-grep-ignore: no-long-names
-            evict_created_membership_caches(&user_ids, team_id, &eviction),
-        )
-        .await
-        .map_err(PortError::from_error)?;
-        evicted.map_err(PortError::from_error)
-    }
-
     async fn publish_budget(
         &self,
         team_id: &str,
@@ -283,14 +251,30 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
             let existing = team_default_budget_id(team.fields.base.metadata.as_ref());
             return self.clear_budget(existing).await;
         };
-        let budget_id = self.write_member_budget(&team, amount).await?;
+        let existing = team_default_budget_id(team.fields.base.metadata.as_ref());
+        let budget_id = self.write_budget(existing, &team, amount).await?;
         if budget_id.is_empty() {
             return self.publish_budget(team_id, team, budget_id).await;
         }
         let roster = &team.fields.base.members_with_roles;
         self.backfill_memberships(team_id, roster, &budget_id)
             .await?;
-        self.evict_memberships(team_id, roster).await?;
+        let user_ids = member_user_ids(roster);
+        if !user_ids.is_empty() {
+            let eviction = AuthMembershipEviction {
+                invalidation: self.invalidation.as_ref(),
+                inflight: self.inflight.as_ref(),
+            };
+            let evicted = within_deadline(
+                "team budget evict memberships",
+                self.deadline_seconds,
+                // ast-grep-ignore: no-long-names
+                evict_created_membership_caches(&user_ids, team_id, &eviction),
+            )
+            .await
+            .map_err(PortError::from_error)?;
+            evicted.map_err(PortError::from_error)?;
+        }
         self.publish_budget(team_id, team, budget_id).await
     }
 }
