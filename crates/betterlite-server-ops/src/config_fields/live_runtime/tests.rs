@@ -24,9 +24,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use rstest::rstest;
 use serde_json::json;
 
-use super::{
-    LiveFieldRuntime, PROMPT_CACHING_ENV, PROMPT_CACHING_TTL_ENV, resolve_startup_settings,
-};
+use super::{LiveFieldRuntime, resolve_startup_settings};
 use crate::config_fields::litellm_fields::{UI_FIELDS, UiLitellmField};
 use crate::config_fields::ports::{
     ConfigFieldCaller, ConfigFieldDatabase, ConfigFieldRowError, ConfigFieldRows,
@@ -237,10 +235,16 @@ fn prompt_caching_env(
 ) -> BTreeMap<String, String> {
     let mut environment = BTreeMap::new();
     if let Some(value) = prompt_caching {
-        environment.insert(PROMPT_CACHING_ENV.to_owned(), value.to_owned());
+        environment.insert(
+            "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
+            value.to_owned(),
+        );
     }
     if let Some(value) = prompt_caching_ttl {
-        environment.insert(PROMPT_CACHING_TTL_ENV.to_owned(), value.to_owned());
+        environment.insert(
+            "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL".to_owned(),
+            value.to_owned(),
+        );
     }
     environment
 }
@@ -459,10 +463,14 @@ fn live_runtime_invalid_prompt_caching_env_is_an_error() {
     assert_eq!(
         error,
         EnvError::Bool {
-            name: PROMPT_CACHING_ENV.to_owned(),
+            name: "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
         }
     );
-    assert!(error.to_string().contains(PROMPT_CACHING_ENV));
+    assert!(
+        error
+            .to_string()
+            .contains("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING")
+    );
 }
 
 #[test]
@@ -841,6 +849,20 @@ async fn live_runtime_list_reports_prompt_caching_env_values() {
     let prompt_caching = listed_entry(&listed, "enable_anthropic_prompt_caching");
     assert_eq!(prompt_caching.field_value, json!(true));
     assert_eq!(prompt_caching.stored_in_db, Some(false));
+    let ttl = listed_entry(&listed, "anthropic_prompt_caching_ttl");
+    assert_eq!(ttl.field_value, json!("1h"));
+    assert_eq!(ttl.stored_in_db, Some(false));
+}
+
+#[tokio::test]
+async fn live_runtime_list_reports_false_prompt_caching_env_flag() {
+    let mut env = environment_test_env(BTreeMap::new(), Some("false"), Some("1h"));
+    let listed = list_config_general_settings(services!(env), &admin_caller())
+        .await
+        .expect("the config list");
+    let prompt_caching = listed_entry(&listed, "enable_anthropic_prompt_caching");
+    assert_eq!(prompt_caching.field_value, json!(false));
+    assert_eq!(prompt_caching.stored_in_db, None);
     let ttl = listed_entry(&listed, "anthropic_prompt_caching_ttl");
     assert_eq!(ttl.field_value, json!("1h"));
     assert_eq!(ttl.stored_in_db, Some(false));
