@@ -9,6 +9,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_management::password_policy::migration::PasswordStore as _;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::super::migrate_passwords;
@@ -223,7 +224,7 @@ async fn users_with_passwords_maps_database_failures() {
     let (fixture, opened) = open_fixture(None).await;
     let session = opened.handle.store.session().await.unwrap();
     session
-        .batch_execute(r#"DROP TABLE "LiteLLM_UserTable""#)
+        .batch_execute(r#"ALTER TABLE "LiteLLM_UserTable" RENAME TO unavailable_users"#)
         .await
         .unwrap();
     drop(session);
@@ -233,7 +234,9 @@ async fn users_with_passwords_maps_database_failures() {
     assert!(text.contains("database operation failed"));
     match error {
         PasswordStoreError::Database { source } => {
-            assert!(matches!(source, DbError::SqlState { .. }));
+            assert!(
+                matches!(source, DbError::SqlState { code, .. } if code == SqlState::UNDEFINED_TABLE)
+            );
         }
         PasswordStoreError::Timeout { operation, after } => {
             panic!("expected a database error, got a timeout: {operation} {after:?}");
