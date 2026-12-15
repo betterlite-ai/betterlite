@@ -4,7 +4,7 @@ use std::time::Instant;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_config::sections::dynamic_rate_limit_health::DEFAULT_ERROR_THRESHOLD;
+use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::EnqueuedTokenRefund;
@@ -66,6 +66,7 @@ pub struct HookPorts {
 
 pub struct V3LimiterInputs {
     pub settings: Settings,
+    pub health_settings: dynamic_rate_limit_health::Settings,
     pub usage_cache: Arc<DualCache<LocalMemoryOps>>,
     pub tasks: Arc<TaskTracker>,
     pub ports: HookPorts,
@@ -80,6 +81,7 @@ pub struct V3Limiter {
 pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
     let V3LimiterInputs {
         settings,
+        health_settings,
         usage_cache,
         tasks,
         ports,
@@ -107,7 +109,12 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         batch_limiter: StdMutex::new(None),
     });
     let batch_store = build_batch_store(usage_cache, &scripts);
-    let hook = build_hook(assembly, ports, tasks);
+    let hook = build_hook(
+        assembly,
+        ports,
+        tasks,
+        health_settings.error_threshold_per_minute,
+    );
     V3Limiter { hook, batch_store }
 }
 
@@ -203,13 +210,14 @@ fn build_hook(
     assembly: Arc<RateLimiterAssembly>,
     ports: HookPorts,
     tasks: Arc<TaskTracker>,
+    error_threshold_per_minute: i64,
 ) -> Arc<RateLimitPreCallHook> {
     let hook = RateLimitPreCallHook {
         assembly,
         model_groups: ports.model_groups,
         agents: ports.agents,
         health: ports.health,
-        error_threshold_per_minute: DEFAULT_ERROR_THRESHOLD,
+        error_threshold_per_minute,
         tags: ports.tags,
         translation: ports.translation,
         responses: ports.responses,

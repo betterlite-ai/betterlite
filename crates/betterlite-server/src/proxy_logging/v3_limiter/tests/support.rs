@@ -24,6 +24,29 @@ impl BreakerGate for OpenGate {
 
 struct NoPorts;
 
+pub(super) struct MinuteFailures(pub(super) i64);
+
+#[async_trait::async_trait]
+impl DeploymentHealthSource for MinuteFailures {
+    async fn deployments_for_model(
+        &self,
+        model: &str,
+    ) -> Result<Option<Vec<DeploymentRef>>, DeploymentHealthError> {
+        assert_eq!(model, "model-a");
+        Ok(Some(vec![DeploymentRef {
+            id: Some("deployment-a".to_owned()),
+        }]))
+    }
+
+    async fn failures_this_minute(
+        &self,
+        deployment_id: &str,
+    ) -> Result<i64, DeploymentHealthError> {
+        assert_eq!(deployment_id, "deployment-a");
+        Ok(self.0)
+    }
+}
+
 impl AgentPolicyRegistry for NoPorts {
     fn agent_by_id(&self, _agent_id: &str) -> Option<AgentResponse> {
         None
@@ -193,6 +216,7 @@ pub(super) fn hook_ports() -> HookPorts {
 pub(super) fn inputs(settings: Settings, cache: Arc<DualCache<LocalMemoryOps>>) -> V3LimiterInputs {
     V3LimiterInputs {
         settings,
+        health_settings: dynamic_rate_limit_health::Settings::default(),
         usage_cache: cache,
         tasks: Arc::new(TaskTracker::new()),
         ports: hook_ports(),
@@ -209,6 +233,7 @@ pub(super) fn tuned_inputs(cache: Arc<DualCache<LocalMemoryOps>>) -> V3LimiterIn
     ports.model_groups = Arc::new(GroupResolver);
     V3LimiterInputs {
         settings,
+        health_settings: dynamic_rate_limit_health::Settings::default(),
         usage_cache: cache,
         tasks: Arc::new(TaskTracker::new()),
         ports,

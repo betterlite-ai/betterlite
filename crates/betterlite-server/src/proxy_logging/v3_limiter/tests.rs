@@ -7,9 +7,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::rejection_provider::ProviderResolution;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
 use betterlite_config::sections::rate_limiter_settings::Settings;
+use betterlite_config::sections::{Section as _, dynamic_rate_limit_health};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::record::ReservationRecord;
 use betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts as _;
@@ -64,6 +66,7 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::aio::MultiplexedConnection;
 use redis::{Client, Value, cmd};
+use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
@@ -473,6 +476,46 @@ fn v3_limiter_assembly_gauges_and_adjustments_share_clock() {
     assert_model_group_resolver(&limiter);
     assert_shared_window_arcs(&limiter);
     assert_clock_time_bounds(&limiter.hook.assembly.clock);
+}
+
+#[rstest]
+#[case::below(3_i64, None)]
+#[case::at_threshold(4_i64, None)]
+#[case::above(5_i64, Some(10_i64))]
+#[tokio::test]
+async fn v3_limiter_dynamic_rpm_uses_configured_health_threshold(
+    #[case] failures: i64,
+    #[case] expected_rpm: Option<i64>,
+) {
+    let lookup = BTreeMap::from([(
+        "DYNAMIC_RATE_LIMIT_ERROR_THRESHOLD_PER_MINUTE".to_owned(),
+        "4".to_owned(),
+    )]);
+    let mut setup = inputs(Settings::default(), dual(None));
+    setup.health_settings = dynamic_rate_limit_health::Raw::default()
+        .convert(&lookup)
+        .unwrap();
+    setup.ports.health = Arc::new(MinuteFailures(failures));
+    let limiter = v3_limiter(setup);
+    assert_eq!(limiter.hook.error_threshold_per_minute, 4_i64);
+
+    let fields = serde_json::from_str(
+        r#"{"api_key":"key-1","rpm_limit":10,"metadata":{"rpm_limit_type":"dynamic"}}"#,
+    )
+    .unwrap();
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let data = serde_json::from_str(r#"{"model":"model-a"}"#).unwrap();
+    let descriptors = limiter
+        .hook
+        .build_request_rate_limit_descriptors(&auth, &data, None)
+        .await
+        .unwrap();
+    let key = descriptors.first().unwrap();
+    assert_eq!(key.key, "api_key");
+    assert_eq!(
+        key.rate_limit.as_ref().unwrap().requests_per_unit,
+        expected_rpm
+    );
 }
 
 #[tokio::test]
