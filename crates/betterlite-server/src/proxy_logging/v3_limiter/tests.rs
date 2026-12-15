@@ -491,6 +491,7 @@ fn v3_limiter_scripts_none_without_redis() {
     assert_eq!(assembly.settings, settings);
     assert_eq!(assembly.admission.window_size, settings.window_size);
     assert_eq!(assembly.fail_closed, closed);
+    assert!(assembly.batch_limiter().is_none());
     assert_eq!(assembly.gauges.fail_closed, closed);
     assert_eq!(assembly.admission.fail_closed, closed);
     assert!(assembly.windows.rate_limiter_script.is_none());
@@ -605,15 +606,24 @@ async fn v3_limiter_batch_scripts_some_with_redis() {
 async fn v3_limiter_scripts_are_decided_at_build_time() {
     let fixture = RedisFixture::start().await.unwrap();
     let cache = dual(None);
+    let mut connection = raw_connection(&fixture).await;
     let limiter = v3_limiter(inputs(Settings::default(), Arc::clone(&cache)));
     let assembly = &limiter.hook.assembly;
-    assert!(assembly.windows.rate_limiter_script.is_none());
     let redis = redis_cache(&fixture).await;
     cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
     assert!(cache.redis_cache.read().unwrap().is_some());
     assert!(assembly.windows.rate_limiter_script.is_none());
     assert!(assembly.gauges.acquire_script.is_none());
     assert!(assembly.adjustments.token_increment_script.is_none());
+    let grant = make_grant(4_i64, single_scope(), ReservationBackend::Redis, "");
+    let store = &limiter.batch_store;
+    store
+        .save_reservation("before-attach", &grant)
+        .await
+        .unwrap();
+    let before_key = "batch_enqueued_token_reservation:before-attach";
+    assert_eq!(raw_get(&mut connection, before_key).await, None);
+    assert!(cache.get_cache(before_key, true).is_some());
     let second = v3_limiter(inputs(Settings::default(), Arc::clone(&cache)));
     let second_assembly = &second.hook.assembly;
     assert_source(
@@ -624,6 +634,13 @@ async fn v3_limiter_scripts_are_decided_at_build_time() {
         second_assembly.gauges.acquire_script.as_ref(),
         PARALLEL_ACQUIRE_SCRIPT,
     );
+    let second_store = &second.batch_store;
+    second_store
+        .save_reservation("after-attach", &grant)
+        .await
+        .unwrap();
+    let after_key = "batch_enqueued_token_reservation:after-attach";
+    assert!(raw_get(&mut connection, after_key).await.is_some());
 }
 
 #[tokio::test]
@@ -943,12 +960,14 @@ async fn v3_limiter_batch_store_uses_redis_scripts() {
     let stored = raw_get(&mut connection, record_key).await.unwrap();
     let decoded: ReservationRecord = serde_json::from_str(&stored).unwrap();
     assert_eq!(decoded, record);
+    assert!(raw_ttl(&mut connection, record_key).await > 0_i64);
     let popped = store.pop_reservation("batch-redis").await.unwrap();
     assert_eq!(popped, Some(record.clone()));
     assert_eq!(
         raw_get(&mut connection, record_key).await,
         Some(String::new())
     );
+    assert!(raw_ttl(&mut connection, record_key).await > 0_i64);
     assert_eq!(store.pop_reservation("batch-redis").await.unwrap(), None);
     assert_eq!(store.pop_reservation("batch-missing").await.unwrap(), None);
     let counter_key = "batch_enqueued_tokens:api_key:k1";
