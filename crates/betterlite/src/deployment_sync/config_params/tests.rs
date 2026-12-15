@@ -11,14 +11,17 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::migration_ledger::lock::JitterSource as _;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use betterlite_server_ops::config_param_cache::store::ConfigParamStore;
 
-use super::CachedConfigParams;
-use crate::deployment_sync::ports::{ConfigParamError, ConfigParams as _};
+use super::{CachedConfigParams, DatabaseConfigParamStore, NoopInvalidation, ZeroJitter};
+use crate::deployment_sync::ports::{ConfigParamError, ConfigParams as _, DatabaseHandle};
 
 #[derive(Default)]
 struct FakeState {
@@ -363,4 +366,57 @@ async fn stored_json_converts_every_variant() {
     store.add("null_value", JsonData::Null);
     let null_result = params.read("null_value").await.unwrap();
     assert_eq!(null_result, Some(JsonValue::Null));
+}
+
+#[test]
+fn zero_jitter_never_delays() {
+    assert_eq!(ZeroJitter.uniform_nanos(10), 0);
+}
+
+#[tokio::test]
+async fn database_store_reports_the_missing_config_accessor() {
+    let harness = Harness::new();
+    let handle = DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    };
+    let direct = DatabaseConfigParamStore::new(handle.clone());
+    assert!(matches!(
+        direct.find_param("general_settings").await,
+        Err(TableOpsError::MissingAttribute { .. })
+    ));
+    assert!(matches!(
+        direct.find_params(&["general_settings".to_owned()]).await,
+        Err(TableOpsError::MissingAttribute { .. })
+    ));
+    assert!(matches!(
+        direct.user_row("user-one").await,
+        Err(TableOpsError::MissingAttribute { .. })
+    ));
+    let params = CachedConfigParams::new(
+        Arc::clone(&harness.cache),
+        60.0,
+        DatabaseConfigParamStore::new(handle),
+    );
+    let error = match params.read("general_settings").await {
+        Ok(_) => panic!("the read must fail without a database pool"),
+        Err(error) => error,
+    };
+    assert_eq!(error.name, "general_settings");
+    let cause = error
+        .source
+        .downcast_ref::<ConfigParamCacheError<Infallible>>()
+        .unwrap();
+    match cause {
+        ConfigParamCacheError::Table { source } => {
+            assert!(
+                matches!(source, TableOpsError::MissingAttribute { name } if name == "litellm_config")
+            );
+        }
+        ConfigParamCacheError::Database { .. }
+        | ConfigParamCacheError::Cache { .. }
+        | ConfigParamCacheError::Decode { .. } => panic!("expected a table error"),
+    }
+    let invalidator = NoopInvalidation;
+    invalidator.invalidate_param("general_settings").await;
 }

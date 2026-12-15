@@ -11,7 +11,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
-use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
+use betterlite_db::table_ops::access::{CONFIG_ATTRIBUTE, USER_ATTRIBUTE};
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{
     ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
@@ -65,7 +65,7 @@ impl ConfigParamStore for DatabaseConfigParamStore {
     type ClientError = Infallible;
 
     async fn find_param(&self, param_name: &str) -> Result<Option<ConfigParamRow>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE] };
+        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
         let clock = SystemWriteClock;
         let jitter = ZeroJitter;
         let pause = TokioPause;
@@ -81,7 +81,7 @@ impl ConfigParamStore for DatabaseConfigParamStore {
     }
 
     async fn find_params(&self, param_names: &[String]) -> Result<Vec<ConfigParamRow>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE] };
+        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
         let clock = SystemWriteClock;
         let jitter = ZeroJitter;
         let pause = TokioPause;
@@ -97,7 +97,7 @@ impl ConfigParamStore for DatabaseConfigParamStore {
     }
 
     async fn user_row(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE] };
+        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
         let clock = SystemWriteClock;
         let jitter = ZeroJitter;
         let pause = TokioPause;
