@@ -108,6 +108,7 @@ async fn invoke() {
     let text = String::from_utf8(chunks.try_collect::<Vec<_>>().await.unwrap().concat()).unwrap();
     assert!(text.contains("answer"));
     assert!(text.contains("agent/ID/ALIAS"));
+    limits::throttled(&settings, source, Surface::Stream).await;
     invalid_agent(source, media).await;
 }
 async fn invalid_agent(source: &str, media: &'static str) {
@@ -189,6 +190,7 @@ async fn buffered() {
         .await
         .unwrap();
     assert_eq!(answer(sse).usage.unwrap().total_tokens, 7);
+    limits::throttled(&inputs(ARN), CORE, Surface::Chat).await;
     let error = core(Surface::Chat, "application/json", "{", true).await;
     let Err(DispatchError::Operation(cause @ OperationError::Decode { .. })) = error else {
         panic!("missing decode error")
@@ -275,6 +277,8 @@ async fn platform(surface: Surface) {
         assert_eq!(version, "2023-06-01");
         assert_eq!(answer(result.unwrap()).usage.unwrap().total_tokens, 5);
     }
+    limits::throttled(&settings, CLAUDE, surface).await;
+    limits::null_override(surface).await;
     missing_workspace(settings, surface).await;
 }
 async fn missing_workspace(mut settings: Deployment, surface: Surface) {

@@ -1,6 +1,6 @@
 use crate::bedrock_dispatch::{
     BedrockChat, BedrockChatPrepared, BedrockChatResult, NativeAdapter, frames,
-    gateway::{Carried, Prepared, rejected},
+    gateway::{Carried, Prepared, failure::mapped_failure, rejected},
     messages, reply,
     transform::Inputs,
     wire,
@@ -125,7 +125,8 @@ pub async fn dispatch(
         json_mode: signed.json_mode,
         fake: None,
     };
-    let raw = success(buffered(head, runtime.remote.client.limits.body_bytes).await?)?;
+    let response = buffered(head, runtime.remote.client.limits.body_bytes).await?;
+    let raw = success(mapped_failure(&inner, response, BedrockChat::NAME))?;
     if call.native.is_some() {
         return Ok(BedrockAgentResult::Messages(Box::new(raw), signed.warnings));
     }

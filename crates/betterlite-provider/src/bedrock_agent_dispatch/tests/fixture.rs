@@ -70,18 +70,31 @@ pub(super) async fn send(
     Option<PostRequest>,
     Result<BedrockAgentResult, DispatchError>,
 ) {
+    let reply = Fixture {
+        status: 200,
+        sent: Mutex::new(None),
+        media,
+        bytes,
+    };
+    send_reply(settings, source, surface, reply).await
+}
+
+pub(super) async fn send_reply(
+    settings: &Deployment,
+    source: &str,
+    surface: Surface,
+    reply: Fixture,
+) -> (
+    Option<PostRequest>,
+    Result<BedrockAgentResult, DispatchError>,
+) {
     let request = serde_json::from_str::<ChatRequest>(source).unwrap();
     let chat = ChatOperation {
         model: settings.model.clone(),
         request,
         control: ControlOptions::default(),
     };
-    let fixture = Arc::new(Fixture {
-        status: 200,
-        sent: Mutex::new(None),
-        media,
-        bytes,
-    });
+    let fixture = Arc::new(reply);
     let handler = Arc::clone(&fixture);
     let transport = Transport {
         handler,

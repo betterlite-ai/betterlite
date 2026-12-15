@@ -71,9 +71,6 @@ fn platform_template<'call>(
     shared: &'call AnthropicRuntime,
 ) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
     let mut template = claude(input, shared)?;
-    if template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
-        return Ok(template);
-    }
     let platform = &input.runtime.platform;
     let configured = platform
         .deployments

@@ -291,4 +291,4 @@ pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpErr
         .boxed()
 }
 
-mod failure;
+pub(crate) mod failure;
