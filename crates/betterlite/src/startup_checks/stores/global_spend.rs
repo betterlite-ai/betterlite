@@ -16,7 +16,7 @@ use betterlite_cache::backend::{
     BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
 };
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::{CacheOptions, DualCache};
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -79,7 +79,9 @@ pub(super) enum FetcherCacheError {
     Deadline(#[from] StoreDeadlineError),
 }
 
-fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
+type SpendResult<T> = Result<T, FetcherCacheError>;
+
+fn spend_payload(value: CacheValue) -> SpendResult<Json> {
     if let CacheValue::Text(text) = value {
         let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
         if let Some(unsigned) = number.as_u64() {
@@ -91,6 +93,16 @@ fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(FetcherCacheError::Payload)
+}
+
+fn prepare_spend(value: CacheValue, ttl: Ttl) -> SpendResult<(Json, WriteOptions)> {
+    let payload = spend_payload(value)?;
+    let options = WriteOptions {
+        ttl: ttl.map(|seconds| WriteTtl { seconds }),
+        local_only: false,
+        refresh_ttl: false,
+    };
+    Ok((payload, options))
 }
 
 fn spend_text(value: Json) -> Option<CacheValue> {
@@ -113,20 +125,15 @@ impl CacheBackend for RequestCache {
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        let payload = spend_payload(value).map_err(|source| {
+        let (payload, options) = prepare_spend(value, ttl).map_err(|source| {
             tracing::debug!(error = %source, "invalid request spend");
             BackendError::NotNumeric {
                 key: key.to_owned(),
             }
         })?;
-        let options = CacheOptions {
-            ttl,
-            local_only: false,
-            refresh_ttl: false,
-        };
         self.auth
             .tier(key)
-            .async_set(Some(key), &payload, options)
+            .async_set(Some(key), &payload, options.cache_options())
             .await;
         Ok(())
     }
@@ -136,34 +143,16 @@ impl CacheBackend for RequestCache {
 impl AsyncCacheProtocol for FetcherCache<'_> {
     type Error = FetcherCacheError;
 
-    async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, Self::Error> {
-        let hit = within_deadline(
-            "global spend cache read",
-            self.deadline_seconds,
-            self.cache.cached(key),
-        )
-        .await?;
+    async fn async_get_cache(&self, key: &str) -> SpendResult<Option<CacheValue>> {
+        let read = self.cache.cached(key);
+        let hit = within_deadline("global spend cache read", self.deadline_seconds, read).await?;
         Ok(hit.and_then(spend_text))
     }
 
-    async fn async_set_cache(
-        &self,
-        key: &str,
-        value: CacheValue,
-        ttl: Ttl,
-    ) -> Result<(), Self::Error> {
-        let payload = spend_payload(value)?;
-        let options = WriteOptions {
-            ttl: ttl.map(|seconds| WriteTtl { seconds }),
-            local_only: false,
-            refresh_ttl: false,
-        };
-        within_deadline(
-            "global spend cache write",
-            self.deadline_seconds,
-            self.cache.write_spend(key, &payload, options),
-        )
-        .await??;
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> SpendResult<()> {
+        let (payload, options) = prepare_spend(value, ttl)?;
+        let write = self.cache.write_spend(key, &payload, options);
+        within_deadline("global spend cache write", self.deadline_seconds, write).await??;
         Ok(())
     }
 }
