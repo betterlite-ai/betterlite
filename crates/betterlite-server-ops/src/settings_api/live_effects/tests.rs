@@ -3,20 +3,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::auth_context::testing::master_caller;
-use betterlite_server_mcp::proxy_config_state::database::ConfigStateDatabase;
+use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_spend::cost_settings_routes::port::{
     ConfigOverlayPort, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
 };
 use rstest::rstest;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{LiveCostInputs, LiveCostSettings, LiveSettingPublisher};
@@ -61,15 +65,71 @@ impl Setup {
 
     fn cost(&self) -> LiveCostSettings {
         let overlay: Arc<dyn SharedOverlayPort> = Arc::<Fixture>::clone(&self.overlay);
-        LiveCostSettings::new(LiveCostInputs {
-            overrides: Arc::clone(&self.overrides),
-            config: Arc::clone(&self.config),
-            database: self.database.clone(),
-            overlay,
-            environment: self.environment.clone(),
-            block_unpriced: self.startup,
-        })
+        LiveCostSettings {
+            inputs: LiveCostInputs {
+                overrides: Arc::clone(&self.overrides),
+                config: Arc::clone(&self.config),
+                database: self.database.clone(),
+                overlay,
+                environment: self.environment.clone(),
+                block_unpriced: self.startup,
+            },
+        }
     }
+}
+
+struct GatedDatabase {
+    inner: Arc<RecordingDatabase>,
+    reached: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl ConfigStateDatabase for GatedDatabase {
+    fn seal_environment(
+        &self,
+        values: &BTreeMap<String, JsonValue>,
+    ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
+        self.inner.seal_environment(values)
+    }
+
+    async fn merge_section(
+        &self,
+        write: &SectionWrite,
+    ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
+        self.reached.notify_one();
+        self.release.notified().await;
+        self.inner.merge_section(write).await
+    }
+
+    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        self.inner.insert_config(rows).await
+    }
+
+    async fn merge_environment_variables(
+        &self,
+        sealed: &BTreeMap<String, JsonValue>,
+        deleted: &BTreeSet<String>,
+    ) -> Result<(), ConfigStateError> {
+        self.inner
+            .merge_environment_variables(sealed, deleted)
+            .await
+    }
+}
+
+fn gated_setup() -> (Setup, Arc<Notify>, Arc<Notify>) {
+    let recorded_events = events();
+    let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
+    let reached = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let database: Arc<dyn ConfigStateDatabase> = Arc::new(GatedDatabase {
+        inner: recorded,
+        reached: Arc::clone(&reached),
+        release: Arc::clone(&release),
+    });
+    let mut setup = Setup::new();
+    setup.database = Some(database);
+    (setup, reached, release)
 }
 
 fn fixture_with(
@@ -222,6 +282,102 @@ async fn live_effects_save_config_writes_section_and_returns_new_baseline() {
     );
     assert_eq!(snapshot.baseline, Some(new_values));
     assert_eq!(recording(&recorded_events), ["save"]);
+}
+
+#[tokio::test]
+async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
+    let (setup, reached, release) = gated_setup();
+    let saving = setup.cost();
+    let probe = setup.cost();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
+    let mut snapshot = ConfigSnapshot {
+        values: new_values.clone(),
+        baseline: Some(old_section),
+    };
+    let task = tokio::spawn(async move {
+        saving.save_config(&mut snapshot).await.unwrap();
+        snapshot
+    });
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the database save starts");
+    let live_flag = timeout(Duration::from_secs(5), probe.store_model_in_db())
+        .await
+        .expect("the live flag reads while the database save is suspended");
+    assert!(live_flag);
+    release.notify_one();
+    let saved = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the save finishes")
+        .unwrap();
+    assert_eq!(saved.baseline, Some(new_values));
+    let state = setup.config.lock().await;
+    assert_eq!(
+        state.snapshot.get("litellm_settings"),
+        Some(&parse_json(r#"{"cost_margin_config": {"openai": 0.5}}"#))
+    );
+}
+
+#[tokio::test]
+async fn live_effects_save_config_keeps_concurrent_state_updates() {
+    let (setup, reached, release) = gated_setup();
+    let saving = setup.cost();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
+    let mut snapshot = ConfigSnapshot {
+        values: new_values,
+        baseline: Some(old_section),
+    };
+    let task = tokio::spawn(async move {
+        saving.save_config(&mut snapshot).await.unwrap();
+    });
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the database save starts");
+    {
+        let mut state = setup.config.lock().await;
+        state.store_model_in_db = false;
+        state
+            .snapshot
+            .insert("concurrent".to_owned(), JsonValue::Bool(true));
+        state
+            .general_settings
+            .insert("concurrent_general", JsonValue::Bool(true))
+            .unwrap();
+        state
+            .litellm_settings
+            .insert("concurrent_setting", JsonValue::Bool(true))
+            .unwrap();
+    }
+    assert!(!setup.cost().store_model_in_db().await);
+    release.notify_one();
+    timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the save finishes")
+        .unwrap();
+    let state = setup.config.lock().await;
+    assert!(!state.store_model_in_db_enabled());
+    assert_eq!(
+        state.snapshot.get("concurrent"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        state.snapshot.get("litellm_settings"),
+        Some(&parse_json(r#"{"cost_margin_config": {"openai": 0.5}}"#))
+    );
+    assert_eq!(
+        state.general_settings.get("concurrent_general"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        state.litellm_settings.get("concurrent_setting"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        state.litellm_settings.get("cost_margin_config"),
+        Some(&parse_json(r#"{"openai": 0.5}"#))
+    );
 }
 
 #[tokio::test]

@@ -1,14 +1,15 @@
 #![cfg(test)]
 
 use std::error::Error as _;
-use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::fs::read_to_string;
+use std::sync::Arc;
 
 use betterlite_config::sections::provider_url_destination::pattern::{AllowedDestination, Scheme};
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
+use tempfile::NamedTempFile;
 use tracing::subscriber::{DefaultGuard, set_default};
-use tracing_subscriber::fmt::{MakeWriter, fmt};
+use tracing_subscriber::fmt;
 
 use super::RuntimeOverrides;
 
@@ -20,48 +21,16 @@ fn parse_flag(value: &JsonValue) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| "not a boolean".to_owned())
 }
 
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl LogBuffer {
-    fn text(&self) -> String {
-        let bytes = self.0.lock().unwrap().clone();
-        String::from_utf8(bytes).expect("log output is UTF-8")
-    }
-}
-
-impl io::Write for LogBuffer {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl MakeWriter<'_> for LogBuffer {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn capture_logs() -> (LogBuffer, DefaultGuard) {
-    let buffer = LogBuffer::default();
+fn capture_logs() -> (NamedTempFile, DefaultGuard) {
+    let file = NamedTempFile::new().unwrap();
     let subscriber = fmt()
         .with_ansi(false)
         .without_time()
         .with_target(false)
         .with_max_level(tracing::Level::WARN)
-        .with_writer(buffer.clone())
+        .with_writer(Arc::new(file.reopen().unwrap()))
         .finish();
-    (buffer, set_default(subscriber))
+    (file, set_default(subscriber))
 }
 
 #[rstest]
@@ -382,37 +351,41 @@ fn current_without_stored_value_uses_startup() {
 
 #[test]
 fn current_refused_value_uses_startup_and_warns_once() {
-    let (logs, _guard) = capture_logs();
+    let (log, guard) = capture_logs();
     let overrides = RuntimeOverrides::default();
     overrides.set("budget_rollover", parse(r#""not-a-flag""#));
     assert!(overrides.current("budget_rollover", &true, parse_flag));
     assert!(overrides.current("budget_rollover", &true, parse_flag));
-    let text = logs.text();
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
     assert_eq!(text.matches("budget_rollover").count(), 1);
     assert!(text.contains("WARN"));
 }
 
 #[test]
 fn current_another_refused_value_warns_again() {
-    let (logs, _guard) = capture_logs();
+    let (log, guard) = capture_logs();
     let overrides = RuntimeOverrides::default();
     overrides.set("budget_rollover", parse(r#""not-a-flag""#));
     assert!(overrides.current("budget_rollover", &true, parse_flag));
     overrides.set("budget_rollover", parse("7"));
     assert!(overrides.current("budget_rollover", &true, parse_flag));
-    assert_eq!(logs.text().matches("budget_rollover").count(), 2);
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
+    assert_eq!(text.matches("budget_rollover").count(), 2);
 }
 
 #[test]
 fn current_other_keys_warn_separately() {
-    let (logs, _guard) = capture_logs();
+    let (log, guard) = capture_logs();
     let overrides = RuntimeOverrides::default();
     let refused = parse(r#""not-a-flag""#);
     overrides.set("budget_rollover", refused.clone());
     overrides.set("mcp_tool_search", refused);
     assert!(overrides.current("budget_rollover", &true, parse_flag));
     assert!(overrides.current("mcp_tool_search", &true, parse_flag));
-    let text = logs.text();
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
     assert_eq!(text.matches("budget_rollover").count(), 1);
     assert_eq!(text.matches("mcp_tool_search").count(), 1);
 }

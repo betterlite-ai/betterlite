@@ -71,11 +71,10 @@ pub fn parse_block_unpriced<L>(value: &JsonValue, lookup: &L) -> Result<bool, Co
 where
     L: EnvironmentLookup,
 {
-    let parsed: RawFlag =
-        serde_json::from_value(value.clone()).map_err(|_error| ConfigError::InvalidScalar {
-            path: PRICING_PATH.to_owned(),
-            value: false,
-        })?;
+    let parsed = RawFlag::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+        path: PRICING_PATH.to_owned(),
+        value: false,
+    })?;
     resolve_flag(Some(parsed), PRICING_PATH, lookup)
 }
 
