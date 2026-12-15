@@ -166,10 +166,10 @@ impl Settings {
 
     fn upload<'call>(
         &'call mut self,
+        prepared: BedrockServicesPrepared,
         file: &'call FileData,
         resolution: &'call ResolutionContext<'call>,
     ) -> Result<Native<'call, Probe>, DispatchError> {
-        let prepared = Self::prepared(resolution)?;
         let context = BatchRecordContext {
             aliases: resolution.environment,
             families: &Probe,
@@ -195,11 +195,10 @@ impl Settings {
 
     fn create<'call>(
         &'call self,
+        prepared: BedrockServicesPrepared,
         id: &'call str,
         environment: &'call BTreeMap<String, String>,
-        resolution: &'call ResolutionContext<'call>,
     ) -> Result<Native<'call, Probe>, DispatchError> {
-        let prepared = Self::prepared(resolution)?;
         let completion_window = "24h";
         let original = OriginalBatchRequest {
             input_file_id: id.to_owned(),
@@ -262,9 +261,9 @@ where
                 content_type: Some("application/jsonl".to_owned()),
             };
 
-            settings.upload(&file, resolution)?
+            settings.upload(Settings::prepared(resolution)?, &file, resolution)?
         }
-        Action::Create(id) => settings.create(id, environment, resolution)?,
+        Action::Create(id) => settings.create(Settings::prepared(resolution)?, id, environment)?,
         Action::Job(job) => settings.job(job),
         Action::ListBatches => Native::ListBatches,
         Action::Images { url, data, batch } => {

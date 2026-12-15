@@ -1,6 +1,6 @@
 use super::{BedrockServicesPrepared, BedrockServicesResult as Output, native::NativeError};
 use betterlite_bedrock::{
-    batch_call::transport::{ControlPlaneRequest, ControlPlaneTransport},
+    batch_call::transport::{ControlPlaneReply, ControlPlaneRequest, ControlPlaneTransport},
     batch_create::{
         reply::{OriginalBatchRequest, create_batch_reply},
         request::{build::CreateBatchInput, sign::transform_create_batch_request},
@@ -74,6 +74,18 @@ fn reject_sts(params: &Params) -> Result<(), NativeError> {
     Ok(())
 }
 
+async fn send_control<Client: ControlPlaneTransport>(
+    client: &Client,
+    request: ControlPlaneRequest,
+) -> Result<ControlPlaneReply, NativeError> {
+    let reply = client.send(request).await?;
+    if (200..300).contains(&reply.status) {
+        Ok(reply)
+    } else {
+        Err(NativeError::Rejected(reply))
+    }
+}
+
 pub(super) async fn upload<Lookup, Source, Client>(
     prepared: BedrockServicesPrepared,
     inputs: UploadInputs<'_, Lookup>,
@@ -111,17 +123,13 @@ where
         source.resolve(settings.clone(), region.to_owned())
     })
     .await?;
-    let reply = client
-        .send(ControlPlaneRequest {
-            method: put.method,
-            url: put.url,
-            headers: put.headers,
-            body: put.data.into_bytes(),
-        })
-        .await?;
-    if !(200..300).contains(&reply.status) {
-        return Err(NativeError::Rejected(reply));
-    }
+    let put_request = ControlPlaneRequest {
+        method: put.method,
+        url: put.url,
+        headers: put.headers,
+        body: put.data.into_bytes(),
+    };
+    let reply = send_control(client, put_request).await?;
     let file =
         transform_create_file_response(&*request.litellm_params, &reply.headers, inputs.created)
             .map_err(BatchRecordsError::Signing)?;
@@ -129,46 +137,46 @@ where
 }
 
 pub(super) async fn create<Source, Client>(
-    prepared: BedrockServicesPrepared,
-    inputs: CreateInputs<'_>,
-    source: &Source,
-    client: &Client,
+    resolved: BedrockServicesPrepared,
+    call_inputs: CreateInputs<'_>,
+    credentials: &Source,
+    transport: &Client,
 ) -> Result<Output, NativeError>
 where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let params = mapped(&prepared.parameters);
-    reject_sts(&params)?;
-    let request_params =
-        raw_params(&params).map_err(|error| ParameterError::Encode { source: error })?;
-    let request = CreateBatchInput {
-        model: &prepared.model.model,
-        input_file_id: inputs.input_file_id,
-        completion_window: inputs.completion_window,
-        deployment_params: inputs.deployment_params,
-        request_params: &request_params,
-        environment: inputs.environment,
-        secrets: inputs.secrets,
-        job_prefix: inputs.job_prefix,
-        unique_id: inputs.unique_id,
-        region_inputs: inputs.region_inputs,
-        now: inputs.now,
+    let mapped_params = mapped(&resolved.parameters);
+    reject_sts(&mapped_params)?;
+    let encoded_params =
+        raw_params(&mapped_params).map_err(|error| ParameterError::Encode { source: error })?;
+    let batch_input = CreateBatchInput {
+        model: &resolved.model.model,
+        input_file_id: call_inputs.input_file_id,
+        completion_window: call_inputs.completion_window,
+        deployment_params: call_inputs.deployment_params,
+        request_params: &encoded_params,
+        environment: call_inputs.environment,
+        secrets: call_inputs.secrets,
+        job_prefix: call_inputs.job_prefix,
+        unique_id: call_inputs.unique_id,
+        region_inputs: call_inputs.region_inputs,
+        now: call_inputs.now,
     };
-    let signed = transform_create_batch_request(request, |settings, region| {
-        source.resolve(settings.clone(), region.to_owned())
+    let signed_request = transform_create_batch_request(batch_input, |settings, region| {
+        credentials.resolve(settings.clone(), region.to_owned())
     })
     .await?;
-    let request = ControlPlaneRequest {
-        method: signed.method,
-        url: signed.url,
-        headers: signed.headers.into_iter().collect(),
-        body: signed.data.into_bytes(),
-    };
-    let reply = client.send(request).await?;
-    if !(200..300).contains(&reply.status) {
-        return Err(NativeError::Rejected(reply));
-    }
-    let batch = create_batch_reply(&reply.body, *inputs.original, inputs.clock)?;
-    Ok(Output::Created(Box::new(batch)))
+    let response = send_control(
+        transport,
+        ControlPlaneRequest {
+            method: signed_request.method,
+            url: signed_request.url,
+            headers: signed_request.headers.into_iter().collect(),
+            body: signed_request.data.into_bytes(),
+        },
+    )
+    .await?;
+    let created = create_batch_reply(&response.body, *call_inputs.original, call_inputs.clock)?;
+    Ok(Output::Created(Box::new(created)))
 }

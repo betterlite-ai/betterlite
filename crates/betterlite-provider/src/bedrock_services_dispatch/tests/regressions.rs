@@ -69,17 +69,8 @@ fn response(status: u16, body: &str) -> Reply {
     }
 }
 
-fn trusted_fields() -> Params {
-    let keys = Probe::identity();
+fn storage_fields() -> Params {
     Params::from([
-        (
-            "aws_access_key_id".to_owned(),
-            RequestValue::Secret(keys.access_key_id),
-        ),
-        (
-            "aws_secret_access_key".to_owned(),
-            RequestValue::Secret(keys.secret_access_key),
-        ),
         (
             "aws_region_name".to_owned(),
             RequestValue::Text("us-east-1".to_owned()),
@@ -92,57 +83,38 @@ fn trusted_fields() -> Params {
             "s3_output_bucket_name".to_owned(),
             RequestValue::Text("export".to_owned()),
         ),
-        (
-            "aws_batch_role_arn".to_owned(),
-            RequestValue::Text("arn:aws:iam::111:role/batch".to_owned()),
-        ),
     ])
+}
+
+fn trusted_fields() -> Params {
+    let keys = Probe::identity();
+    let mut fields = storage_fields();
+    fields.insert(
+        "aws_access_key_id".to_owned(),
+        RequestValue::Secret(keys.access_key_id),
+    );
+    fields.insert(
+        "aws_secret_access_key".to_owned(),
+        RequestValue::Secret(keys.secret_access_key),
+    );
+    fields.insert(
+        "aws_batch_role_arn".to_owned(),
+        RequestValue::Text("arn:aws:iam::111:role/batch".to_owned()),
+    );
+    fields
 }
 
 fn role_fields() -> Params {
-    Params::from([
-        (
-            "aws_role_name".to_owned(),
-            RequestValue::Text("deployment-role".to_owned()),
-        ),
-        (
-            "aws_sts_endpoint".to_owned(),
-            RequestValue::Text("https://sts.trusted.example".to_owned()),
-        ),
-        (
-            "aws_region_name".to_owned(),
-            RequestValue::Text("us-east-1".to_owned()),
-        ),
-        (
-            "s3_bucket_name".to_owned(),
-            RequestValue::Text("store/base".to_owned()),
-        ),
-        (
-            "s3_output_bucket_name".to_owned(),
-            RequestValue::Text("export".to_owned()),
-        ),
-        (
-            "aws_batch_role_arn".to_owned(),
-            RequestValue::Text("arn:aws:iam::111:role/batch".to_owned()),
-        ),
-    ])
-}
-
-fn files_params() -> Params {
-    Params::from([
-        (
-            "aws_region_name".to_owned(),
-            RequestValue::Text("us-east-1".to_owned()),
-        ),
-        (
-            "s3_bucket_name".to_owned(),
-            RequestValue::Text("store/base".to_owned()),
-        ),
-        (
-            "s3_output_bucket_name".to_owned(),
-            RequestValue::Text("export".to_owned()),
-        ),
-    ])
+    let additions = [
+        ("aws_role_name", "deployment-role"),
+        ("aws_sts_endpoint", "https://sts.trusted.example"),
+        ("aws_batch_role_arn", "arn:aws:iam::111:role/batch"),
+    ];
+    let mut fields = storage_fields();
+    for (name, value) in additions {
+        fields.insert(name.to_owned(), RequestValue::Text(value.to_owned()));
+    }
+    fields
 }
 
 fn access() -> S3AccessParams {
@@ -227,7 +199,7 @@ impl FilesCase {
     fn new() -> Self {
         Self {
             optional: Params::new(),
-            caller: files_params(),
+            caller: storage_fields(),
             access: access(),
             environment: BTreeMap::new(),
         }
@@ -740,7 +712,9 @@ async fn upload_uses_shared_destination_and_deployment_credentials() {
 async fn upload_selects_environment_region_for_model_arn_and_transforms_model() {
     let setup = Context {
         environment: BTreeMap::from([("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned())]),
-        ..Context::default()
+        catalog: ModelCatalog::default(),
+        known: BTreeSet::default(),
+        custom: BTreeSet::default(),
     };
     let prepared = prepared(&setup, &format!("bedrock/{MODEL_ARN}"), r#"{}"#, &[]);
     assert_eq!(prepared.model.model, MODEL_ARN);
@@ -757,7 +731,8 @@ async fn upload_selects_environment_region_for_model_arn_and_transforms_model() 
     let resolution = setup.resolution();
     let region_inputs = RegionInputs {
         environment_region_name: Some("us-east-1"),
-        ..RegionInputs::default()
+        environment_region: None,
+        session_region: None,
     };
     let native = upload_native(
         prepared,

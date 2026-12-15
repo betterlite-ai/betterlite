@@ -115,7 +115,8 @@ def pages(replies: list[models.Reply]) -> JsonValue:
             files: list[FileReply] = [
                 TypeAdapter(FileReply).validate_json(item.model_dump_json()) for item in result
             ]
-            return models.JSON.validate_python({"files": files, "queries": recorder.queries})
+            payload = {"files": files, "queries": recorder.queries}
+            return models.JSON.validate_python(payload)
         case Awaitable():
             raise TypeError("the file listing handler returned an awaitable")
 

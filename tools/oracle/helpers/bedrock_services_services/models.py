@@ -4,8 +4,11 @@ from typing import Final, Literal, NotRequired, Protocol, TypedDict, TypeVar
 import httpx
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
+from litellm.llms.base_llm.batches.transformation import BaseBatchesConfig
+from litellm.llms.base_llm.files.transformation import BaseFilesConfig
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
 from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
-from litellm.types.llms.openai import OpenAIFileObject
+from litellm.types.llms.openai import CreateBatchRequest, OpenAIFileObject
 from litellm.types.utils import LiteLLMBatch
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
@@ -116,13 +119,15 @@ Present = TypeVar("Present")
 class ServicesHandler(Protocol):
     @property
     def list_files(self) -> Callable[
-        ..., list[OpenAIFileObject] | Awaitable[list[OpenAIFileObject]]
-    ]: ...
+        [str | None, BaseFilesConfig, dict[str, JsonValue], dict[str, str], Logging,
+         bool, HTTPHandler | AsyncHTTPHandler, float],
+        list[OpenAIFileObject] | Awaitable[list[OpenAIFileObject]]]: ...
 
     @property
     def create_batch(self) -> Callable[
-        ..., LiteLLMBatch | Awaitable[LiteLLMBatch]
-    ]: ...
+        [CreateBatchRequest, dict[str, JsonValue], BaseBatchesConfig, dict[str, str], str | None,
+         str | None, Logging, bool, HTTPHandler | AsyncHTTPHandler, float, str],
+        LiteLLMBatch | Awaitable[LiteLLMBatch]]: ...
 
 
 class ProbeLogging(Logging):
