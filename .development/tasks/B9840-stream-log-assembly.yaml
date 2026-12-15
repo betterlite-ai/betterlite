@@ -153,6 +153,7 @@ description: >-
   adapter, and the tests and cases on top.
 scope:
   paths:
+    - "crates/betterlite-vertex/**"
     - Cargo.lock
     - crates/betterlite-core/Cargo.toml
     - crates/betterlite-core/src/stream_log_assembly.rs
