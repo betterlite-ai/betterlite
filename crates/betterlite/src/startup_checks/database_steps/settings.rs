@@ -51,12 +51,22 @@ pub(super) fn outage_tolerated(config: &Config) -> bool {
     )
 }
 
-pub fn health_check_disabled(
+pub struct StartupSecrets {
+    pub master_key: Option<SecretString>,
+    pub health_check_disabled: bool,
+}
+
+pub fn startup_secrets(
+    config: &Config,
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
-) -> Result<bool, SecretLookupError> {
+) -> Result<StartupSecrets, SecretLookupError> {
+    let master_key = effective_master_key(config, environment, lookup)?;
     let disabled = lookup.get_secret_bool(environment, HEALTH_CHECK_DISABLE_VARIABLE, None)?;
-    Ok(disabled.unwrap_or(false))
+    Ok(StartupSecrets {
+        master_key,
+        health_check_disabled: disabled.unwrap_or(false),
+    })
 }
 
 pub(super) fn coordination_settings(

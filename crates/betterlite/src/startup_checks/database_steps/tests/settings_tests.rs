@@ -87,6 +87,27 @@ fn effective_master_key_falls_back_to_environment() {
             .is_none()
     );
 
+    let numeric = environment_map(&[("LITELLM_MASTER_KEY", "1")]);
+    assert_eq!(
+        settings::effective_master_key(&config, &numeric, &SecretLookup::environment_only())
+            .unwrap()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("1")
+    );
+    let present = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
+    assert_eq!(
+        settings::effective_master_key(&config, &present, &SecretLookup::environment_only())
+            .unwrap()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("env-key")
+    );
+}
+
+#[test]
+fn boolean_values_do_not_supply_a_master_key() {
+    let config = load_config("", &[]);
     let enabled = environment_map(&[("LITELLM_MASTER_KEY", "true")]);
     assert!(
         settings::effective_master_key(&config, &enabled, &SecretLookup::environment_only())
@@ -104,23 +125,6 @@ fn effective_master_key_falls_back_to_environment() {
         settings::effective_master_key(&config, &spaced, &SecretLookup::environment_only())
             .unwrap()
             .is_none()
-    );
-
-    let numeric = environment_map(&[("LITELLM_MASTER_KEY", "1")]);
-    assert_eq!(
-        settings::effective_master_key(&config, &numeric, &SecretLookup::environment_only())
-            .unwrap()
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("1")
-    );
-    let present = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
-    assert_eq!(
-        settings::effective_master_key(&config, &present, &SecretLookup::environment_only())
-            .unwrap()
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("env-key")
     );
 }
 
@@ -191,20 +195,25 @@ fn outage_tolerated_reads_the_availability_policy() {
 #[test]
 fn health_check_disabled_reads_the_environment_flag() {
     let lookup_name = "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP";
+    let config = load_config("", &[]);
+    let lookup = SecretLookup::environment_only();
+    let disabled_flag = |env| {
+        settings::startup_secrets(&config, env, &lookup)
+            .unwrap()
+            .health_check_disabled
+    };
     let unset = BTreeMap::new();
-    assert!(!settings::health_check_disabled(&unset, &SecretLookup::environment_only()).unwrap());
+    assert!(!disabled_flag(&unset));
     let enabled = environment_map(&[(lookup_name, "true")]);
-    assert!(settings::health_check_disabled(&enabled, &SecretLookup::environment_only()).unwrap());
+    assert!(disabled_flag(&enabled));
     let spaced = environment_map(&[(lookup_name, " TRUE ")]);
-    assert!(settings::health_check_disabled(&spaced, &SecretLookup::environment_only()).unwrap());
+    assert!(disabled_flag(&spaced));
     let disabled = environment_map(&[(lookup_name, "false")]);
-    assert!(
-        !settings::health_check_disabled(&disabled, &SecretLookup::environment_only()).unwrap()
-    );
+    assert!(!disabled_flag(&disabled));
     let numeric = environment_map(&[(lookup_name, "1")]);
-    assert!(!settings::health_check_disabled(&numeric, &SecretLookup::environment_only()).unwrap());
+    assert!(!disabled_flag(&numeric));
     let blank = environment_map(&[(lookup_name, "")]);
-    assert!(!settings::health_check_disabled(&blank, &SecretLookup::environment_only()).unwrap());
+    assert!(!disabled_flag(&blank));
 }
 
 #[test]
@@ -339,9 +348,9 @@ async fn run_migrations_reencrypts_with_environment_master_key() {
         ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let key =
-        settings::effective_master_key(&config, &environment, &SecretLookup::environment_only())
-            .unwrap();
+    let key = settings::startup_secrets(&config, &environment, &SecretLookup::environment_only())
+        .unwrap()
+        .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();
@@ -372,9 +381,9 @@ async fn run_migrations_prefers_the_configured_master_key() {
         ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let key =
-        settings::effective_master_key(&config, &environment, &SecretLookup::environment_only())
-            .unwrap();
+    let key = settings::startup_secrets(&config, &environment, &SecretLookup::environment_only())
+        .unwrap()
+        .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();

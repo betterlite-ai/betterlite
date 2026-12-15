@@ -527,6 +527,14 @@ async fn run_migrations_returns_the_runner_outcome() {
             NothingToMigrate::SaltKeyEncryptsStoredValues
         ))
     ));
+}
+
+#[tokio::test]
+async fn identical_master_keys_skip_storage() {
+    let handle = DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    };
     let same_key = load_config(
         "general_settings:\n  master_key: previous\n",
         &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")],

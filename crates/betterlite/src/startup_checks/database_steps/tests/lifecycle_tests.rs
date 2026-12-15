@@ -1,4 +1,5 @@
 use betterlite_db::database_refresh::access::{RefreshFuture, RefreshTrigger};
+use betterlite_db::database_refresh::endpoint::DatabaseUrlSlot;
 use betterlite_db::database_refresh::generation::{GenerationOptions, PoolGeneration};
 use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
@@ -200,7 +201,9 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     });
     let mut disabled = lifecycle_inputs();
     disabled.health_check_disabled =
-        settings::health_check_disabled(&environment_map(&[]), &lookup).unwrap();
+        settings::startup_secrets(&config, &environment_map(&[]), &lookup)
+            .unwrap()
+            .health_check_disabled;
     let (disabled_lifecycle, skipped) = lifecycle::start(&config, disabled, &handle).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
@@ -291,8 +294,11 @@ async fn unavailable_direct_url_stops_required_deployment() {
 struct DisableProbe;
 
 impl SyncSecretReader for DisableProbe {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        assert_eq!(name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        if secret_name == "LITELLM_MASTER_KEY" {
+            return None;
+        }
+        assert_eq!(secret_name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
         Some(SecretString::from("true"))
     }
 }
@@ -323,10 +329,10 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     active.stop().await;
     let events = reporter.0.lock().unwrap();
     assert_eq!(events.len(), 2);
-    for event in events.iter() {
-        assert_eq!(event.message, "the database lifecycle operation timed out");
-        assert!((Duration::from_secs(5)..Duration::from_millis(5_010)).contains(&event.duration));
-    }
+    let expected = Duration::from_secs(5)..Duration::from_millis(5_010);
+    assert!(events.iter().all(|event| event.message
+        == "the database lifecycle operation timed out"
+        && expected.contains(&event.duration)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -334,7 +340,9 @@ async fn cancelling_startup_drops_the_watchdog_and_views() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let start = lifecycle::start(&config, lifecycle_inputs(), &handle);
-    assert!(timeout(Duration::from_millis(100), start).await.is_err());
+    let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
+        panic!("the readiness retry should still be pending");
+    };
     yield_now().await;
     assert_eq!(Arc::strong_count(&handle.store), 1);
 }
@@ -360,20 +368,7 @@ impl RefreshTrigger for NoRefresh {
 #[tokio::test]
 async fn planned_replacement_suppresses_only_the_recovered_probe() {
     let fixture = provision_fixture(Vec::new()).await;
-    let options = GenerationOptions {
-        recreate_uses_datasource: true,
-        ..GenerationOptions::default()
-    };
-    let generation = Arc::new(
-        PoolGeneration::<NativePoolProvider, NoRefresh>::new(
-            Arc::new(NativePoolProvider),
-            options,
-            None,
-            None,
-            None,
-        )
-        .unwrap(),
-    );
+    let generation = empty_generation();
     let reporter = Arc::new(Reporter::default());
     let mut inputs = lifecycle_inputs();
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
@@ -397,4 +392,26 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
     generation.observe().handle.unwrap().close();
     generation.shutdown().await;
     fixture.close_async().await.unwrap();
+}
+
+fn empty_generation() -> Arc<PoolGeneration<NativePoolProvider, NoRefresh>> {
+    let options = GenerationOptions {
+        recreate_uses_datasource: true,
+        iam_token_db_auth: false,
+        token_auth: None,
+        db_url_env_var: "DATABASE_URL".to_owned(),
+        url: DatabaseUrlSlot::default(),
+        iam_endpoint: None,
+        log_prefix: String::new(),
+    };
+    Arc::new(
+        PoolGeneration::<NativePoolProvider, NoRefresh>::new(
+            Arc::new(NativePoolProvider),
+            options,
+            None,
+            None,
+            None,
+        )
+        .unwrap(),
+    )
 }
