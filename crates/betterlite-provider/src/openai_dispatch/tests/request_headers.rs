@@ -34,10 +34,10 @@ fn prepared(body: &str) -> RecordedRequest {
         request: support::chat_request(body),
         control: ControlOptions::default(),
     }));
-    let prepared: PreparedRequest = OpenAi
+    let built: PreparedRequest = OpenAi
         .prepare(&operation, &deployment(), &support::composition().catalog)
         .expect("the chat prepares");
-    RecordedRequest::of(&prepared).expect("a prepared chat request")
+    RecordedRequest::of(&built).expect("a prepared chat request")
 }
 
 #[test]
