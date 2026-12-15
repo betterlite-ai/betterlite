@@ -30,6 +30,12 @@ pub enum PooledHeartbeatError {
     Timeout,
 }
 
+enum WriteCall<'database> {
+    Upsert(&'database str, &'database str),
+    Prune(f64),
+    Deregister(&'database str),
+}
+
 pub struct PooledHeartbeat {
     pub(crate) pool: Arc<NativePool>,
 }
@@ -45,6 +51,27 @@ impl PooledHeartbeat {
             .map_err(|source| PooledHeartbeatError::Checkout { source })?;
         Ok(PostgresDatabase { client })
     }
+
+    fn record<'database>(
+        &'database self,
+        call: WriteCall<'database>,
+    ) -> HeartbeatFuture<'database, (), PooledHeartbeatError> {
+        Box::pin(async move {
+            let database = self.database().await?;
+            timeout(HEARTBEAT_CALL_TIMEOUT, async move {
+                match call {
+                    WriteCall::Upsert(worker_id, hostname) => {
+                        database.upsert(worker_id, hostname).await
+                    }
+                    WriteCall::Prune(retention_seconds) => database.prune(retention_seconds).await,
+                    WriteCall::Deregister(worker_id) => database.deregister(worker_id).await,
+                }
+            })
+            .await
+            .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
+            .map_err(|source| PooledHeartbeatError::Query { source })
+        })
+    }
 }
 
 impl HeartbeatDatabase for PooledHeartbeat {
@@ -55,39 +82,18 @@ impl HeartbeatDatabase for PooledHeartbeat {
         worker_id: &'database str,
         hostname: &'database str,
     ) -> HeartbeatFuture<'database, (), Self::Error> {
-        Box::pin(async move {
-            let database = self.database().await?;
-            let written = timeout(HEARTBEAT_CALL_TIMEOUT, database.upsert(worker_id, hostname))
-                .await
-                .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-                .map_err(|source| PooledHeartbeatError::Query { source })?;
-            Ok(written)
-        })
+        self.record(WriteCall::Upsert(worker_id, hostname))
     }
 
     fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        Box::pin(async move {
-            let database = self.database().await?;
-            let pruned = timeout(HEARTBEAT_CALL_TIMEOUT, database.prune(retention_seconds))
-                .await
-                .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-                .map_err(|source| PooledHeartbeatError::Query { source })?;
-            Ok(pruned)
-        })
+        self.record(WriteCall::Prune(retention_seconds))
     }
 
     fn deregister<'database>(
         &'database self,
         worker_id: &'database str,
     ) -> HeartbeatFuture<'database, (), Self::Error> {
-        Box::pin(async move {
-            let database = self.database().await?;
-            let deregistered = timeout(HEARTBEAT_CALL_TIMEOUT, database.deregister(worker_id))
-                .await
-                .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-                .map_err(|source| PooledHeartbeatError::Query { source })?;
-            Ok(deregistered)
-        })
+        self.record(WriteCall::Deregister(worker_id))
     }
 
     fn count_live_workers(
@@ -96,14 +102,13 @@ impl HeartbeatDatabase for PooledHeartbeat {
     ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
         Box::pin(async move {
             let database = self.database().await?;
-            let counts = timeout(
+            timeout(
                 HEARTBEAT_CALL_TIMEOUT,
                 database.count_live_workers(window_seconds),
             )
             .await
             .map_err(|_elapsed| PooledHeartbeatError::Timeout)?
-            .map_err(|source| PooledHeartbeatError::Query { source })?;
-            Ok(counts)
+            .map_err(|source| PooledHeartbeatError::Query { source })
         })
     }
 }

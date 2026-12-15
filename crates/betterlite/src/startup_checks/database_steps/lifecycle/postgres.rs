@@ -80,11 +80,7 @@ impl ProbeGeneration for ServingPoolGeneration {
 
     fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()> {
         Box::pin(async move {
-            let acquired = self.pool.recreate_gate.acquire(Some(wait)).await;
-            let Ok(Some(hold)) = acquired else {
-                return;
-            };
-            drop(hold);
+            drop(self.pool.recreate_gate.acquire(Some(wait)).await);
         })
     }
 }

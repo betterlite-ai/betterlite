@@ -653,11 +653,11 @@ pub(super) fn watchdog_settings() -> WatchdogSettings {
     }
 }
 
-pub(super) struct WatchdogHarness {
+pub(super) struct WatchdogHarness<Clock = SystemClock> {
     pub(super) state: Arc<FakeState>,
     pub(super) reconnect: Arc<FakeReconnect>,
-    pub(super) read_only: Arc<ReadOnlyWriter<FakeReconnect>>,
-    pub(super) watchdog: Arc<Watchdog<FakeDatabase, FakeReconnect>>,
+    pub(super) read_only: Arc<ReadOnlyWriter<FakeReconnect, Clock>>,
+    pub(super) watchdog: Arc<Watchdog<FakeDatabase, FakeReconnect, Clock>>,
     pub(super) tasks: TaskTracker,
 }
 
@@ -666,45 +666,17 @@ pub(super) fn watchdog_harness() -> WatchdogHarness {
 }
 
 pub(super) fn watchdog_harness_with(settings: WatchdogSettings) -> WatchdogHarness {
-    let state = Arc::new(FakeState::default());
-    let reconnect = Arc::new(FakeReconnect::default());
-    let read_only = Arc::new(ReadOnlyWriter {
-        reconnect: Arc::clone(&reconnect),
-        cooldown: COOLDOWN,
-        clock: SystemClock,
-        state: Mutex::new(RecreateState::default()),
-    });
-    let watchdog = Arc::new(Watchdog {
-        database: FakeDatabase {
-            state: Arc::clone(&state),
-        },
-        reconnect: Arc::clone(&reconnect),
-        read_only: Arc::clone(&read_only),
-        settings,
-        task: TrackedTask {
-            handle: Mutex::new(None),
-        },
-    });
-    WatchdogHarness {
-        state,
-        reconnect,
-        read_only,
-        watchdog,
-        tasks: TaskTracker::new(),
-    }
-}
-
-pub(super) struct ClockedWatchdogHarness {
-    pub(super) state: Arc<FakeState>,
-    pub(super) reconnect: Arc<FakeReconnect>,
-    pub(super) read_only: Arc<ReadOnlyWriter<FakeReconnect, FakeClock>>,
-    pub(super) watchdog: Arc<Watchdog<FakeDatabase, FakeReconnect, FakeClock>>,
+    harness(SystemClock, settings)
 }
 
 pub(super) fn clocked_watchdog_harness(
     clock: FakeClock,
     settings: WatchdogSettings,
-) -> ClockedWatchdogHarness {
+) -> WatchdogHarness<FakeClock> {
+    harness(clock, settings)
+}
+
+fn harness<Clock>(clock: Clock, settings: WatchdogSettings) -> WatchdogHarness<Clock> {
     let state = Arc::new(FakeState::default());
     let reconnect = Arc::new(FakeReconnect::default());
     let read_only = Arc::new(ReadOnlyWriter {
@@ -724,11 +696,12 @@ pub(super) fn clocked_watchdog_harness(
             handle: Mutex::new(None),
         },
     });
-    ClockedWatchdogHarness {
+    WatchdogHarness {
         state,
         reconnect,
         read_only,
         watchdog,
+        tasks: TaskTracker::new(),
     }
 }
 

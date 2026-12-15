@@ -302,9 +302,10 @@ async fn stop_without_start_is_silent() {
 async fn watchdog_read_only_backoff_follows_the_injected_clock() {
     let clock = fake_clock();
     let harness = clocked_watchdog_harness(clock.clone(), watchdog_settings());
-    for _ in 0..4_usize {
-        harness.state.script_writer_probe(Reply::Value(Ok(true)));
-    }
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
     harness.watchdog.turn().await;
     assert_eq!(harness.reconnect.called().len(), 1);
     harness.watchdog.turn().await;

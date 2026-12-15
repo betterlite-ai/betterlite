@@ -140,19 +140,23 @@ async fn force_recreate_retires_a_session_held_across_it() {
     assert_eq!(database.serving.generation.load(Ordering::SeqCst), 1);
     assert!(!unavailable.load(Ordering::SeqCst));
     drop(held);
-    for _ in 0..3_usize {
-        let session = database.handle.store.session().await.unwrap();
-        let pid = backend_pid(&session).await;
-        assert_ne!(pid, held_pid);
-        let read_only: String = session
-            .query_one("SHOW transaction_read_only", &[])
-            .await
-            .unwrap()
-            .get(0);
-        assert_eq!(read_only, "off");
-        drop(session);
-    }
+    assert_fresh_writable_session(&database.handle.store, held_pid).await;
+    assert_fresh_writable_session(&database.handle.store, held_pid).await;
+    assert_fresh_writable_session(&database.handle.store, held_pid).await;
     database.close().await;
+}
+
+async fn assert_fresh_writable_session(store: &PostgresStore, held_pid: i32) {
+    let session = store.session().await.unwrap();
+    let pid = backend_pid(&session).await;
+    assert_ne!(pid, held_pid);
+    let read_only: String = session
+        .query_one("SHOW transaction_read_only", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(read_only, "off");
+    drop(session);
 }
 
 #[tokio::test]
