@@ -13,6 +13,7 @@ mod anthropic;
 mod chat;
 mod gemini;
 mod responses;
+mod served;
 mod tests;
 
 pub struct LoggedStreamAssembler {

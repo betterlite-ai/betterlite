@@ -10,8 +10,10 @@ use super::convert;
 use crate::api::response_chat_result::records::{ChatChoice, ChatMessage, ModelResponse};
 
 pub(super) fn initial(state: &LoggingState, id: Option<String>) -> ModelResponse {
+    let response_id =
+        id.unwrap_or_else(|| format!("{CHAT_COMPLETION_ID_PREFIX}{}", Uuid::new_v4()));
     ModelResponse {
-        id: id.unwrap_or_else(|| format!("{CHAT_COMPLETION_ID_PREFIX}{}", Uuid::new_v4())),
+        id: response_id,
         created: state
             .completion_start_time
             .unwrap_or(state.start_time)

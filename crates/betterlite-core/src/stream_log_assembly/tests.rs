@@ -323,6 +323,11 @@ fn logged_genai_body(#[case] call: &str) {
         missing.to_string(),
         "Google GenAI Generate Content: httpx_response is None"
     );
+    logging.httpx_response = Some(upstream(r#"{"candidates":"private data"}"#));
+    let invalid = ASSEMBLER
+        .logged_result(&mut logging, SuccessResult::Other(Json::Null))
+        .unwrap_err();
+    assert!(!invalid.to_string().contains("private data"));
     logging.httpx_response = Some(upstream("broken"));
     ASSEMBLER
         .logged_result(&mut logging, SuccessResult::Other(Json::Null))
@@ -389,4 +394,93 @@ fn logged_other_types_pass_through(#[case] call: &str) {
             .unwrap(),
         result
     );
+}
+
+#[test]
+fn logged_reasoning_estimate_and_call_slots() {
+    let mut logging = state(ANTHROPIC, None);
+    let thinking = BODY.replace(
+        r#"{"type":"text","text":"hello"}"#,
+        r#"{"type":"thinking","thinking":"hello world","signature":"sig"}"#,
+    );
+    let value = to_value(logged(&mut logging, &thinking)).unwrap();
+    let message = &value["choices"][0]["message"];
+    assert_eq!(message["reasoning_content"], "hello world");
+    assert_eq!(message.get("tool_calls"), Some(&json!(null)));
+    assert_eq!(message.get("function_call"), Some(&json!(null)));
+    assert_eq!(
+        value["usage"]["completion_tokens_details"],
+        json!({"reasoning_tokens":2_i64,"text_tokens":1_i64})
+    );
+}
+
+#[test]
+fn logged_genai_details_and_choices() {
+    let mut logging = state("generate_content", Some(true));
+    logging.httpx_response = Some(upstream(GOOGLE));
+    let value = to_value(logged(&mut logging, "null")).unwrap();
+    let choice = &value["choices"][0];
+    assert!(choice.get("logprobs").is_none());
+    assert_eq!(
+        choice["provider_specific_fields"]["native_finish_reason"],
+        "STOP"
+    );
+    assert_eq!(choice["message"].get("tool_calls"), Some(&json!(null)));
+    assert!(choice["message"].get("audio").is_none());
+    assert_eq!(
+        value["usage"]["completion_tokens_details"],
+        json!({"text_tokens":3_i64})
+    );
+    assert_eq!(
+        value["usage"]["prompt_tokens_details"],
+        json!({
+            "audio_tokens":null,"cached_tokens":null,"image_tokens":null,"text_tokens":null,"video_tokens":null
+        })
+    );
+}
+
+#[test]
+fn logged_httpx_failure_keeps_markers_and_drops_raw_text() {
+    let mut logging = state(ANTHROPIC, Some(false));
+    logging.httpx_response = Some(upstream("private invalid body"));
+    let details = logging.model_call_details.clone();
+    let error = ASSEMBLER
+        .logged_result(&mut logging, SuccessResult::Other(Json::Null))
+        .unwrap_err();
+    assert!(!error.to_string().contains("private"));
+    assert_eq!(logging.model_call_details, details);
+    assert_eq!(
+        logging.httpx_response.unwrap().body.as_slice(),
+        b"private invalid body"
+    );
+}
+
+#[test]
+fn logged_dict_requires_a_valid_message() {
+    let mut logging = state(ANTHROPIC, None);
+    let invalid = BODY.replace("assistant", "user");
+    ASSEMBLER
+        .logged_result(
+            &mut logging,
+            SuccessResult::Other(from_str(&invalid).unwrap()),
+        )
+        .unwrap_err();
+}
+
+#[test]
+fn logged_empty_output_fallback_keeps_streamed_id() {
+    let mut logging = state(ANTHROPIC, Some(true));
+    logging.streamed_anthropic_message_id = Some("msg_live".to_owned());
+    let response = logged(
+        &mut logging,
+        r#"{"id":"resp_1","object":"response","created_at":2,"output":[]}"#,
+    );
+    let value = to_value(response).unwrap();
+    assert_eq!(value["id"], "msg_live");
+    assert_eq!(value["model"], "requested");
+    assert_eq!(
+        value["choices"][0]["message"],
+        json!({"role":"assistant","content":null,"function_call":null,"tool_calls":null})
+    );
+    assert!(value.get("usage").is_none());
 }

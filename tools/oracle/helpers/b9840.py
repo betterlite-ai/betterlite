@@ -4,7 +4,9 @@ from typing import Final, Literal, NotRequired, Protocol, TypedDict, cast
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.types.agents import LiteLLMSendMessageResponse
-from litellm.types.interactions.generated import InteractionsAPIStreamingResponse
+from litellm.types.interactions.generated import (
+    InteractionsAPIStreamingResponse as InteractionChunk,
+)
 from litellm.types.llms.openai import (
     ResponseCompletedEvent,
     ResponseFailedEvent,
@@ -42,6 +44,11 @@ class Shape(TypedDict, total=False):
 
 
 SHAPE: Final = TypeAdapter(Shape)
+EVENTS: Final[dict[str, type[BaseModel]]] = {
+    "response.completed": ResponseCompletedEvent,
+    "response.incomplete": ResponseIncompleteEvent,
+    "response.failed": ResponseFailedEvent,
+}
 
 
 class Hidden(BaseModel):
@@ -73,21 +80,19 @@ def result_for(case: Input) -> BaseModel | JsonValue:
         shape = SHAPE.validate_python(raw)
     except ValidationError:
         return raw
-    match shape.get("type"):
-        case "response.completed":
-            return ResponseCompletedEvent.model_validate(raw)
-        case "response.incomplete":
-            return ResponseIncompleteEvent.model_validate(raw)
-        case "response.failed":
-            return ResponseFailedEvent.model_validate(raw)
-    if shape.get("object") == "response":
-        return ResponsesAPIResponse.model_validate(raw)
-    match case["call_type"]:
-        case "create_interaction" | "acreate_interaction" | "create" | "acreate":
-            return InteractionsAPIStreamingResponse.model_validate(raw)
-        case "asend_message" | "send_message":
-            return LiteLLMSendMessageResponse.model_validate(raw)
-    return raw
+    kind = shape.get("type")
+    model: type[BaseModel]
+    if kind is not None and kind in EVENTS:
+        model = EVENTS[kind]
+    elif shape.get("object") == "response":
+        model = ResponsesAPIResponse
+    elif case["call_type"] in {"create_interaction", "acreate_interaction", "create", "acreate"}:
+        model = InteractionChunk
+    elif case["call_type"] in {"asend_message", "send_message"}:
+        model = LiteLLMSendMessageResponse
+    else:
+        return raw
+    return model.model_validate(raw)
 
 
 def rendered(result: BaseModel | JsonValue) -> JsonValue:
@@ -96,7 +101,7 @@ def rendered(result: BaseModel | JsonValue) -> JsonValue:
             response = JSON.validate_json(result.model_dump_json(exclude_unset=True))
         case BaseModel():
             response = JSON.validate_json(result.model_dump_json())
-        case str() | int() | float() | list() | dict() | None:
+        case str() | bool() | int() | float() | list() | dict() | None:
             return {"response": result, "hidden_params": {}}
     return {"response": response, "hidden_params": Hidden.model_validate(result).params}
 

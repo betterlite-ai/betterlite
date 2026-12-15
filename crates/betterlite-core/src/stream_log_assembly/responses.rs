@@ -60,13 +60,15 @@ fn provider_cost(usage: &Extra) -> Option<Decimal> {
 pub(super) fn chat_usage(usage: &Extra) -> Option<Json> {
     let input = serde_json::to_value(usage).ok()?;
     let projected = normalize_and_project(UsageInput::Mapping(&input))
-        .inspect_err(|error| tracing::warn!(%error,"Could not convert Responses usage for logging"))
+        .inspect_err(
+            |error| tracing::warn!(%error, "Could not convert Responses usage for logging"),
+        )
         .ok()?;
     let mapping = serde_json::from_value(projected).ok()?;
     match usage_from_mapping(&mapping) {
         Ok(parsed) => Some(usage_json(&parsed)),
         Err(error) => {
-            tracing::warn!(%error,"Could not format chat usage for logging");
+            tracing::warn!(%error, "Could not format chat usage for logging");
             Some(Json::Object(mapping))
         }
     }

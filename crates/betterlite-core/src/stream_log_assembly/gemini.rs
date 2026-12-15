@@ -36,7 +36,9 @@ pub(super) fn generate(state: &LoggingState) -> Result<Json, SuccessError> {
         .and_then(|body| {
             assemble_complete_response(&body, &HeaderMap::new(), &request, &mut Uuid::new_v4)
         })
-        .map_err(|error| SuccessError::LoggedResult(error.to_string()))?;
+        .map_err(|_error| {
+            SuccessError::LoggedResult("Could not transform the GenAI response".to_owned())
+        })?;
     project(response, request.now)
 }
 

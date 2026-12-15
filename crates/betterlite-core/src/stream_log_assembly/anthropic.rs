@@ -19,6 +19,7 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_tokenizer::engine::error::EngineError;
 use http::HeaderMap;
 
+use super::served::ServedMessage;
 use super::{chat, convert, responses};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::response_chat_result::error::ResponseChatResultError;
@@ -112,7 +113,13 @@ fn translated(
         let reason = match error {
             ResponseChatResultError::ResponseError { .. } => "upstream response error".to_owned(),
             ResponseChatResultError::UnknownItems { .. } => "unrecognized output items".to_owned(),
-            other => other.to_string(),
+            ResponseChatResultError::RawField { .. }
+            | ResponseChatResultError::HiddenHeaders
+            | ResponseChatResultError::Json { .. }
+            | ResponseChatResultError::Usage { .. }
+            | ResponseChatResultError::Tool { .. }
+            | ResponseChatResultError::History { .. }
+            | ResponseChatResultError::Recovery { .. } => error.to_string(),
         };
         SuccessError::LoggedResult(reason)
     })
@@ -156,15 +163,21 @@ fn transform_message(
     };
     let (upstream, mode) = match state.httpx_response.take() {
         Some(stored) => (stored, Some(false)),
-        None => (
-            UpstreamResponse {
-                status: 200,
-                headers: HeaderMap::new(),
-                body: serde_json::to_vec(body)
-                    .map_err(|source| SuccessError::PayloadJson { source })?,
-            },
-            None,
-        ),
+        None => {
+            let served: ServedMessage = convert(body).map_err(|_error| {
+                SuccessError::LoggedResult("Invalid Anthropic message".to_owned())
+            })?;
+            let bytes = serde_json::to_vec(&served)
+                .map_err(|source| SuccessError::PayloadJson { source })?;
+            (
+                UpstreamResponse {
+                    status: 200,
+                    headers: HeaderMap::new(),
+                    body: bytes,
+                },
+                None,
+            )
+        }
     };
     let outcome = run_transform(state, envelope, &upstream, mode, &env);
     state.httpx_response = mode.map(|_| upstream);
