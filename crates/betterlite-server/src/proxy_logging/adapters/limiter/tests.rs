@@ -17,7 +17,7 @@ use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
-use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
@@ -41,13 +41,14 @@ use betterlite_redact::structured::Payload;
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 use betterlite_server_ops::hooks::rate_limit_pre_call::RateLimitPreCallError;
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use super::convert::{
     batch_response_view, cap_endpoint, decision_usage, hidden_additional_headers,
     response_has_hidden_params, response_usage, write_hidden_headers,
 };
 use super::error::{gate_error, proxy_error};
-use super::loggers::logger_identity;
+use super::loggers::{logger_identity, merged_metadata, metadata_text};
 use super::shared::CLASS_NAME;
 use super::stashes::RequestStashes;
 use super::testing_support::fake_limiter;
@@ -156,6 +157,27 @@ fn unverifiable_error(status: u16, detail: BTreeMap<String, String>) -> PreCallH
             detail,
         },
     ))
+}
+
+async fn admit(
+    fixture: &support::LimiterFixture,
+    auth: &UserAPIKeyAuth,
+    call_id: &str,
+    max_tokens: i64,
+) -> JsonMap {
+    let mut data = support::data(r#"{"model":"gpt-test"}"#);
+    data.insert(String::from("litellm_call_id"), JsonValue::from(call_id));
+    data.insert(String::from("max_tokens"), JsonValue::from(max_tokens));
+    support::admit_with_endpoint(
+        fixture,
+        auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
+    data
 }
 
 async fn log_event(fixture: &support::LimiterFixture, success: bool, recorded: LoggerEvent) {
@@ -324,9 +346,6 @@ async fn limiter_fixture_falls_back_to_input_estimates() {
 #[test]
 fn limiter_request_stashes_claim_reuses_and_removes_slots() {
     let stashes = RequestStashes::default();
-    let empty = stashes.claim(None);
-    assert!(empty.get().is_none());
-    assert!(stashes.is_empty());
     let first = stashes.claim(Some("call-1"));
     assert_eq!(owner(&first).as_deref(), Some("call-1"));
     let first_stash = first.get().expect("the claim built a stash");
@@ -339,10 +358,6 @@ fn limiter_request_stashes_claim_reuses_and_removes_slots() {
     let looked_up = stashes.slot(Some("call-1"));
     let looked_up_stash = looked_up.get().expect("slot reads the claimed entry");
     assert!(Arc::ptr_eq(&first_stash, &looked_up_stash));
-    assert!(stashes.slot(Some("missing")).get().is_none());
-    assert!(stashes.slot(None).get().is_none());
-    assert!(stashes.remove(Some("missing")).get().is_none());
-    assert!(stashes.remove(None).get().is_none());
     let removed = stashes.remove(Some("call-1"));
     let removed_stash = removed.get().expect("remove returns the stash");
     assert!(Arc::ptr_eq(&first_stash, &removed_stash));
@@ -351,6 +366,20 @@ fn limiter_request_stashes_claim_reuses_and_removes_slots() {
     let removed_other = stashes.remove(Some("call-2"));
     assert_eq!(owner(&removed_other).as_deref(), Some("call-2"));
     assert!(stashes.is_empty());
+}
+
+#[test]
+fn limiter_missing_ids_leave_existing_stashes_untouched() {
+    let stashes = RequestStashes::default();
+    assert!(stashes.claim(None).get().is_none());
+    assert!(stashes.is_empty());
+    let claimed = stashes.claim(Some("call-1")).get().unwrap();
+    assert!(stashes.slot(Some("missing")).get().is_none());
+    assert!(stashes.slot(None).get().is_none());
+    assert!(stashes.remove(Some("missing")).get().is_none());
+    assert!(stashes.remove(None).get().is_none());
+    let remaining = stashes.slot(Some("call-1")).get().unwrap();
+    assert!(Arc::ptr_eq(&claimed, &remaining));
 }
 
 #[test]
@@ -398,6 +427,22 @@ fn limiter_hook_metadata_and_logger_identities() {
     let fixture = support::limiter_fixture();
     let proxy = Arc::clone(&fixture.set.callbacks.proxy_hook);
     assert_eq!(proxy.class_name(), CLASS_NAME);
+    assert_eq!(fixture.set.callbacks.success.callback_name(), CLASS_NAME);
+    assert_eq!(fixture.set.callbacks.failure.callback_name(), CLASS_NAME);
+    assert_eq!(
+        logger_identity("success").key(),
+        format!("{CLASS_NAME}-phase=success")
+    );
+    assert_eq!(
+        logger_identity("failure").key(),
+        format!("{CLASS_NAME}-phase=failure")
+    );
+}
+
+#[test]
+fn limiter_proxy_only_overrides_pre_call_and_settlement() {
+    let fixture = support::limiter_fixture();
+    let proxy = &fixture.set.callbacks.proxy_hook;
     let overrides = proxy.overrides();
     assert!(overrides.request.pre_call);
     assert!(!overrides.request.moderation);
@@ -413,16 +458,6 @@ fn limiter_hook_metadata_and_logger_identities() {
     assert!(!proxy.enforces_request_content());
     assert!(!proxy.use_native_lifecycle_hooks());
     assert!(proxy.guardrail().is_none());
-    assert_eq!(fixture.set.callbacks.success.callback_name(), CLASS_NAME);
-    assert_eq!(fixture.set.callbacks.failure.callback_name(), CLASS_NAME);
-    assert_eq!(
-        logger_identity("success").key(),
-        format!("{CLASS_NAME}-phase=success")
-    );
-    assert_eq!(
-        logger_identity("failure").key(),
-        format!("{CLASS_NAME}-phase=failure")
-    );
 }
 
 #[tokio::test]
@@ -450,17 +485,7 @@ async fn limiter_pre_call_callback_edits_generic_request() {
 async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logger() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     assert_eq!(reserved(&slot), 10_i64);
     assert_eq!(fixture.cache.active_slots(), 1_usize);
@@ -493,17 +518,7 @@ async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logge
 async fn limiter_success_logger_first_then_hook_clears_stash() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     log_event(
         &fixture,
         true,
@@ -525,17 +540,7 @@ async fn limiter_success_logger_first_then_hook_clears_stash() {
 async fn limiter_success_hook_first_then_logger_clears_stash() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let _updated = success_hook(
         &fixture,
         &mut data,
@@ -557,17 +562,7 @@ async fn limiter_success_hook_first_then_logger_clears_stash() {
 async fn limiter_failed_call_refunds_tokens_through_failure_logger() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let _data = admit(&fixture, &auth, "call-1", 10).await;
     fixture.cache.clear_increments();
     log_event(&fixture, false, usage_event(Some("call-1"), None, None)).await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
@@ -588,17 +583,7 @@ async fn limiter_failed_call_refunds_tokens_through_failure_logger() {
 async fn limiter_failure_logger_refunds_partial_usage() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let _data = admit(&fixture, &auth, "call-1", 10).await;
     fixture.cache.clear_increments();
     log_event(
         &fixture,
@@ -620,17 +605,7 @@ async fn limiter_failure_logger_refunds_partial_usage() {
 async fn limiter_post_call_failure_hook_refunds_without_failure_logger() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     fixture.cache.clear_increments();
     let reply = failure_hook(&fixture, &mut data, &auth).await;
     assert!(matches!(reply, FailureReply::Original));
@@ -678,55 +653,21 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
     let fixture = support::limiter_fixture();
     let first_auth = support::key_auth("key-1");
     let second_auth = support::key_auth("key-2");
-    let mut first =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    let mut second =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":20}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &first_auth,
-        &mut first,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the first request admits");
-    support::admit_with_endpoint(
-        &fixture,
-        &second_auth,
-        &mut second,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the second request admits");
+    let mut first = admit(&fixture, &first_auth, "call-1", 10).await;
+    let _second = admit(&fixture, &second_auth, "call-2", 20).await;
     assert_eq!(fixture.cache.active_slots(), 2_usize);
     assert_eq!(reserved(&fixture.set.stashes.slot(Some("call-1"))), 10_i64);
     assert_eq!(reserved(&fixture.set.stashes.slot(Some("call-2"))), 20_i64);
     fixture.cache.clear_increments();
-    let mut payload = support::payload(Some("call-1"));
-    payload.metadata.user_api_key_hash = Some(String::from("key-1"));
-    log_event(
-        &fixture,
-        true,
-        support::event(
-            support::with_usage(payload, Some(RESPONSE_USAGE), None),
-            IndexMap::new(),
-        ),
-    )
-    .await;
+    let success = usage_event(Some("call-1"), Some(RESPONSE_USAGE), None);
+    log_event(&fixture, true, success).await;
     assert_eq!(fixture.cache.active_slots(), 1_usize);
     assert!(fixture.set.stashes.slot(Some("call-2")).get().is_some());
     let ops = fixture.cache.increments();
     assert_eq!(ops.len(), 2_usize);
     assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
-    let _updated = success_hook(
-        &fixture,
-        &mut first,
-        &first_auth,
-        support::json_value(r#"{"id":"response-1"}"#),
-    )
-    .await;
+    let response = support::json_value(r#"{"id":"response-1"}"#);
+    let _updated = success_hook(&fixture, &mut first, &first_auth, response).await;
     assert!(fixture.set.stashes.slot(Some("call-1")).get().is_none());
     assert!(fixture.set.stashes.slot(Some("call-2")).get().is_some());
     fixture.cache.clear_increments();
@@ -735,10 +676,10 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
     log_event(&fixture, false, support::event(payload, IndexMap::new())).await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
-    let ops = fixture.cache.increments();
-    assert_eq!(ops.len(), 1_usize);
+    let refunds = fixture.cache.increments();
+    assert_eq!(refunds.len(), 1_usize);
     assert_eq!(
-        increment(&ops, "{api_key:key-2}:tokens"),
+        increment(&refunds, "{api_key:key-2}:tokens"),
         (-20.0_f64, Some(60))
     );
 }
@@ -747,67 +688,33 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
 async fn limiter_disconnect_releases_only_named_call_id() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut first =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    let mut second =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut first,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the first request admits");
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut second,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the second request admits");
+    let _first = admit(&fixture, &auth, "call-1", 10).await;
+    let _second = admit(&fixture, &auth, "call-2", 10).await;
+    let release = &fixture.set.callbacks.release;
     assert_eq!(fixture.cache.active_slots(), 2_usize);
-    fixture
-        .set
-        .callbacks
-        .release
+    release
         .release_on_disconnect(&auth, Some("call-1"))
         .await
         .expect("the named call releases");
     assert_eq!(fixture.cache.active_slots(), 1_usize);
     assert!(fixture.set.stashes.slot(Some("call-1")).get().is_none());
     assert!(fixture.set.stashes.slot(Some("call-2")).get().is_some());
-    fixture
-        .set
-        .callbacks
-        .release
+    release
         .release_on_disconnect(&auth, None)
         .await
         .expect("a missing call id releases nothing");
-    fixture
-        .set
-        .callbacks
-        .release
+    release
         .release_on_disconnect(&auth, Some("missing"))
         .await
         .expect("an unknown call id releases nothing");
     assert_eq!(fixture.cache.active_slots(), 1_usize);
-    fixture
-        .set
-        .callbacks
-        .release
+    release
         .release_on_disconnect(&auth, Some("call-2"))
         .await
         .expect("the second call releases");
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
-    fixture
-        .set
-        .callbacks
-        .release
+    release
         .release_on_disconnect(&auth, Some("call-1"))
         .await
         .expect("a repeated disconnect is a no-op");

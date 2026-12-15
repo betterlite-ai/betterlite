@@ -134,7 +134,7 @@ impl CallbackLogger for V3FailureLogger {
     }
 }
 
-fn merged_metadata(event: &LoggerEvent) -> MetadataMap {
+pub(super) fn merged_metadata(event: &LoggerEvent) -> MetadataMap {
     let mut merged: MetadataMap = (*event.litellm_metadata).clone();
     if let Ok(Json::Object(recorded)) =
         serde_json::to_value(&event.payload.metadata).and_then(serde_json::from_value::<Json>)
@@ -162,7 +162,7 @@ fn scope_metadata(payload: &StandardLoggingPayload, merged: &MetadataMap) -> Sco
     }
 }
 
-fn metadata_text(metadata: &MetadataMap, key: &str) -> Option<String> {
+pub(super) fn metadata_text(metadata: &MetadataMap, key: &str) -> Option<String> {
     match metadata.get(key) {
         Some(Json::Text(text)) if !text.is_empty() => Some(text.clone()),
         Some(

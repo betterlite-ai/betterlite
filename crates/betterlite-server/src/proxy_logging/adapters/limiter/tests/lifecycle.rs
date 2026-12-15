@@ -2,17 +2,7 @@
 async fn limiter_post_call_success_merges_rate_limit_headers() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let updated = success_hook(
@@ -40,17 +30,7 @@ async fn limiter_post_call_success_merges_rate_limit_headers() {
 async fn limiter_post_call_success_leaves_response_without_hidden_params() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let response = support::json_value(r#"{"id":"response-1"}"#);
@@ -73,17 +53,7 @@ async fn limiter_post_call_success_leaves_hidden_params_without_response_status(
 async fn limiter_post_call_success_creates_hidden_params_for_non_object_field() {
     let fixture = support::limiter_fixture();
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let updated = success_hook(
@@ -111,8 +81,14 @@ async fn limiter_post_call_success_without_stash_leaves_response() {
     assert!(fixture.set.stashes.is_empty());
 }
 
+#[rstest]
+#[case::decisions(EndpointType::Decisions, None)]
+#[case::generic(EndpointType::Generic, Some(25_i64))]
 #[tokio::test]
-async fn limiter_pre_call_walk_hands_endpoint_type_to_installed_hook() {
+async fn limiter_pre_call_walk_hands_endpoint_type_to_installed_hook(
+    #[case] endpoint_type: EndpointType,
+    #[case] expected: Option<i64>,
+) {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let pre_call = support_guardrails::guardrail_pre_call();
     let _previous = harness
@@ -128,46 +104,27 @@ async fn limiter_pre_call_walk_hands_endpoint_type_to_installed_hook() {
         .install_limiter(fixture.set)
         .expect("the limiter installs");
     let auth = support::key_auth("key-1");
-    let decisions = support::data(
-        r#"{"model":"gpt-test","litellm_call_id":"call-decisions","messages":[{"role":"user","content":"hi"}]}"#,
+    let data = support::data(
+        r#"{"model":"gpt-test","litellm_call_id":"walk","messages":[{"role":"user","content":"hi"}]}"#,
     );
     let answered = pre_call
         .run(
             Some(&auth),
-            Some(decisions),
-            &[Arc::clone(&callback)],
-            PreCallRequest {
-                call_type: CallType::Acompletion,
-                mode: PreCallMode::Full,
-                endpoint_type: EndpointType::Decisions,
-                logging: None,
-            },
-        )
-        .await
-        .expect("the decisions pre-call passes")
-        .expect("the pre-call returns the request data");
-    assert!(answered.get("max_tokens").is_none());
-    let generic = support::data(
-        r#"{"model":"gpt-test","litellm_call_id":"call-generic","messages":[{"role":"user","content":"hi"}]}"#,
-    );
-    let answered = pre_call
-        .run(
-            Some(&auth),
-            Some(generic),
+            Some(data),
             &[callback],
             PreCallRequest {
                 call_type: CallType::Acompletion,
                 mode: PreCallMode::Full,
-                endpoint_type: EndpointType::Generic,
+                endpoint_type,
                 logging: None,
             },
         )
         .await
-        .expect("the generic pre-call passes")
+        .expect("the pre-call passes")
         .expect("the pre-call returns the request data");
     assert_eq!(
-        answered.get("max_tokens").and_then(JsonValue::as_i64),
-        Some(25_i64)
+        answered.get("max_tokens"),
+        expected.map(JsonValue::from).as_ref()
     );
 }
 
@@ -260,34 +217,13 @@ fn limiter_register_limiter_loggers_registers_each_identity_once() {
     harness.logging.register_limiter_loggers(&mut registry);
     harness.logging.register_limiter_loggers(&mut registry);
     let identities = registry.list_identities(CallbackList::Callbacks);
-    assert_eq!(identities.len(), 3_usize);
-    let names: Vec<&str> = identities
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
-    assert_eq!(names, vec!["prometheus", CLASS_NAME, CLASS_NAME]);
-    let first = identities
-        .get(1_usize)
-        .expect("the success logger is second");
-    let second = identities
-        .get(2_usize)
-        .expect("the failure logger is third");
-    let phases: Vec<String> = identities
-        .iter()
-        .skip(1_usize)
-        .map(|identity| {
-            identity
-                .attributes
-                .get("phase")
-                .map(Attribute::text)
-                .expect("the limiter logger carries a phase")
-        })
-        .collect();
-    assert_eq!(
-        phases,
-        vec![String::from("success"), String::from("failure")]
-    );
-    assert_ne!(first.key(), second.key());
+    let [existing, success, failure] = identities else {
+        panic!("the two limiter loggers should follow the existing callback");
+    };
+    assert_eq!(existing.class_name, "prometheus");
+    assert_eq!(success, &logger_identity("success"));
+    assert_eq!(failure, &logger_identity("failure"));
+    assert_ne!(success.key(), failure.key());
     let plain = testing::proxy_logging().expect("the test logging builds");
     let mut empty_registry = CallbackRegistry::new(100_usize);
     plain.logging.register_limiter_loggers(&mut empty_registry);
@@ -306,17 +242,7 @@ async fn limiter_parallel_limiter_port_releases_installed_stash() {
     let fixture = support::limiter_fixture();
     let cache = Arc::clone(&fixture.cache);
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let _data = admit(&fixture, &auth, "call-1", 10).await;
     assert_eq!(cache.active_slots(), 1_usize);
     harness
         .logging
@@ -339,44 +265,28 @@ async fn limiter_parallel_limiter_port_releases_installed_stash() {
     assert!(stored.stashes.is_empty());
 }
 
+#[rstest]
+#[case::completed("completed", true)]
+#[case::complete("complete", true)]
+#[case::failed("failed", true)]
+#[case::expired("expired", true)]
+#[case::cancelled("cancelled", true)]
+#[case::cancelling("cancelling", true)]
+#[case::in_progress("in_progress", false)]
+#[case::validating("validating", false)]
+#[case::finalizing("finalizing", false)]
+#[case::paused("paused", false)]
 #[tokio::test]
-async fn limiter_batch_post_call_saves_and_refunds_terminal_statuses() {
-    let cases = [
-        ("completed", true),
-        ("complete", true),
-        ("failed", true),
-        ("expired", true),
-        ("cancelled", true),
-        ("cancelling", true),
-        ("in_progress", false),
-        ("validating", false),
-        ("finalizing", false),
-        ("paused", false),
-    ];
-    futures_util::future::join_all(
-        cases
-            .into_iter()
-            .map(|(status, refunded)| assert_terminal_status(status, refunded)),
-    )
-    .await;
-}
-
-async fn assert_terminal_status(status: &str, refunded: bool) {
+async fn limiter_batch_post_call_saves_and_refunds_terminal_statuses(
+    #[case] status: &str,
+    #[case] refunded: bool,
+) {
     let store = Arc::new(support::RecordingBatchStore::default());
-    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = store.clone();
+    let batch_store: Arc<dyn BatchEnqueuedTokenStore> =
+        Arc::<support::RecordingBatchStore>::clone(&store);
     let fixture = support::limiter_fixture_with_batch(batch_store);
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     let stash = slot.get().expect("the slot holds a stash");
     stash
@@ -395,27 +305,23 @@ async fn assert_terminal_status(status: &str, refunded: bool) {
             .expect("the terminal status refunds");
         assert_eq!(record.tokens, 500_i64);
     }
-    let state = stash.state.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(state.batch_enqueued_reservation.is_none());
+    let has_reservation = stash
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .batch_enqueued_reservation
+        .is_some();
+    assert!(!has_reservation);
 }
 
 #[tokio::test]
 async fn limiter_batch_post_call_ignores_non_batch_response() {
     let store = Arc::new(support::RecordingBatchStore::default());
-    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = store.clone();
+    let batch_store: Arc<dyn BatchEnqueuedTokenStore> =
+        Arc::<support::RecordingBatchStore>::clone(&store);
     let fixture = support::limiter_fixture_with_batch(batch_store);
     let auth = support::limited_auth();
-    let mut data =
-        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit_with_endpoint(
-        &fixture,
-        &auth,
-        &mut data,
-        CallType::Acompletion,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the request admits");
+    let mut data = admit(&fixture, &auth, "call-1", 10).await;
     let slot = fixture.set.stashes.slot(Some("call-1"));
     let stash = slot.get().expect("the slot holds a stash");
     stash
@@ -432,6 +338,11 @@ async fn limiter_batch_post_call_ignores_non_batch_response() {
     .await;
     assert!(store.saved().is_empty());
     assert!(store.refunded().is_empty());
-    let state = stash.state.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(state.batch_enqueued_reservation.is_some());
+    let has_reservation = stash
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .batch_enqueued_reservation
+        .is_some();
+    assert!(has_reservation);
 }

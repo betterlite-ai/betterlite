@@ -1,17 +1,16 @@
-#[test]
-fn limiter_cap_endpoint_maps_decisions_and_generic() {
-    let cases = [
-        (EndpointType::Decisions, CapEndpoint::Decisions),
-        (EndpointType::VertexAi, CapEndpoint::Generic),
-        (EndpointType::Gemini, CapEndpoint::Generic),
-        (EndpointType::Anthropic, CapEndpoint::Generic),
-        (EndpointType::OpenAi, CapEndpoint::Generic),
-        (EndpointType::Tinyfish, CapEndpoint::Generic),
-        (EndpointType::Generic, CapEndpoint::Generic),
-    ];
-    cases
-        .into_iter()
-        .for_each(|(endpoint, expected)| assert_eq!(cap_endpoint(endpoint), expected));
+#[rstest]
+#[case::decisions(EndpointType::Decisions, CapEndpoint::Decisions)]
+#[case::vertex_ai(EndpointType::VertexAi, CapEndpoint::Generic)]
+#[case::gemini(EndpointType::Gemini, CapEndpoint::Generic)]
+#[case::anthropic(EndpointType::Anthropic, CapEndpoint::Generic)]
+#[case::open_ai(EndpointType::OpenAi, CapEndpoint::Generic)]
+#[case::tinyfish(EndpointType::Tinyfish, CapEndpoint::Generic)]
+#[case::generic(EndpointType::Generic, CapEndpoint::Generic)]
+fn limiter_cap_endpoint_maps_decisions_and_generic(
+    #[case] endpoint: EndpointType,
+    #[case] expected: CapEndpoint,
+) {
+    assert_eq!(cap_endpoint(endpoint), expected);
 }
 
 #[tokio::test]
@@ -61,8 +60,8 @@ fn limiter_response_usage_reads_nested_usage_only() {
     let invalid = support::decision_json(r#"{"usage":{"prompt_tokens":"bad"}}"#);
     assert!(response_usage(Some(&invalid)).is_none());
     let empty = support::decision_json(r#"{"usage":{}}"#);
-    let usage = response_usage(Some(&empty)).expect("an empty usage parses");
-    assert_eq!(usage.total_tokens, 0_u64);
+    let empty_usage = response_usage(Some(&empty)).expect("an empty usage parses");
+    assert_eq!(empty_usage.total_tokens, 0_u64);
     let response = support::decision_json(RESPONSE_USAGE);
     let usage = response_usage(Some(&response)).expect("the response usage parses");
     assert_eq!(usage.total_tokens, 20_u64);
@@ -70,47 +69,47 @@ fn limiter_response_usage_reads_nested_usage_only() {
     assert_eq!(usage.completion_tokens, 15_u64);
 }
 
-#[test]
-fn limiter_batch_response_view_parses_status_and_rejects_other_shapes() {
-    let cases = [
-        ("validating", BatchStatus::Validating),
-        ("failed", BatchStatus::Failed),
-        ("in_progress", BatchStatus::InProgress),
-        ("finalizing", BatchStatus::Finalizing),
-        ("completed", BatchStatus::Completed),
-        ("expired", BatchStatus::Expired),
-        ("cancelling", BatchStatus::Cancelling),
-        ("cancelled", BatchStatus::Cancelled),
-        ("complete", BatchStatus::Completed),
-        ("COMPLETE", BatchStatus::Completed),
-        ("IN_PROGRESS", BatchStatus::InProgress),
-        ("paused", BatchStatus::Validating),
-    ];
-    cases.into_iter().for_each(|(status, expected)| {
-        let wire = format!(r#"{{"object":"batch","id":"batch-1","status":"{status}"}}"#);
-        let view = batch_response_view(&support::json_value(&wire)).expect("the batch view parses");
-        assert_eq!(
-            view,
-            BatchResponseView {
-                id: String::from("batch-1"),
-                status: expected,
-            }
-        );
-    });
-    let invalid = [
-        "null",
-        "5",
-        r#""batch""#,
-        "{}",
-        r#"{"object":"other","id":"batch-1","status":"completed"}"#,
-        r#"{"object":"batch","status":"completed"}"#,
-        r#"{"object":"batch","id":5,"status":"completed"}"#,
-        r#"{"object":"batch","id":"batch-1"}"#,
-        r#"{"object":"batch","id":"batch-1","status":5}"#,
-    ];
-    invalid
-        .into_iter()
-        .for_each(|wire| assert!(batch_response_view(&support::json_value(wire)).is_none()));
+#[rstest]
+#[case::validating("validating", BatchStatus::Validating)]
+#[case::failed("failed", BatchStatus::Failed)]
+#[case::in_progress("in_progress", BatchStatus::InProgress)]
+#[case::finalizing("finalizing", BatchStatus::Finalizing)]
+#[case::completed("completed", BatchStatus::Completed)]
+#[case::expired("expired", BatchStatus::Expired)]
+#[case::cancelling("cancelling", BatchStatus::Cancelling)]
+#[case::cancelled("cancelled", BatchStatus::Cancelled)]
+#[case::complete("complete", BatchStatus::Completed)]
+#[case::uppercase_complete("COMPLETE", BatchStatus::Completed)]
+#[case::uppercase_progress("IN_PROGRESS", BatchStatus::InProgress)]
+#[case::unknown("paused", BatchStatus::Validating)]
+fn limiter_batch_response_view_parses_status_and_rejects_other_shapes(
+    #[case] status: &str,
+    #[case] expected: BatchStatus,
+) {
+    let wire = format!(r#"{{"object":"batch","id":"batch-1","status":"{status}"}}"#);
+    let view = batch_response_view(&support::json_value(&wire)).expect("the batch view parses");
+    assert_eq!(
+        view,
+        BatchResponseView {
+            id: String::from("batch-1"),
+            status: expected,
+        }
+    );
+    let other = format!(r#"{{"object":"other","id":"batch-1","status":"{status}"}}"#);
+    assert!(batch_response_view(&support::json_value(&other)).is_none());
+}
+
+#[rstest]
+#[case::null("null")]
+#[case::number("5")]
+#[case::string(r#""batch""#)]
+#[case::empty("{}")]
+#[case::missing_id(r#"{"object":"batch","status":"completed"}"#)]
+#[case::numeric_id(r#"{"object":"batch","id":5,"status":"completed"}"#)]
+#[case::missing_status(r#"{"object":"batch","id":"batch-1"}"#)]
+#[case::numeric_status(r#"{"object":"batch","id":"batch-1","status":5}"#)]
+fn limiter_batch_response_rejects_incomplete_objects(#[case] wire: &str) {
+    assert!(batch_response_view(&support::json_value(wire)).is_none());
 }
 
 #[test]
@@ -137,6 +136,10 @@ fn limiter_hidden_params_helpers_handle_missing_and_non_object_fields() {
         nested(&bad_headers, "_hidden_params", "additional_headers"),
         Some(&empty)
     );
+}
+
+#[test]
+fn limiter_hidden_headers_preserve_existing_values_and_skip_non_objects() {
     let mut existing =
         support::json_value(r#"{"_hidden_params":{"additional_headers":{"x-existing":"keep"}}}"#);
     let mut headers = hidden_additional_headers(&mut existing);
@@ -166,6 +169,10 @@ fn limiter_hidden_params_helpers_handle_missing_and_non_object_fields() {
         wrong_hidden,
         support::json_value(r#"{"_hidden_params":"bad"}"#)
     );
+}
+
+#[test]
+fn limiter_hidden_params_presence_includes_explicit_null() {
     assert!(response_has_hidden_params(&support::json_value(
         r#"{"_hidden_params":null}"#
     )));
@@ -211,29 +218,29 @@ fn limiter_gate_error_maps_rate_limit_rejection() {
     );
 }
 
+#[rstest]
+#[case::unauthorized(401_u16, "authentication_error")]
+#[case::forbidden(403_u16, "permission_error")]
+#[case::missing(404_u16, "invalid_request_error")]
+#[case::limited(429_u16, "rate_limit_error")]
+#[case::unavailable(503_u16, "internal_server_error")]
+fn limiter_gate_error_maps_unverifiable_rejections(#[case] status: u16, #[case] error_type: &str) {
+    let detail = BTreeMap::from([(String::from("error"), String::from("details"))]);
+    let error = unverifiable_error(status, detail);
+    let exception = support::proxy_exception(gate_error(RateLimitPreCallError::Hook(error)));
+    let expected_code = status.to_string();
+    assert_eq!(exception.message, "details");
+    assert_eq!(exception.code, expected_code);
+    assert_eq!(
+        exception.openai_code.as_deref(),
+        Some(expected_code.as_str())
+    );
+    assert_eq!(exception.error_type, error_type);
+    assert!(exception.headers.is_empty());
+}
+
 #[test]
-fn limiter_gate_error_maps_unverifiable_rejections() {
-    let cases = [
-        (401_u16, "authentication_error"),
-        (403_u16, "permission_error"),
-        (404_u16, "invalid_request_error"),
-        (429_u16, "rate_limit_error"),
-        (503_u16, "internal_server_error"),
-    ];
-    cases.into_iter().for_each(|(status, error_type)| {
-        let detail = BTreeMap::from([(String::from("error"), String::from("details"))]);
-        let error = unverifiable_error(status, detail);
-        let exception = support::proxy_exception(gate_error(RateLimitPreCallError::Hook(error)));
-        let expected_code = status.to_string();
-        assert_eq!(exception.message, "details");
-        assert_eq!(exception.code, expected_code);
-        assert_eq!(
-            exception.openai_code.as_deref(),
-            Some(expected_code.as_str())
-        );
-        assert_eq!(exception.error_type, error_type);
-        assert!(exception.headers.is_empty());
-    });
+fn limiter_gate_error_uses_default_message_for_empty_detail() {
     let empty = unverifiable_error(503_u16, BTreeMap::new());
     let exception = support::proxy_exception(gate_error(RateLimitPreCallError::Hook(empty)));
     assert_eq!(exception.message, UNVERIFIABLE_MESSAGE);
@@ -266,14 +273,14 @@ fn limiter_gate_error_maps_other_hook_error_and_internal_error() {
     assert_eq!(exception.code, "500");
     assert_eq!(exception.openai_code.as_deref(), Some("500"));
     assert_eq!(exception.error_type, "internal_server_error");
-    let exception = support::proxy_exception(proxy_error(
+    let internal = support::proxy_exception(proxy_error(
         500,
         String::from("the hook broke"),
         BTreeMap::new(),
     ));
-    assert_eq!(exception.message, "the hook broke");
-    assert_eq!(exception.code, "500");
-    assert_eq!(exception.openai_code.as_deref(), Some("500"));
-    assert_eq!(exception.error_type, "internal_server_error");
-    assert!(exception.headers.is_empty());
+    assert_eq!(internal.message, "the hook broke");
+    assert_eq!(internal.code, "500");
+    assert_eq!(internal.openai_code.as_deref(), Some("500"));
+    assert_eq!(internal.error_type, "internal_server_error");
+    assert!(internal.headers.is_empty());
 }
