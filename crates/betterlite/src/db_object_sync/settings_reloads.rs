@@ -15,11 +15,12 @@ use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::db_settings_reload::SettingsReloader;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 
-use self::beta_headers::{ReloadPorts, reload_beta_headers};
+use self::beta_headers::ReloadPorts;
 use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
@@ -59,8 +60,7 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ports: ReloadPorts,
     override_timeout: Duration,
-    periodic_reloads: Arc<PeriodicReloads>,
-    reload_sources: ReloadSources,
+    periodic_checks: PeriodicReloadChecks,
     cache_settings: Arc<CacheSettingsManager>,
     cache_reinit: Arc<dyn CacheReinit>,
     config_cache: Arc<ConfigParamCache<'cache, Memory>>,
@@ -92,8 +92,10 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
                 alerts: parts.alerts,
             },
             override_timeout: DEFAULT_QUERY_TIMEOUT,
-            periodic_reloads: parts.periodic_reloads,
-            reload_sources: parts.reload_sources,
+            periodic_checks: PeriodicReloadChecks {
+                reloads: parts.periodic_reloads,
+                sources: parts.reload_sources,
+            },
             cache_settings: parts.cache_settings,
             cache_reinit: parts.cache_reinit,
             config_cache: parts.config_cache,
@@ -102,18 +104,6 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
         }
-    }
-
-    pub async fn reload_beta_headers(&self) {
-        let _guard = self.reloader.lock().await;
-        reload_beta_headers(
-            &self.handle,
-            &self.ports,
-            &self.periodic_reloads,
-            &self.reload_sources,
-            self.config_cache.as_ref(),
-        )
-        .await;
     }
 
     pub async fn reload_sso_settings(&self) {

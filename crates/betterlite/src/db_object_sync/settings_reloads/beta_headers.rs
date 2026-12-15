@@ -15,13 +15,10 @@ use betterlite_db::table_ops::{
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
-use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
-use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::config_rows::DatabaseReloadConfigRows;
-use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
+use super::DatabaseSettingsReloads;
 use super::evictor::CacheEvictor;
 use crate::deployment_sync::ports::DatabaseHandle;
 
@@ -96,33 +93,23 @@ impl ReloadPorts {
     }
 }
 
-pub(super) async fn reload_beta_headers<Memory>(
-    handle: &DatabaseHandle,
-    ports: &ReloadPorts,
-    reloads: &Arc<PeriodicReloads>,
-    sources: &ReloadSources,
-    config_cache: &ConfigParamCache<'_, Memory>,
-) where
-    Memory: MemoryCacheOps,
-{
-    let table_client = config_client(handle);
-    let operations = ports.operations(&table_client);
-    let evictor = CacheEvictor {
-        cache: config_cache,
-    };
-    let store = TableConfigParamStore {
-        operations: &operations,
-    };
-    let rows = DatabaseReloadConfigRows {
-        client: Some(handle.client()),
-        evictor: &evictor,
-        deadlines: ScheduleDeadlines::default(),
-        cache: config_cache,
-        store: &store,
-    };
-    let checks = PeriodicReloadChecks {
-        reloads: Arc::clone(reloads),
-        sources: sources.clone(),
-    };
-    checks.check_beta_headers_reload(&rows).await;
+impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
+    pub async fn reload_beta_headers(&self) {
+        let _guard = self.reloader.lock().await;
+        let table_client = config_client(&self.handle);
+        let operations = self.ports.operations(&table_client);
+        let cache = self.config_cache.as_ref();
+        let evictor = CacheEvictor { cache };
+        let store = TableConfigParamStore {
+            operations: &operations,
+        };
+        let rows = DatabaseReloadConfigRows {
+            client: Some(self.handle.client()),
+            evictor: &evictor,
+            deadlines: ScheduleDeadlines::default(),
+            cache,
+            store: &store,
+        };
+        self.periodic_checks.check_beta_headers_reload(&rows).await;
+    }
 }
