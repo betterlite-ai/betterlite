@@ -133,15 +133,8 @@ fn build_stores(cache: Arc<DualCache<LocalMemoryOps>>, scripts: &ScriptSet) -> C
         request_batch: None,
         check_and_increment_lock: AsyncMutex::new(()),
     });
-    let adjustment_windows = WindowStore {
-        cache: Arc::clone(&counter),
-        rate_limiter_script: scripts.rate_limiter.as_ref().map(Arc::clone),
-        counter_read_script: scripts.counter_read.as_ref().map(Arc::clone),
-        request_batch: None,
-        check_and_increment_lock: AsyncMutex::new(()),
-    };
     let adjustments = Arc::new(TokenAdjustments {
-        windows: adjustment_windows,
+        windows: Arc::clone(&windows),
         usage,
         post_call_batch: None,
         token_increment_script: scripts.token_increment.as_ref().map(Arc::clone),

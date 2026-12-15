@@ -41,6 +41,16 @@ scope:
     - crates/betterlite-server/src/proxy_logging/v3_limiter/caches.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/scripts.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/tests.rs
+    - crates/betterlite-rate-limit/src/token_adjustments/store.rs
+    - crates/betterlite-rate-limit/src/dynamic_admission/limiter_port/tests.rs
+    - crates/betterlite-rate-limit/src/dynamic_callbacks/tests/support.rs
+    - crates/betterlite-rate-limit/src/limiter_assembly/tests/support.rs
+    - crates/betterlite-rate-limit/src/post_call_settlement/tests/support.rs
+    - crates/betterlite-rate-limit/src/pre_call_hook/tests/support.rs
+    - crates/betterlite-rate-limit/src/project_admission/tests/support.rs
+    - crates/betterlite-rate-limit/src/token_adjustments/tests/support.rs
+    - crates/betterlite-rate-limit/src/token_reservations/tests/support.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L751-L838
