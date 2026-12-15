@@ -150,27 +150,23 @@ fn arguments(
     Ok(serde_json::from_value(serde_json::to_value(params)?)?)
 }
 
-async fn execute(
-    target: &mut Target<'_>,
-    store: &LiteLlmManagedVectorStore,
-    query: &str,
-    metadata: Option<&Json>,
-) -> Result<VectorStoreSearchResponse, SdkError> {
-    let args = arguments(store, query, metadata)?;
-    let call = SearchCall {
-        vector_store_id: &args.vector_store_id,
-        query: &args.query,
-        custom_llm_provider: args.custom_llm_provider.as_deref(),
-        optional: &Params::new(),
-        kwargs: &args.kwargs,
-        extra_headers: args.extra_headers.as_ref(),
-        extra_body: args.extra_body.as_ref(),
-        timeout: args.timeout,
-        executor: None,
-        entry: Entry::Asynchronous,
-    };
-    let result = target.search.search(target.registry, call).await?;
-    Ok(serde_json::from_value(serde_json::to_value(result)?)?)
+impl Arguments {
+    async fn send(&self, target: &mut Target<'_>) -> Result<VectorStoreSearchResponse, SdkError> {
+        let call = SearchCall {
+            vector_store_id: &self.vector_store_id,
+            query: &self.query,
+            custom_llm_provider: self.custom_llm_provider.as_deref(),
+            optional: &Params::new(),
+            kwargs: &self.kwargs,
+            extra_headers: self.extra_headers.as_ref(),
+            extra_body: self.extra_body.as_ref(),
+            timeout: self.timeout,
+            executor: None,
+            entry: Entry::Asynchronous,
+        };
+        let result = target.search.search(target.registry, call).await?;
+        Ok(serde_json::from_value(serde_json::to_value(result)?)?)
+    }
 }
 
 async fn search_one(
@@ -180,7 +176,10 @@ async fn search_one(
     metadata: Option<&Json>,
     diagnostics: &mut Vec<String>,
 ) -> Result<VectorStoreSearchResponse, VectorStoreSearchFailure> {
-    let result = execute(target, &store, query, metadata).await;
+    let result = match arguments(&store, query, metadata) {
+        Ok(args) => args.send(target).await,
+        Err(error) => Err(error),
+    };
     let id = store.vector_store_id.unwrap_or_default();
     match result {
         Ok(response) => {

@@ -110,22 +110,36 @@ impl Guardrails for Masks {
     }
 }
 
-struct Router<'call> {
-    sdk: &'call mut dyn Search,
-    metadata: &'call mut Vec<Json>,
+enum TestSearch<'call> {
+    Routed {
+        sdk: &'call mut dyn Search,
+        metadata: &'call mut Vec<Json>,
+    },
+    Reject(Vec<String>),
 }
 
 #[async_trait]
-impl Search for Router<'_> {
+impl Search for TestSearch<'_> {
     async fn search(
         &mut self,
         registry: &VectorStoreRegistry,
         call: SearchCall<'_>,
     ) -> Result<Json, VectorStoreSearchError> {
         assert_eq!(call.entry, Entry::Asynchronous);
-        self.metadata
-            .push(call.kwargs.get("metadata").unwrap().clone());
-        self.sdk.search(registry, call).await
+        let received = call.kwargs.get("metadata").unwrap();
+        match self {
+            Self::Routed { sdk, metadata } => {
+                metadata.push(received.clone());
+                sdk.search(registry, call).await
+            }
+            Self::Reject(ids) => {
+                ids.push(call.vector_store_id.to_owned());
+                assert_eq!(call.custom_llm_provider, None);
+                assert_eq!(call.query, &SearchQuery::Text("q".to_owned()));
+                assert_eq!(received, &Json::Object(JsonObject::new()));
+                Err(VectorStoreSearchError::InvalidEmbeddingExecutor)
+            }
+        }
     }
 }
 
@@ -192,10 +206,10 @@ impl Fixture {
             },
         };
         let mut routed;
-        let mut unused = Refuse;
+        let mut unused = TestSearch::Reject(Vec::new());
         let (direct, router): (&mut dyn Search, Option<&mut dyn Search>) = match &mut self.router {
             Some(metadata) => {
-                routed = Router {
+                routed = TestSearch::Routed {
                     sdk: &mut sdk,
                     metadata,
                 };
@@ -228,19 +242,6 @@ fn ports_for_test() -> OpenAi {
             None,
             None,
         )),
-    }
-}
-
-struct Refuse;
-
-#[async_trait]
-impl Search for Refuse {
-    async fn search(
-        &mut self,
-        _registry: &VectorStoreRegistry,
-        _call: SearchCall<'_>,
-    ) -> Result<Json, VectorStoreSearchError> {
-        Err(VectorStoreSearchError::InvalidEmbeddingExecutor)
     }
 }
 
@@ -605,30 +606,9 @@ async fn retrieval_database_fallback() {
     assert_eq!(fixture.registry.unwrap().stores.len(), 1);
 }
 
-#[derive(Default)]
-struct Defaults(Vec<String>);
-
-#[async_trait]
-impl Search for Defaults {
-    async fn search(
-        &mut self,
-        _registry: &VectorStoreRegistry,
-        call: SearchCall<'_>,
-    ) -> Result<Json, VectorStoreSearchError> {
-        self.0.push(call.vector_store_id.to_owned());
-        assert_eq!(call.custom_llm_provider, None);
-        assert_eq!(call.query, &SearchQuery::Text("q".to_owned()));
-        assert_eq!(
-            call.kwargs.get("metadata"),
-            Some(&Json::Object(JsonObject::new()))
-        );
-        Err(VectorStoreSearchError::InvalidEmbeddingExecutor)
-    }
-}
-
 #[tokio::test]
 async fn retrieval_store_defaults_and_ordered_failures() {
-    let mut search = Defaults::default();
+    let mut search = TestSearch::Reject(Vec::new());
     let mut log = Log::default();
     let target = Target {
         registry: &VectorStoreRegistry::default(),
@@ -638,7 +618,10 @@ async fn retrieval_store_defaults_and_ordered_failures() {
     let stores =
         serde_json::from_str(r#"[{},{"vector_store_id":"vs_b","litellm_params":null}]"#).unwrap();
     let collected = target.collect(stores, "q", &mut log).await;
-    assert_eq!(search.0, ["", "vs_b"]);
+    let TestSearch::Reject(ids) = search else {
+        panic!("expected failed searches")
+    };
+    assert_eq!(ids, ["", "vs_b"]);
     let mode = Json::Text("error".to_owned());
     let failure = collected
         .record::<Block>("gpt-4o", Some(&mode), &mut log)
