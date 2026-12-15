@@ -3,6 +3,7 @@ use betterlite_db::{
     budget_permission_rows::JsonData, key_repository::table::columns::TokenColumn,
 };
 use betterlite_routes::wildcard::route_matches_wildcard_pattern;
+use betterlite_server_management::list_api::problem::escape_like;
 use std::collections::BTreeMap;
 
 fn parse_metadata(raw: Option<&str>) -> BTreeMap<String, JsonData> {
@@ -65,11 +66,7 @@ pub(super) fn alias_filter(field: TokenColumn, patterns: &[String]) -> AliasFilt
     let mut prefixes = Vec::new();
     for pattern in patterns {
         if let Some(prefix) = pattern.strip_suffix('*') {
-            let escaped = prefix
-                .replace('\\', r"\\")
-                .replace('%', r"\%")
-                .replace('_', r"\_");
-            prefixes.push(format!("{escaped}%"));
+            prefixes.push(format!("{}%", escape_like(prefix)));
         } else {
             exact.push(pattern.clone());
         }

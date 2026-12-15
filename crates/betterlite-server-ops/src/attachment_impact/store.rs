@@ -2,7 +2,10 @@ use super::{error::AttachmentImpactError, estimate::AttachmentImpact, matching::
 use betterlite_db::{
     key_repository::table::columns::TokenColumn,
     postgres_store::{errors::backend, rows::Query, session::PostgresStore},
+    table_ops::TableSettings,
 };
+use deadpool_postgres::Client;
+use tokio::time::timeout;
 use tokio_postgres::types::ToSql;
 
 pub(super) struct Row {
@@ -15,12 +18,34 @@ const KEYS: &str = r#"SELECT key_alias, team_id, metadata::text FROM "LiteLLM_Ve
 const TEAMS: &str = r#"SELECT team_alias, team_id, metadata::text FROM "LiteLLM_TeamTable""#;
 
 // The repository equality filters cannot express these ordered reads. Only project the preview columns.
-async fn read(store: &PostgresStore, query: Query<'_>) -> Result<Vec<Row>, AttachmentImpactError> {
+async fn read(
+    store: &PostgresStore,
+    query: Query<'_>,
+    settings: TableSettings,
+) -> Result<Vec<Row>, AttachmentImpactError> {
     let sql = format!("{} ORDER BY created_at DESC LIMIT $1", query.sql);
-    let client = store.session().await?;
-    let records = client
-        .query(&sql, &query.parameters)
+    let client = timeout(settings.acquire_timeout, store.session())
         .await
+        .map_err(|source| AttachmentImpactError::Timeout {
+            operation: "acquire",
+            deadline: settings.acquire_timeout,
+            source,
+        })??;
+    let outcome = timeout(
+        settings.query_timeout,
+        client.query(&sql, &query.parameters),
+    )
+    .await;
+    let records = outcome
+        .map_err(|source| {
+            // A cancelled query may still be waiting on a lock. Keep it out of the pool.
+            drop(Client::take(client));
+            AttachmentImpactError::Timeout {
+                operation: "query",
+                deadline: settings.query_timeout,
+                source,
+            }
+        })?
         .map_err(backend)?;
     let mut result = Vec::with_capacity(records.len());
     for record in records {
@@ -67,6 +92,6 @@ impl Selection<'_> {
                 (&service.keys, statement.as_str())
             }
         };
-        read(store, Query { sql, parameters }).await
+        read(store, Query { sql, parameters }, service.settings).await
     }
 }

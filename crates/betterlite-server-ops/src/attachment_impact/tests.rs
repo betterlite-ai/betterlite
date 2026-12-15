@@ -6,6 +6,7 @@ use axum::{
 };
 use betterlite_db::key_repository::table::columns::TokenColumn;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::table_ops::{DEFAULT_ACQUIRE_TIMEOUT, DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::team_repository::repository::TeamTable;
 use betterlite_policy::records::resolution::AttachmentImpactResponse;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -13,12 +14,14 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::{fs, sync::Arc};
+use std::{fs, sync::Arc, time::Duration};
 use tempfile::NamedTempFile;
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
+use super::error::AttachmentImpactError;
 use super::estimate::{AttachmentImpact, append_keys, row_limit_from_env};
 use super::matching::{alias_filter, filter_by_tags, tags_of};
 use super::request::decode_impact_request;
@@ -144,6 +147,53 @@ async fn database(limit: u32) -> (PostgresFixture, AttachmentImpact) {
 }
 
 #[tokio::test]
+async fn store_locked_query_expires_and_discards_connection() {
+    let (fixture, mut service) = database(1).await;
+    assert_eq!(service.settings.query_timeout, DEFAULT_QUERY_TIMEOUT);
+    service.settings.query_timeout = Duration::from_millis(100);
+    let lock = service.keys.session().await.unwrap();
+    lock.batch_execute(r#"BEGIN; LOCK TABLE "LiteLLM_VerificationToken" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let request = decode_impact_request(br#"{"policy_name":"p","keys":["*"]}"#).unwrap();
+    let error = timeout(Duration::from_secs(5), service.estimate(&request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AttachmentImpactError::Timeout { operation: "query", deadline, .. }
+            if deadline == Duration::from_millis(100)
+    ));
+    assert_eq!(service.keys.pool.as_ref().unwrap().status().size, 1);
+    lock.batch_execute("ROLLBACK").await.unwrap();
+    drop(lock);
+    drop(service);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn store_exhausted_pool_expires_before_query() {
+    let (fixture, mut service) = database(1).await;
+    assert_eq!(service.settings.acquire_timeout, DEFAULT_ACQUIRE_TIMEOUT);
+    service.settings.acquire_timeout = Duration::from_millis(50);
+    let first = service.teams.session().await.unwrap();
+    let second = service.teams.session().await.unwrap();
+    let request = decode_impact_request(br#"{"policy_name":"p","teams":["*"]}"#).unwrap();
+    let error = timeout(Duration::from_secs(5), service.estimate(&request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AttachmentImpactError::Timeout { operation: "acquire", deadline, .. }
+            if deadline == Duration::from_millis(50)
+    ));
+    drop((first, second, service));
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn store_newest_matching_rows_only() {
     let (fixture, impact) = database(2).await;
     let teams = Selection::AllTeams.fetch(&impact).await.unwrap();
@@ -264,6 +314,7 @@ fn disconnected() -> AttachmentImpact {
         keys: PostgresStore { pool: None },
         teams: PostgresStore { pool: None },
         row_limit: 1000,
+        settings: TableSettings::default(),
     }
 }
 

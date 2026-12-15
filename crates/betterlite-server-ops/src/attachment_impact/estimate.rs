@@ -5,7 +5,7 @@ use super::{
 };
 use betterlite_db::{
     key_repository::TokenTableAccess, postgres_store::session::PostgresStore,
-    team_repository::repository::TeamTable,
+    table_ops::TableSettings, team_repository::repository::TeamTable,
 };
 use betterlite_env::number;
 use betterlite_policy::records::{
@@ -24,6 +24,7 @@ pub struct AttachmentImpact {
     pub(super) keys: PostgresStore,
     pub(super) teams: PostgresStore,
     pub(super) row_limit: u32,
+    pub(super) settings: TableSettings,
 }
 
 impl AttachmentImpact {
@@ -35,6 +36,7 @@ impl AttachmentImpact {
             },
             teams: teams.store.clone(),
             row_limit,
+            settings: TableSettings::default(),
         }
     }
 

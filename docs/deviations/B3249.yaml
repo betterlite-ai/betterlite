@@ -1,5 +1,8 @@
 task: B3249
 deviations:
+  - what: An impact read times out if it cannot acquire a connection in 10 seconds or finish its query in 30 seconds.
+    why: The shared database deadlines keep exhausted pools and locked tables from hanging a preview. The route reports the timeout as a database failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L374-L383
   - what: Both routes use the shared validation response for HTTP 422.
     why: The server has one format for body errors. FastAPI's field paths and wording can differ.
     link: ""
