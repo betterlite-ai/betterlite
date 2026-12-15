@@ -31,9 +31,18 @@ impl CloudZeroScheduler for CloudZeroCapture {
     }
 }
 
-pub(super) struct FocusCapture<F: FocusEngineFactory>(
-    pub(super) Mutex<Option<(Arc<FocusLogger<F>>, ScheduleTrigger)>>,
-);
+type Pending<L: ?Sized> = Mutex<Option<(Arc<L>, ScheduleTrigger)>>;
+
+fn store_trigger<L: ?Sized>(
+    slot: &Pending<L>,
+    logger: Arc<L>,
+    trigger: ScheduleTrigger,
+) -> Result<(), JobBodyError> {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
+    Ok(())
+}
+
+pub(super) struct FocusCapture<F: FocusEngineFactory>(pub(super) Pending<FocusLogger<F>>);
 
 impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
     type Error = JobBodyError;
@@ -43,14 +52,11 @@ impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
         logger: Arc<FocusLogger<F>>,
         trigger: ScheduleTrigger,
     ) -> Result<(), JobBodyError> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
-        Ok(())
+        store_trigger(&self.0, logger, trigger)
     }
 }
 
-pub(super) struct VantageCapture(
-    pub(super) Mutex<Option<(Arc<dyn VantageExportLogger>, ScheduleTrigger)>>,
-);
+pub(super) struct VantageCapture(pub(super) Pending<dyn VantageExportLogger>);
 
 impl VantageScheduler for VantageCapture {
     type Error = JobBodyError;
@@ -60,13 +66,12 @@ impl VantageScheduler for VantageCapture {
         logger: Arc<dyn VantageExportLogger>,
         trigger: ScheduleTrigger,
     ) -> Result<(), JobBodyError> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
-        Ok(())
+        store_trigger(&self.0, logger, trigger)
     }
 }
 
 pub(super) struct MavvrikCapture<F: MavvrikEngineFactory>(
-    pub(super) Mutex<Option<(Arc<MavvrikFocusLogger<F>>, ScheduleTrigger)>>,
+    pub(super) Pending<MavvrikFocusLogger<F>>,
 );
 
 impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
@@ -79,8 +84,7 @@ impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
         trigger: ScheduleTrigger,
         _replace_existing: bool,
     ) -> Result<(), JobBodyError> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
-        Ok(())
+        store_trigger(&self.0, logger, trigger)
     }
 }
 

@@ -129,18 +129,24 @@ struct RotationDeps {
     timezones: TimeZoneDatabase,
 }
 
+impl RotationDeps {
+    fn from_inputs(inputs: &JobBodyInputs) -> Self {
+        Self {
+            store: Arc::clone(&inputs.database.store),
+            regenerator: Arc::clone(&inputs.key_regenerator),
+            hook: Arc::clone(&inputs.rotated_hook),
+            settings: inputs.key_rotation_settings.clone(),
+            reset: inputs.rotation_reset_settings.clone(),
+            clock: Arc::clone(&inputs.rotation_clock),
+            timezones: inputs.timezones.clone(),
+        }
+    }
+}
+
 pub(in crate::background_jobs::bodies) fn key_rotation_factory(
     inputs: &JobBodyInputs,
 ) -> LockedJobFactory {
-    let factory_deps = Arc::new(RotationDeps {
-        store: Arc::clone(&inputs.database.store),
-        regenerator: Arc::clone(&inputs.key_regenerator),
-        hook: Arc::clone(&inputs.rotated_hook),
-        settings: inputs.key_rotation_settings.clone(),
-        reset: inputs.rotation_reset_settings.clone(),
-        clock: Arc::clone(&inputs.rotation_clock),
-        timezones: inputs.timezones.clone(),
-    });
+    let factory_deps = Arc::new(RotationDeps::from_inputs(inputs));
     Arc::new(move |lock| rotation_job(Arc::clone(&factory_deps), lock))
 }
 
