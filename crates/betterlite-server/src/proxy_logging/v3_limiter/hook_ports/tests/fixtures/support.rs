@@ -347,12 +347,33 @@ pub(super) fn tag_c() -> TagTable {
 pub(super) fn seed_lock_tags(cache: &RecordingTagCache) {
     cache.seed("tag:tag-a", tag_a());
     cache.seed("tag:tag-c", tag_c());
+    let mut tpm_tag = tag_a();
+    tpm_tag.tag_name = String::from("tag-d");
+    if let Some(budget) = tpm_tag.litellm_budget_table.as_mut() {
+        budget.rpm_limit = None;
+        budget.tpm_limit = Some(7_i64);
+    }
+    cache.seed("tag:tag-d", tpm_tag);
+    let mut budgetless = tag_a();
+    budgetless.tag_name = String::from("tag-e");
+    budgetless.litellm_budget_table = None;
+    cache.seed("tag:tag-e", budgetless);
+    let mut zerolimits = tag_a();
+    zerolimits.tag_name = String::from("tag-f");
+    if let Some(budget) = zerolimits.litellm_budget_table.as_mut() {
+        budget.rpm_limit = None;
+        budget.tpm_limit = None;
+    }
+    cache.seed("tag:tag-f", zerolimits);
 }
 
 pub(super) fn lock_tag_names() -> Vec<String> {
     vec![
         String::from("tag-a"),
         String::from("tag-c"),
+        String::from("tag-d"),
+        String::from("tag-e"),
+        String::from("tag-f"),
         String::from("tag-b"),
     ]
 }
@@ -409,18 +430,19 @@ pub(super) fn model_name(row: &Json) -> Option<&str> {
 }
 
 pub(super) fn expected_tag_limits() -> BTreeMap<String, TagRateLimit> {
-    BTreeMap::from([(String::from("tag-a"), tag_limit(10_i64, Some(20_i64)))])
+    BTreeMap::from([(String::from("tag-a"), tag_limit(Some(10_i64), Some(20_i64)))])
 }
 
 pub(super) fn expected_lock_limits() -> BTreeMap<String, TagRateLimit> {
     let mut limits = expected_tag_limits();
-    limits.insert(String::from("tag-c"), tag_limit(5_i64, None));
+    limits.insert(String::from("tag-c"), tag_limit(Some(5_i64), None));
+    limits.insert(String::from("tag-d"), tag_limit(None, Some(7_i64)));
     limits
 }
 
-fn tag_limit(rpm: i64, tpm: Option<i64>) -> TagRateLimit {
+fn tag_limit(rpm: Option<i64>, tpm: Option<i64>) -> TagRateLimit {
     TagRateLimit {
-        rpm_limit: Some(rpm),
+        rpm_limit: rpm,
         tpm_limit: tpm,
     }
 }

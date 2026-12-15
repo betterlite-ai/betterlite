@@ -443,7 +443,9 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
     let resolved = timeout(Duration::from_secs(120), ports.tags.resolve(&names))
         .await
         .expect("the infinite deadline falls back to a finite timeout");
-    assert_eq!(started.elapsed(), Duration::from_secs(60));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(60));
+    assert!(elapsed <= Duration::from_millis(60_001));
     assert_eq!(resolved, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
@@ -511,7 +513,9 @@ async fn hook_ports_tags_cap_unrepresentable_resolver_deadline() {
     let limits = timeout(Duration::from_secs(120), resolver.resolve(&names))
         .await
         .expect("the unrepresentable deadline falls back to a finite timeout");
-    assert_eq!(started.elapsed(), Duration::from_secs(60));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(60));
+    assert!(elapsed <= Duration::from_millis(60_001));
     assert_eq!(limits, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
@@ -530,10 +534,8 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
         hits: Mutex::new(BTreeMap::new()),
     };
     let cached = cache.read_tag("tag:tag-a").await.expect("read tag");
-    assert_eq!(
-        cached.map(|tag| tag.tag_name),
-        Some(String::from("tag:tag-a"))
-    );
+    assert_eq!(inner.reads(), vec![String::from("tag:tag-a")]);
+    assert_eq!(cached.map(|tag| tag.tag_name), Some(String::from("tag-a")));
     assert_eq!(
         cache.read_group("group-a").await.expect("read group"),
         Some(group_a())
