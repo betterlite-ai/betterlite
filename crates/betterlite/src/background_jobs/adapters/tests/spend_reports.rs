@@ -892,3 +892,102 @@ async fn uncoalesced_runs_recheck_grace_after_a_blocked_send() {
         .unwrap();
     assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_backlog_logs_submission_and_misses_without_execution() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 10,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    advance(Duration::from_secs(91)).await;
+    settle().await;
+    let output = logs.contents();
+    assert_eq!(output.matches("scheduled job started").count(), 1);
+    assert!(output.contains("scheduled_run_time=2026-11-18T00:00:01+00:00"));
+    assert!(output.contains("delay_milliseconds=90000"));
+    assert_eq!(
+        output
+            .matches("Run time of job user_spend_alerts_job was missed by")
+            .count(),
+        2
+    );
+    assert!(!output.contains("Running job"));
+    assert!(fixture.target.calls().is_empty());
+    assert!(fixture.lock_port.calls().is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mixed_backlog_logs_execution_only_for_eligible_occurrences() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 60,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    advance(Duration::from_secs(121)).await;
+    settle().await;
+    let output = logs.contents();
+    assert_eq!(output.matches("scheduled job started").count(), 1);
+    assert_eq!(output.matches("was missed by").count(), 1);
+    assert_eq!(
+        output.matches("Running job user_spend_alerts_job").count(),
+        2
+    );
+    assert!(output.contains("scheduled at 2026-11-18 00:01:01 UTC"));
+    assert!(output.contains("scheduled at 2026-11-18 00:02:01 UTC"));
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 2]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncoalesced_backlogs_each_consume_one_instance_until_completion() {
+    let fixture = Fixture::slowed(Some(true), Duration::from_secs(150));
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 10,
+        max_instances: 2,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    for seconds in [61_u64, 60, 60] {
+        advance(Duration::from_secs(seconds)).await;
+        settle().await;
+    }
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 2]);
+    advance(Duration::from_secs(30)).await;
+    settle().await;
+    advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 3]);
+    fixture.shutdown().await;
+}
