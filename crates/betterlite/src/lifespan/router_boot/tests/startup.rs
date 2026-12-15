@@ -16,7 +16,7 @@ use super::super::cache;
 use super::super::deployment::{Context, Deployment, Resolver};
 use super::HEURISTIC_LIMIT_MESSAGE;
 use super::support::{
-    AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, object,
+    AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, list, object,
     refused_port, run_without_cache, text,
 };
 use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
@@ -159,6 +159,8 @@ fn resolved_secret_deployment() -> Deployment {
         ("model", text("openai/gpt-4o")),
         ("api_key", text("os.environ/API_KEY")),
         ("token", text("literal-token")),
+        ("tags", list(vec![text("team-a")])),
+        ("token_list", list(vec![text("listed-secret")])),
         (
             "headers",
             object(vec![("Authorization", text("Bearer nested-secret"))]),
@@ -187,8 +189,10 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     let deployment = resolved_secret_deployment();
     let shown = format!("{deployment:?}");
     assert!(shown.contains(REDACTED), "{shown}");
+    assert!(shown.contains("team-a"), "{shown}");
     assert!(!shown.contains("env-secret-key"), "{shown}");
     assert!(!shown.contains("literal-token"), "{shown}");
+    assert!(!shown.contains("listed-secret"), "{shown}");
     assert!(!shown.contains("nested-secret"), "{shown}");
     let handed_off = deployment.into_entry();
     assert_eq!(
@@ -198,6 +202,10 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     assert_eq!(
         handed_off.litellm_params.get("token"),
         Some(&Json::Text("literal-token".to_owned()))
+    );
+    assert_eq!(
+        handed_off.litellm_params.get("token_list"),
+        Some(&Json::List(vec![Json::Text("listed-secret".to_owned())]))
     );
     let Some(Json::Object(headers)) = handed_off.litellm_params.get("headers") else {
         panic!("headers stay an object");
