@@ -21,11 +21,12 @@ use crate::guardrails::callback_caps::traits::{
     FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
+use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::proxy_logging::adapters::limiter::convert::{
-    batch_response_view, cap_endpoint, hidden_additional_headers, read_request_data,
-    response_has_hidden_params, write_hidden_headers, write_request_data,
+    batch_response_view, cap_endpoint, hidden_additional_headers, response_has_hidden_params,
+    write_hidden_headers,
 };
-use crate::proxy_logging::adapters::limiter::error::{gate_error, proxy_error};
+use crate::proxy_logging::adapters::limiter::error::{ConvertError, gate_error, proxy_error};
 use crate::proxy_logging::adapters::limiter::shared::{CLASS_NAME, HookShared};
 
 // _PROXY_MaxParallelRequestsHandler_v3: one object is both the proxy callback and the endpoint pre-call hook
@@ -42,19 +43,13 @@ impl EndpointPreCallHook for V3Hook {
         call_type: CallType,
         endpoint_type: EndpointType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let call_id = data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let slot = self.shared.stashes.claim(call_id.as_deref());
-        let mut request_data = match read_request_data(data) {
-            Ok(request) => request,
-            Err(error) => {
-                let _removed = self.shared.stashes.remove(call_id.as_deref());
-                return Err(proxy_error(500, error.to_string(), BTreeMap::new()));
-            }
+        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        let mut request_data = object_from_map(data).map_err(|source| {
+            proxy_error(500, ConvertError::Read(source).to_string(), BTreeMap::new())
+        })?;
+        let state = RequestRateLimitState {
+            stash: self.shared.stashes.claim(call_id),
         };
-        let state = RequestRateLimitState { stash: slot };
         let gate = RateLimitPreCallGate {
             selection: LimiterSelection::V3(Arc::clone(&self.shared.limiter)),
         };
@@ -66,13 +61,20 @@ impl EndpointPreCallHook for V3Hook {
             state: &state,
         };
         if let Err(error) = gate.pre_call(request).await {
-            let _removed = self.shared.stashes.remove(call_id.as_deref());
+            let _removed = self.shared.stashes.remove(call_id);
             return Err(gate_error(error));
         }
-        if let Err(error) = write_request_data(&request_data, data) {
-            let _removed = self.shared.stashes.remove(call_id.as_deref());
-            return Err(proxy_error(500, error.to_string(), BTreeMap::new()));
-        }
+        let write_error = |error: ConvertError| {
+            let _removed = self.shared.stashes.remove(call_id);
+            proxy_error(500, error.to_string(), BTreeMap::new())
+        };
+        let encoded = serde_json::to_value(request_data)
+            .map_err(ConvertError::Write)
+            .map_err(write_error)?;
+        let JsonValue::Object(updated) = encoded else {
+            return Err(write_error(ConvertError::Shape));
+        };
+        *data = updated;
         Ok(PreCallReturn::Unchanged)
     }
 }

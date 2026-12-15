@@ -1,6 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_enqueued_reserve::response::BatchResponseView;
-use betterlite_core::api::request_destination::RequestData;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -9,25 +8,12 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::token_estimation::output_cap::CapEndpoint;
 use betterlite_rate_limit::usage_resolution::Usage;
 
+use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::proxy_logging::adapters::limiter::error::ConvertError;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const ADDITIONAL_HEADERS: &str = "additional_headers";
 const BATCH_OBJECT: &str = "batch";
-
-pub fn read_request_data(data: &JsonMap) -> Result<RequestData, ConvertError> {
-    serde_json::from_value::<RequestData>(JsonValue::Object(data.clone()))
-        .map_err(ConvertError::Read)
-}
-
-pub fn write_request_data(request: &RequestData, data: &mut JsonMap) -> Result<(), ConvertError> {
-    let encoded = serde_json::to_value(request).map_err(ConvertError::Write)?;
-    let JsonValue::Object(fields) = encoded else {
-        return Err(ConvertError::Shape);
-    };
-    *data = fields;
-    Ok(())
-}
 
 #[must_use]
 pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
@@ -121,8 +107,7 @@ pub fn hidden_additional_headers(response: &mut JsonValue) -> AdditionalHeaders 
         );
         return AdditionalHeaders::new();
     };
-    serde_json::from_value::<AdditionalHeaders>(JsonValue::Object(existing.clone()))
-        .unwrap_or_default()
+    object_from_map(existing).unwrap_or_default()
 }
 
 pub fn write_hidden_headers(
@@ -136,9 +121,6 @@ pub fn write_hidden_headers(
         return Ok(());
     };
     let encoded = serde_json::to_value(headers).map_err(ConvertError::Write)?;
-    let JsonValue::Object(map) = encoded else {
-        return Ok(());
-    };
-    let _replaced = hidden.insert(ADDITIONAL_HEADERS.to_owned(), JsonValue::Object(map));
+    let _replaced = hidden.insert(ADDITIONAL_HEADERS.to_owned(), encoded);
     Ok(())
 }

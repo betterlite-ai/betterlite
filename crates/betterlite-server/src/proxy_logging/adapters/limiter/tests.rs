@@ -35,8 +35,7 @@ use indexmap::IndexMap;
 
 use super::convert::{
     batch_response_view, cap_endpoint, decision_usage, hidden_additional_headers,
-    read_request_data, response_has_hidden_params, response_usage, write_hidden_headers,
-    write_request_data,
+    response_has_hidden_params, response_usage, write_hidden_headers,
 };
 use super::error::{gate_error, proxy_error};
 use super::loggers::logger_identity;

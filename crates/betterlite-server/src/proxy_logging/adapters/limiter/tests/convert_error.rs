@@ -14,24 +14,25 @@ fn limiter_cap_endpoint_maps_decisions_and_generic() {
         .for_each(|(endpoint, expected)| assert_eq!(cap_endpoint(endpoint), expected));
 }
 
-#[test]
-fn limiter_read_and_write_request_data_round_trips() {
-    let mut raw = support::data(r#"{"model":"gpt-test","nested":{"a":1},"n":3}"#);
-    let mut parsed = read_request_data(&raw).expect("the request data reads");
-    let _replaced = parsed.insert(String::from("added"), Json::Text(String::from("yes")));
-    write_request_data(&parsed, &mut raw).expect("the request data writes");
-    assert_eq!(raw.get("added").and_then(JsonValue::as_str), Some("yes"));
-    assert_eq!(
-        raw.get("model").and_then(JsonValue::as_str),
-        Some("gpt-test")
+#[tokio::test]
+async fn limiter_read_and_write_request_data_round_trips() {
+    let fixture = support::limiter_fixture();
+    let auth = support::limited_auth();
+    let mut raw = support::data(
+        r#"{"model":"gpt-test","litellm_call_id":"round-trip","messages":[{"role":"user","content":"hi"}],"_extra":{"a":[null,false,3,""]},"optional":null}"#,
     );
-    assert_eq!(
-        raw.get("nested")
-            .and_then(JsonValue::as_object)
-            .and_then(|nested| nested.get("a"))
-            .and_then(JsonValue::as_i64),
-        Some(1_i64)
-    );
+    let mut expected = raw.clone();
+    expected.insert(String::from("max_tokens"), JsonValue::from(25_i64));
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut raw,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the pre-call gate admits the request");
+    assert_eq!(raw, expected);
 }
 
 #[test]
