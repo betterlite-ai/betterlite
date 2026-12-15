@@ -2,8 +2,9 @@ use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::Level;
-use tracing::subscriber::{DefaultGuard, set_default};
+use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 #[derive(Clone, Default)]
 pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
@@ -45,6 +46,6 @@ pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
         .without_time()
         .with_ansi(false)
         .finish();
-    let guard = set_default(subscriber);
+    let guard = subscriber.set_default();
     (buffer, guard)
 }

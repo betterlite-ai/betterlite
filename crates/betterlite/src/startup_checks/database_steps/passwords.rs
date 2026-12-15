@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_db::key_hash::KeyHash;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::password_policy::migration::{PasswordStore, StoredPassword};
-use secrecy::{ExposeSecret as _, SecretString};
+use deadpool_postgres::Client;
+use secrecy::SecretString;
 use thiserror::Error;
 use tokio::time::timeout as time_limit;
+use tokio_postgres::error::SqlState;
 
 pub(super) const PASSWORD_HASH_WORKERS: usize = 2;
 const SELECT_PASSWORDS_SQL: &str =
@@ -35,12 +39,55 @@ pub enum PasswordStoreError {
 pub(super) struct PostgresPasswords {
     pub(super) store: Arc<PostgresStore>,
     pub(super) timeout: Duration,
-    pub(super) originals: Mutex<BTreeMap<String, SecretString>>,
+    pub(super) originals: Mutex<BTreeMap<String, KeyHash>>,
     pub(super) attempted: AtomicUsize,
     pub(super) rewritten: AtomicUsize,
 }
 
 impl PostgresPasswords {
+    async fn session(&self) -> Result<Client, PasswordStoreError> {
+        time_limit(self.timeout, self.store.session())
+            .await
+            .map_err(|_elapsed| PasswordStoreError::Timeout {
+                operation: "session",
+                after: self.timeout,
+            })?
+            .map_err(PasswordStoreError::from)
+    }
+
+    async fn bounded<T, F>(
+        &self,
+        operation: &'static str,
+        future: F,
+    ) -> Result<T, PasswordStoreError>
+    where
+        F: Future<Output = Result<T, tokio_postgres::Error>> + Send,
+    {
+        let timeout = PasswordStoreError::Timeout {
+            operation,
+            after: self.timeout,
+        };
+        match time_limit(self.timeout, future).await {
+            Err(_elapsed) => Err(timeout),
+            Ok(Err(error)) if error.code() == Some(&SqlState::QUERY_CANCELED) => Err(timeout),
+            Ok(Err(error)) => Err(PasswordStoreError::from(backend::<Infallible>(error))),
+            Ok(Ok(value)) => Ok(value),
+        }
+    }
+
+    async fn transaction<'session>(
+        &self,
+        session: &'session mut Client,
+    ) -> Result<deadpool_postgres::Transaction<'session>, tokio_postgres::Error> {
+        let tx = session.transaction().await?;
+        tx.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}",
+            self.timeout.as_millis()
+        ))
+        .await?;
+        Ok(tx)
+    }
+
     fn note_update(&self, changed: u64, user_id: &str) {
         if changed > 0 {
             let _rewrite = self.rewritten.fetch_add(1, Ordering::SeqCst);
@@ -56,30 +103,24 @@ impl PasswordStore for PostgresPasswords {
     type Error = PasswordStoreError;
 
     async fn users_with_passwords(&self) -> Result<Vec<StoredPassword>, Self::Error> {
-        let session = time_limit(self.timeout, self.store.session())
-            .await
-            .map_err(|_elapsed| PasswordStoreError::Timeout {
-                operation: "session",
-                after: self.timeout,
-            })??;
-        let rows = time_limit(self.timeout, session.query(SELECT_PASSWORDS_SQL, &[]))
-            .await
-            .map_err(|_elapsed| PasswordStoreError::Timeout {
-                operation: "read",
-                after: self.timeout,
-            })?
-            .map_err(backend::<Infallible>)?;
+        let mut session = self.session().await?;
+        let rows = self
+            .bounded("read", async {
+                let tx = self.transaction(&mut session).await?;
+                tx.query(SELECT_PASSWORDS_SQL, &[]).await
+            })
+            .await?;
         let mut users = Vec::with_capacity(rows.len());
         for row in rows {
             let user_id: String = row.try_get(0).map_err(backend::<Infallible>)?;
             let password: String = row.try_get(1).map_err(backend::<Infallible>)?;
-            let secret = SecretString::from(password);
+            let secret = SecretString::from(password.as_str());
             {
                 let mut originals = self
                     .originals
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                let _previous = originals.insert(user_id.clone(), secret.clone());
+                let _previous = originals.insert(user_id.clone(), KeyHash::from(password));
             }
             users.push(StoredPassword {
                 user_id,
@@ -92,11 +133,11 @@ impl PasswordStore for PostgresPasswords {
     async fn set_password(&self, user_id: &str, stored_hash: &str) -> Result<(), Self::Error> {
         let _attempt = self.attempted.fetch_add(1, Ordering::SeqCst);
         let snapshot = {
-            let originals = self
+            let mut originals = self
                 .originals
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            originals.get(user_id).cloned()
+            originals.remove(user_id)
         };
         let Some(original) = snapshot else {
             tracing::warn!(
@@ -104,26 +145,18 @@ impl PasswordStore for PostgresPasswords {
             );
             return Ok(());
         };
-        let original_text = original.expose_secret();
-        let session = time_limit(self.timeout, self.store.session())
-            .await
-            .map_err(|_elapsed| PasswordStoreError::Timeout {
-                operation: "session",
-                after: self.timeout,
-            })??;
-        let changed = time_limit(
-            self.timeout,
-            session.execute(
-                UPDATE_PASSWORD_SQL,
-                &[&user_id, &stored_hash, &original_text],
-            ),
-        )
-        .await
-        .map_err(|_elapsed| PasswordStoreError::Timeout {
-            operation: "update",
-            after: self.timeout,
-        })?
-        .map_err(backend::<Infallible>)?;
+        let replacement = KeyHash::from(stored_hash);
+        let mut session = self.session().await?;
+        let changed = self
+            .bounded("update", async {
+                let tx = self.transaction(&mut session).await?;
+                let affected = tx
+                    .execute(UPDATE_PASSWORD_SQL, &[&user_id, &replacement, &original])
+                    .await?;
+                tx.commit().await?;
+                Ok(affected)
+            })
+            .await?;
         self.note_update(changed, user_id);
         Ok(())
     }

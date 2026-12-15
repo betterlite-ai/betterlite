@@ -206,6 +206,10 @@ async fn set_password_times_out_on_a_blocked_update() {
     assert_eq!(passwords.attempted.load(Ordering::SeqCst), 1);
     assert_eq!(passwords.rewritten.load(Ordering::SeqCst), 0);
     transaction.rollback().await.unwrap();
+    // With the blocking session still checked out, this reuses the timed-out session.
+    let idle = custom_store.session().await.unwrap();
+    idle.simple_query("SELECT 1").await.unwrap();
+    drop(idle);
     drop(blocker);
     assert_eq!(password_of(store, "alice").await, "hunter2");
     drop(passwords);
@@ -235,5 +239,32 @@ async fn users_with_passwords_maps_database_failures() {
             panic!("expected a database error, got a timeout: {operation} {after:?}");
         }
     }
+    close_opened(opened, fixture).await;
+}
+
+#[tokio::test]
+async fn password_update_redacts_both_driver_parameters() {
+    let (fixture, opened) = open_fixture(None).await;
+    let store = &opened.handle.store;
+    seed_old_user(store, "redaction-probe", Some("sensitive-original")).await;
+    let passwords = password_store(store, Duration::from_secs(5));
+    let users = passwords.users_with_passwords().await.unwrap();
+    assert_eq!(users.len(), 1);
+    let (logs, _guard) = capture_logs();
+    passwords
+        .set_password("redaction-probe", "scrypt:sensitive-replacement")
+        .await
+        .unwrap();
+    let text = logs.contents();
+    assert!(text.contains("with parameters:"));
+    assert!(text.contains("redaction-probe"));
+    assert!(text.contains("[REDACTED], [REDACTED]"));
+    assert!(!text.contains("sensitive-original"));
+    assert!(!text.contains("sensitive-replacement"));
+    assert!(passwords.originals.lock().unwrap().is_empty());
+    assert_eq!(
+        password_of(store, "redaction-probe").await,
+        "scrypt:sensitive-replacement"
+    );
     close_opened(opened, fixture).await;
 }
