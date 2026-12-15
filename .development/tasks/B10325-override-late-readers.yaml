@@ -1,0 +1,160 @@
+id: B10325
+title: Public MCP servers, agent groups, hub settings, MCP tool search and budget rollover read the override store per call
+description: >-
+  The last five LITELLM_SETTINGS_SAFE_DB_OVERRIDES keys with a per-call reader in LiteLLM have their betterlite
+  readers in modules that mount tasks build: B9997 (the MCP registry), B8627 (MCP server admin), B8647 (agent API), B077
+  (public hubs), B8626 and B8728 (MCP REST and transport) and B10291 (job bodies). Once those exist, this task points
+  each reader and each runtime writer of these keys at B10322's `Shared.runtime_overrides`, with the startup config
+  value as the fallback, so a stored row and a make_public call change the same value without a restart, as the one
+  litellm module attribute does in LiteLLM (proxy_server.py L8058-L8062).
+
+
+  public_mcp_servers. LiteLLM reads litellm.public_mcp_servers per call in mcp_server_manager.py
+  `_is_server_accessible_from_ip` (L6936), `is_mcp_server_public` (L6956) and `get_public_mcp_servers` (L6979), and
+  POST /v1/mcp/make_public writes it (mcp_management_endpoints.py L3145). betterlite-mcp's readers take the list from
+  `ServerRegistry.settings` (registry/servers.rs L12): `is_server_public` and `public_servers` (registry/public_servers.rs
+  L21, L29), `is_accessible_from_ip` (registry/lookup.rs L29-L33) and `public_mcp_servers()` (registry/public_list.rs
+  L11), with `set_public_mcp_servers` (L15) as the runtime holder B8627's PublicServerSetting writes. In
+  registry/public_list.rs add `pub trait PublicServersSource: Send + Sync { fn current(&self) -> Vec<String>; fn
+  set(&self, ids: Vec<String>); }`. ServerRegistry (fields pub(crate), built only through `new`) gains `public:
+  Arc<dyn PublicServersSource>`: `new` seeds it with an in-memory source holding settings.public_mcp_servers, so
+  RegistrySettings and its literals in 56 files stay as they are (the seven production ones pass an empty list and
+  keep it), and `with_public_source(self, source) -> Self` swaps in another. `public_mcp_servers()` answers the
+  source's owned list, `set_public_mcp_servers` writes through it, and the three readers ask it per call. In
+  betterlite-server, B9997's server_registries/mcp.rs calls `with_public_source` with a source over the store
+  (`get` and `set` of "public_mcp_servers", B10289) and config.sections.public_discovery as the fallback, parsed by that
+  section's own parser, so B8627's PublicServerSetting (app/mcp/server_admin.rs), which calls
+  set_public_mcp_servers, writes the store without changing. Update the five betterlite-server-mcp
+  callers that borrow `&[String]` (catalog_views/server_list.rs L178, catalog_views/server_detail.rs L192,
+  submission_review/shared.rs L124, submission_review/submissions.rs L79, oauth_sessions/route.rs L102) and
+  betterlite-server-ops public_endpoints/resource_hubs.rs (L33, read in resource_hubs/mcp_hub.rs L33), which copies
+  the list at mount and reads the source per request instead.
+
+
+  public_agent_groups. LiteLLM reads it in public_endpoints.py `get_agents` (L279, L288), agent_registry.py (L445)
+  and agent_endpoints/endpoints.py (L463-L464), and the make_public routes write it (L1196-L1211, L1293-L1306).
+  B8647's `PublicAgentGroups` (app/agents/api/public_groups.rs) is one holder seeded from the config that both the list
+  and make_public use; make it read the store with the agent_routes section's value as fallback and write the store,
+  so the holder and a stored row are the same value.
+
+
+  Hub settings. LiteLLM's model hub reads public_model_groups per request (public_endpoints.py L236-L239,
+  public_v1/model_hub.py L202-L207), and /public/model_hub/info reads public_model_groups_links (public_endpoints.py
+  L382). B077's adapters in app/admin/public_hubs.rs back ModelHubState's `PublicModelGroups` port
+  (betterlite-server-ops public_endpoints/model_hub.rs L58) and the useful links of hub_surface.rs; both read the store
+  per request with config.sections.model_management and public_discovery as fallback, the store B10324's make_public
+  and useful-links writes land in, and parse a stored public_model_groups with the model_management list parser B10324
+  makes reachable.
+
+
+  mcp_tool_search. LiteLLM reads litellm.mcp_tool_search per call in tool_search.py `mcp_tool_search_settings()`
+  (L97, called at L469 and L539). The `SearchSettings` impl B8626 and B8728 give the MCP REST and transport handlers
+  (app/mcp/rest.rs, app/mcp/transport.rs) answers `mcp_tool_search_settings()` from the store, parsed through
+  tool_search's `MCPToolSearchSettings` the way betterlite-config search_settings.rs's value is, and from that config
+  value otherwise.
+
+
+  budget_rollover. LiteLLM's reset job reads `litellm.budget_rollover is True` on every run (reset_budget_job.py
+  L130-L131, used at L779, L1456, L1578); a config file sets it at load (proxy_server.py L6628) and a stored row after
+  that. No betterlite-config section reads the key, so a config value is ignored today. Add `budget_rollover: bool` to
+  the budget_reset section (only a JSON true counts, default false). B10291's budget_reset body
+  (crates/betterlite/src/background_jobs/bodies.rs) sets betterlite-db's `RolloverPolicy { enabled }` in SweepPorts on
+  each run from the store, else the section; B10299's job_inputs (lifespan/sync_wiring.rs) passes Started's
+  `Arc<RuntimeOverrides>` to it.
+
+
+  Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
+  `db_override_<key>_<mechanism>`, which the key's filter runs together; not one per route): a stored public_mcp_servers makes a server public and
+  reachable from an outside IP on the next call, and make_public is seen by the next public list; a stored
+  public_agent_groups marks the next agent list; a stored public_model_groups and public_model_groups_links show on the
+  next hub and /public/model_hub/info (tests `db_override_hub_public_model_groups` and
+  `db_override_hub_public_model_groups_links`, so they differ from B10324's /model_group/info tests); a stored mcp_tool_search reaches the next tool search; a stored
+  budget_rollover carries spend in the next reset run. betterlite-config sections::budget_reset tests named
+  `budget_rollover_` load the config key.
+scope:
+  paths:
+    - crates/betterlite-mcp/src/registry/servers.rs
+    - crates/betterlite-mcp/src/registry/public_servers.rs
+    - crates/betterlite-mcp/src/registry/lookup.rs
+    - crates/betterlite-mcp/src/registry/public_list.rs
+    - crates/betterlite-mcp/src/registry/public_list/**
+    - crates/betterlite-mcp/src/registry/public_servers/**
+    - crates/betterlite-mcp/src/registry/servers/**
+    - crates/betterlite-mcp/src/registry/tests.rs
+    - crates/betterlite-mcp/src/registry/tests/**
+    - crates/betterlite-server-mcp/src/mcp/catalog_views/server_list.rs
+    - crates/betterlite-server-mcp/src/mcp/catalog_views/server_detail.rs
+    - crates/betterlite-server-mcp/src/mcp/submission_review/shared.rs
+    - crates/betterlite-server-mcp/src/mcp/submission_review/submissions.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_sessions/route.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/**
+    - crates/betterlite-server/src/server_registries/mcp.rs
+    - crates/betterlite-server/src/server_registries/mcp/**
+    - crates/betterlite-server/src/app/mcp/rest.rs
+    - crates/betterlite-server/src/app/mcp/rest/**
+    - crates/betterlite-server/src/app/mcp/transport.rs
+    - crates/betterlite-server/src/app/mcp/transport/**
+    - crates/betterlite-server/src/app/mcp/server_admin.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/**
+    - crates/betterlite-server/src/app/agents/api/public_groups.rs
+    - crates/betterlite-server/src/app/agents/api/tests.rs
+    - crates/betterlite-server/src/app/agents/api/tests/**
+    - crates/betterlite-server/src/app/admin/public_hubs.rs
+    - crates/betterlite-server/src/app/admin/public_hubs/**
+    - crates/betterlite-config/src/sections/public_discovery.rs
+    - crates/betterlite-config/src/sections/public_discovery/**
+    - crates/betterlite-config/src/sections/budget_reset.rs
+    - crates/betterlite-config/src/sections/budget_reset/**
+    - crates/betterlite-config/src/search_settings.rs
+    - crates/betterlite/src/background_jobs/bodies.rs
+    - crates/betterlite/src/background_jobs/bodies/**
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6930-L6985
+    why: The per-call reads of public_mcp_servers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3135-L3150
+    why: make_public writes the same attribute.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L230-L290
+    why: The public model hub and agent list reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L375-L390
+    why: /public/model_hub/info reads public_model_groups_links.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1190-L1310
+    why: The agent make_public routes write public_agent_groups.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L130-L131
+    why: The per-run read of budget_rollover.
+dod:
+  - text: A stored public_mcp_servers, and a make_public call through the same store, change the next public list and IP access check, and the fixed-list registry callers keep working.
+    proof: [late-override-readers, late-override-regression]
+  - text: A stored public_agent_groups, public_model_groups, public_model_groups_links or mcp_tool_search changes the next agent list, hub, hub info or tool search.
+    proof: [late-override-readers]
+  - text: The config file's budget_rollover is read, and a stored one changes the next reset run.
+    proof: [rollover-config, late-override-readers]
+  - text: The registry, hub, MCP, agent, config and job body tests the change touches still pass.
+    proof: [late-override-regression]
+checks:
+  optional: []
+  commands:
+    - id: rollover-config
+      why: the budget_reset section still ignores litellm_settings.budget_rollover
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::budget_reset::tests::budget_rollover_/)'
+    - id: late-override-readers
+      why: a reader still uses its startup copy, or a runtime writer keeps a second cell
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_mcp_servers/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_agent_groups/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_hub_public_model_groups/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_hub_public_model_groups_links/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_mcp_tool_search/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/::db_override_budget_rollover/)'
+    - id: late-override-regression
+      why: the registry source, a parser made reachable or the job body changed a config-only setup
+      run: grep -q 'PublicServersSource' crates/betterlite-mcp/src/registry/public_list.rs && cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry::/)' && cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::catalog_views::/) | test(/^mcp::submission_review::/) | test(/^mcp::oauth_sessions::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::public_discovery::/) | test(/^sections::budget_reset::/) | test(/^search_settings::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::/) | test(/^app::mcp::/) | test(/^app::agents::/) | test(/^app::admin::public_hubs::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/) | test(/^lifespan::sync_wiring::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The mounts, registries, holders and job bodies themselves: B9997, B8627, B8647, B077, B8626, B8728, B10291 and B10299."
+pitfalls:
+  - "public_mcp_servers also gates access by client IP (is_accessible_from_ip), so a copy that misses a stored change keeps a server reachable or unreachable from outside."
+  - "budget_rollover counts only when it is exactly true (`is True`); a stored string \"true\" leaves rollover off."
+  - "A runtime writer that keeps its own holder next to the store gives two values the next database sync tick can disagree on."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod ports;
 pub mod startup;
 pub mod state;
+pub mod v3_limiter;
 
 #[cfg(any(test, feature = "testing"))]
 #[path = "proxy_logging/tests/testing.rs"]

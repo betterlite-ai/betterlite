@@ -47,6 +47,7 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
+pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
 mod key_delete;
