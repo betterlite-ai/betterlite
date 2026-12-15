@@ -166,10 +166,9 @@ fn normalized_field_text(key: &str, value: &JsonValue) -> Result<String, serde_j
         }
         JsonValue::Number(number) if key == "log_to_console" => serde_json::to_string(number),
         JsonValue::Number(number) => {
-            let text = match number.as_f64() {
-                Some(rounded) => rounded.to_string(),
-                None => number.to_string(),
-            };
+            let text = number
+                .as_f64()
+                .map_or_else(|| number.to_string(), |rounded| rounded.to_string());
             serde_json::to_string(&text)
         }
         JsonValue::Null

@@ -78,11 +78,13 @@ pub(super) fn into_db_error(error: TableOpsError<Infallible>) -> DbError<RowErro
         TableOpsError::Encode { source, .. } => DbError::InvalidRecord {
             source: RowError::Json(source),
         },
-        error @ (TableOpsError::MissingAttribute { .. }
+        table_error @ (TableOpsError::MissingAttribute { .. }
         | TableOpsError::MissingField { .. }
         | TableOpsError::WrongType { .. }) => DbError::InvalidRecord {
             source: RowError::Json(serde_json::Error::io(io::Error::other(
-                PreservedTableError { source: error },
+                PreservedTableError {
+                    source: table_error,
+                },
             ))),
         },
     }
