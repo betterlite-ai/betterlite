@@ -926,6 +926,7 @@ fn subscription_prepared_debug_hides_the_caller_headers() {
         .prepare(&operation, &built, &catalog())
         .expect("a prepared copilot chat");
     let printed = format!("{prepared:?}");
+    assert!(printed.contains("SubscriptionPrepared"), "{printed}");
     assert!(!printed.contains("header-sentinel"), "{printed}");
     assert!(!printed.contains("extra-sentinel"), "{printed}");
 }

@@ -48,6 +48,27 @@ fn experimental(entry: &mut Deployment) {
 #[rstest]
 #[case::perplexity(HostedPlatform::Perplexity, "sonar")]
 #[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
+fn sdk_without_caller_headers_sends_the_route_key(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let (provider, entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    let operation = chat(model, false, "");
+    let prepared = provider
+        .prepare(&operation, &entry, &catalog())
+        .expect("the hosted chat prepares");
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    let headers = &sent.chat.http.headers;
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer key");
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+    assert_eq!(headers.get_all("content-type").iter().count(), 1);
+}
+
+#[rstest]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
 fn sdk_caller_headers_win_for_perplexity_and_nvidia(
     #[case] platform: HostedPlatform,
     #[case] model: &str,

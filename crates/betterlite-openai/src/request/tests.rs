@@ -218,6 +218,7 @@ fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
     let body = r#"{"model":"m","messages":[],"headers":{"Authorization":"Bearer header-sentinel","X-Api-Key":"key-sentinel"},"extra_headers":{"Proxy-Authorization":"Basic proxy-sentinel","api-key":"api-sentinel"}}"#;
     let request = ChatRequest::parse(body.as_bytes()).unwrap();
     let printed = format!("{request:?}");
+    assert!(printed.contains("ChatRequest"), "{printed}");
     for sentinel in [
         "header-sentinel",
         "key-sentinel",

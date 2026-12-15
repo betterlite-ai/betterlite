@@ -311,6 +311,7 @@ async fn anthropic_gateway_sends_the_supplied_headers() {
     assert_eq!(requests[0].header("x-body"), Some("one"));
     assert_eq!(requests[0].header("x-shared"), Some("extra"));
     assert_eq!(requests[0].header("x-extra"), Some("two"));
+    assert!(requests[0].header("xyzzy").is_none());
     let text = from_utf8(&requests[0].body).expect("the request body is text");
     assert!(!text.contains("\"headers\""));
     assert!(!text.contains("\"extra_headers\""));
