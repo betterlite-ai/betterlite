@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -66,12 +64,7 @@ fn protected_server_with_chat(master_key: &str, chat: Router) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .unwrap();
-    routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(&config), chat, Router::new())
 }
 
 async fn echo_principal_subject(Extension(context): Extension<AuthContext>) -> String {

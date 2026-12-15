@@ -198,7 +198,6 @@ async fn run_request(
     let reached = Arc::new(AtomicBool::new(false));
     let application = routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

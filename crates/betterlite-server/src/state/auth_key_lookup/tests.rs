@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -86,13 +85,8 @@ pub(crate) fn config(database: Option<&SecretString>) -> Config {
 
 // the generate handler takes the background tracker production layers onto the router (server.rs L215-L217)
 fn application(state: &Arc<ServerState>) -> Router {
-    routes::router(
-        Arc::clone(state),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(TaskTracker::new()))
+    routes::router(Arc::clone(state), Router::new(), Router::new())
+        .layer(Extension(TaskTracker::new()))
 }
 
 async fn send(application: &Router, request: Request<Body>) -> (StatusCode, String) {

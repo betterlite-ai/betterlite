@@ -7,8 +7,6 @@ use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use rstest::rstest;
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -30,12 +28,7 @@ async fn send(config: &str, uri: &str, header: &str) -> (u16, String) {
             lookup: BTreeMap::<String, String>::new(),
         };
         let document = loader.load(config).unwrap();
-        let application = router(
-            state_for(&document),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        );
+        let application = router(state_for(&document), Router::new(), Router::new());
         let request = Request::get(uri).header(header, "2023-06-01");
         application.oneshot(request.body(Body::empty()).unwrap())
     };

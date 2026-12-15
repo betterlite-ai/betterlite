@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::str;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -714,14 +713,7 @@ async fn auth_required() {
         "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
     let state = state_for(&config(&source));
-    let application = || {
-        router(
-            Arc::clone(&state),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
-    };
+    let application = || router(Arc::clone(&state), Router::new(), Router::new());
     let body = r#"{"model":"text-model","prompt":"hi"}"#;
     let unauthorized = application()
         .oneshot(

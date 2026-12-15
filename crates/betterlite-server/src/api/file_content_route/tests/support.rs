@@ -631,10 +631,5 @@ pub(crate) fn encoded(text: &str) -> String {
 }
 
 pub(crate) fn production_app(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }

@@ -69,8 +69,6 @@ pub enum DispatchError {
     Config(#[from] ChatConfigError),
     #[error(transparent)]
     Mantle(#[from] MantleInputError),
-    #[error("no Bedrock invoke config is installed for 'moonshot'")]
-    Moonshot,
     #[error("Bedrock config unavailable")]
     Selection,
     #[error("invalid Bedrock config")]
