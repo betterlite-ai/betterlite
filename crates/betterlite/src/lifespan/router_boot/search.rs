@@ -28,7 +28,11 @@ pub(super) fn entries(
                 }
                 ConfigValue::Object(selected)
             }
-            other => other.clone(),
+            other @ ConfigValue::Null
+            | other @ ConfigValue::Bool(_)
+            | other @ ConfigValue::Number(_)
+            | other @ ConfigValue::Text(_)
+            | other @ ConfigValue::List(_) => other.clone(),
         };
         search_config.insert("general_settings".to_owned(), general);
     }

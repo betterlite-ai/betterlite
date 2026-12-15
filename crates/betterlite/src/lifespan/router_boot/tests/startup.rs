@@ -430,6 +430,26 @@ fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
     );
 }
 
+fn assert_cache_params_preserve_resolved_tokens(params: &JsonObject) {
+    assert_eq!(
+        params["azure_redis_ad_token"],
+        Json::Text("azure-cache-token".to_owned())
+    );
+    assert_eq!(
+        params["s3_aws_session_token"],
+        Json::Text("s3-session-token".to_owned())
+    );
+    assert_eq!(
+        params["s3_aws_secret_access_key"],
+        Json::Text("literal-s3-secret".to_owned())
+    );
+    assert_eq!(
+        params["url"],
+        Json::Text("redis://cache-user:cache-pass@redis.example:6379/0".to_owned())
+    );
+    assert_eq!(params["type"], Json::Text("redis".to_owned()));
+}
+
 #[test]
 fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     let secrets = SecretLookup::environment_only();
@@ -459,23 +479,7 @@ fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     assert!(!shown.contains("cache-user"), "{shown}");
     assert!(!shown.contains("cache-pass"), "{shown}");
     let params = resolved.into_params();
-    assert_eq!(
-        params["azure_redis_ad_token"],
-        Json::Text("azure-cache-token".to_owned())
-    );
-    assert_eq!(
-        params["s3_aws_session_token"],
-        Json::Text("s3-session-token".to_owned())
-    );
-    assert_eq!(
-        params["s3_aws_secret_access_key"],
-        Json::Text("literal-s3-secret".to_owned())
-    );
-    assert_eq!(
-        params["url"],
-        Json::Text("redis://cache-user:cache-pass@redis.example:6379/0".to_owned())
-    );
-    assert_eq!(params["type"], Json::Text("redis".to_owned()));
+    assert_cache_params_preserve_resolved_tokens(&params);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
