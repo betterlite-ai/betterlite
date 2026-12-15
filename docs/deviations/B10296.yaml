@@ -1,0 +1,6 @@
+task: B10296
+deviations:
+  - what: With cache enabled and an environment-supplied Redis password (REDIS_PASSWORD, or cache_params.password referencing it), LiteLLM logs the resolved Redis password at debug level from load_config; betterlite logs only whether the response cache initialized and whether the cache was set, never the cache parameters or password.
+    why: A working setup does not rely on a secret reaching startup logs, and a leaked password is a security flaw. The password still reaches the Redis backend while startup logs stay free of credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6357-L6362
+kept_bugs: []
