@@ -690,14 +690,26 @@ async fn hook_ports_tags_fail_open_on_cache_read_error() {
 async fn hook_ports_tags_fail_open_on_store_failure() {
     let cache = Arc::new(RecordingTagCache::new());
     let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
-    let ports = ports_for(
-        Arc::new(RouterHandle::default()),
-        Some(Arc::new(PostgresStore { pool: None })),
+    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreTagRows {
+        store: Some(Arc::new(PostgresStore { pool: None })),
+        deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+    });
+    let failure = rows
+        .registry_rows(TAG_REGISTRY_TAKE)
+        .await
+        .expect_err("the missing pool fails the registry read");
+    assert!(matches!(
+        failure.source.as_ref(),
+        AuthReadError::Repository(DbError::NoDbConnected)
+    ));
+    let resolver = HookTagResolver {
+        database: true,
         tag_cache,
-        failure_counters(&empty_config()),
-    );
-    let resolved = ports.tags.resolve(&[String::from("tag-a")]).await;
-    assert!(resolved.is_empty());
+        rows,
+        deadline: Duration::from_secs(10),
+    };
+    let limits = resolver.resolve(&[String::from("tag-a")]).await;
+    assert!(limits.is_empty());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
 }
 
