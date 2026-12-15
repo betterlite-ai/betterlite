@@ -30,7 +30,7 @@ description: >-
   Arc, B10288's `HandleRouter`, `CachedConfigParams` and `RegistryCallbackLists`, deployment_sync/database.rs's
   ModelRows, UiSettingsSync, CredentialRows and `DatabaseNonLlmObjects` over the object sync, and the one
   `Arc<CredentialRegistry>` (B1601) as `registry`; `ReconcileData` with the cipher, the environment Arc, the secret
-  lookup and the same RouteInstaller; master_key_set; and B10132's one `ModelReconcileLock`, cloned. `ReconcileData.effects` is GeneralSettingsEffects with `cache` the
+  lookup (a clone of Started.secrets, so it shares B10365's manager cell) and the same RouteInstaller; master_key_set; and B10132's one `ModelReconcileLock`, cloned. `ReconcileData.effects` is GeneralSettingsEffects with `cache` the
   auth cache's `Arc<AuthCache<..>>` (AuthCache implements CacheMaxSize in cleanup_schedule/ports.rs), `plugins` the one
   PluginRegistry, stagger, identity, timezone and timezones from the job settings, `job` the cleanup JobFn from
   B10291's handles, and `scheduler` None: the scheduler only exists after register_jobs, which needs this DeploymentSync

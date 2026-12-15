@@ -40,7 +40,8 @@ description: >-
   `cache_reinit` and `cache_settings` (Started.cache's slot, reinit and settings). `cache_writes`, `secrets`,
   `plugins`, `jwt_signer`, `proxy_logging`, `router`, `credentials`, `pass_through`, `periodic_reloads`,
   `deployment_sync`, `auto_router_catalog`, `model_reconcile_lock`, `config_overlay`, `gateway_requests`,
-  `vantage_loggers`, `spend_producer` and `model_read_through`, each with Started's type and name.
+  `vantage_loggers`, `spend_producer`, `model_read_through` and `failure_alerts` (B10364's DbFailureAlerts), each with
+  Started's type and name.
   `proxy_config: Arc<ProxyConfigState>`, Started's read-only value built from the loaded config. `prompts:
   Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>` (B8672 adapts the prompt writer that takes a Mutex).
   `guardrails: SharedGuardrails`, a struct in shared.rs with `runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>`
@@ -71,6 +72,13 @@ description: >-
   `shared.model_read_through`.
 
 
+  failure_alerts. The lifespan made it before the database opened and gave it to database_setup as the health
+  reporter. `virtual_key_auth::Slot::new` (state/virtual_key_auth.rs) builds `PortsInstall::default()` and then sets
+  its `alerts` field to `Arc::clone(&shared.failure_alerts.alerts)`. The key read hook compose.rs builds over that
+  field, the health reporter and the central checks' budget alerts then read one slot, and B8891 fills it
+  during startup, right after apply_alerting, and refills it in install.
+
+
   Hand-off. In crates/betterlite/src/lifespan/handoff.rs (the skeleton declares `mod handoff;` in lifespan.rs) write
   `impl Started { pub fn outputs(&self) -> StartupOutputs }`, a struct literal that clones each Arc, so stop keeps its
   own. B10298's `ProxyServe::run(config, chat, environment, address, python_hooks)` (lifespan/ports.rs) takes the
@@ -81,7 +89,7 @@ description: >-
 
   Binaries. main.rs runs the proxy through `proxy_cli::run_cli` with the process arguments and environment and a
   `CliParts` whose startup, shutdown and serve are B10294's ProductionStartup and ProductionShutdown and
-  RealProxyServe; the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
+  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
   apply_verbose_levels. Build those parts in one `pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts` in
   proxy_cli/deps.rs. The collector subcommand B10297 added replaces collector::Cli's: main.rs no longer parses
   collector::Cli, and the collector keeps B1709's PendingHandler. Remove `serve` and its direct server::run call. B4471's
@@ -98,7 +106,7 @@ description: >-
   Test builder. `StartupOutputs::in_memory()` in server/inputs.rs, gated `#[cfg(any(test, feature = "testing"))]` as
   the crate's other test helpers are, builds every field from in-memory values (no database, no Redis, empty
   registries, a fresh RouterHandle, a default ShutdownState over its own in-flight counter, PythonHooks with no config
-  path), so area tests and the dependents build a ServerState without the lifespan. Its ProxyLogging gets the default v3
+  path, an empty DbFailureAlerts), so area tests and the dependents build a ServerState without the lifespan. Its ProxyLogging gets the default v3
   limiter as B10298's start installs it (B10316's v3_limiter over that ProxyLogging's memory usage cache, B10318's
   hook_ports over the fresh RouterHandle, then install_limiter), so B8742's init_callbacks finds parallel_request_limiter
   in every test that starts the server. shared_state::shared keeps its
@@ -118,8 +126,9 @@ description: >-
 
 
   Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
-  (Arc::ptr_eq) for db, auth_cache, router, proxy_logging, config_overlay, python_hooks, prometheus_registry and
-  shutdown; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
+  (Arc::ptr_eq) for db, auth_cache, router, proxy_logging, config_overlay, python_hooks, prometheus_registry,
+  failure_alerts and shutdown; a ServerState over that Shared has `virtual_key_auth.central_ports.alerts` Arc::ptr_eq
+  with `shared.failure_alerts.alerts`; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
   Redis when given and memory only when not; budget is built once; the in_memory ProxyLogging's parallel_limiter
   answers the installed v3 limiter; spend_producer is the given slot and starts empty;
   application() over in_memory outputs answers the health and Not Found routes, and the registry
@@ -142,6 +151,7 @@ scope:
     - crates/betterlite-server/src/server/component.rs
     - crates/betterlite-server/src/server/tests.rs
     - crates/betterlite-server/src/state/model_read_through.rs
+    - crates/betterlite-server/src/state/virtual_key_auth.rs
     - crates/betterlite-server/src/tests.rs
     - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
     - crates/betterlite-server/src/api/request_intake/tests/startup.rs
@@ -176,6 +186,8 @@ references:
     why: spend_counter_cache and the one model_max_budget_limiter, built once.
 dod:
   - text: Shared carries every listed field under its fixed name, each the Started instance or derived once here, with pass_through_logging, mcp_area and spend_producer starting empty, and a failing budget build stops run before it binds.
+    proof: [inputs-tests]
+  - text: The central checks' alerts slot is the one inside Started's failure_alerts, so the slot B8891 fills during startup is the one the key read hook and the database health reporter read.
     proof: [inputs-tests]
   - text: application() registers the one BudgetServices limiter first in the success registry, once, before any configured logger.
     proof: [budget-registration]
@@ -213,6 +225,7 @@ out_of_scope:
   - "general_settings in Shared: B10314. The MCP and vector store registries: B9997 and B9998."
   - "The WebSocket key stage and with_key_auth: B10310. The server-made Shared values, application()'s signature, the logging wiring slot and the health move: B10313. The budget and config field assemblies: B10311 and B10312."
   - "The pass-through stream logging worker: B8640 builds it with PassThroughRuntime when it fills pass_through_logging."
+  - "The DbFailureAlerts type and its two trait impls: B10364. Building the ProxyAlerts and filling its alerts slot during startup: B8891."
   - "A router embedder field: not in Shared; the inference part builds the router's embedding call from ServerState."
 pitfalls:
   - "The usage Redis in Shared must be the client Started attached to the router, not one built from REDIS_*, or rate limits and router cooldowns count in different places."

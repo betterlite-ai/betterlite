@@ -27,14 +27,17 @@ description: >-
   `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
-  filled once right after it opens); `database: Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same
-  store and availability Arcs; B8610's `db` is its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
+  filled once right after it opens); `failure_alerts: Arc<DbFailureAlerts>` (betterlite-server
+  state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
+  health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `database:
+  Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
+  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
   B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
   client that won: coordination block, database block or the response cache backend); `buffer_redis:
   Option<Arc<RedisCache>>`; `auth_cache: Arc<GatewayAuthCache>` (lifespan/auth_cache.rs, whose `cache` field becomes
   `Arc<AuthCache<DualCache<LocalMemoryOps>>>` so ProxyLogging::new and B8610 take the same Arc); `cache: CacheRuntime`
   (betterlite-server shared_ports: `slot`, `reinit`, `settings`, `usage`); `cache_writes: Arc<CacheWriteTracker>`;
-  `secrets: Arc<SecretLookup>` (betterlite-secret-managers); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
+  `secrets: Arc<SecretLookup>` (betterlite-secret-managers; B10295's bootstrap lookup, and every consumer gets a clone of it so all share B10365's manager cell); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
   String>>>`; `overlay: Arc<tokio::sync::Mutex<OverlayState>>` (db_config_overlay; the live ProxyConfigState lives inside it); `proxy_config:
   Arc<ProxyConfigState>` (betterlite-server-mcp proxy_config_state, built once from the loaded config, read-only, for
   B9948's ProxyDbObjects and the merged holders that take an Arc; it does not see later database overlays, B8613 notes
@@ -64,19 +67,20 @@ description: >-
   Arc<std::sync::OnceLock<SpendProducerHandle>>` (betterlite-server spend::startup, empty; B8662 fills it); `spend_runtime:
   Arc<std::sync::OnceLock<Arc<SpendRuntime>>>` (betterlite-server spend::runtime, empty; B8662 fills it when it starts
   the spend runtime, and stop flushes the spend counters and drains the spend logs through it). Private
-  fields hold what only stop uses: the `Running` database, the registered scheduler and heartbeat, the model info job,
+  fields hold what only stop uses: the `Running` database and the `DatabaseLifecycle` open_database started, the registered scheduler and heartbeat, the model info job,
   the `Arc<DeploymentSync>` and the trace session.
 
 
-  Order. Make the tracker, the Redis factory, the empty store slot and the availability first; then B10295's bootstrap_secrets and resolve_environment, the
+  Order. Make the tracker, the Redis factory, the empty store slot, the availability and the failure alerts first; then B10295's bootstrap_secrets and resolve_environment, the
   chat executor, the auth cache and `ProxyLogging::new(Arc::clone(&auth_cache.cache), false,
   ProxyLoggingParts::new(...))` over the executor's client and the tracker (premium_user is false in open-source
   LiteLLM); the router handle, the callback, plugin, credential and JWT signer values; the Prometheus registry, the
   in-flight counter and ShutdownState. The database and Redis come from the reshaped StartupSteps at B8374's
-  positions: fill the store slot right after the database opens, call the router's attach_redis again when the
+  positions: pass Started.failure_alerts and Started.secrets to database_setup in place of the startup.rs handle and
+  the environment-only lookup B10294 passes, fill the store slot right after the database opens, call the router's attach_redis again when the
   coordination Redis won (L1400-L1413), and `startup_event(&proxy_logging, Some(router views over the handle), usage_redis)` runs at
   ProxyStartupEvent._initialize_startup_logging (L1415-L1420), after the Redis selection and before the transaction
-  buffer check. Config load then follows load_config's lines: B10296's boot_cache (L6355-L6377) and start_legacy
+  buffer check. Config load runs inside B8374's configuration step, before database_setup (load_config L1298 against _setup_prisma_client L1341), and follows load_config's lines: B10296's boot_cache (L6355-L6377) and start_legacy
   (L6380-L6388), B10295's start_audit (L6518-L6547), apply_alerting and load_non_llm, B10296's boot_router (L6905-L6992)
   and start_configured (L7008-L7018), B10295's init_policies and load_prompts (L7027-L7034). B10299's builders run after
   the database and the router, then the PeriodicReloads, GatewayRequestAccumulator and VantageLoggers, then
@@ -105,7 +109,7 @@ description: >-
   install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
   LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
   the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
-  input; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
+  input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
   accumulator and the spend producer drain once each; and run_proxy calls start, serve and stop in that order with the
   executor start built.
@@ -158,6 +162,7 @@ out_of_scope:
   - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
+  - "The DbFailureAlerts type: B10364. Building LifecycleInputs from it: B10294. Building the ProxyAlerts and the one call that fills its slot right after apply_alerting in this start order: B8891."
 pitfalls:
   - "A second AgentRegistry, ProxyLogging, prompt registry, PeriodicReloads, GatewayRequestAccumulator, CollectorRegistry, ShutdownState or CallbackRegistry built anywhere later splits state between startup and request handling."
   - "B3682's Redis change publisher captures its client when built; build the guardrail rows' publish closure after the usage Redis is chosen."

@@ -65,7 +65,7 @@ deviations: []
 out_of_scope:
   - "The request-side ports (agents, deployment health, tags, translation, responses input, input tokens, native provider, router snapshot, model groups): B10318. The batch limiter set through set_batch_limiter: B10319."
   - "The proxy hook, the success and failure loggers and the per-request stash map: B10317. Building the limiter at startup and installing it in ProxyLogging: B10298."
-  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: not owned yet, the architect assigns it."
+  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: B10339."
 pitfalls:
   - "Build the ports over ProxyLogging's own usage cache, never a new DualCache, or the usage Redis startup_event attaches never reaches the limiter."
   - "Decide the scripts once at build time from the attached Redis, as __init__ does; a script that looks Redis up per call changes which code path B3032 and B3037 take."
