@@ -1,5 +1,3 @@
-import json
-
 import litellm
 from litellm.types import utils as provider_types
 from litellm.types.utils import LlmProviders
@@ -11,17 +9,7 @@ import bedrock_services_s3_listing as listing
 
 from .batches import creation, status
 from .files import delete_file, pages, read_file, upload
-from .models import (
-    JSON,
-    MODEL,
-    RETRIEVES,
-    TEXT,
-    Action,
-    Image,
-    Input,
-    Outcomes,
-    Reply,
-)
+from .models import MODEL, RETRIEVES, TEXT, Action, Image, Input, Outcomes, Reply
 
 litellm.suppress_debug_info = True
 
@@ -47,7 +35,7 @@ def file_call(action: Action, replies: list[Reply]) -> JsonValue:
     if kind == "metadata":
         result = listing.run({"operation": "retrieve", "retrieves": [{"file_id": "input"}]})
         row = RETRIEVES.validate_python(result)["results"][0]
-        return JSON.validate_json(json.dumps({"unsupported": row.get("failed")}))
+        return {"unsupported": row.get("failed")}
     text = TEXT.validate_python(action.get("value"))
     if kind == "upload":
         return upload(text)

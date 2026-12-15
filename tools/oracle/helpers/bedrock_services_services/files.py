@@ -1,5 +1,6 @@
-import json
+from typing import Literal
 
+import litellm
 from pydantic import JsonValue, TypeAdapter
 
 import bedrock_services_batch_records as records
@@ -22,6 +23,8 @@ from .models import (
     REQUESTS,
     SIGNED_FILES,
     STAMP,
+    ContentOutcome,
+    DeleteRow,
     ListingRow,
     NextRow,
     Reply,
@@ -30,6 +33,8 @@ from .models import (
     failure,
     required,
 )
+
+litellm.suppress_debug_info = True
 
 
 def upload(text: str) -> JsonValue:
@@ -46,55 +51,61 @@ def upload(text: str) -> JsonValue:
     })
     row = SIGNED_FILES.validate_python(result)["results"][0]
     file = required(row.get("file"), "uploaded file")
-    return JSON.validate_json(json.dumps({
-        "file": file, "data": handoff["data"], "url": handoff["url"],
-    }))
+    payload = {"file": file, "data": handoff["data"], "url": handoff["url"]}
+    return JSON.validate_python(payload)
 
 
-def delete_file(file_id: str, replies: list[Reply]) -> JsonValue:
+def signed_file_row(
+    operation: Literal["delete_request", "content_request"], file_id: str,
+) -> RequestRow:
     call: Call = {
         "trusted": [("s3_bucket_name", BUCKET)], "file_id": file_id,
         "litellm_params": {"aws_region_name": "us-east-1"},
     }
-    result = listing.run({"operation": "delete_request", "deletes": [call]})
-    row = REQUESTS.validate_python(result)["results"][0]
-    if row.get("failed"):
-        return failure(row.get("status"))
-    raw = replies[0]
-    deleted_result = listing.run({
+    if operation == "delete_request":
+        signed = listing.run({"operation": "delete_request", "deletes": [call]})
+        return REQUESTS.validate_python(signed)["results"][0]
+    signed = listing.run({"operation": "content_request", "contents": [call]})
+    return REQUESTS.validate_python(signed)["results"][0]
+
+
+def deleted_entry(file_id: str, raw: Reply) -> DeleteRow:
+    return DELETES.validate_python(listing.run({
         "operation": "delete_response",
         "delete_responses": [{
             "additional_args": {"file_id": file_id}, "status": raw["status"], "body": raw["body"],
         }],
-    })
-    deleted_entry = DELETES.validate_python(deleted_result)["results"][0]
-    if deleted_entry.get("failed"):
-        return failure(deleted_entry.get("status"))
-    deleted = required(deleted_entry.get("file"), "deleted file")
-    return JSON.validate_json(json.dumps(deleted))
+    }))["results"][0]
+
+
+def delete_file(file_id: str, replies: list[Reply]) -> JsonValue:
+    row = signed_file_row("delete_request", file_id)
+    if row.get("failed"):
+        return failure(row.get("status"))
+    entry = deleted_entry(file_id, replies[0])
+    if entry.get("failed"):
+        return failure(entry.get("status"))
+    deleted = required(entry.get("file"), "deleted file")
+    return JSON.validate_python(deleted)
+
+
+def content_outcome(raw: Reply, url: str) -> ContentOutcome:
+    return CONTENT.validate_python(content.run({"response": {
+        "status_code": raw["status"], "body": [*raw["body"].encode()], "headers": [],
+        "request": {"method": "GET", "url": url}}}))
 
 
 def read_file(file_id: str, replies: list[Reply]) -> JsonValue:
-    call: Call = {
-        "trusted": [("s3_bucket_name", BUCKET)], "file_id": file_id,
-        "litellm_params": {"aws_region_name": "us-east-1"},
-    }
-    result = listing.run({"operation": "content_request", "contents": [call]})
-    row = REQUESTS.validate_python(result)["results"][0]
+    row = signed_file_row("content_request", file_id)
     if row.get("failed"):
         return failure(row.get("status"))
     url = required(row.get("url"), "file content URL")
-    raw = replies[0]
-    download = content.run({"response": {
-        "status_code": raw["status"], "body": [*raw["body"].encode()], "headers": [],
-        "request": {"method": "GET", "url": url},
-    }})
-    outcome = CONTENT.validate_python(download)
+    outcome = content_outcome(replies[0], url)
     if not outcome["ok"]:
         error = required(outcome.get("error"), "file content error")
         return failure(error["status_code"])
     response = required(outcome.get("response"), "file content reply")
-    return JSON.validate_json(json.dumps({"url": url, "body": [*response["body"]]}))
+    return {"url": url, "body": JSON.validate_python(response["body"])}
 
 
 def list_request_row() -> RequestRow:
@@ -124,6 +135,11 @@ def next_listing(raw: Reply, params: dict[str, JsonValue]) -> NextRow:
     return NEXT.validate_python(result)["results"][0]
 
 
+def listing_answer(files: list[FileReply], queries: list[dict[str, str]]) -> JsonValue:
+    answer = {"files": files, "queries": queries}
+    return JSON.validate_python(answer)
+
+
 def pages(replies: list[Reply]) -> JsonValue:
     row = list_request_row()
     if row.get("failed"):
@@ -141,13 +157,13 @@ def pages(replies: list[Reply]) -> JsonValue:
         files.extend(page_files[:max(MAX_FILE_LIST_LIMIT - listed, 0)])
         listed += len(page_files)
         if listed >= MAX_FILE_LIST_LIMIT:
-            return JSON.validate_json(json.dumps({"files": files, "queries": queries}))
+            return listing_answer(files, queries)
         next_row = next_listing(raw, params)
         if next_row.get("failed"):
             return failure(next_row.get("status"))
         follow = next_row.get("next")
         if follow is None:
-            return JSON.validate_json(json.dumps({"files": files, "queries": queries}))
+            return listing_answer(files, queries)
         queries.append(follow["query"])
         params = follow["litellm_params"]
     return failure(None)

@@ -1,9 +1,11 @@
-import json
 from typing import Final, Literal, NotRequired, TypeAlias, TypedDict, TypeVar
 
+import litellm
 from pydantic import JsonValue, TypeAdapter
 
 from bedrock_services_s3_listing.responses import FileDeletedReply, FileReply
+
+litellm.suppress_debug_info = True
 
 MODEL: Final = "amazon.titan-embed-text-v2:0"
 BUCKET: Final = "store/base"
@@ -170,6 +172,6 @@ def required(value: Present | None, name: str) -> Present:
 
 
 def failure(status: int | None, code: str | None = None) -> JsonValue:
-    return JSON.validate_json(json.dumps({
+    return {
         "error": {"status": status, "type": None, "param": None, "code": code},
-    }))
+    }

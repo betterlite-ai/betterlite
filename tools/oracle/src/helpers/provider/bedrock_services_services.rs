@@ -115,19 +115,25 @@ fn failure(error: DispatchError) -> HelperResult {
             if matches!(cause, S3ListingError::RetrievalUnsupported) {
                 return Ok(json!({"unsupported":true}));
             }
-            return projected_error(cause.status_code(), None);
+            return Ok(
+                json!({"error":{"status":cause.status_code(),"type":null,"param":null,"code":null}}),
+            );
         }
         if let NativeError::Content(FileContentError::Bedrock { status, .. }) = source {
-            return projected_error(Some(*status), None);
+            return Ok(
+                json!({"error":{"status":Some(*status),"type":null,"param":null,"code":null}}),
+            );
         }
         if let NativeError::Job(cause) = source {
             if let BatchCallError::Client { status, code, .. } = cause {
-                return projected_error(Some(*status), code.clone());
+                return Ok(
+                    json!({"error":{"status":Some(*status),"type":null,"param":null,"code":code.clone()}}),
+                );
             }
-            return projected_error(None, None);
+            return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
         }
         if matches!(source, NativeError::Retrieve(_) | NativeError::PageLimit) {
-            return projected_error(None, None);
+            return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
         }
     }
     if matches!(&error,DispatchError::Interactive(cause) if matches!(
@@ -137,8 +143,4 @@ fn failure(error: DispatchError) -> HelperResult {
         return Ok(json!({"error":"fetch"}));
     }
     Err(error).or_value_error()
-}
-
-fn projected_error(status: Option<u16>, code: Option<String>) -> HelperResult {
-    Ok(json!({"error":{"status":status,"type":null,"param":null,"code":code}}))
 }

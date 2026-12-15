@@ -79,7 +79,7 @@ where
     if optional.contains_key("s3_endpoint_url") {
         return Err(NativeError::EndpointOverride);
     }
-    let request = CreateFileRequest {
+    let mut request = CreateFileRequest {
         model: &prepared.model.model,
         file: inputs.file,
         purpose: inputs.purpose,
@@ -91,7 +91,25 @@ where
         id: inputs.id,
         now: inputs.now,
     };
-    upload_request(request, inputs.context, inputs.created, source, client).await
+    let put = transform_create_file_request(&mut request, &inputs.context, |settings, region| {
+        source.resolve(settings.clone(), region.to_owned())
+    })
+    .await?;
+    let reply = client
+        .send(ControlPlaneRequest {
+            method: put.method,
+            url: put.url,
+            headers: put.headers,
+            body: put.data.into_bytes(),
+        })
+        .await?;
+    if !(200..300).contains(&reply.status) {
+        return Err(NativeError::Rejected(reply));
+    }
+    let file =
+        transform_create_file_response(&*request.litellm_params, &reply.headers, inputs.created)
+            .map_err(BatchRecordsError::Signing)?;
+    Ok(Output::Uploaded(Box::new(file)))
 }
 
 pub(super) async fn create<Source, Client>(
@@ -149,36 +167,4 @@ where
     }
     let batch = create_batch_reply(&reply.body, original, clock)?;
     Ok(Output::Created(Box::new(batch)))
-}
-
-async fn upload_request<Lookup, Source, Client>(
-    mut request: CreateFileRequest<'_>,
-    context: BatchRecordContext<'_, Lookup>,
-    created: i64,
-    source: &Source,
-    client: &Client,
-) -> Result<Output, NativeError>
-where
-    Lookup: ModelInfoLookup,
-    Source: CredentialSource,
-    Client: ControlPlaneTransport,
-{
-    let put = transform_create_file_request(&mut request, &context, |settings, region| {
-        source.resolve(settings.clone(), region.to_owned())
-    })
-    .await?;
-    let reply = client
-        .send(ControlPlaneRequest {
-            method: put.method,
-            url: put.url,
-            headers: put.headers,
-            body: put.data.into_bytes(),
-        })
-        .await?;
-    if !(200..300).contains(&reply.status) {
-        return Err(NativeError::Rejected(reply));
-    }
-    let file = transform_create_file_response(&*request.litellm_params, &reply.headers, created)
-        .map_err(BatchRecordsError::Signing)?;
-    Ok(Output::Uploaded(Box::new(file)))
 }

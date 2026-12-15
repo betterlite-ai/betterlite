@@ -30,7 +30,6 @@ use betterlite_bedrock::{
     s3_listing::{S3ListingError, requests::S3FilesRequest},
 };
 use betterlite_models::params::ParameterError;
-use betterlite_openai::batches::records::BatchObject;
 use futures_util::{FutureExt as _, future::BoxFuture};
 use std::{fmt, num::NonZeroUsize};
 
@@ -139,7 +138,20 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
             Self::Create(prepared, inputs) => {
                 return create(prepared, inputs, source, client).await;
             }
-            Self::Retrieve(input, now) => retrieve(input, now, source, client).await?,
+            Self::Retrieve(input, now) => {
+                let get = retrieve_signed_request(input, |settings, region| {
+                    source.resolve(settings.clone(), region.to_owned())
+                })
+                .await?;
+                let request = ControlPlaneRequest {
+                    method: get.method,
+                    url: get.url,
+                    headers: get.headers,
+                    body: get.body,
+                };
+                let reply = client.send(request).await?;
+                decode_batch_status(&reply.body, reply.status, now)?
+            }
             Self::AsyncStatus(job) => return job.0.await,
             Self::Status(call, logger) => {
                 retrieve_model_job_status(call, source, client, logger).await?
@@ -149,28 +161,4 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
         };
         Ok(Output::Batch(Box::new(batch)))
     }
-}
-
-async fn retrieve<Source, Client>(
-    input: RetrieveRequest<'_>,
-    now: i64,
-    source: &Source,
-    client: &Client,
-) -> Result<BatchObject, NativeError>
-where
-    Source: CredentialSource,
-    Client: ControlPlaneTransport,
-{
-    let get = retrieve_signed_request(input, |settings, region| {
-        source.resolve(settings.clone(), region.to_owned())
-    })
-    .await?;
-    let request = ControlPlaneRequest {
-        method: get.method,
-        url: get.url,
-        headers: get.headers,
-        body: get.body,
-    };
-    let reply = client.send(request).await?;
-    Ok(decode_batch_status(&reply.body, reply.status, now)?)
 }

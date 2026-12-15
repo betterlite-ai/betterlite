@@ -24,6 +24,7 @@ use betterlite_bedrock::{
 };
 use betterlite_models::{
     catalog::ModelCatalog,
+    decisions::Json,
     json_provider_registry::JSONProviderRegistry,
     params::{CallType, ChatParameters, ParameterPolicy},
     provider_defaults_a::policies::ProviderPolicies,
@@ -33,6 +34,7 @@ use betterlite_models::{
 use betterlite_openai::files::records::CreatePurpose;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::{
@@ -124,6 +126,7 @@ fn temporary_credentials() -> Source {
     })
 }
 
+#[derive(Default)]
 struct Context {
     environment: BTreeMap<String, String>,
     catalog: ModelCatalog,
@@ -132,15 +135,6 @@ struct Context {
 }
 
 impl Context {
-    fn new() -> Self {
-        Self {
-            environment: BTreeMap::new(),
-            catalog: ModelCatalog::default(),
-            known: BTreeSet::new(),
-            custom: BTreeSet::new(),
-        }
-    }
-
     fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
@@ -304,15 +298,26 @@ async fn temporary_credentials_stay_out_of_caller_params_on_page_limit() {
     let after: Vec<String> = case.caller.keys().cloned().collect();
     assert_eq!(after, before);
     let text = format!("{:?} {error:?}", case.caller);
-    for secret in [
-        "Authorization",
-        "X-Amz-Security-Token",
-        "temporary-session-token",
-        "_s3_signed_request_headers",
-        "_s3_list_files",
-    ] {
-        assert!(!text.contains(secret), "leaked {secret} in {text}");
-    }
+    assert!(
+        !text.contains("Authorization"),
+        "leaked Authorization in {text}"
+    );
+    assert!(
+        !text.contains("X-Amz-Security-Token"),
+        "leaked X-Amz-Security-Token in {text}"
+    );
+    assert!(
+        !text.contains("temporary-session-token"),
+        "leaked temporary-session-token in {text}"
+    );
+    assert!(
+        !text.contains("_s3_signed_request_headers"),
+        "leaked _s3_signed_request_headers in {text}"
+    );
+    assert!(
+        !text.contains("_s3_list_files"),
+        "leaked _s3_list_files in {text}"
+    );
 }
 
 async fn assert_endpoint_override_rejected(action: FileAction<'static>, reply: Reply) {
@@ -410,44 +415,45 @@ async fn listing_truncates_the_last_page_at_the_file_limit() {
     assert_eq!(fixture.sent().len(), 10);
 }
 
+#[rstest]
+#[case::content(
+    Action::Content(INPUT_ID.to_owned()),
+    vec![response(200, "hello")],
+    1_usize
+)]
+#[case::delete(
+    Action::Delete(INPUT_ID.to_owned()),
+    vec![response(204, "")],
+    1_usize
+)]
+#[case::list(
+    Action::List,
+    vec![response(200, PAGE), response(200, "<ListBucketResult/>")],
+    2_usize
+)]
 #[tokio::test]
-async fn caller_headers_are_merged_into_every_file_request() {
+async fn caller_headers_are_merged_into_every_file_request(
+    #[case] action: Action,
+    #[case] replies: Vec<Reply>,
+    #[case] count: usize,
+) {
     let headers: Params = Params::from([(
         "X-Trace-Id".to_owned(),
         RequestValue::Text("trace-42".to_owned()),
     )]);
-    let cases = [
-        (
-            Action::Content(INPUT_ID.to_owned()),
-            vec![response(200, "hello")],
-            1_usize,
-        ),
-        (
-            Action::Delete(INPUT_ID.to_owned()),
-            vec![response(204, "")],
-            1_usize,
-        ),
-        (
-            Action::List,
-            vec![response(200, PAGE), response(200, "<ListBucketResult/>")],
-            2_usize,
-        ),
-    ];
-    for (action, replies, count) in cases {
-        let fixture = Fixture::new(&replies).with_headers(headers.clone());
-        fixture.execute(&action).await.unwrap();
-        let sent = fixture.sent();
-        assert_eq!(sent.len(), count);
-        for request in sent {
-            assert_eq!(header(&request.headers, "x-trace-id"), Some("trace-42"));
-            assert!(header(&request.headers, "authorization").is_some());
-        }
-    }
+    let fixture = Fixture::new(&replies).with_headers(headers);
+    fixture.execute(&action).await.unwrap();
+    let sent = fixture.sent();
+    assert_eq!(sent.len(), count);
+    assert!(sent.iter().all(|request| {
+        header(&request.headers, "x-trace-id") == Some("trace-42")
+            && header(&request.headers, "authorization").is_some()
+    }));
 }
 
 #[tokio::test]
 async fn create_composition_uses_resolved_model_and_mapped_parameters() {
-    let setup = Context::new();
+    let setup = Context::default();
     let prepared = prepared(
         &setup,
         r#"{"max_tokens":3,"extra_body":{"bedrock_tags":[{"key":"env","value":"prod"}]}}"#,
@@ -457,7 +463,9 @@ async fn create_composition_uses_resolved_model_and_mapped_parameters() {
     let secrets = SecretLookup::environment_only();
     let original = OriginalBatchRequest {
         input_file_id: INPUT_ID.to_owned(),
-        ..OriginalBatchRequest::default()
+        endpoint: "/v1/chat/completions".to_owned(),
+        completion_window: "24h".to_owned(),
+        metadata: Json::Object(IndexMap::new()),
     };
     let native = Native::Create(
         prepared,
@@ -488,7 +496,7 @@ async fn create_composition_uses_resolved_model_and_mapped_parameters() {
 
 #[tokio::test]
 async fn upload_composition_uses_resolved_model_and_mapped_parameters() {
-    let setup = Context::new();
+    let setup = Context::default();
     let prepared = prepared(
         &setup,
         r#"{"extra_body":{"s3_region_name":"eu-west-1"}}"#,
@@ -546,7 +554,7 @@ fn assert_upload_destination(fixture: &Fixture) {
 
 #[tokio::test]
 async fn upload_rejects_request_supplied_endpoint_override() {
-    let setup = Context::new();
+    let setup = Context::default();
     let prepared = prepared(
         &setup,
         r#"{"extra_body":{"s3_endpoint_url":"https://evil.example"}}"#,

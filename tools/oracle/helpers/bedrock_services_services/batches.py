@@ -1,6 +1,6 @@
-import json
 from typing import Literal
 
+import litellm
 from pydantic import JsonValue, TypeAdapter
 
 import bedrock_services_batch_call as jobs
@@ -21,12 +21,14 @@ from .models import (
     required,
 )
 
+litellm.suppress_debug_info = True
+
 
 def batch_status(job: Job) -> JsonValue:
-    return JSON.validate_json(json.dumps({
+    return {
         "id": job["id"], "status": job["status"], "output": job.get("output_file_id"),
-        "errors": job.get("errors"),
-    }))
+        "errors": JSON.validate_python(job.get("errors")),
+    }
 
 
 def creation(file_id: str, reply: Reply) -> JsonValue:
@@ -44,10 +46,10 @@ def creation(file_id: str, reply: Reply) -> JsonValue:
     created = CALLS.validate_python(result)["calls"][0]
     job = TypeAdapter(Job).validate_python(created.get("reply"))
     sent = CALLS.validate_python(wire)["calls"][0]
-    return JSON.validate_json(json.dumps({
+    return {
         "request": sent.get("request"), "id": job["id"], "status": job["status"],
         "input": job["input_file_id"],
-    }))
+    }
 
 
 def status(kind: str, identifier: str, replies: list[Reply]) -> JsonValue:

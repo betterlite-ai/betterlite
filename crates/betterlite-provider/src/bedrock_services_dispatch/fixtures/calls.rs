@@ -138,13 +138,16 @@ impl Settings {
         })
     }
 
-    fn upload<'call>(
-        &'call mut self,
-        file: &'call FileData,
-        resolution: &'call ResolutionContext<'call>,
-    ) -> Result<Native<'call, Probe>, DispatchError> {
-        let prepared = prepare(
-            MODEL,
+    fn prepared(
+        resolution: &ResolutionContext<'_>,
+    ) -> Result<BedrockServicesPrepared, DispatchError> {
+        BedrockServicesRequest::prepare(
+            &ResolutionRequest {
+                model: MODEL,
+                custom_llm_provider: None,
+                api_key: None,
+                api_base: None,
+            },
             resolution,
             &Options {
                 supported: &[],
@@ -152,7 +155,16 @@ impl Settings {
                 params: &ChatParameters::default(),
                 policy: &ParameterPolicy::default(),
             },
-        )?;
+        )
+        .map_err(|error| DispatchError::Prepare(Box::new(error)))
+    }
+
+    fn upload<'call>(
+        &'call mut self,
+        file: &'call FileData,
+        resolution: &'call ResolutionContext<'call>,
+    ) -> Result<Native<'call, Probe>, DispatchError> {
+        let prepared = Self::prepared(resolution)?;
         let context = BatchRecordContext {
             aliases: resolution.environment,
             families: &Probe,
@@ -182,57 +194,39 @@ impl Settings {
         environment: &'call BTreeMap<String, String>,
         resolution: &'call ResolutionContext<'call>,
     ) -> Result<Native<'call, Probe>, DispatchError> {
-        let prepared = prepare(
-            MODEL,
-            resolution,
-            &Options {
-                supported: &[],
-                call_type: CallType::Embeddings,
-                params: &ChatParameters::default(),
-                policy: &ParameterPolicy::default(),
-            },
-        )?;
+        let prepared = Self::prepared(resolution)?;
+        let completion_window = "24h";
         let original = OriginalBatchRequest {
             input_file_id: id.to_owned(),
             endpoint: "/v1/chat/completions".to_owned(),
-            completion_window: "24h".to_owned(),
+            completion_window: completion_window.to_owned(),
             metadata: Json::Object(IndexMap::new()),
         };
-        Ok(Native::Create(
-            prepared,
-            CreateInputs {
-                input_file_id: Some(id),
-                completion_window: Some("24h"),
-                deployment_params: &self.config,
-                environment,
-                secrets: &self.secrets,
-                job_prefix: None,
-                unique_id: "11111111",
-                region_inputs: RegionInputs::default(),
-                now: self.now,
-                original: Box::new(original),
-                clock: &|| TIME,
-            },
-        ))
+        let inputs = create_inputs(self, id, environment, completion_window, original);
+        Ok(Native::Create(prepared, inputs))
     }
 }
 
-fn prepare(
-    model: &str,
-    resolution: &ResolutionContext<'_>,
-    options: &Options<'_>,
-) -> Result<BedrockServicesPrepared, DispatchError> {
-    BedrockServicesRequest::prepare(
-        &ResolutionRequest {
-            model,
-            custom_llm_provider: None,
-            api_key: None,
-            api_base: None,
-        },
-        resolution,
-        options,
-    )
-    .map_err(|error| DispatchError::Prepare(Box::new(error)))
+fn create_inputs<'call>(
+    settings: &'call Settings,
+    id: &'call str,
+    environment: &'call BTreeMap<String, String>,
+    completion_window: &'call str,
+    original: OriginalBatchRequest,
+) -> CreateInputs<'call> {
+    CreateInputs {
+        input_file_id: Some(id),
+        completion_window: Some(completion_window),
+        deployment_params: &settings.config,
+        environment,
+        secrets: &settings.secrets,
+        job_prefix: None,
+        unique_id: "11111111",
+        region_inputs: RegionInputs::default(),
+        now: settings.now,
+        original: Box::new(original),
+        clock: &|| TIME,
+    }
 }
 
 pub(super) async fn run<Resolver>(
