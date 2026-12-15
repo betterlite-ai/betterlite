@@ -145,12 +145,20 @@ impl LifecycleDatabase for PostgresLifecycle {
     }
 }
 // Both startup and writer recreation must probe the current replica generation.
-pub(crate) async fn reader_available(
-    reader: &PostgresStore,
+pub(crate) async fn probe_reader(
+    configured: Option<&PostgresStore>,
     generation: Option<&dyn ProbeGeneration>,
-) -> Result<(), LifecycleDatabaseError> {
-    let current = pool(reader, generation)?;
-    database_operation(writer_select_one(&current)).await
+    availability: &Availability,
+) -> Option<LifecycleDatabaseError> {
+    let reader = configured?;
+    let failure = match pool(reader, generation) {
+        Ok(current) => database_operation(writer_select_one(&current)).await.err(),
+        Err(error) => Some(error),
+    };
+    availability
+        .reader_unavailable
+        .store(failure.is_some(), Ordering::SeqCst);
+    failure
 }
 pub(crate) fn report_reader_failure(error: &LifecycleDatabaseError) {
     tracing::warn!(

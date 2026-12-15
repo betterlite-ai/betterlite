@@ -1,4 +1,4 @@
-use self::lifecycle::postgres::{reader_available, report_reader_failure};
+use self::lifecycle::postgres::{probe_reader, report_reader_failure};
 use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -105,18 +105,11 @@ pub async fn open_database(
     };
     startup.database_url = Some(url.clone());
     startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
-    let mut database = NativeDatabase::packaged(startup, refresh)?;
-    let mut reader_failure = None;
-    if let Some(reader) = &inputs.reader {
-        reader_failure = reader_available(reader, inputs.reader_generation.as_deref())
-            .await
-            .err();
-        database = database.with_reader_status(reader_failure.is_none());
-        availability
-            .reader_unavailable
-            .store(reader_failure.is_some(), Ordering::SeqCst);
-    }
-    let mut running = match database.start().await {
+    let database = NativeDatabase::packaged(startup, refresh)?;
+    let generation = inputs.reader_generation.as_deref();
+    let reader_failure = probe_reader(inputs.reader.as_deref(), generation, &availability).await;
+    let reader_up = inputs.reader.is_some() && reader_failure.is_none();
+    let mut running = match database.with_reader_status(reader_up).start().await {
         Ok(running) => running,
         Err(error) if settings::outage_tolerated(config) && error.is_connection_failure() => {
             tracing::warn!(
@@ -130,11 +123,11 @@ pub async fn open_database(
         running.close().await;
         return Err(DatabaseStepError::NoPool);
     };
-    let failed = &availability.writer_unavailable;
-    failed.store(!pool.is_connected(), Ordering::SeqCst);
-    if let Some(reader_error) = &reader_failure
-        && pool.is_connected()
-    {
+    let connected = pool.is_connected();
+    availability
+        .writer_unavailable
+        .store(!connected, Ordering::SeqCst);
+    if connected && let Some(reader_error) = &reader_failure {
         report_reader_failure(reader_error);
     }
     let handle = DatabaseHandle {

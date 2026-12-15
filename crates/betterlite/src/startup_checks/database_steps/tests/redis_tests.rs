@@ -930,24 +930,13 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections()
         .unwrap()
         .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
-    flags.writer_unavailable.store(false, Ordering::SeqCst);
-    flags.reader_unavailable.store(false, Ordering::SeqCst);
-    let reader_selected = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        reader_selected.transport.settings.port,
-        Some(i64::from(port))
-    );
-    flags.writer_unavailable.store(true, Ordering::SeqCst);
-    flags.reader_unavailable.store(true, Ordering::SeqCst);
-    assert!(
-        select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    for (down, expected) in [(false, Some(Some(i64::from(port)))), (true, None)] {
+        flags.writer_unavailable.store(down, Ordering::SeqCst);
+        flags.reader_unavailable.store(down, Ordering::SeqCst);
+        let picked = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach).await;
+        let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
+        assert_eq!(port_seen, expected);
+    }
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
     reader.close().await;
