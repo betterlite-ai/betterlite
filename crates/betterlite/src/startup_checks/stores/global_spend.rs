@@ -2,21 +2,19 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_cache::payload;
 use betterlite_auth::auth_cache::{AuthCache, AuthCacheError, WriteOptions, WriteTtl};
 use betterlite_auth::auth_model_budgets::global_spend::{
     GlobalSpendFetcher, PROXY_BUDGET_LOOKUP, ProxyBudgetRows,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
-use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::backend::{
     BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
 };
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::{DualCache, cache_from_json};
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -74,6 +72,8 @@ pub(super) enum FetcherCacheError {
     Payload(#[source] serde_json::Error),
     #[error("the global spend exceeds the decimal range")]
     Range(#[from] rust_decimal::Error),
+    #[error("the global spend is not a finite JSON number")]
+    NonFinite,
     #[error("writing the global spend cache entry failed")]
     Write(#[from] AuthCacheError),
     #[error(transparent)]
@@ -81,29 +81,23 @@ pub(super) enum FetcherCacheError {
 }
 
 fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
-    let CacheValue::Text(text) = value else {
+    let amount = if let CacheValue::Text(text) = value {
+        let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
+        if number.as_i64().is_some() {
+            return Ok(Json::Number(number));
+        }
+        // Match the source column's DOUBLE PRECISION at the cache boundary.
+        Decimal::from_str(&text)?.as_f64()
+    } else if let CacheValue::Float(float) = value {
+        float
+    } else {
         return serde_json::to_value(value)
             .and_then(serde_json::from_value)
             .map_err(FetcherCacheError::Payload);
     };
-    let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
-    let amount = Decimal::from_str(&text)?;
-    if number.as_i64().is_some() {
-        return Ok(Json::Number(number));
-    }
-
-    // Exponent notation lets the cache store wide totals without decoding them as integers.
-    let scientific = format!("{amount:e}");
-    let candidate = Number::from_str(&scientific).map_err(FetcherCacheError::Number)?;
-    let stored = cache_from_json(&Json::Number(candidate)).map_err(AuthCacheError::from)?;
-    let encoded = payload::encode(&stored).map_err(AuthCacheError::from)?;
-    if let Json::Number(cached) = &encoded
-        && amount_from_text(&cached.to_string()) == Some(amount)
-    {
-        return Ok(encoded);
-    }
-    // The memory tier decodes this JSON token as an arbitrary-precision number on each read.
-    Ok(Json::Text(scientific))
+    Number::from_f64(amount)
+        .map(Json::Number)
+        .ok_or(FetcherCacheError::NonFinite)
 }
 
 fn prepare_spend(value: CacheValue, ttl: Ttl) -> Result<(Json, WriteOptions), FetcherCacheError> {
