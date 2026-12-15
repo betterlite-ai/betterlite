@@ -17,17 +17,17 @@ fn replay(root: &Path) -> usize {
         let data = fs::read(&path).unwrap();
         let impact = decode_impact_request(&data);
         let template = decode_template_test(&data);
-        if path
-            .file_stem()
-            .unwrap()
-            .as_encoded_bytes()
-            .starts_with(b"invalid-")
-        {
-            impact.unwrap_err();
-            template.unwrap_err();
-        } else if path.file_name().unwrap() == "both" {
-            assert_eq!(impact.unwrap().policy_name, "p");
-            assert_eq!(template.unwrap().text, "sample");
+        match path.file_name().unwrap().as_encoded_bytes() {
+            b"both" => {
+                assert_eq!(impact.unwrap().policy_name, "p");
+                assert_eq!(template.unwrap().text, "sample");
+            }
+            name if name.starts_with(b"invalid-") => {
+                impact.unwrap_err();
+                template.unwrap_err();
+            }
+            // Fuzzer-generated inputs have no expected decode outcome.
+            _ => {}
         }
         count = count.saturating_add(1);
     }
