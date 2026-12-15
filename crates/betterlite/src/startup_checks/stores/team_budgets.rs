@@ -153,7 +153,7 @@ impl DatabaseTeamBudgets {
         .map_err(PortError::from_error)?
     }
 
-    async fn backfill_memberships(
+    async fn sync_memberships(
         &self,
         team_id: &str,
         roster: &[Member],
@@ -163,14 +163,31 @@ impl DatabaseTeamBudgets {
             return Ok(());
         }
         let store = Arc::clone(&self.database.store);
-        let backfilled = within_deadline(
+        within_deadline(
             "team budget backfill memberships",
             self.deadline_seconds,
             async move { backfill_member_budget_rows(&store, team_id, roster, budget_id).await },
         )
         .await
-        .map_err(PortError::from_error)?;
-        backfilled.map_err(|error| PortError::new(error.message()))
+        .map_err(PortError::from_error)?
+        .map_err(|error| PortError::new(error.message()))?;
+        let user_ids = member_user_ids(roster);
+        if user_ids.is_empty() {
+            return Ok(());
+        }
+        let eviction = AuthMembershipEviction {
+            invalidation: self.invalidation.as_ref(),
+            inflight: self.inflight.as_ref(),
+        };
+        within_deadline(
+            "team budget evict memberships",
+            self.deadline_seconds,
+            // ast-grep-ignore: no-long-names
+            evict_created_membership_caches(&user_ids, team_id, &eviction),
+        )
+        .await
+        .map_err(PortError::from_error)?
+        .map_err(PortError::from_error)
     }
 
     async fn publish_budget(
@@ -194,26 +211,6 @@ impl DatabaseTeamBudgets {
             .cache_team_object(team_id, &mut cached)
             .await
             .map_err(PortError::from_error)
-    }
-
-    async fn evict_memberships(&self, team_id: &str, roster: &[Member]) -> Result<(), PortError> {
-        let user_ids = member_user_ids(roster);
-        if user_ids.is_empty() {
-            return Ok(());
-        }
-        let eviction = AuthMembershipEviction {
-            invalidation: self.invalidation.as_ref(),
-            inflight: self.inflight.as_ref(),
-        };
-        let evicted = within_deadline(
-            "team budget evict memberships",
-            self.deadline_seconds,
-            // ast-grep-ignore: no-long-names
-            evict_created_membership_caches(&user_ids, team_id, &eviction),
-        )
-        .await
-        .map_err(PortError::from_error)?;
-        evicted.map_err(PortError::from_error)
     }
 }
 
@@ -241,9 +238,7 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
             return self.publish_budget(team_id, team, budget_id).await;
         }
         let roster = &team.fields.base.members_with_roles;
-        self.backfill_memberships(team_id, roster, &budget_id)
-            .await?;
-        self.evict_memberships(team_id, roster).await?;
+        self.sync_memberships(team_id, roster, &budget_id).await?;
         self.publish_budget(team_id, team, budget_id).await
     }
 }
