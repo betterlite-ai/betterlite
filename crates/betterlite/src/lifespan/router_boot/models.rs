@@ -106,7 +106,7 @@ fn raw_models(values: &ConfigObject) -> Result<Vec<&ConfigObject>, RouterBootErr
     }
 }
 
-fn model_entry(entry: &ConfigValue, index: usize) -> Result<&ConfigObject, RouterBootError> {
+const fn model_entry(entry: &ConfigValue, index: usize) -> Result<&ConfigObject, RouterBootError> {
     match entry {
         ConfigValue::Object(object) => Ok(object),
         ConfigValue::Null

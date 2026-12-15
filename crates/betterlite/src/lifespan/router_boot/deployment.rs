@@ -31,9 +31,8 @@ pub(super) struct Deployment {
 
 // The deployment keeps secrets in SecretString fields; its debug view renders them redacted.
 impl fmt::Debug for Deployment {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Deployment")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Deployment")
             .field("entry", &self.entry.render(Secrets::Redacted))
             .field("pinned_id", &self.pinned_id)
             .finish()

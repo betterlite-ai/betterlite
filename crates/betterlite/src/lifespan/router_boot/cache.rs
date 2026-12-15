@@ -146,10 +146,12 @@ fn convert_cache_option(
     let Some(parsed) = number::<f64>(name, &text)? else {
         return Ok(None);
     };
-    match Number::from_f64(parsed) {
-        Some(seconds) => Ok(Some(Json::Number(seconds))),
-        None => Err(RouterBootError::Environment(EnvError::Number {
-            name: name.to_owned(),
-        })),
-    }
+    Number::from_f64(parsed).map_or_else(
+        || {
+            Err(RouterBootError::Environment(EnvError::Number {
+                name: name.to_owned(),
+            }))
+        },
+        |seconds| Ok(Some(Json::Number(seconds))),
+    )
 }
