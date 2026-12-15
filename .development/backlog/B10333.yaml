@@ -1,0 +1,13 @@
+id: B10333
+milestone: M8 platform
+title: Tool permission and Presidio guardrails run on streamed responses
+status: todo
+depends_on: [B10309, B10300, B8666, B6370, B2227]
+file: tasks/B10333-tool-presidio-stream-bridges.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

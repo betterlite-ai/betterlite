@@ -1,0 +1,15 @@
+task: B028
+deviations:
+  - what: A generated Bedrock deployment ID hashes the model id, the fourteen AWS settings and the Claude Platform workspace settings in a fixed order, where LiteLLM hashes the model group and every litellm_param.
+    why: The gateway uses the generated ID both for credential lookup and for the model ID header. It must distinguish AWS accounts across reloads while preserving explicit IDs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8798
+  - what: The gateway rejects a request-supplied aws_bedrock_runtime_endpoint. AgentCore takes the deployment api_base as its explicit endpoint override.
+    why: A request URL could otherwise redirect a signed call and its credentials to a caller-controlled host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/agentcore/transformation.py#L90-L101
+  - what: A raw provider stream error event is classified through the shared exception dispatcher from the resolved provider slug and the event's message; the client-facing frame always carries the fixed gateway message "the provider failed while streaming" with the mapped type, param and status string, never the provider's message field or nested error object.
+    why: LiteLLM relays getattr(e, "message", error_msg) of the exception it mapped, and for a timeout that message embeds the provider's own text, while an event with no message falls back to the whole provider error object. A provider can therefore put credentials or internal diagnostics in front of the client even where the redactor leaves a short credential intact. Betterlite feeds the message to classification only and answers with gateway text under the mapped status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10061-L10067
+  - what: A stream whose first event is a provider error answers a typed JSON error envelope with the mapped status, type and code and the fixed gateway message, not the provider's own error object.
+    why: LiteLLM answers _extract_error_from_sse_chunk(first_chunk), including the provider's message and any nested fields. Betterlite builds the same status-coded response from its typed envelope so no provider-controlled field reaches the client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1022-L1036
+kept_bugs: []

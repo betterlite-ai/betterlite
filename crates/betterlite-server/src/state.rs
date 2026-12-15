@@ -26,6 +26,7 @@ pub mod auth_route_policy;
 pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod azure_runtime;
+mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
@@ -70,8 +71,8 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
-use crate::routing::io_token_limits;
 use crate::routing::routing_state::RoutingState;
+use crate::routing::{io_token_limits, routing_budgets};
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
@@ -86,6 +87,7 @@ pub struct ServerState {
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
+    pub routing_budgets: routing_budgets::Slot,
     pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
@@ -166,6 +168,7 @@ impl ServerState {
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
+        let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -173,13 +176,14 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
+            routing_budgets: routing_budgets::Slot::new(),
             token_limits: io_token_limits::Runtime::new(config)
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");
                 })
                 .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
-            anthropic_runtime: anthropic_runtime::Slot::new(config, &shared),
+            anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
             auth_admission: auth_admission::Slot::new(config, &shared),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),

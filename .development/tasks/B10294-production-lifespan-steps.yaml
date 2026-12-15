@@ -41,9 +41,9 @@ description: >-
   starts the spend runtime): SpendUpdateTransactionHandler's commit_spend_updates and `SpendRuntime::shutdown`, nothing
   when the slot is empty. StopHealthWatchdog and StopViewSetup do nothing, since no production code starts the watchdog
   or the view setup task. A `--model` quick start (LiteLLM's user_model) stops startup with "the --model quick start is
-  not supported yet", since no chat path reads it. CloseJwtHandler and
+  not supported yet", since no chat path reads it yet; B10320 replaces that refusal once the chat path reads it. CloseJwtHandler and
   CloseWriterClient do nothing: betterlite's JwtHandler holds no client and SpendUpdateClient has no connection to
-  close. RoiScheduledSync and start_tracing answer nothing until B8677 and B110 build them.
+  close. RoiScheduledSync and start_tracing answer nothing until B8677 and B110 add their steps to production.rs.
 
 
   Tests in production/tests.rs drive both impls over a nextest Postgres server and no Redis: a database step returns a
@@ -86,7 +86,7 @@ deviations: []
 out_of_scope:
   - "The value-returning functions and stores: B10292 and B10293. Building BackgroundJobInputs: B10299."
   - "Splitting run_proxy into start and stop and the shared values in Started: B10298."
-  - "The ROI scheduled sync registration: B8677. The trace receiver factory: B110."
+  - "The ROI scheduled sync registration: B8677. The trace receiver factory and start_tracing: B110. The --model quick start: B10320."
 pitfalls:
   - "lifespan/tests.rs is at the 1000-line cap; new tests go in production/tests.rs and changed fakes must not grow it."
   - "NativeDatabase starts the worker heartbeat; BackgroundJobInputs.heartbeat must deregister that one at DeregisterHeartbeat, not a second ProxyWorkerHeartbeat."
