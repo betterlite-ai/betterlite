@@ -22,6 +22,7 @@ use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_management::db_row_decrypt::error::DbRowDecryptError;
 use betterlite_server_management::db_row_decrypt::rows::read_model_rows;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -569,7 +570,7 @@ async fn model_rows_decrypt_outside_the_runtime_and_keep_the_oidc_cache() {
         inside_runtime: AtomicBool::new(true),
     });
     let mut lookup = secret_lookup(None);
-    let oidc_http: Arc<dyn OidcHttp> = Arc::clone(&probe);
+    let oidc_http: Arc<dyn OidcHttp> = probe.clone();
     lookup.oidc_http = oidc_http;
     let tuning = gate_with(&database, Vec::new(), None, lookup);
     TuningGate::enforce(&tuning).await.unwrap();
