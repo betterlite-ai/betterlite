@@ -24,16 +24,21 @@ use betterlite_server::shared_ports::cache::{CacheAttachTargets, ConfigCacheSlot
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use betterlite_server_ops::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_test_ports::refused_port::RefusedPort;
+use jiff::tz::TimeZoneDatabase;
 
 use super::super::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
 
-pub(crate) fn config_from(source: &str) -> Config {
-    let lookup = BTreeMap::<String, String>::new();
+pub(crate) fn config_with_lookup(source: &str, pairs: &[(&str, &str)]) -> Config {
+    let lookup = environment(pairs);
     ConfigLoader { lookup }
         .load(source)
         .expect("the config loads")
+}
+
+pub(crate) fn config_from(source: &str) -> Config {
+    config_with_lookup(source, &[])
 }
 
 pub(crate) fn inject(config: &mut Config, key: &str, value: ConfigValue) {
@@ -322,6 +327,7 @@ pub(crate) struct BootEnv {
     pub(crate) wiring: Arc<RedisCacheWiring>,
     pub(crate) usage: Option<Arc<RedisCache>>,
     pub(crate) clock: Clock,
+    pub(crate) timezones: TimeZoneDatabase,
 }
 
 impl BootEnv {
@@ -334,6 +340,7 @@ impl BootEnv {
             wiring: Arc::new(wiring()),
             usage: None,
             clock: cache_clock(),
+            timezones: TimeZoneDatabase::from_env(),
         }
     }
 
@@ -344,6 +351,11 @@ impl BootEnv {
 
     pub(crate) fn with_usage(mut self, usage: Arc<RedisCache>) -> Self {
         self.usage = Some(usage);
+        self
+    }
+
+    pub(crate) fn with_timezones(mut self, timezones: TimeZoneDatabase) -> Self {
+        self.timezones = timezones;
         self
     }
 
@@ -373,6 +385,7 @@ impl BootEnv {
             config,
             secrets: &self.secrets,
             environment: &self.environment,
+            timezones: &self.timezones,
             cache,
             handle: self.router.as_ref(),
         })

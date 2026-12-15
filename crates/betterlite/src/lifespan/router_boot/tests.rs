@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod startup;
 pub(crate) mod support;
 
 use std::sync::Arc;
@@ -338,7 +339,7 @@ fn resolve_params_converts_non_string_values_without_resolving_them() {
 fn secret_lookup_errors_surface_as_router_boot_errors() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
-    let error = raw::resolve_secret_text("os.environ/oidc/env/MISSING", &secrets, &vars)
+    let error = raw::resolve_text("os.environ/oidc/env/MISSING", false, &secrets, &vars)
         .expect_err("the oidc secret fails");
     assert!(matches!(
         &error,

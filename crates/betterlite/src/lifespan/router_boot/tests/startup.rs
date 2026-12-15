@@ -1,0 +1,363 @@
+use betterlite_env::EnvError;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_redact::structured::REDACTED;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_ops::deployment_checks::DeploymentCheckError;
+use jiff::tz::TimeZoneDatabase;
+use serde_json::Number;
+
+use super::super::RouterBootError;
+use super::super::cache;
+use super::super::deployment::{Deployment, Resolver};
+use super::HEURISTIC_LIMIT_MESSAGE;
+use super::support::{
+    AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, object,
+    refused_port, run_without_cache, text,
+};
+use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
+
+fn assert_team_metadata(spec: &DeploymentSpec, snapshot: &DeploymentCatalog) {
+    assert_eq!(
+        spec.model_info.get("team_id"),
+        Some(&Json::Text("team-a".to_owned()))
+    );
+    assert_eq!(
+        spec.model_info.get("team_public_model_name"),
+        Some(&Json::Text("team-private".to_owned()))
+    );
+    assert_eq!(
+        spec.model_info.get("access_groups"),
+        Some(&Json::List(vec![Json::Text("group-a".to_owned())]))
+    );
+    assert!(
+        snapshot
+            .team_index
+            .contains_key(&("team-a".to_owned(), "team-private".to_owned()))
+    );
+    assert!(snapshot.team_public_model_names().contains("team-private"));
+}
+
+fn assert_access_window_info(spec: &DeploymentSpec) {
+    let Some(Json::List(windows)) = spec.model_info.get("access_windows") else {
+        panic!("access_windows survives installation");
+    };
+    assert_eq!(windows.len(), 1);
+    let Some(Json::Object(window)) = windows.first() else {
+        panic!("the access window stays an object");
+    };
+    assert_eq!(window.get("start"), Some(&Json::Text("09:00".to_owned())));
+    assert_eq!(window.get("end"), Some(&Json::Text("17:00".to_owned())));
+    assert_eq!(window.get("timezone"), Some(&Json::Text("UTC".to_owned())));
+    assert_eq!(
+        window.get("team_ids"),
+        Some(&Json::List(vec![Json::Text("team-a".to_owned())]))
+    );
+}
+
+#[test]
+fn loader_metadata_survives_router_installation() {
+    let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    let spec = &snapshot.models[0];
+    assert_team_metadata(spec, &snapshot);
+    assert_access_window_info(spec);
+}
+
+#[test]
+fn environment_backed_classifier_types_count_toward_capability_limits() {
+    let source = "model_list:\n  - model_name: first\n    litellm_params:\n      model: auto_router/complexity_router\n      max_agentic_loops: 1\n      complexity_router_config:\n        classifier_type: os.environ/CLASSIFIER\n  - model_name: second\n    litellm_params:\n      model: auto_router/complexity_router\n      max_agentic_loops: 1\n      complexity_router_config:\n        classifier_type: os.environ/CLASSIFIER\n";
+    let env = BootEnv::new(environment(&[("CLASSIFIER", "heuristic_v2")]));
+    let mut config = config_with_lookup(source, &[("CLASSIFIER", "heuristic_v2")]);
+    let error = run_without_cache(&env, &mut config)
+        .expect_err("two environment-backed heuristic routers stop startup");
+    assert!(matches!(
+        &error,
+        RouterBootError::Deployment(DeploymentCheckError::CapabilityLimits { .. })
+    ));
+    assert_eq!(error.to_string(), HEURISTIC_LIMIT_MESSAGE);
+    assert!(env.router().is_none());
+}
+
+#[test]
+fn environment_backed_access_window_validates_and_survives_installation() {
+    let source = "model_list:\n  - model_name: env-window\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: os.environ/START\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let env = BootEnv::new(environment(&[("START", "09:00")]));
+    let mut config = config_with_lookup(source, &[("START", "09:00")]);
+    run_without_cache(&env, &mut config)
+        .expect("the resolved access window validates and installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let Some(Json::List(windows)) = snapshot.models[0].model_info.get("access_windows") else {
+        panic!("access_windows survives installation");
+    };
+    assert_eq!(windows.len(), 1);
+    let Some(Json::Object(window)) = windows.first() else {
+        panic!("the access window stays an object");
+    };
+    assert_eq!(window.get("start"), Some(&Json::Text("09:00".to_owned())));
+    assert_eq!(window.get("end"), Some(&Json::Text("17:00".to_owned())));
+    assert_eq!(window.get("timezone"), Some(&Json::Text("UTC".to_owned())));
+}
+
+#[test]
+fn invalid_environment_backed_access_window_stops_startup() {
+    let source = "model_list:\n  - model_name: env-window\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: os.environ/START\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let env = BootEnv::new(environment(&[("START", "nine")]));
+    let mut config = config_with_lookup(source, &[("START", "nine")]);
+    let error =
+        run_without_cache(&env, &mut config).expect_err("an invalid resolved start stops startup");
+    assert!(matches!(
+        &error,
+        RouterBootError::Deployment(DeploymentCheckError::AccessWindows { .. })
+    ));
+    assert!(
+        error.to_string().contains("must be a time like 09:00"),
+        "{error}"
+    );
+    assert!(env.router().is_none());
+}
+
+#[test]
+fn resolved_model_secret_reaches_the_installed_router() {
+    let source = "model_list:\n  - model_name: managed\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/API_KEY\n";
+    let env = BootEnv::new(environment(&[("API_KEY", "initial-key")]))
+        .with_secrets(secret_lookup(Some(managed_state(Some("managed-key")))));
+    let mut config = config_with_lookup(source, &[("API_KEY", "initial-key")]);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let spec = &snapshot.models[0];
+    assert_eq!(
+        spec.litellm_params.get("api_key"),
+        Some(&Json::Text("managed-key".to_owned()))
+    );
+    assert_ne!(
+        spec.litellm_params.get("api_key"),
+        Some(&Json::Text("initial-key".to_owned()))
+    );
+    let mut expected_params = JsonObject::new();
+    expected_params.insert("api_key".to_owned(), Json::Text("managed-key".to_owned()));
+    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let expected_id = generate_model_id("managed", &expected_params);
+    assert_eq!(spec.model_info.get("id"), Some(&Json::Text(expected_id)));
+}
+
+fn resolved_secret_deployment() -> Deployment {
+    let vars = environment(&[("API_KEY", "env-secret-key")]);
+    let secrets = SecretLookup::environment_only();
+    let params = object(vec![
+        ("model", text("openai/gpt-4o")),
+        ("api_key", text("os.environ/API_KEY")),
+        ("token", text("literal-token")),
+        (
+            "headers",
+            object(vec![("Authorization", text("Bearer nested-secret"))]),
+        ),
+    ]);
+    let source_entry = config_object(vec![
+        ("model_name", text("secret-model")),
+        ("litellm_params", params),
+    ]);
+    let resolver = Resolver::new(&secrets, &vars);
+    let entry = resolver
+        .resolve_entry(&source_entry)
+        .expect("the model resolves");
+    Deployment {
+        entry,
+        pinned_id: None,
+    }
+}
+
+#[test]
+fn deployment_debug_redacts_model_secrets_until_router_handoff() {
+    let deployment = resolved_secret_deployment();
+    let shown = format!("{deployment:?}");
+    assert!(shown.contains(REDACTED), "{shown}");
+    assert!(!shown.contains("env-secret-key"), "{shown}");
+    assert!(!shown.contains("literal-token"), "{shown}");
+    assert!(!shown.contains("nested-secret"), "{shown}");
+    let handed_off = deployment.into_entry();
+    assert_eq!(
+        handed_off.litellm_params.get("api_key"),
+        Some(&Json::Text("env-secret-key".to_owned()))
+    );
+    assert_eq!(
+        handed_off.litellm_params.get("token"),
+        Some(&Json::Text("literal-token".to_owned()))
+    );
+    let Some(Json::Object(headers)) = handed_off.litellm_params.get("headers") else {
+        panic!("headers stay an object");
+    };
+    assert_eq!(
+        headers.get("Authorization"),
+        Some(&Json::Text("Bearer nested-secret".to_owned()))
+    );
+}
+
+#[test]
+fn access_windows_use_the_supplied_time_zone_database() {
+    let source = "model_list:\n  - model_name: windowed\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let env = BootEnv::new(environment(&[])).with_timezones(TimeZoneDatabase::none());
+    let mut config = config_from(source);
+    let error = run_without_cache(&env, &mut config)
+        .expect_err("a missing time zone database stops startup");
+    assert!(matches!(
+        &error,
+        RouterBootError::Deployment(DeploymentCheckError::AccessWindows { .. })
+    ));
+    assert!(
+        error.to_string().contains("unknown IANA timezone 'UTC'"),
+        "{error}"
+    );
+    assert!(env.router().is_none());
+    let working_env = BootEnv::new(environment(&[]));
+    let mut working_config = config_from(source);
+    run_without_cache(&working_env, &mut working_config)
+        .expect("the supplied database validates the window");
+    assert!(working_env.router().is_some());
+}
+
+#[test]
+fn cache_options_convert_environment_backed_numbers_and_keep_text() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[("TTL", "90"), ("FLUSH", "10"), ("PASSWORD", "cache-secret")]);
+    let entries = config_object(vec![
+        ("type", text("redis")),
+        ("ttl", text("os.environ/TTL")),
+        ("default_in_memory_ttl", text("os.environ/TTL")),
+        ("default_in_redis_ttl", text("os.environ/TTL")),
+        ("default_redis_ttl", text("os.environ/TTL")),
+        ("redis_flush_size", text("os.environ/FLUSH")),
+        ("password", text("os.environ/PASSWORD")),
+    ]);
+    let params =
+        cache::resolve_cache_entries(&entries, &secrets, &vars).expect("the cache options resolve");
+    let expected_seconds = Json::Number(Number::from_f64(90.0_f64).expect("finite"));
+    assert_eq!(params.get("ttl"), Some(&expected_seconds));
+    assert_eq!(params.get("default_in_memory_ttl"), Some(&expected_seconds));
+    assert_eq!(params.get("default_in_redis_ttl"), Some(&expected_seconds));
+    assert_eq!(params.get("default_redis_ttl"), Some(&expected_seconds));
+    let Some(Json::Number(flush_size)) = params.get("redis_flush_size") else {
+        panic!("redis_flush_size converts to a number");
+    };
+    assert_eq!(flush_size.as_u64(), Some(10_u64));
+    assert_eq!(
+        params.get("password"),
+        Some(&Json::Text("cache-secret".to_owned()))
+    );
+    assert_eq!(params.get("type"), Some(&Json::Text("redis".to_owned())));
+}
+
+#[test]
+fn invalid_environment_backed_cache_numbers_stop_startup() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[("TTL", "slow")]);
+    let entries = config_object(vec![("default_redis_ttl", text("os.environ/TTL"))]);
+    let error =
+        cache::resolve_cache_entries(&entries, &secrets, &vars).expect_err("an invalid ttl fails");
+    assert!(matches!(
+        &error,
+        RouterBootError::Environment(EnvError::Number { name }) if name == "TTL"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "environment variable TTL must be a number"
+    );
+    let flush_vars = environment(&[("FLUSH", "many")]);
+    let flush_entries = config_object(vec![("redis_flush_size", text("os.environ/FLUSH"))]);
+    let flush_error = cache::resolve_cache_entries(&flush_entries, &secrets, &flush_vars)
+        .expect_err("an invalid flush size fails");
+    assert!(matches!(
+        &flush_error,
+        RouterBootError::Environment(EnvError::Number { name }) if name == "FLUSH"
+    ));
+    let infinite_vars = environment(&[("TTL", "1e999")]);
+    let infinite_entries = config_object(vec![("default_redis_ttl", text("os.environ/TTL"))]);
+    let infinite_error = cache::resolve_cache_entries(&infinite_entries, &secrets, &infinite_vars)
+        .expect_err("a non-finite ttl fails");
+    assert!(matches!(
+        &infinite_error,
+        RouterBootError::Environment(EnvError::Number { name }) if name == "TTL"
+    ));
+    let bool_vars = environment(&[("TTL", "true")]);
+    let bool_error = cache::resolve_cache_entries(&infinite_entries, &secrets, &bool_vars)
+        .expect_err("a boolean ttl fails");
+    assert!(matches!(
+        &bool_error,
+        RouterBootError::Environment(EnvError::Number { name }) if name == "TTL"
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_applies_environment_backed_redis_ttl() {
+    let port_guard = refused_port();
+    let source = format!(
+        "litellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: redis://127.0.0.1:{}\n    default_redis_ttl: os.environ/TTL\n",
+        port_guard.address.port()
+    );
+    let config = config_with_lookup(&source, &[("TTL", "90")]);
+    let env = BootEnv::new(environment(&[("TTL", "90")]));
+    let boot = env
+        .boot(&config)
+        .expect("the cache boots with an environment-backed ttl");
+    assert!(boot.usage_redis.is_some());
+    assert_eq!(
+        env.caches.spend.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(90.0_f64),
+        }]
+    );
+    assert_eq!(
+        env.caches.cli.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(600.0_f64),
+        }]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_logs_omit_environment_redis_password() {
+    let (captured, _log_guard) = capture_logs();
+    let port_guard = refused_port();
+    let port = port_guard.address.port().to_string();
+    let config = config_from("litellm_settings:\n  cache: true\n");
+    let env = BootEnv::new(environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", port.as_str()),
+        ("REDIS_PASSWORD", "env-cache-secret"),
+    ]));
+    let _boot = env
+        .boot(&config)
+        .expect("the cache boots from the environment defaults");
+    let logs = captured.contents();
+    assert!(!logs.contains("env-cache-secret"), "{logs}");
+    assert!(logs.contains("Set Cache on LiteLLM Proxy"), "{logs}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_logs_omit_configured_redis_password() {
+    let (captured, _log_guard) = capture_logs();
+    let port_guard = refused_port();
+    let source = format!(
+        "litellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: redis://127.0.0.1:{}\n    password: os.environ/REDIS_PASSWORD\n",
+        port_guard.address.port()
+    );
+    let config = config_with_lookup(&source, &[("REDIS_PASSWORD", "configured-cache-secret")]);
+    let env = BootEnv::new(environment(&[(
+        "REDIS_PASSWORD",
+        "configured-cache-secret",
+    )]));
+    let _boot = env.boot(&config).expect("the cache boots");
+    let logs = captured.contents();
+    assert!(!logs.contains("configured-cache-secret"), "{logs}");
+    assert!(logs.contains("Set Cache on LiteLLM Proxy"), "{logs}");
+}

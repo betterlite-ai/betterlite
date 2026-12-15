@@ -6,9 +6,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::RouterBootError;
+use super::value::ResolvedValue;
 
 pub(super) const ENVIRONMENT_PREFIX: &str = "os.environ/";
 const LITELLM_SETTINGS: &str = "litellm_settings";
@@ -41,19 +42,24 @@ pub(super) fn config_map_to_json_value(
     Ok(converted)
 }
 
-pub(super) fn resolve_secret_text(
+pub(super) fn resolve_text(
     text: &str,
+    sensitive: bool,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
-) -> Result<Json, RouterBootError> {
+) -> Result<ResolvedValue, RouterBootError> {
     if !text.starts_with(ENVIRONMENT_PREFIX) {
-        return Ok(Json::Text(text.to_owned()));
+        if sensitive {
+            return Ok(ResolvedValue::Secret(SecretString::from(text)));
+        }
+        return Ok(ResolvedValue::Text(text.to_owned()));
     }
     let resolved = secrets.get_secret(environment, text, None)?;
     Ok(match resolved {
-        Some(SecretValue::Text(secret)) => Json::Text(secret.expose_secret().to_owned()),
-        Some(SecretValue::Bool(flag)) => Json::Bool(flag),
-        None => Json::Null,
+        Some(SecretValue::Text(secret)) if sensitive => ResolvedValue::Secret(secret),
+        Some(SecretValue::Text(secret)) => ResolvedValue::Text(secret.expose_secret().to_owned()),
+        Some(SecretValue::Bool(flag)) => ResolvedValue::Bool(flag),
+        None => ResolvedValue::Null,
     })
 }
 

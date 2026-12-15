@@ -1,9 +1,11 @@
 mod cache;
+mod deployment;
 mod models;
 mod plugins;
 mod raw;
 mod search;
 pub(crate) mod tests;
+mod value;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use std::sync::Arc;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
+use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -22,6 +25,7 @@ use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, C
 use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -50,6 +54,7 @@ pub struct RouterBootInputs<'inputs> {
     pub config: &'inputs mut Config,
     pub secrets: &'inputs SecretLookup,
     pub environment: &'inputs BTreeMap<String, String>,
+    pub timezones: &'inputs TimeZoneDatabase,
     pub cache: &'inputs CacheBoot,
     pub handle: &'inputs RouterHandle,
 }
@@ -60,6 +65,8 @@ pub enum RouterBootError {
     Cache(#[from] CacheReinitError),
     #[error(transparent)]
     Deployment(#[from] DeploymentCheckError),
+    #[error(transparent)]
+    Environment(#[from] EnvError),
     #[error(transparent)]
     SearchTools(#[from] SearchToolsError),
     #[error(transparent)]
@@ -123,14 +130,16 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         config,
         secrets,
         environment,
+        timezones,
         cache,
         handle,
     } = inputs;
-    models::run(config, secrets, environment)?;
+    let entries = models::run(config, secrets, environment, timezones)?;
     let search_tools = search::entries(config, secrets, environment)?;
     plugins::refuse_router_settings(config)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let mut parts = RouterParts::from_config(config, cache_enabled);
+    parts.entries = entries;
     parts.search_tools = search_tools;
     let router = ProxyRouter::build(parts)?;
     if !handle.install(router) {

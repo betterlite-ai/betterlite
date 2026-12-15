@@ -4,6 +4,7 @@ use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::deployment_checks::{
     check_access_windows, check_capability_limits, check_complexity_placement,
@@ -12,42 +13,83 @@ use betterlite_server_ops::deployment_checks::{
 use jiff::tz::TimeZoneDatabase;
 
 use super::RouterBootError;
+use super::deployment::{Deployment, Resolver};
 use super::plugins;
-use super::raw;
+use super::value::Secrets;
 
 pub(super) const UNLICENSED_ROUTER_LIMIT: Option<usize> = Some(1_usize);
 
 const MODEL_LIST: &str = "model_list";
 const MODEL_INFO: &str = "model_info";
 const LITELLM_PARAMS: &str = "litellm_params";
+const COMPLEXITY_CONFIG: &str = "complexity_router_config";
 
 pub(super) fn run(
     config: &mut Config,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
-) -> Result<(), RouterBootError> {
-    let mut models = raw_models(&config.document.values)?;
+    timezones: &TimeZoneDatabase,
+) -> Result<Vec<ModelEntry>, RouterBootError> {
+    let models = raw_models(&config.document.values)?;
     if models.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    check_capability_limits(&models, UNLICENSED_ROUTER_LIMIT)?;
-    let database = TimeZoneDatabase::from_env();
-    for (index, model) in models.iter_mut().enumerate() {
-        resolve_model_env(model, secrets, environment)?;
-        check_max_agentic_loops(model)?;
-        check_complexity_placement(model)?;
-        check_access_windows(model, &database)?;
-        pin_complexity_model_id(model);
-        if let Some(id) = pinned_id(model) {
-            stamp_raw_id(&mut config.document.values, index, &id);
-            stamp_typed_id(&mut config.model_list, index, &id);
+    let resolver = Resolver::new(secrets, environment);
+    let mut deployments = Vec::with_capacity(models.len());
+    for entry in models {
+        deployments.push(Deployment {
+            entry: resolver.resolve_entry(entry)?,
+            pinned_id: None,
+        });
+    }
+    let checked: Vec<JsonObject> = deployments
+        .iter()
+        .map(|deployment| deployment.entry.render_object(Secrets::Redacted))
+        .collect();
+    check_capability_limits(&checked, UNLICENSED_ROUTER_LIMIT)?;
+    for (index, deployment) in deployments.iter_mut().enumerate() {
+        check_deployment(config, deployment, index, timezones)?;
+    }
+    Ok(deployments
+        .into_iter()
+        .map(Deployment::into_entry)
+        .collect())
+}
+
+fn check_deployment(
+    config: &mut Config,
+    deployment: &mut Deployment,
+    index: usize,
+    timezones: &TimeZoneDatabase,
+) -> Result<(), RouterBootError> {
+    let redacted = deployment.entry.render_object(Secrets::Redacted);
+    check_max_agentic_loops(&redacted)?;
+    check_complexity_placement(&redacted)?;
+    check_access_windows(&redacted, timezones)?;
+    if carries_complexity_config(&redacted) {
+        let id = {
+            let mut exposed = deployment.entry.render_object(Secrets::Visible);
+            pin_complexity_model_id(&mut exposed);
+            pinned_id(&exposed)
+        };
+        if let Some(pinned) = id {
+            stamp_raw_id(&mut config.document.values, index, &pinned);
+            stamp_typed_id(&mut config.model_list, index, &pinned);
+            deployment.pinned_id = Some(pinned);
         }
-        plugins::refuse_model(model)?;
     }
+    plugins::refuse_model(&redacted)?;
     Ok(())
 }
 
-fn raw_models(values: &ConfigObject) -> Result<Vec<JsonObject>, RouterBootError> {
+fn carries_complexity_config(model: &JsonObject) -> bool {
+    let Some(Json::Object(params)) = model.get(LITELLM_PARAMS) else {
+        return false;
+    };
+    matches!(params.get(COMPLEXITY_CONFIG), Some(Json::Object(_)))
+}
+
+fn raw_models(values: &ConfigObject) -> Result<Vec<&ConfigObject>, RouterBootError> {
     match values.get(MODEL_LIST) {
         None | Some(ConfigValue::Null) => Ok(Vec::new()),
         Some(ConfigValue::List(entries)) => entries
@@ -64,36 +106,15 @@ fn raw_models(values: &ConfigObject) -> Result<Vec<JsonObject>, RouterBootError>
     }
 }
 
-fn model_entry(entry: &ConfigValue, index: usize) -> Result<JsonObject, RouterBootError> {
+fn model_entry(entry: &ConfigValue, index: usize) -> Result<&ConfigObject, RouterBootError> {
     match entry {
-        ConfigValue::Object(object) => Ok(raw::config_to_json_object(object)),
+        ConfigValue::Object(object) => Ok(object),
         ConfigValue::Null
         | ConfigValue::Bool(_)
         | ConfigValue::Number(_)
         | ConfigValue::Text(_)
         | ConfigValue::List(_) => Err(RouterBootError::ModelEntryShape { index }),
     }
-}
-
-fn resolve_model_env(
-    model: &mut JsonObject,
-    secrets: &SecretLookup,
-    environment: &BTreeMap<String, String>,
-) -> Result<(), RouterBootError> {
-    let Some(Json::Object(params)) = model.get_mut(LITELLM_PARAMS) else {
-        return Ok(());
-    };
-    for value in params.values_mut() {
-        let Json::Text(text) = &*value else {
-            continue;
-        };
-        if !text.starts_with(raw::ENVIRONMENT_PREFIX) {
-            continue;
-        }
-        let resolved = raw::resolve_secret_text(text, secrets, environment)?;
-        *value = resolved;
-    }
-    Ok(())
 }
 
 fn pinned_id(model: &JsonObject) -> Option<String> {
